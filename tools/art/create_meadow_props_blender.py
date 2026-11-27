@@ -101,29 +101,28 @@ def shrub(lod):
         angle = branch*2.39996 + rng.uniform(-.25,.25)
         direction = Vector((math.cos(angle),math.sin(angle),0))
         base = direction*.055 + Vector((0,0,.015))
-        elbow = direction*rng.uniform(.12,.22) + Vector((0,0,rng.uniform(.22,.38)))
-        tip = direction*rng.uniform(.40,.55) + Vector((0,0,rng.uniform(.47,.76)))
+        elbow = direction*rng.uniform(.10,.17) + Vector((0,0,rng.uniform(.18,.29)))
+        tip = direction*rng.uniform(.29,.43) + Vector((0,0,rng.uniform(.51,.73)))
         b.tube([base,elbow,tip],[.025,.013,.003],'twig_bark',sides=(7,5,4)[lod])
         for fork in range(3):
-            start = elbow.lerp(tip,.15+fork*.25)
-            theta = angle + (-1 if fork%2 else 1)*rng.uniform(.65,1.7)
-            end = start + Vector((math.cos(theta)*.20,math.sin(theta)*.20,rng.uniform(.04,.16)))
+            start = elbow.lerp(tip,(.40,.68,.90)[fork])
+            theta = angle + (-1 if fork%2 else 1)*rng.uniform(.70,1.12) + (math.pi if fork==2 else 0)
+            end = start + Vector((math.cos(theta)*.16,math.sin(theta)*.16,rng.uniform(.06,.16)))
             bend = start.lerp(end,.5) + Vector((0,0,.025))
             b.tube([start,bend,end],[.007,.004,.0015],'twig_bark',sides=(6,5,4)[lod])
             # Seed every leaf independently so all LODs retain matching canopy landmarks.
             for k in range(6):
                 if lod==1 and k in (1,4): continue
-                if lod==2 and k not in (1,4): continue
+                if lod==2 and k not in (0,5): continue
                 leaf_rng=random.Random(2000+branch*100+fork*10+k)
-                t=.12+.85*k/5
-                pos=start.lerp(end,t)+Vector((0,0,.015*math.sin(k)))
-                leaf_angle=theta+(-1 if k%2 else 1)*leaf_rng.uniform(.65,1.8)
-                forward=Vector((math.cos(leaf_angle),math.sin(leaf_angle),leaf_rng.uniform(-.3,.65))).normalized()
-                right=Vector((-forward.y,forward.x,leaf_rng.uniform(-.35,.35))).normalized()
+                pos=start.lerp(end,.15+.85*k/5)
+                leaf_angle=theta+k*2.39996+leaf_rng.uniform(-.30,.30)
+                forward=Vector((math.cos(leaf_angle),math.sin(leaf_angle),leaf_rng.uniform(-.85,.95))).normalized()
+                right=Vector((-forward.y,forward.x,leaf_rng.uniform(-.85,.85))).normalized()
                 right=(right-forward*right.dot(forward)).normalized()
                 up=right.cross(forward)
-                b.sheet(pos,right,forward,up,leaf_rng.uniform(.12,.20),leaf_rng.uniform(.07,.105),'leaf_green',
-                        rows=(7,5,3)[lod],cols=3,curl=.018,cup=.009,thickness=.0012,serration=.06,phase=k+fork)
+                b.sheet(pos,right,forward,up,leaf_rng.uniform(.15,.25),leaf_rng.uniform(.10,.16),'leaf_green',
+                        rows=(5,4,3)[lod],cols=3,curl=.019,cup=.010,thickness=.0012,serration=.06,phase=k+fork)
     return b
 
 

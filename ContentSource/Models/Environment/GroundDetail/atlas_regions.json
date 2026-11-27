@@ -16,6 +16,11 @@
     {
       "source": "textures/mesh_bark_basecolor.png",
       "sha256": "0b83bf19f803808759151d17c6361045c5e086a5b860018de2f5c29a5533754b"
+    },
+    {
+      "source": "ContentSource/Models/Environment/GroundDetail/Wood/source.json",
+      "tile": "fence_wood",
+      "license": "CC0-1.0"
     }
   ],
   "tiles": [

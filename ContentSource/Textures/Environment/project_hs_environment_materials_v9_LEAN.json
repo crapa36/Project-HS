@@ -25,13 +25,16 @@
   "terrain": {
     "mapping": "world_xz",
     "sampler": "environment_wrap",
+    "texture_size_px": 4096,
     "layers": [
       {
         "id": "terrain_ground_dirt",
+        "source": "Brown Mud, Poly Haven (CC0). https://polyhaven.com/a/brown_mud",
+        "source_processing": "4K graded Brown Mud source maps. Blender-authored mesoscopic relief from the periodic low-frequency height field is added to the original 16 mm displacement and encoded in a 50 mm linear 16-bit height range. Its baked macro normal is combined with the original base normal using surface gradients; the separate RNM fine residual remains unchanged. Surface R/G store original roughness/AO. Packed original inputs and author mesh: ContentSource/Models/Environment/MudRelief/mud_relief.blend.",
         "slice": 0,
         "weight_input": "dirt_weight",
-        "meters_per_tile": 2.0,
-        "height_scale_m": 0.025,
+        "meters_per_tile": 1.3,
+        "height_scale_m": 0.05,
         "textures": {
           "base_color": "textures/terrain_ground_dirt_basecolor.png",
           "normal": "textures/terrain_ground_dirt_normal.png",
@@ -42,10 +45,12 @@
       },
       {
         "id": "terrain_ground_grass_soil",
+        "source": "Sparse Grass by Amal Kumar, Poly Haven (CC0). https://polyhaven.com/a/sparse_grass",
+        "source_processing": "4K source maps. The diffuse is graded to the meadow grass palette. Height preserves 16-bit displacement. Surface R/G store roughness/AO. The OpenGL normal is split into a wrapped nine-tap binomial base and its RNM detail residual.",
         "slice": 1,
         "weight_input": "grass_weight",
         "meters_per_tile": 2.0,
-        "height_scale_m": 0.025,
+        "height_scale_m": 0.016,
         "textures": {
           "base_color": "textures/terrain_ground_grass_soil_basecolor.png",
           "normal": "textures/terrain_ground_grass_soil_normal.png",
@@ -56,10 +61,12 @@
       },
       {
         "id": "terrain_ground_dry_soil",
+        "source": "Dirt by Charlotte Baglioni, Poly Haven (CC0). https://polyhaven.com/a/dirt",
+        "source_processing": "4K source maps with 16-bit displacement at the original 2 m scale. Surface R/G store roughness/AO. The OpenGL normal is split into a wrapped nine-tap binomial base and its RNM detail residual.",
         "slice": 2,
         "weight_input": "dryness_weight",
         "meters_per_tile": 2.0,
-        "height_scale_m": 0.035,
+        "height_scale_m": 0.022,
         "textures": {
           "base_color": "textures/terrain_ground_dry_soil_basecolor.png",
           "normal": "textures/terrain_ground_dry_soil_normal.png",
@@ -70,10 +77,12 @@
       },
       {
         "id": "terrain_ground_gravel",
+        "source": "Rocks Ground 08 by Rob Tuytel, Poly Haven (CC0). https://polyhaven.com/a/rocks_ground_08",
+        "source_processing": "4K source maps at the original 3 m scale. EXR displacement is stored as linear 16-bit height. Surface R/G store roughness/AO. The OpenGL normal is split into a wrapped nine-tap binomial base and its RNM detail residual.",
         "slice": 3,
         "weight_input": "rockiness_weight",
-        "meters_per_tile": 1.5,
-        "height_scale_m": 0.05,
+        "meters_per_tile": 3.0,
+        "height_scale_m": 0.031,
         "textures": {
           "base_color": "textures/terrain_ground_gravel_basecolor.png",
           "normal": "textures/terrain_ground_gravel_normal.png",
@@ -799,9 +808,9 @@
       "surface_ra": "If roughness or AO changes, regenerate the matching SurfaceRA file at the same path with R=roughness,G=AO."
     },
     "status": {
-      "base_color": "usable integration asset, not calibrated scan albedo; final AAA art review/replacement recommended",
-      "surface_ra": "usable integration asset, not measured; final AAA art review/replacement recommended",
-      "normal_detail_height": "provisional and mandatory to replace before final content lock"
+      "base_color": "Dry soil uses Poly Haven Dirt diffuse. Other integration assets still require art review.",
+      "surface_ra": "Dry soil uses the matching Dirt roughness and AO. Other integration assets still require art review.",
+      "normal_detail_height": "Dry soil uses the matching Dirt OpenGL normal and displacement. Other layers remain provisional."
     }
   }
 }

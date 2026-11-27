@@ -2,22 +2,22 @@
   "version": 1,
   "bark": [
     {
-      "base_color": "baked/bark_0_basecolor.png",
-      "normal": "baked/bark_0_normal.png",
-      "surface_ra": "baked/bark_0_surface.png",
-      "detail_normal": "baked/bark_0_detail.png"
+      "base_color": "textures/mesh_bark_basecolor.png",
+      "normal": "baked/bark_tile_normal.png",
+      "surface_ra": "textures/mesh_bark_surface_ra.png",
+      "detail_normal": "baked/bark_tile_detail_normal.png"
     },
     {
-      "base_color": "baked/bark_1_basecolor.png",
-      "normal": "baked/bark_1_normal.png",
-      "surface_ra": "baked/bark_1_surface.png",
-      "detail_normal": "baked/bark_1_detail.png"
+      "base_color": "textures/mesh_bark_basecolor.png",
+      "normal": "baked/bark_tile_normal.png",
+      "surface_ra": "textures/mesh_bark_surface_ra.png",
+      "detail_normal": "baked/bark_tile_detail_normal.png"
     },
     {
-      "base_color": "baked/bark_2_basecolor.png",
-      "normal": "baked/bark_2_normal.png",
-      "surface_ra": "baked/bark_2_surface.png",
-      "detail_normal": "baked/bark_2_detail.png"
+      "base_color": "textures/mesh_bark_basecolor.png",
+      "normal": "baked/bark_tile_normal.png",
+      "surface_ra": "textures/mesh_bark_surface_ra.png",
+      "detail_normal": "baked/bark_tile_detail_normal.png"
     }
   ],
   "rock": [

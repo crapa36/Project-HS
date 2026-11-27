@@ -1,0 +1,23 @@
+{
+  "asset": "kloofendal_48d_partly_cloudy_puresky",
+  "name": "Kloofendal 48d Partly Cloudy (Pure Sky)",
+  "photography": "Greg Zaal",
+  "processing_and_sky_edits": "Jarod Guest",
+  "source_page": "https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky",
+  "official_metadata": "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky",
+  "download_url": "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloofendal_48d_partly_cloudy_puresky_1k.hdr",
+  "license": "CC0-1.0",
+  "license_deed": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "upstream_md5": "c69498687e876bf68d2a8b8a62234eb9",
+  "upstream_sha256": "fd94c84997b8a3c353b62c2125a9b44e19509956986a126e472684432a02d798",
+  "source_path": "ContentSource/Lighting/kloofendal_48d_meadow_1k.hdr",
+  "sha256": "e95ec9c38cc199eb27dbd2646f20dbeb3cb8714221e1738c264db248732dfd51",
+  "encoding": "radiance_rgbe",
+  "resolution": [
+    1024,
+    512
+  ],
+  "source_processing": "Solar peak at (column 609, row 119) replaced by the median of the 1.7 to 2.2 degree surrounding annulus. Smooth transition from 0.92 to 1.7 degrees. The separately authored directional light supplies direct illumination.",
+  "source_primaries_policy": "authored_rec709_if_unspecified",
+  "sun_policy": "separate_directional_light"
+}

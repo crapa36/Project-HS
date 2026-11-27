@@ -1,0 +1,49 @@
+{
+  "source": "https://polyhaven.com/a/fine_grained_wood",
+  "author": "Rob Tuytel",
+  "license": "CC0-1.0",
+  "source_tile_m": 0.6,
+  "source_resolution": [
+    2048,
+    2048
+  ],
+  "baked_resolution": [
+    464,
+    464
+  ],
+  "linear_palette_gain": [
+    3.438247393725267,
+    3.6045546140942495,
+    3.345237197849406
+  ],
+  "target_srgb_median": [
+    0.47,
+    0.36,
+    0.25
+  ],
+  "normal_convention": "OpenGL +Y; atlas assembly flips green for runtime V-down UVs",
+  "sources": {
+    "base": {
+      "filename": "fine_grained_wood_col_2k.png",
+      "sha256": "a90e4b26c0fb05b8144c7dacf5f9caa76fc781966ab05b5239b1fc2daad69673"
+    },
+    "normal": {
+      "filename": "fine_grained_wood_nor_gl_2k.png",
+      "sha256": "8bf311cca68565541749b32c91960e6e40fd9bfce651b923512394d571e21759"
+    },
+    "roughness": {
+      "filename": "fine_grained_wood_rough_2k.png",
+      "sha256": "135bacfcb37c5aed18bf6374ccff063cbaf7d16ad1029b3f1d5a67258be610f7"
+    },
+    "ao": {
+      "filename": "fine_grained_wood_ao_2k.png",
+      "sha256": "9e508cd0bb5a262df1774c9c8d9c7454c6adf4357878ada250204a7a02562ba7"
+    }
+  },
+  "outputs": {
+    "basecolor": "b33a7f54886cab34eb6ffb49373ffaad1104b0fb677899a8c103fd4d0143562b",
+    "roughness": "15b2199913cfc7e357ed46d3484e14b38984d329adb8cfa18e9dc5fb94351c1f",
+    "ao": "d4d568c968edbb84f173da87758e0e995989315301d9b394f4493d50d803756c",
+    "normal": "9c6113a7c0a5de7d5e40278ebd40cfb09ea0ca1df2369b7968d617a53ec32c7b"
+  }
+}

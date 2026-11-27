@@ -57,7 +57,7 @@
     },
     {
       "name": "grass_0",
-      "triangles": 88,
+      "triangles": 210,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -75,7 +75,7 @@
     },
     {
       "name": "grass_1",
-      "triangles": 104,
+      "triangles": 190,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -93,7 +93,7 @@
     },
     {
       "name": "grass_2",
-      "triangles": 120,
+      "triangles": 240,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -111,7 +111,7 @@
     },
     {
       "name": "grass_3",
-      "triangles": 136,
+      "triangles": 220,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -183,7 +183,7 @@
     },
     {
       "name": "grass_0_lod1",
-      "triangles": 48,
+      "triangles": 126,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -192,7 +192,7 @@
     },
     {
       "name": "grass_0_lod2",
-      "triangles": 8,
+      "triangles": 42,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -219,7 +219,7 @@
     },
     {
       "name": "grass_1_lod1",
-      "triangles": 56,
+      "triangles": 114,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -228,7 +228,7 @@
     },
     {
       "name": "grass_1_lod2",
-      "triangles": 8,
+      "triangles": 38,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -255,7 +255,7 @@
     },
     {
       "name": "grass_2_lod1",
-      "triangles": 64,
+      "triangles": 144,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -264,7 +264,7 @@
     },
     {
       "name": "grass_2_lod2",
-      "triangles": 16,
+      "triangles": 48,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -291,7 +291,7 @@
     },
     {
       "name": "grass_3_lod1",
-      "triangles": 72,
+      "triangles": 132,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,
@@ -300,7 +300,7 @@
     },
     {
       "name": "grass_3_lod2",
-      "triangles": 24,
+      "triangles": 44,
       "units": "metres",
       "pivot": "ground origin",
       "uv0": true,

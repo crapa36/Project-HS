@@ -1,7 +1,8 @@
 """Meadow v004 source props. geometry -> reviewed blockout -> finish -> verify.
 No registry mutation. New props use ground_detail array layer 1; optimized existing props keep layer 0.
 """
-import argparse, hashlib, importlib.util, inspect, json, math, random, sys
+import argparse, hashlib, importlib.util, json, math, random, sys
+from functools import partial
 from pathlib import Path
 import bpy, bmesh
 import numpy as np
@@ -14,9 +15,6 @@ args=parser.parse_args(sys.argv[sys.argv.index('--')+1:]);ROOT=args.root.resolve
 OUT=ROOT/'ContentSource/Models/Environment/MeadowProps/v004'
 TEX=ROOT/'ContentSource/Textures/Environment/textures'
 WORK = ROOT / "Build/art/MeadowAdditions"
-(WORK / "preview").mkdir(parents=True, exist_ok=True)
-(OUT / "FBX").mkdir(parents=True, exist_ok=True)
-(OUT / "FBXTextures").mkdir(exist_ok=True)
 NAMES=('fence_broken','fence_splitrail','sack_tied','fallen_log','rock_mossy')
 EXISTING=('crate_intact','crate_broken','barrel_intact','barrel_broken','cart_broken')
 RADII=(1.35,1.40,.50,1.75,1.05)
@@ -29,10 +27,7 @@ try:
 finally:sys.argv=saved
 g=p.g
 # Raised grain sheets duplicate the normal map and account for 168 triangles on every old LOD0 board.
-board_source=inspect.getsource(g.board)
-assert 'segments=(7,4,2)[lod]' in board_source and '    if lod==0:\n' in board_source
-board_source=board_source[:board_source.index('    if lod==0:\n')].replace('segments=(7,4,2)[lod]','segments=(4,3,2)[lod]')
-exec(compile(board_source,'<reduced-board-recipe>','exec'),g.__dict__)
+g.board=partial(g.board,carved_grain=False)
 
 
 def read_pixels(path):
@@ -43,8 +38,205 @@ def read_pixels(path):
     return data
 
 
+def paint_straw(x, y, grain, rng):
+    size = x.shape[0]
+    compressed = y + .025*np.sin(15*x+11*y) + .019*np.sin(22*x-14*y)
+    pockets = .043*np.sin(34*compressed)*np.cos(17*x-11*y)
+    fibre_bed = (.5+.5*np.sin(287*compressed))**4
+    straw = np.array([.46,.306,.135]) + (pockets+.064*fibre_bed+grain*.42)[...,None]*[1,.79,.42]
+    height = pockets*.22 + .027*fibre_bed
+
+    def lay_fibre(start_x, start_y, length, slope, turn, width, tone, depth):
+        left = max(0, math.floor(start_x*(size-1)))
+        right = min(size, math.ceil((start_x+length)*(size-1))+1)
+        margin = length*(abs(slope)+abs(turn))+3*width
+        top = max(0, math.floor((start_y-margin)*(size-1)))
+        bottom = min(size, math.ceil((start_y+margin)*(size-1))+1)
+        if right <= left or bottom <= top:
+            return
+        along = (x[top:bottom,left:right]-start_x)/length
+        cross = y[top:bottom,left:right] - (start_y+length*(slope*along+turn*along*along))
+        taper = np.clip(3.2*(1-along),.22,1)
+        across = cross/(width*taper)
+        cap = np.clip(np.minimum(along,1-along)*length*size*1.5,0,1)
+        rib = np.clip((1-np.abs(across))*(width*size),0,1)*cap
+        shadow = np.clip(1.36-np.abs(across-.48),0,1)*cap
+        crest = np.clip(1-np.abs(across+.26)*2,0,1)
+        groove = .5+.5*np.cos(7*across+.4*along)
+        colour = np.array([.79,.548,.257]) + (tone+.110*crest-.11*shadow-.033*groove)[...,None]*[1,.85,.54]
+        stripe = straw[top:bottom,left:right]
+        stripe *= 1-.17*shadow[...,None]
+        stripe += (colour-stripe)*rib[...,None]
+        relief = height[top:bottom,left:right]
+        relief -= .016*shadow*(1-rib)
+        relief += (depth*(.50+.50*crest)-relief)*rib
+
+    underlay = np.random.default_rng(167)
+    for _ in range(1450):
+        start_x, start_y = underlay.uniform(-.19,1.02), underlay.uniform(-.16,.84)
+        length = underlay.uniform(.052,.23)
+        slope = underlay.uniform(-.55,.55) + .27*math.sin(27*start_y-9*start_x)
+        lay_fibre(start_x,start_y,length,slope,underlay.uniform(-.31,.31),
+                  underlay.uniform(.0019,.0045),underlay.uniform(-.23,-.065),.066)
+
+    for _ in range(1120):
+        start_x, start_y = rng.uniform(-.34,1.02), rng.uniform(-.29,1.17)
+        length = rng.uniform(.078,.39)
+        slope = rng.uniform(-.27,.27) + .32*math.sin(15*start_y+6*start_x)
+        turn = rng.uniform(-.24,.24)
+        width = rng.uniform(.0021,.0061)
+        tone = rng.uniform(-.21,.135)
+        lay_fibre(start_x, start_y, length, slope, turn, width, tone, .096)
+
+    ears = np.random.default_rng(813)
+    for _ in range(62):
+        start_x, start_y = ears.uniform(-.12,.95), ears.uniform(-.02,.77)
+        length = ears.uniform(.077,.136)
+        slope = .44*math.sin(15*start_y+6*start_x) + ears.uniform(-.15,.15)
+        tint = ears.uniform(-.015,.098)
+        lay_fibre(start_x-length*.56,start_y-length*.56*slope,length*1.65,slope,-.025,.0043,tint,.121)
+        for rank in range(5):
+            offset = length*.154*rank
+            kernel = length*(.32-.033*rank)
+            for side in (-1,1):
+                lay_fibre(start_x+offset,start_y+offset*slope+side*.0018,
+                          kernel,slope+side*.52,-side*.18,.0038,tint,.134)
+
+    twist = math.tau*(23*x+18*(y-.86))
+    braid = (.5+.5*np.cos(twist))**2
+    thread = .5+.5*np.cos(4*twist + 1.2*np.sin(math.tau*31*y))
+    hemp_strip = y>.86
+    hemp = .16*braid + .041*thread + .37*grain
+    straw[hemp_strip] = np.array([.50,.387,.236]) + hemp[hemp_strip,None]*[1,.95,.84]
+    height[hemp_strip] = (.089*braid+.018*thread)[hemp_strip]
+    stem_strip = (y>.77) & (y<.855)
+    stem_grain = .063*np.cos(math.tau*(4*x+36*y))+.025*np.sin(214*y)+.40*grain
+    straw[stem_strip] = np.array([.86,.670,.349]) + stem_grain[stem_strip,None]*[1,.86,.60]
+    height[stem_strip] = .24*stem_grain[stem_strip]
+    ao = np.clip(.86+height*1.32,.78,.985)
+    return straw, height, ao
+
+
+def paint_field_materials(arrays, cell, gutter, rock):
+    n = cell - 2 * gutter
+    y, x = np.mgrid[0:n, 0:n] / (n - 1)
+    rng = np.random.default_rng(219)
+    grain = rng.normal(0, .022, x.shape)
+    straw, straw_height, straw_ao = paint_straw(x, y, grain, rng)
+    split = .5 + .5*np.sin(96*x + 2.2*np.sin(9*y))
+    column = 33*x + .28*np.sin(18*y+9*x) + .15*np.sin(63*y-30*x)
+    course = 19*y + .54*np.sin(3.7*np.floor(column)) + .22*np.sin(61*x+32*y)
+    along_cracks = np.exp(-32*np.sin(math.pi*column)**2)
+    cross_cracks = np.exp(-30*np.sin(math.pi*course)**2)
+    cracks = np.maximum(along_cracks,.80*cross_cracks)
+    cinder = .019*np.sin(34*x+17*y)*np.cos(24*y-12*x)
+    char = np.array([.148,.131,.119]) + (cinder + grain*.86 - .096*cracks)[...,None]
+    # Independent small deposits cling to the exposed face and leave the deep splits dark.
+    deposits = np.random.default_rng(6134).random((54, 22))
+    gx, gy = x*20.999, y*52.999
+    ix, iy = gx.astype(int), gy.astype(int)
+    sx, sy = gx-ix, gy-iy
+    a = deposits[iy,ix]*(1-sx)+deposits[iy,ix+1]*sx
+    b = deposits[iy+1,ix]*(1-sx)+deposits[iy+1,ix+1]*sx
+    patches = a*(1-sy)+b*sy
+    exposure = np.clip((np.cos((x-.23)*math.tau/.34)-.32)/.62,0,1)
+    ash = exposure*np.clip((patches+grain*2-.52)*1.4,0,.37)*(1-.83*cracks)
+    char += (np.array([.43,.415,.391])-char)*ash[...,None]
+    floor = y > .75
+    grit = .038*np.sin(407*x+12*np.sin(23*y))*np.sin(261*y-7*np.cos(45*x)) + grain
+    coal = np.clip((patches-.41)*.25+grit,-.09,.14)
+    char[floor] = np.array([.123,.107,.094]) + coal[floor,None]*[.90,.78,.67]
+    broken_end = floor & (x > .326)
+    splinters = .057*np.sin(232*x+2.4*np.sin(23*y)) + .025*np.cos(334*x+22*y) + grit*.6
+    char[broken_end] = np.array([.238,.162,.107]) + splinters[broken_end,None]*[1,.86,.61]
+    ends = np.clip(np.maximum((.13-y)/.09,(y-.60)/.10),0,1)*(~floor)
+    end_grain = ends*np.clip(.41+1.3*splinters+.23*np.sin(51*x+27*y),.13,.77)
+    wood = np.array([.263,.157,.088]) + splinters[...,None]*[1,.79,.51]
+    char += (wood-char)*end_grain[...,None]
+    # Keep the source's aspect ratio in the right half of the shared tile.
+    stone_x=np.clip(x-.265,0,1)
+    source_y=np.rint(y*(rock['basecolor'].shape[0]-1)).astype(int)
+    source_x=np.rint(stone_x*(rock['basecolor'].shape[1]-1)).astype(int)
+    stone = rock['basecolor'][source_y,source_x,:3]/255 * [.64,.57,.49]
+    fire = np.where((x < .445)[...,None], char, stone)
+    char_height=np.where(floor,3*grit,-.175*cracks+.06*cinder)
+    # Broken highlights on individual needles give the spray texture at the player camera.
+    pine = np.zeros((*x.shape, 3)) + [.20, .30, .14]
+    pine += (.042*np.cos(18*x-5*y) + .026*np.sin(29*y+7*x) + grain)[...,None]
+    needle_relief = np.zeros_like(x)
+    for _ in range(320):
+        root_x, root_y = rng.uniform(.07,.93), rng.uniform(.06,1.25)
+        run, drift = rng.uniform(.08,.33), rng.uniform(.085,.26)
+        drift *= -1 if root_x < .5 else 1
+        along = (root_y-y)/run
+        lateral = x-root_x-drift*along*(.75+.25*along)
+        width = rng.uniform(.0018,.004)*np.clip(1.10-.58*along,.20,1)
+        mask = np.clip(2.0*(1.0-np.abs(lateral)/width),0,1)*((along>0)&(along<1))
+        color = np.array([.39,.50,.20]) + rng.uniform(-.08,.12) + .045*(lateral>0)[...,None]
+        pine += (color-pine)*mask[...,None]
+        needle_relief = np.maximum(needle_relief,.075*mask)
+    # Branches keep cooler midtones, letting light through the young margins.
+    midrib = .5 + .018*np.sin(math.pi*y)
+    spread = np.abs(x-midrib)
+    fine_veins = (.5+.5*np.cos(math.tau*(15*y-10*spread-.6*spread*spread)))**16
+    mid_vein = np.exp(-((x-midrib)/.011)**2)
+    leaf_ridges = fine_veins*.021 + mid_vein*.067
+    mottling = .037*np.sin(42*x+17*y)*np.cos(33*y-16*x) + .072*(1-y) + grain*.60
+    margins = np.clip((spread-.15)*2.2,0,.66)
+    birch_leaf = np.array([.365,.504,.196]) + mottling[...,None]*[.84,1,.71]
+    birch_leaf += margins[...,None]*[.113,.077,.012] + leaf_ridges[...,None]*[1.13,.79,.40]
+    # Horizontal lenticels and lifted flakes are continuous through the trunk repeats.
+    bark_y = y/.82
+    scar = np.zeros_like(x)
+    peel = np.zeros_like(x)
+    for i in range(104):
+        u, v = rng.random(2)
+        dx = (x-u+.5)%1-.5
+        length = rng.uniform(.013,.128)
+        width = rng.uniform(.0018,.0068 if i < 88 else .025)
+        dy = (bark_y-v-.038*dx-width*.25*np.sin(math.tau*13*x)+.5)%1-.5
+        strip = np.clip((1-np.abs(dx)/length)*4,0,1)
+        depth = rng.uniform(.38,1)
+        scar = np.maximum(scar,strip*np.clip((1-np.abs(dy)/width)*2.1,0,1)*depth)
+        peel = np.maximum(peel,strip*np.clip(1-np.abs(dy-width*.96)/(width*.83),0,1)*depth)
+    paper = .037*np.sin(math.tau*(5*x+3*bark_y))+.036*np.cos(math.tau*(3*x-2*bark_y))
+    fibres = .016*np.cos(math.tau*(56*x+3*bark_y+.21*np.sin(math.tau*7*bark_y)))
+    patina = (.5+.5*np.sin(math.tau*(2*x+2*bark_y)))**4*(.5+.5*np.cos(math.tau*(3*x-bark_y)))
+    birch_bark = np.array([.75,.732,.683]) + (paper+fibres+grain*.51-.47*scar+.073*peel)[...,None]
+    birch_bark -= patina[...,None]*[.100,.083,.059]
+    twig = np.clip((y-.831)/.027,0,1)
+    twig_bark = np.array([.421,.359,.290]) + (paper+fibres*2+grain*.6-.11*scar)[...,None]
+    birch_bark += (twig_bark-birch_bark)*twig[...,None]
+    for tile, rgb, height in ((3, straw, straw_height),
+                              (4, fire, char_height),
+                              (6, birch_leaf, leaf_ridges),
+                              (14, pine, needle_relief),
+                              (15, birch_bark, paper*.07+fibres*.34-scar*.095+peel*.055)):
+        dy, dx = np.gradient(height)
+        strength = 8 if tile in (3,4,15) else 5
+        normal = np.stack((-strength*dx, -strength*dy, np.ones_like(x)), axis=2)
+        normal /= np.linalg.norm(normal, axis=2)[...,None]
+        roughness = {3:.89, 4:.97, 6:.71, 14:.78, 15:.86}[tile] + .5*grain
+        ao = straw_ao if tile == 3 else .90 + .04*split
+        if tile == 4:
+            ao -= np.where(x < .445, np.where(floor,.09*(1-patches),.16*cracks), 0)
+            stone_normal=rock['normal'][source_y,source_x,:3]/127.5-1
+            normal=np.where((x < .445)[...,None],normal,stone_normal)
+        if tile == 15:
+            ao -= .16*scar
+        surface = np.dstack((roughness, ao, np.zeros_like(x)))
+        for role, channels in (('basecolor', rgb), ('normal', normal*.5+.5), ('surface', surface)):
+            sample = np.rint(255*np.clip(channels, 0, 1)).astype(np.uint8)
+            row, col = divmod(tile, 4)
+            target = arrays[role][row*cell:(row+1)*cell, col*cell:(col+1)*cell]
+            target[:,:,:3] = np.pad(sample, ((gutter,gutter),(gutter,gutter),(0,0)), mode='edge')
+            if target.shape[2] == 4:
+                target[:,:,3] = 255
+
+
 def atlas(destination=TEX):
     destination.mkdir(parents=True,exist_ok=True)
+    (OUT / "FBXTextures").mkdir(parents=True, exist_ok=True)
     arrays={role:read_pixels(TEX/g.ATLAS_NAMES[role]) for role in ATLAS}
     n=g.CELL-2*g.GUTTER;y,x=np.mgrid[0:n,0:n]/(n-1);rng=np.random.default_rng(4004)
     noise=rng.normal(0,.009,(n,n));sources=[]
@@ -84,12 +276,22 @@ def atlas(destination=TEX):
         for role in ATLAS:
             sample=np.rint(np.clip(data[role],0,1)*255).astype(np.uint8)
             arrays[role][by:by+g.CELL,bx:bx+g.CELL]=np.pad(sample,((g.GUTTER,g.GUTTER),(g.GUTTER,g.GUTTER),(0,0)),mode='edge')
+    paint_field_materials(arrays, g.CELL, g.GUTTER, rock)
+    paint=OUT.parent/'Waypost/waypost_paint.png'
+    arrays['basecolor'][:g.CELL,:2*g.CELL]=read_pixels(paint)
+    for role in ('normal','surface'):
+        timber=arrays[role][3*g.CELL:4*g.CELL,:g.CELL]
+        arrays[role][:g.CELL,:2*g.CELL]=np.tile(timber,(1,2,1))
     for role,data in arrays.items():g.write_png(destination/ATLAS[role],data[...,:3] if role=='normal' else data)
     normal=arrays['normal'].copy();normal[...,1]=255-normal[...,1];g.write_png(OUT/'FBXTextures/meadow_additions_v004_normal_opengl.png',normal)
     rough=np.repeat(arrays['surface'][...,:1],4,axis=2);rough[...,3]=255;g.write_png(OUT/'FBXTextures/meadow_additions_v004_roughness.png',rough)
     for name in list(g.ATLAS_NAMES.values())+['mesh_rock_'+role+'.png' for role in ('basecolor','surface_ra','normal')]:
         sources.append({'path':str((TEX/name).relative_to(ROOT)),'sha256':hashlib.sha256((TEX/name).read_bytes()).hexdigest()})
     manifest={'size':[2048,2048],'gutter_px':24,'opaque':True,'array_layer':1,'normal_convention':'Runtime UV V-down; Blender preview flips green','surface_channels':{'R':'roughness','G':'AO','B':'unused zero','A':'opaque'},'source_reuse':sources,'overrides':{'daisy':'jute','stem':'rope','leaf_ochre':'stone','leaf_brown':'moss'},'textures':{role:str((TEX/name).relative_to(ROOT)) for role,name in ATLAS.items()}}
+    manifest['overrides'].update(leaf_green='waypost_village',clover='waypost_hunting_ground',
+                                 buttercup='dry_straw',violet_upper='charcoal_and_scorched_stone',pollen='birch_leaf',
+                                 lichen_bark='pine_needles',leaf_under='birch_bark')
+    sources.append({'path':str(paint.relative_to(ROOT)),'sha256':hashlib.sha256(paint.read_bytes()).hexdigest()})
     (OUT/'atlas_manifest.json').write_text(json.dumps(manifest,indent=2),encoding='utf-8')
 
 
@@ -249,6 +451,8 @@ def preview_group(names):
 
 def geometry():
     assert not bpy.data.scenes.get(SCENE),'Inspect existing owned scene before regeneration'
+    OUT.mkdir(parents=True, exist_ok=True)
+    (WORK / "preview").mkdir(parents=True, exist_ok=True)
     scene=bpy.data.scenes.new(SCENE);bpy.context.window.scene=scene;scene.unit_settings.system='METRIC'
     assets=bpy.data.collections.new(ASSETS);scene.collection.children.link(assets);previews=bpy.data.collections.new(PREVIEWS);scene.collection.children.link(previews)
     clay=bpy.data.materials.new('MAT-additions-clay');clay.diffuse_color=(.35,.32,.24,1)
@@ -273,6 +477,7 @@ def geometry():
 
 
 def export_set(names,filename):
+    (OUT / "FBX").mkdir(parents=True, exist_ok=True)
     for ob in objects(names):ob.hide_set(False)
     for name in names:
         bpy.ops.object.select_all(action='DESELECT');group=[bpy.data.objects[name+s] for s in ('','_lod1','_lod2')]
@@ -290,6 +495,7 @@ def export_set(names,filename):
 
 def finish():
     bpy.ops.wm.open_mainfile(filepath=str(OUT/'meadow_props_blockout_v004.blend'))
+    (WORK / "preview").mkdir(parents=True, exist_ok=True)
     with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
         scene=bpy.data.scenes[SCENE];bpy.context.window_manager.windows[0].scene=scene;atlas();new=material();old=g.material()
         for names,mat,layer,file in [(NAMES,new,1,'runtime_records.json'),(EXISTING,old,0,'optimized_existing_runtime_records.json')]:

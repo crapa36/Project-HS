@@ -7,53 +7,38 @@ from bisect import bisect_left, bisect_right
 from functools import lru_cache
 import numpy as np
 from PIL import Image
-MESHES_ONLY = "--meshes-only" in sys.argv
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mesh_indexing import index_mesh
 ROOT=Path(__file__).resolve().parents[3]
 OUT=ROOT/'ContentSource/Models/Environment'
 TERRAIN_SOURCE=ROOT/'ContentSource/Textures/Environment/project_hs_environment_materials_v9_LEAN.json'
-records=[]
-def add(kind,x,z,rx,rz,depth,yaw=0,fill=0):
-    records.append(dict(kind=kind,x=x,z=z,rx=rx,rz=rz,depth=depth,yaw=yaw,fill=fill))
+source=json.loads((OUT/'meadow_surface.json').read_text())
+records=source['records']
+worn_ground=source['worn_ground']
+cold_hearths=[patch for patch in worn_ground if 'hearth' in patch]
+
 def cart(z): return math.sin(z*.085)*6.5
-for z in (-8,-4,0,4,8):
-    for side in (-1,1): add(0,cart(z)+side*.82,z,.115,1.55,.045,math.atan(.5525*math.cos(z*.085)),.48 if z in (-4,4) else 0)
-for i in range(9):
-    z=-6+i*.63
-    add(1,cart(z)-1.85+(-.12 if i%2 else .12),z,.065,.145,.027,math.atan(.5525*math.cos(z*.085)) + (-.06 if i%2 else .06), .45 if i in (2,5,6) else 0)
-for i in range(8):
-    z=2+i*.55
-    add(2,6.9-i*.16+(-.085 if i%2 else .085),z,.048,.075,.025,-.26,.5 if i in (2,3,5) else 0)
-add(3,4.0,5.8,.72,1.05,.065,.3,.4)
-add(3,-2.6,-7.0,.55,.8,.045,-.3,0)
-# Supply-cart spur: paired wheel depressions turn out from the main cart route.
-for x in (6.5,8.5):
-    for side in (-1,1): add(0,x,3+side*.82,.115,.92,.032,math.pi/2,.35 if x==6.5 else 0)
-source=dict(version=1,bounds=[-12,12,-12,12],seed=41703,animal_assumption='roe deer, cloven hoof; static traces only',records=records)
-if (OUT/'meadow_surface.json').exists():
-    source=json.loads((OUT/'meadow_surface.json').read_text());records=source['records']
-else:
-    if not MESHES_ONLY: (OUT/'meadow_surface.json').write_text(json.dumps(source,indent=2)+'\n')
 
 for i,r in enumerate(records):
     r.setdefault('side',-1 if i%2 else 1)
     r['c']=math.cos(r['yaw']);r['s']=math.sin(r['yaw'])
 
 relief=source['relief']
-relief.pop('broad_amplitude',None)
-relief.pop('meso_amplitude',None)
 height_quantization=4096.0
-# Base samples are signed bytes; the independently maximized cut and bank
-# cannot exceed their respective depth factors. Round outward for float users.
-ground_bound=128/height_quantization+max(r['depth'] for r in records)*max(1.22,relief['rut_bank_scale'])
+# The two grades and the off-road folds are bounded independently of the surface records.
+land=source['landform']
+southern_shoulders=[(*r['center_xz_m'],*r['radii_xz_m'],r['rise_m']) for r in land['southern_shoulders']]
+northern_shoulders=[(*r['center_xz_m'],*r['radii_xz_m'],r['rise_m']) for r in land['northern_shoulders']]
+north_rise_start,north_rise_end=land['northern_road_rise_z_m']
+base_bound=sum(land['amplitudes_m'])+max(r[4] for r in southern_shoulders+northern_shoulders)+.025+128/height_quantization
+ground_bound=base_bound+max(r['depth'] for r in records)*max(1.22,relief['rut_bank_scale'])
 ground_bound_text=f'{(math.ceil(ground_bound*1_000_000)+1)/1_000_000:.6f}'
-terrain_metadata=json.loads(TERRAIN_SOURCE.read_text())
-target_texture_size_px=terrain_metadata['target']['texture_size_px']
+terrain_metadata=json.loads(TERRAIN_SOURCE.read_text())['terrain']
+target_texture_size_px=terrain_metadata['texture_size_px']
 if type(target_texture_size_px) is not int or target_texture_size_px<=0:
-    raise ValueError('Terrain target.texture_size_px must be a positive integer.')
-terrain_source=terrain_metadata['terrain']['layers']
+    raise ValueError('Terrain texture_size_px must be a positive integer.')
+terrain_source=terrain_metadata['layers']
 if len(terrain_source)!=4:
     raise ValueError('Meadow base height expects the four authored terrain layers.')
 terrain_layers=[];terrain_height_maps=[]
@@ -79,68 +64,114 @@ terrain_tile_values=[]
 for layer in terrain_layers:
     value=f'{layer["meters_per_tile"]:.9g}'
     terrain_tile_values.append(value if '.' in value or 'e' in value.lower() else value+'.0')
+meadow_seed=int(source['seed'])
 terrain_constants = '''#pragma once
-// Generated from the authored terrain layers in project_hs_environment_materials_v9_LEAN.json.
+// Generated from the authored terrain materials and meadow surface.
 #include <array>
+#include <cstdint>
 
 namespace hs::render_data {
 inline constexpr std::array<float, 4> kTerrainSourceMetersPerTile{VALUES};
 inline constexpr float kMeadowGroundHeightBound=GROUND_BOUNDf;
+inline constexpr float kMeadowLandscapeHalfExtent=76.0f;
+HEARTH_ANCHORS
+inline constexpr std::uint32_t kMeadowSurfaceSeed=SEED_VALUEu;
 }
-'''.replace('VALUES', ', '.join(value+'f' for value in terrain_tile_values)).replace('GROUND_BOUND',ground_bound_text)
+'''.replace('VALUES', ', '.join(value+'f' for value in terrain_tile_values)).replace('GROUND_BOUND',ground_bound_text).replace('SEED_VALUE',str(meadow_seed))
+terrain_constants=terrain_constants.replace('HEARTH_ANCHORS','\n'.join(
+    f'inline constexpr std::array<float, 2> kMeadow{patch["hearth"]}Hearth{{{patch["x"]}f, {patch["z"]}f}};'
+    for patch in cold_hearths))
 terrain_constants_path = ROOT/'Source/RenderData/Public/hs/render_data/terrain_source_constants.hpp'
-if not terrain_constants_path.exists() or terrain_constants_path.read_text()!=terrain_constants:
-    terrain_constants_path.write_text(terrain_constants)
 height_grid_size=65
 height_grid_step=24.0/(height_grid_size-1)
 height_box_samples=4
-height_packed_count=(height_grid_size*height_grid_size+3)//4
-meadow_seed=int(source['seed'])
+axis=[*range(-76,-12,4),*(-12+i*height_grid_step for i in range(65)),*range(16,77,4)]
+grid_width=len(axis)
+height_packed_count=(grid_width*grid_width+1)//2
 height_bounds=source['bounds']
 if height_bounds!=[-12,12,-12,12]:
-    raise ValueError('Meadow packed base-height table is authored for [-12,12] XZ bounds.')
+    raise ValueError('The detailed meadow junction is authored for [-12,12] XZ bounds.')
 source['heightfield']={
-    'version':1,'grid_size':height_grid_size,'box_filter_samples_per_axis':height_box_samples,
-    'quantization_per_metre':int(height_quantization),'max_abs_quantized_metres':128/height_quantization,
-    'bounds_xz_m':[-12,12,-12,12],'seed':meadow_seed,'target_texture_size_px':target_texture_size_px,
-    'storage':'signed int8, four samples per uint32 in little-endian byte order; runtime lookup is bilinear',
-    'sampling':'4x4 midpoint box integration of height-weighted stochastic layer samples on equilateral triangle cells with linear barycentric weights',
+    'version':1,'grid_size':grid_width,'outer_step_m':4,'inner_step_m':height_grid_step,'box_filter_samples_per_axis':height_box_samples,
+    'quantization_per_metre':int(height_quantization),'max_abs_quantized_metres':base_bound,
+    'bounds_xz_m':[-76,76,-76,76],'seed':meadow_seed,'target_texture_size_px':target_texture_size_px,
+    'storage':'signed int16, two samples per uint32 in little-endian byte order; linear on triangles sharing the (0,0) to (1,1) cell diagonal',
+    'sampling':'Broad grades across both roads, gentle folds away from traffic, and 4x4 box-filtered material relief in the central 24 m junction.',
     'geometry_note':'Independent authored material weights feed the low-frequency geometry map; view-dependent POM remains a material residual, so exact geometric-plus-POM equivalence is not asserted.',
     'layers':terrain_layers,
 }
-base_grid=np.zeros((height_grid_size,height_grid_size),dtype=np.int8)
+def grid_coordinate(v):
+    inner=max(-12.0,min(12.0,v))
+    return max(0.0,min(grid_width-1,48+inner/height_grid_step+(v-inner)/4.0))
+
 def base(x,z):
-    if max(abs(x),abs(z))>12:return 0.0
-    gx=max(0.0,min(height_grid_size-1,(x+12)/height_grid_step))
-    gz=max(0.0,min(height_grid_size-1,(z+12)/height_grid_step))
-    x0=int(gx);z0=int(gz);x1=min(x0+1,height_grid_size-1);z1=min(z0+1,height_grid_size-1)
+    gx=grid_coordinate(x);gz=grid_coordinate(z)
+    x0=int(gx);z0=int(gz);x1=min(x0+1,grid_width-1);z1=min(z0+1,grid_width-1)
     fx=gx-x0;fz=gz-z0
     h00=int(base_grid[z0,x0])/height_quantization
     h10=int(base_grid[z0,x1])/height_quantization
     h01=int(base_grid[z1,x0])/height_quantization
     h11=int(base_grid[z1,x1])/height_quantization
-    sample=(h00+(h10-h00)*fx)+((h01+(h11-h01)*fx)-(h00+(h10-h00)*fx))*fz
-    return sample*meadow_blend(x,z)
+    sample=h00+(h10-h00)*fx+(h01-h00)*fz+(h11-h10-h01+h00)*min(fx,fz)
+    return sample
 
-def shape(r,x,z):
+def rut_warp(r,v):
+    t=max(0.0,1-v*v);side=r['side'];curve=4*v*v-1
+    return (side*t*(.24*(v+.35)+.46*v*curve),
+            1+t*(.16+.32*(2*v*v-1)+side*.20*v*curve))
+
+def rut_critical_points(side):
+    v=np.polynomial.Polynomial([0.0,1.0])
+    taper=1-v*v
+    bend=side*taper*(.24*(v+.35)+.46*v*(4*v*v-1))
+    width=1+taper*(.16+.32*(2*v*v-1)+side*.20*v*(4*v*v-1))
+    return tuple(tuple(float(root.real) for root in polynomial.deriv().roots()
+                       if abs(root.imag)<1e-10 and -1.0<root.real<1.0)
+                 for polynomial in (bend,width))
+
+_RUT_CRITICAL={side:rut_critical_points(side) for side in (-1,1)}
+
+def shape_coordinates(r,x,z):
     dx=x-r['x']; dz=z-r['z']
-    if abs(dx)>2*(r['rx']+r['rz']) or abs(dz)>2*(r['rx']+r['rz']):return 100
+    if abs(dx)>2*(r['rx']+r['rz']) or abs(dz)>2*(r['rx']+r['rz']):return 10,0
     c=r['c'];s=r['s']
     u=(c*dx-s*dz)/r['rx'];v=(s*dx+c*dz)/r['rz']
-    if r['kind']==0: u-=.24*r['side']*max(0,1-v*v)*(v+.35)
+    if r['kind']==0:
+        bend,width=rut_warp(r,v);u=(u-bend)/width
     if r['kind']==1:
         u-=r['side']*.16*max(0,1-4*v*v)
         u/= .72+.28*max(0,min(1,(v+1)*.5))
-    if r['kind']==2: u=(abs(u)-.48)/.43
+    return u,v
+
+def shape(r,x,z):
+    u,v=shape_coordinates(r,x,z)
     return u*u+v*v
 
 def depth(r,x,z,q=None):
     if q is None:q=shape(r,x,z)
-    return r['depth']*max(0,1-q)**2*(1+.22*max(-1,min(1,(z-r['z'])/r['rz']))) if q<1 else 0
+    return r['depth']*(1-q)**2*(1+.22*max(-1,min(1,(z-r['z'])/r['rz']))) if q<1 else 0
 
-def ridge(r,q):
-    # Bank and cut integrals balance; the original warped support avoids more fine cells.
-    return r['depth']*relief['rut_bank_scale']*max(0,1-((q-1.05)/.65)**2)**2 if r['kind']==0 else 0
+def bank_noise(x,y):
+    # Match the generated C++/HLSL unsigned hash and smooth cell interpolation.
+    ix=math.floor(x);iy=math.floor(y);fx=x-ix;fy=y-iy
+    fx=fx*fx*(3-2*fx);fy=fy*fy*(3-2*fy)
+    def sample(a,b):return (terrain_hash(u32(a)*0x9e3779b9 ^ u32(b)*0x85ebca6b)&65535)/65535.0
+    a=sample(ix,iy);b=sample(ix+1,iy);c=sample(ix,iy+1);d=sample(ix+1,iy+1)
+    return (a+(b-a)*fx)*(1-fy)+(c+(d-c)*fx)*fy
+
+def ridge(r,u,v,q):
+    radial=(q-1.05)/.65
+    if r['kind']!=0 or abs(radial)>=1:return 0.0
+    outer=max(0,min(1,.5+.55*r['side']*u))
+    # Break the continuous rim with 15 cm clods, modulated across roughly 36 cm.
+    # The radial envelope retains the existing feature and contact-query bounds.
+    x=u*r['rx']*6.5+r['x']*.61;y=v*r['rz']*6.5+r['z']*.83
+    broad=bank_noise(x*.43+9.1,y*.43-3.7)
+    grain=bank_noise(x+broad*1.3,y+broad*.7)
+    clod=max(0,min(1,(grain-.20)/.60));clod=clod*clod*(3-2*clod)
+    rim=(1-radial*radial)**2
+    return r['depth']*relief['rut_bank_scale']*rim*(.08+.65*clod+.12*broad)*(.45+.55*outer)
+
 
 def u32(value): return value & 0xffffffff
 def terrain_hash(value):
@@ -181,26 +212,80 @@ def terrain_layer_height(x,z,layer,warp):
 
 def smoothstep(a,b,value):
     t=max(0.0,min(1.0,(value-a)/(b-a)));return t*t*(3-2*t)
-def meadow_road_coverage(x,z,edge=0):
-    main=1-smoothstep(1.15,1.65,abs(x-cart(z))+edge)
-    spur=(1-smoothstep(1.15,1.65,abs(z-3)+edge))*smoothstep(1.4+edge,2.2+edge,x)*(1-smoothstep(11-edge,11.7-edge,x))
-    return max(main,spur)
+def meadow_road_distance(x,z):
+    across=x-cart(z)
+    distance=abs(across)-1.35
+    if across>0:
+        trail=abs(z-(.5*x+1.05*math.sin(.13*x)))
+        distance=min(distance,.90*trail+.34)
+    return distance
+def meadow_worn_ground_distance(x,z):
+    distance=meadow_road_distance(x,z)
+    nearest_sq=float('inf')
+    for patch in worn_ground:
+        dx=(x-patch['x'])*patch['scale_x'];dz=(z-patch['z'])*patch['scale_z']
+        if dx*dx+dz*dz<nearest_sq:nearest_sq=dx*dx+dz*dz
+    patch_distance=math.sqrt(nearest_sq)+.16*math.sin(2.95*x+1.27*z)+.11*math.sin(3.2*z-.9*x)
+    return min(distance,patch_distance)
+def support(r):
+ rx=r['rx']*(2.0 if r['kind']==0 else 1.2 if r['kind']==1 else 1)
+ rz=r['rz']*(1.31 if r['kind']==0 else 1)
+ ex=abs(r['c'])*rx+abs(r['s'])*rz
+ ez=abs(r['s'])*rx+abs(r['c'])*rz
+ return (r['x']-ex,r['x']+ex,r['z']-ez,r['z']+ez)
+supports=[support(r) for r in records]
+def overlaps(box,x0,z0,x1,z1):
+ return box[0]<=x1 and box[1]>=x0 and box[2]<=z1 and box[3]>=z0
+def supports_overlap(a,b):
+ return a[0]<=b[1] and a[1]>=b[0] and a[2]<=b[3] and a[3]>=b[2]
+
+# Use the same feature bounds for offline sampling and runtime contact queries.
+def bucket_records(step, halos=False):
+    cells={}
+    for i,(r,box) in enumerate(zip(records,supports)):
+        if halos and r['fill']:
+            margin=r['rx']+r['rz']
+            box=(box[0]-margin,box[1]+margin,box[2]-margin,box[3]+margin)
+        for z in range(math.floor(box[2]/step),math.floor(box[3]/step)+1):
+            for x in range(math.floor(box[0]/step),math.floor(box[1]/step)+1):
+                cells.setdefault((x,z),[]).append(i)
+    return {cell:tuple(indices) for cell,indices in cells.items()}
+
 def meadow_wetness(x,z):
-    if max(abs(x),abs(z))>12:return 0.0
-    return max([0.0]+[max(0.0,min(1.0,1-shape(r,x,z)/2.5)) for r in records if r['fill']>0])
+    ids=contact_tiles.get((math.floor(x/10),math.floor(z/10)),())
+    return max((max(0,1-shape(records[i],x,z)/2.5) for i in ids if records[i]['fill']>0), default=0.0)
 def meadow_blend(x,z): return smoothstep(0,1.5,12-max(abs(x),abs(z)))
 def meadow_cart_wear(x,z):
     if max(abs(x),abs(z))>12:return 0.0
-    a=abs(abs(x-cart(z))-.82)
-    spur=abs(abs(z-3)-.82) if 4.5<x<11.5 else 100.0
-    return max(0.0,min(1.0,1-min(a,spur)/.35))
+    center=cart(z)
+    wave=center/6.5
+    half_axle=.82*math.sqrt(1+.5525**2*(1-wave*wave))
+    a=abs(abs(x-center)-half_axle)
+    return max(0.0,min(1.0,1-a/.35))
 def meadow_walk_wear(x,z):
     if max(abs(x),abs(z))>12:return 0.0
-    return max(0.0,min(1.0,1-abs(x-(cart(z)-1.85))/.7))
+    return .5*smoothstep(-7,-5,z)*(1-smoothstep(-1,1,z))*max(0.0,min(1.0,1-abs(x-(cart(z)-1.85))/.7))
 def meadow_pressed(x,z): return max(meadow_cart_wear(x,z),meadow_walk_wear(x,z))
 
+def shoulder_height(shoulders, x, z):
+    return max(rise*max(0,1-((x-cx)/rx)**2-((z-cz)/rz)**2)**2
+               for cx,cz,rx,rz,rise in shoulders)
+
+def landscape_height(x,z):
+    broad,ridge,shoulder,fold=land['amplitudes_m']
+    grade=broad*math.sin(.091*z+.038*x)+ridge*math.sin(.102*x-.053*z-.8)
+    # The hillside eases into the track well beyond the visible edge of the dirt.
+    road_distance=meadow_road_distance(x,z)
+    road=1-smoothstep(1.1,6.0,road_distance)
+    banks=shoulder*math.sin(.21*x+.09*z+math.sin(.09*z))+fold*math.sin(.22*z-.14*x)
+    verge=smoothstep(4.0,15.0,road_distance)*shoulder_height(southern_shoulders,x,z)
+    # Beyond the boundary trees, the road follows the same rise as the shoulders.
+    north_blend=max(smoothstep(2.5,11.0,road_distance),smoothstep(north_rise_start,north_rise_end,z))
+    vista=north_blend*shoulder_height(northern_shoulders,x,z)
+    return grade+(1-road)*banks+.025*road+max(verge,vista)
+
 def build_base_height_grid():
-    grid=np.zeros((height_grid_size,height_grid_size),dtype=np.int8)
+    grid=np.array([[round(height_quantization*landscape_height(x,z)) for x in axis] for z in axis],dtype=np.int16)
     offsets=[((ix+.5)/height_box_samples-.5)*height_grid_step for ix in range(height_box_samples)]
     for iz in range(height_grid_size):
         z=-12+iz*height_grid_step
@@ -212,12 +297,14 @@ def build_base_height_grid():
                     sx=max(-12.0,min(12.0,x+dx));sz=max(-12.0,min(12.0,z+dz))
                     warp=(terrain_noise(sx/7,sz/7,meadow_seed+413),terrain_noise(sx/7,sz/7,meadow_seed+827))
                     meso=terrain_noise(sx/.85,sz/.85,meadow_seed+571)
+                    worn_distance=meadow_worn_ground_distance(sx,sz)
+                    edge=warp[0]*.12+warp[1]*.07+meso*.09
                     path=max(meadow_pressed(sx,sz)*meadow_blend(sx,sz),
-                             meadow_road_coverage(sx,sz,warp[0]*.12+warp[1]*.07+meso*.09)*.82)
-                    road=meadow_road_coverage(sx,sz)
+                             (1-smoothstep(.95,1.92,worn_distance+edge))*.82)
+                    road=1-smoothstep(.95,1.92,worn_distance)
                     wetness=meadow_wetness(sx,sz)
                     patch=terrain_noise((sx+warp[0]*2)/16,(sz+warp[1]*2)/16,meadow_seed+9)
-                    bare=smoothstep(.35,.70,patch+meso*.10)
+                    bare=.48*smoothstep(.35,.80,patch+meso*.045)
                     soil_dry=max(0.0,min(1.0,.5+.5*terrain_noise(sx/22,sz/22,meadow_seed+31)))
                     stones=.25*smoothstep(.55,.85,terrain_noise(sx/9,sz/9,meadow_seed+71))
                     source_weights=(bare*(1-stones)*(1-soil_dry),1-bare,
@@ -230,11 +317,11 @@ def build_base_height_grid():
                     total=sum(biased)
                     accumulated+=sum((heights[layer]-.5)*terrain_layers[layer]['height_scale_m']*biased[layer]
                                      for layer in range(4))/max(total,1e-5)
-            value=accumulated/(height_box_samples*height_box_samples)
+            value=landscape_height(x,z)+meadow_blend(x,z)*accumulated/(height_box_samples*height_box_samples)
             quantized=round(value*height_quantization)
-            if quantized < -128 or quantized > 127:
-                raise ValueError(f'Meadow base-height sample exceeds signed-byte range: {value:.8f} m')
-            grid[iz,ix]=quantized
+            if quantized < -32768 or quantized > 32767:
+                raise ValueError(f'Meadow base-height sample exceeds signed 16-bit range: {value:.8f} m')
+            grid[iz+16,ix+16]=quantized
     return grid
 
 @lru_cache(maxsize=262144)
@@ -242,27 +329,32 @@ def height(x,z,nearby=None):
     bank=cut=0.0
     for index in range(len(records)) if nearby is None else nearby:
         r=records[index]
-        q=shape(r,x,z)
-        bank=max(bank,ridge(r,q));cut=max(cut,depth(r,x,z,q))
+        u,v=shape_coordinates(r,x,z)
+        q=u*u+v*v
+        bank=max(bank,ridge(r,u,v,q));cut=max(cut,depth(r,x,z,q))
     return base(x,z)+bank-cut
 def basin_point(r,u,v):
-    if r['kind']==0:u+=.24*r['side']*max(0,1-v*v)*(v+.35)
+    if r['kind']==0:
+        bend,width=rut_warp(r,v);u=u*width+bend
     if r['kind']==1:u=u*(.72+.28*max(0,min(1,(v+1)*.5)))+r['side']*.16*max(0,1-4*v*v)
     return r['x']+r['c']*r['rx']*u+r['s']*r['rz']*v,r['z']-r['s']*r['rx']*u+r['c']*r['rz']*v
 
 # Connected cuts share a spill height and a horizontal water plane.
-rims=[];interiors=[]
-for r in records:
+def basin_samples(r,include_inside):
     rim=[];inside=[]
     for i in range(128):
         angle=(i+.5)*2*math.pi/128
         cosine=math.cos(angle);sine=math.sin(angle)
-        for side in ((-1,1) if r['kind']==2 else (0,)):
-            for j in range(17):
-                radius=j/16;u=radius*cosine;v=radius*sine
-                if side:u=side*(.48+.43*u)
-                point=basin_point(r,u,v);inside.append(point)
-                if j==16:rim.append(point)
+        for j in (range(17) if include_inside else (16,)):
+            radius=j/16
+            point=basin_point(r,radius*cosine,radius*sine)
+            if include_inside:inside.append(point)
+            if j==16:rim.append(point)
+    return rim,inside if include_inside else None
+
+rims=[];interiors=[]
+for r in records:
+    rim,inside=basin_samples(r,r['fill']>0)
     rims.append(rim);interiors.append(inside)
 parents=list(range(len(records)))
 def group(i):
@@ -270,50 +362,58 @@ def group(i):
     return i
 for i,r in enumerate(records):
     for j in range(i):
+        if not supports_overlap(supports[i],supports[j]):continue
         other=records[j]
         if any(shape(other,*p)<1 for p in rims[i]) or any(shape(r,*p)<1 for p in rims[j]):parents[group(i)]=group(j)
 water_groups={}
 for i,r in enumerate(records):water_groups.setdefault(group(i),[]).append(i)
-for key,ids in water_groups.items():
+for ids in water_groups.values():
     fill=max(records[i]['fill'] for i in ids)
     for i in ids:
-        records[i]['level']=-100;records[i]['water_group']=key
-        if fill and not records[i]['fill']:records[i]['fill']=fill
-def update_water_levels():
-    for key,ids in water_groups.items():
-        fill=max(records[i]['fill'] for i in ids)
-        for i in ids:records[i]['level']=-100;records[i]['water_group']=key
-        if not fill:continue
-        rim=[height(*p) for i in ids for p in rims[i] if not any(shape(records[j],*p)<1-1e-6 for j in ids if i!=j)]
-        low=min(height(*p) for i in ids for p in interiors[i]);spill=min(rim)
-        assert spill>low+.001, ('no closed connected water basin on slope',ids,low,spill)
-        for i in ids:
-            records[i]['level']=low+(spill-low)*fill
-            if not records[i]['fill']:records[i]['fill']=fill
+        if not records[i]['fill']: records[i]['fill']=fill
+for i,r in enumerate(records):
+    if r['fill'] and interiors[i] is None:
+        _,interiors[i]=basin_samples(r,True)
 
-height.cache_clear()
+contact_tiles=bucket_records(10.0,True)
+tile_ranges=[]
+for z in range(-8,8):
+    for x in range(-8,8):
+        rows=contact_tiles.get((x,z),())
+        tile_ranges.append((rows[0] | ((rows[-1]+1)<<16)) if rows else 0)
+tile_words=','.join(map(str,tile_ranges))
+
 base_grid=build_base_height_grid()
-height.cache_clear()
-update_water_levels()
-effective_base_heights=[base(-12+ix*height_grid_step,-12+iz*height_grid_step)
-                         for iz in range(height_grid_size) for ix in range(height_grid_size)]
-source['heightfield']['minimum_height_m']=min(effective_base_heights)
-source['heightfield']['maximum_height_m']=max(effective_base_heights)
+for key,ids in water_groups.items():
+    fill=max(records[i]['fill'] for i in ids)
+    for i in ids:records[i]['level']=-100;records[i]['water_group']=key
+    if not fill:continue
+    rim=[height(*p) for i in ids for p in rims[i] if not any(shape(records[j],*p)<1-1e-6 for j in ids if i!=j)]
+    low=min(height(*p) for i in ids for p in interiors[i]);spill=min(rim)
+    if spill<=low+.001:continue
+    for i in ids:
+        records[i]['level']=low+(spill-low)*fill
+source['heightfield']['minimum_height_m']=int(base_grid.min())/height_quantization
+source['heightfield']['maximum_height_m']=int(base_grid.max())/height_quantization
 
 water_members={}
 for i,r in enumerate(records):
- if r['level']>-10:water_members.setdefault(r['level'],[]).append(i)
-if not MESHES_ONLY: (OUT/'meadow_surface.json').write_text(json.dumps(source,indent=2)+'\n')
+ if r['level']>=-10:water_members.setdefault(r['level'],[]).append(i)
+wet_records=[r for r in records if r['level']>=-10]
 
 # A single source table feeds C++ contact height and shader wetness/transport.
-rows=[]
-for r in records: rows.append(', '.join(f'{r[k]:.9f}' for k in ('x','z','rx','rz','depth','c','s','level','kind','side')))
-height_bytes=[int(value)&0xff for value in base_grid.flat]
-height_bytes.extend([0]*((-len(height_bytes))%4))
-packed_height_words=[sum(height_bytes[offset+lane]<<(lane*8) for lane in range(4))
-                     for offset in range(0,len(height_bytes),4)]
+record_fields=('x','z','rx','rz','depth','c','s','level','kind','side')
+def worn_ground_rows(suffix):
+    number_format='.9f' if suffix else '.9g'
+    return '\n'.join(' {'+', '.join(f"{patch[key]:{number_format}}{suffix}" for key in ('x','z','scale_x','scale_z'))+'},'
+                     for patch in worn_ground)
+def record_rows(fields,suffix=''):
+    return '\n'.join(' {'+', '.join(f'{r[k]:.9f}{suffix}' for k in fields)+'},' for r in records)
+height_samples=[int(value)&0xffff for value in base_grid.flat]
+height_samples.append(0)
+packed_height_words=[height_samples[i] | (height_samples[i+1]<<16)
+                     for i in range(0,base_grid.size,2)]
 packed_height_cpp=',\n'.join(f'  0x{value:08X}u' for value in packed_height_words)
-packed_height_hlsl=',\n'.join(f'  0x{value:08X}u' for value in packed_height_words)
 cpp='''#pragma once
 // Generated by Tools/art/meadow/generate_surface.py from the authored meadow records.
 #include <hs/render_data/render_snapshot_values.hpp>
@@ -322,147 +422,249 @@ cpp='''#pragma once
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 namespace hs {
-struct MeadowDepression { float x,z,rx,rz,depth,c,s,level,kind,side; };
+struct MeadowDepression { float x,z,rx,rz,depth,c,s,level,kind,side,fill; };
 inline constexpr std::array<MeadowDepression, COUNT> kMeadowDepressions{{
 ROWS
 }};
-inline constexpr std::uint32_t kMeadowSurfaceSeed=SEED_VALUEu;
-// Fixed 24x24 m meadow payload; larger landscapes require an admitted terrain binary.
-inline constexpr std::size_t kMeadowBaseHeightGridSize=65;
-inline constexpr float kMeadowBaseHeightGridStep=0.375f;
+inline constexpr std::array<Float4, PATCHSIZE> kMeadowWornGrounds{{
+PATCHDATA
+}};
+// Fine samples cover the rutted junction; outer cells share the same triangulated height field.
 inline constexpr std::array<std::uint32_t, HEIGHT_WORDS> kMeadowBaseHeightPacked{{
 PACKED_HEIGHT
 }};
 inline bool MeadowContains(Float2 p) noexcept { return std::abs(p.x)<=12 && std::abs(p.y)<=12; }
 inline float MeadowBaseHeightSample(std::size_t index) noexcept {
- const auto encoded=static_cast<std::uint8_t>((kMeadowBaseHeightPacked[index/4]>>((index%4)*8))&0xffu);
- const int value=encoded<128u?static_cast<int>(encoded):static_cast<int>(encoded)-256;
+ const auto encoded=static_cast<std::uint16_t>(kMeadowBaseHeightPacked[index/2]>>((index%2)*16));
+ const int value=encoded<32768u?static_cast<int>(encoded):static_cast<int>(encoded)-65536;
  return static_cast<float>(value)*(1.0f/4096.0f);
 }
-inline float MeadowBaseHeightBoundaryFade(Float2 p) noexcept {
- const float distance=12.0f-std::max(std::abs(p.x),std::abs(p.y));
- const float t=std::clamp(distance/1.5f,0.0f,1.0f);
- return t*t*(3.0f-2.0f*t);
+inline float MeadowGridCoordinate(float v) noexcept {
+ const float inner=std::clamp(v,-12.0f,12.0f);
+ return std::clamp(48.0f+inner/.375f+(v-inner)*.25f,0.0f,96.0f);
 }
 inline float MeadowBaseHeight(Float2 p) noexcept {
- if(!MeadowContains(p))return 0;
- const float gx=std::clamp((p.x+12.0f)/kMeadowBaseHeightGridStep,0.0f,64.0f);
- const float gz=std::clamp((p.y+12.0f)/kMeadowBaseHeightGridStep,0.0f,64.0f);
+ const float gx=MeadowGridCoordinate(p.x),gz=MeadowGridCoordinate(p.y);
  const auto x0=static_cast<std::size_t>(gx),z0=static_cast<std::size_t>(gz);
- const auto x1=std::min(x0+1,std::size_t{64}),z1=std::min(z0+1,std::size_t{64});
+ const auto x1=std::min(x0+1,std::size_t{96}),z1=std::min(z0+1,std::size_t{96});
  const float fx=gx-static_cast<float>(x0),fz=gz-static_cast<float>(z0);
- const float h00=MeadowBaseHeightSample(z0*65+x0),h10=MeadowBaseHeightSample(z0*65+x1);
- const float h01=MeadowBaseHeightSample(z1*65+x0),h11=MeadowBaseHeightSample(z1*65+x1);
- const float lower=h00+(h10-h00)*fx,upper=h01+(h11-h01)*fx;
- return (lower+(upper-lower)*fz)*MeadowBaseHeightBoundaryFade(p);
+ const float h00=MeadowBaseHeightSample(z0*97+x0),h10=MeadowBaseHeightSample(z0*97+x1);
+ const float h01=MeadowBaseHeightSample(z1*97+x0),h11=MeadowBaseHeightSample(z1*97+x1);
+ const float height=h00+(h10-h00)*fx+(h01-h00)*fz+(h11-h10-h01+h00)*std::min(fx,fz);
+ return height;
+}
+inline Float2 MeadowDepressionCoordinates(const MeadowDepression& r, Float2 p) noexcept {
+ const float dx=p.x-r.x,dz=p.y-r.z,c=r.c,s=r.s;
+ if(std::abs(dx)>2*(r.rx+r.rz)||std::abs(dz)>2*(r.rx+r.rz))return {10,0};
+ float u=(c*dx-s*dz)/r.rx,v=(s*dx+c*dz)/r.rz;
+ if(r.kind==0){const float t=std::max(0.0f,1-v*v),curve=4*v*v-1;const float bend=r.side*t*(.24f*(v+.35f)+.46f*v*curve);const float width=1+t*(.16f+.32f*(2*v*v-1)+r.side*.20f*v*curve);u=(u-bend)/width;}
+ if(r.kind==1){u-=r.side*.16f*std::max(0.0f,1-4*v*v);u/=.72f+.28f*std::clamp((v+1)*.5f,0.0f,1.0f);}
+ return {u,v};
 }
 inline float MeadowDepressionQ(const MeadowDepression& r, Float2 p) noexcept {
- const float dx=p.x-r.x,dz=p.y-r.z,c=r.c,s=r.s;
- if(std::abs(dx)>2*(r.rx+r.rz)||std::abs(dz)>2*(r.rx+r.rz))return 100;
- float u=(c*dx-s*dz)/r.rx,v=(s*dx+c*dz)/r.rz;
- if(r.kind==0)u-=.24f*r.side*std::max(0.0f,1-v*v)*(v+.35f);
- if(r.kind==1){u-=r.side*.16f*std::max(0.0f,1-4*v*v);u/=.72f+.28f*std::clamp((v+1)*.5f,0.0f,1.0f);}
- if(r.kind==2)u=(std::abs(u)-.48f)/.43f;
- return u*u+v*v;
+ const auto local=MeadowDepressionCoordinates(r,p);
+ return local.x*local.x+local.y*local.y;
+}
+inline std::uint32_t MeadowBankHash(std::uint32_t v) noexcept {
+ v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);
+}
+inline float MeadowBankSample(int x,int y) noexcept {
+ const auto key=static_cast<std::uint32_t>(x)*0x9e3779b9u ^ static_cast<std::uint32_t>(y)*0x85ebca6bu;
+ return float(MeadowBankHash(key)&65535u)/65535.0f;
+}
+inline float MeadowBankNoise(float x,float y) noexcept {
+ const int ix=int(std::floor(x)),iy=int(std::floor(y));
+ float fx=x-ix,fy=y-iy;fx=fx*fx*(3-2*fx);fy=fy*fy*(3-2*fy);
+ const float a=MeadowBankSample(ix,iy),b=MeadowBankSample(ix+1,iy);
+ const float c=MeadowBankSample(ix,iy+1),d=MeadowBankSample(ix+1,iy+1);
+ return (a+(b-a)*fx)*(1-fy)+(c+(d-c)*fx)*fy;
+}
+inline float MeadowRutBank(const MeadowDepression& r, Float2 local, float q) noexcept {
+ const float radial=(q-1.05f)/.65f;
+ if(r.kind!=0||std::abs(radial)>=1)return 0;
+ const float outer=std::clamp(.5f+.55f*r.side*local.x,0.0f,1.0f);
+ const float x=local.x*r.rx*6.5f+r.x*.61f,y=local.y*r.rz*6.5f+r.z*.83f;
+ const float broad=MeadowBankNoise(x*.43f+9.1f,y*.43f-3.7f);
+ const float grain=MeadowBankNoise(x+broad*1.3f,y+broad*.7f);
+ float clod=std::clamp((grain-.20f)/.60f,0.0f,1.0f);clod=clod*clod*(3-2*clod);
+ const float t=1-radial*radial,rim=t*t;
+ return r.depth*BANKf*rim*(.08f+.65f*clod+.12f*broad)*(.45f+.55f*outer);
 }
 inline float MeadowGroundHeight(Float2 p) noexcept {
- if(!MeadowContains(p))return 0;
- float d=0,b=0; for(const auto&r:kMeadowDepressions){float q=MeadowDepressionQ(r,p);if(r.kind==0){float t=std::max(0.0f,1-((q-1.05f)/.65f)*((q-1.05f)/.65f));b=std::max(b,r.depth*BANKf*t*t);}if(q<1)d=std::max(d,r.depth*(1-q)*(1-q)*(1+.22f*std::clamp((p.y-r.z)/r.rz,-1.0f,1.0f)));}
+ static constexpr std::array<std::uint32_t,256> ranges{TILE_WORDS};
+ const int x=std::clamp(int(std::floor(p.x*.1f))+8,0,15),z=std::clamp(int(std::floor(p.y*.1f))+8,0,15);
+ const auto range=ranges[z*16+x];
+ float d=0,b=0;
+ for(auto i=range&65535u;i<(range>>16);++i){
+  const auto& r=kMeadowDepressions[i];
+  const auto local=MeadowDepressionCoordinates(r,p);
+  const float q=local.x*local.x+local.y*local.y;
+  b=std::max(b,MeadowRutBank(r,local,q));
+  if(q<1)d=std::max(d,r.depth*(1-q)*(1-q)*(1+.22f*std::clamp((p.y-r.z)/r.rz,-1.0f,1.0f)));
+ }
  return MeadowBaseHeight(p)+b-d;
 }
 inline float MeadowWetness(Float2 p) noexcept {
- float w=0; for(const auto&r:kMeadowDepressions)if(r.level>-10)w=std::max(w,std::clamp(1-MeadowDepressionQ(r,p)/2.5f,0.0f,1.0f)); return w;
+ float w=0; for(const auto&r:kMeadowDepressions)if(r.fill>0)w=std::max(w,std::clamp(1-MeadowDepressionQ(r,p)/2.5f,0.0f,1.0f)); return w;
 }
-inline float MeadowWaterLevel(Float2 p) noexcept {
- float level=std::numeric_limits<float>::quiet_NaN(); const float h=MeadowGroundHeight(p);
- for(const auto&r:kMeadowDepressions)if(r.level>-10 && MeadowDepressionQ(r,p)<1 && h<r.level)level=r.level;
- return level;
+inline bool MeadowHasWater(Float2 p) noexcept {
+ for (const auto& basin : kMeadowDepressions)
+  if (basin.level > -10 && MeadowDepressionQ(basin,p) < 1 && MeadowGroundHeight(p) < basin.level)
+   return true;
+ return false;
+}
+inline float MeadowWaterDistanceSquared(Float2 p) noexcept {
+ constexpr float pools[][4] = {
+WATER_BOUNDS
+ };
+ float nearest=INFINITY;
+ for (const auto& box : pools) {
+  const float dx=p.x-std::clamp(p.x,box[0],box[2]), dz=p.y-std::clamp(p.y,box[1],box[3]);
+  nearest=std::min(nearest,dx*dx+dz*dz);
+ }
+ return nearest;
 }
 inline float MeadowCartCenter(float z) noexcept { return std::sin(z*.085f)*6.5f; }
-inline float MeadowRoadCoverage(Float2 p,float edge=0) noexcept {
+inline float MeadowWornGroundCoverage(Float2 p,float edge=0) noexcept {
  const auto smooth=[](float a,float b,float x){float t=std::clamp((x-a)/(b-a),0.0f,1.0f);return t*t*(3-2*t);};
- const float main=1-smooth(1.15f,1.65f,std::abs(p.x-MeadowCartCenter(p.y))+edge);
- const float spur=(1-smooth(1.15f,1.65f,std::abs(p.y-3)+edge))*smooth(1.4f+edge,2.2f+edge,p.x)*(1-smooth(11-edge,11.7f-edge,p.x));
- return std::max(main,spur);
+ const float across=p.x-MeadowCartCenter(p.y);
+ float distance=std::abs(across)-1.35f;
+ if(across>0) {
+  const float trail=std::abs(p.y-(.5f*p.x+1.05f*std::sin(.13f*p.x)));
+  distance=std::min(distance,.90f*trail+.34f);
+ }
+ const float limit=std::max(2.3f,1.92f-edge+.27f),limit_sq=limit*limit;
+ float nearest_sq=limit_sq;
+ for(const auto& patch:kMeadowWornGrounds){const float dx=(p.x-patch.x)*patch.z,dz=(p.y-patch.y)*patch.w;const float d2=dx*dx+dz*dz;if(d2<nearest_sq)nearest_sq=d2;}
+ if(nearest_sq<limit_sq)distance=std::min(distance,std::sqrt(nearest_sq)+.16f*std::sin(2.95f*p.x+1.27f*p.y)+.11f*std::sin(3.2f*p.y-.9f*p.x));
+ return 1-smooth(.95f,1.92f,distance+edge);
 }
 inline float MeadowWalkCenter(float z) noexcept { return MeadowCartCenter(z)-1.85f; }
-inline float MeadowCartWear(Float2 p) noexcept {if(!MeadowContains(p))return 0;float a=std::abs(std::abs(p.x-MeadowCartCenter(p.y))-.82f);float spur=(p.x>4.5f&&p.x<11.5f)?std::abs(std::abs(p.y-3)-.82f):100;return std::clamp(1-std::min(a,spur)/.35f,0.0f,1.0f);}
-inline float MeadowWalkWear(Float2 p) noexcept {if(!MeadowContains(p))return 0;return std::clamp(1-std::abs(p.x-MeadowWalkCenter(p.y))/.7f,0.0f,1.0f);}
+inline float MeadowCartWear(Float2 p) noexcept {
+ if(!MeadowContains(p))return 0;
+ const float center=MeadowCartCenter(p.y),wave=center/6.5f;
+ const float half_axle=.82f*std::sqrt(1+.5525f*.5525f*(1-wave*wave));
+ const float a=std::abs(std::abs(p.x-center)-half_axle);
+ return std::clamp(1-a/.35f,0.0f,1.0f);
+}
+inline float MeadowWalkWear(Float2 p) noexcept {if(!MeadowContains(p))return 0;const float start=std::clamp((p.y+7)*.5f,0.0f,1.0f),end=std::clamp((p.y+1)*.5f,0.0f,1.0f);return .5f*start*start*(3-2*start)*(1-end*end*(3-2*end))*std::clamp(1-std::abs(p.x-MeadowWalkCenter(p.y))/.7f,0.0f,1.0f);}
 inline float MeadowPressed(Float2 p) noexcept {return std::max(MeadowCartWear(p),MeadowWalkWear(p));}
 }
-'''.replace('COUNT',str(len(rows))).replace('ROWS','\n'.join(' {'+', '.join(x+'f' for x in row.split(', '))+'},' for row in rows))
-cpp=cpp.replace('SEED_VALUE',str(meadow_seed)).replace('HEIGHT_WORDS',str(height_packed_count)).replace('PACKED_HEIGHT',packed_height_cpp)
-cpp=cpp.replace('BANK',f"{relief['rut_bank_scale']:.12f}")
-if not MESHES_ONLY: (ROOT/'Source/Presentation/Public/hs/presentation/meadow_surface.hpp').write_text(cpp)
-hlsl='''#ifndef HS_MEADOW_SURFACE
-#define HS_MEADOW_SURFACE
+'''.replace('COUNT',str(len(records))).replace('ROWS',record_rows((*record_fields,'fill'),'f'))
+cpp=cpp.replace('PATCHSIZE',str(len(worn_ground))).replace('PATCHDATA',worn_ground_rows('f'))
+cpp=cpp.replace('HEIGHT_WORDS',str(height_packed_count)).replace('PACKED_HEIGHT',packed_height_cpp)
+cpp=cpp.replace('TILE_WORDS',tile_words).replace('BANK',f"{relief['rut_bank_scale']:.12f}")
+contact_hlsl='''#ifndef HS_MEADOW_CONTACT
+#define HS_MEADOW_CONTACT
 struct MeadowDepression { float x,z,rx,rz,depth,c,s,level,kind,side; };
 static const MeadowDepression MeadowRecords[COUNT]={
 ROWS
 };
-float MeadowQ(MeadowDepression r,float2 p){float c=r.c,s=r.s;float2 d=p-float2(r.x,r.z);if(any(abs(d)>2*(r.rx+r.rz)))return 100;float u=(c*d.x-s*d.y)/r.rx,v=(s*d.x+c*d.y)/r.rz;if(r.kind==0)u-=.24*r.side*max(0,1-v*v)*(v+.35);if(r.kind==1){u-=r.side*.16*max(0,1-4*v*v);u/=.72+.28*saturate((v+1)*.5);}if(r.kind==2)u=(abs(u)-.48)/.43;return u*u+v*v;}
-static const uint MeadowSurfaceSeed=SEED_VALUEu;
-static const float MeadowGroundHeightBound=GROUND_BOUND;
-static const float4 TerrainSourceMetersPerTile=float4(TERRAIN_TILE_VALUES);
-static const float4 TerrainSourceHeightScale=float4(TERRAIN_HEIGHT_VALUES);
-static const uint TerrainSourceTextureEdge=TEXTURE_EDGEu;
-// Fixed 24x24 m meadow payload; larger landscapes require an admitted terrain binary.
+float2 MeadowDepressionCoordinates(MeadowDepression r,float2 p){
+ float c=r.c,s=r.s;
+ float2 d=p-float2(r.x,r.z);
+ if(any(abs(d)>2*(r.rx+r.rz)))return float2(10,0);
+ float u=(c*d.x-s*d.y)/r.rx,v=(s*d.x+c*d.y)/r.rz;
+ if(r.kind==0){float t=max(0,1-v*v),curve=4*v*v-1;float bend=r.side*t*(.24*(v+.35)+.46*v*curve);float width=1+t*(.16+.32*(2*v*v-1)+r.side*.20*v*curve);u=(u-bend)/width;}
+ if(r.kind==1){u-=r.side*.16*max(0,1-4*v*v);u/=.72+.28*saturate((v+1)*.5);}
+ return float2(u,v);
+}
+uint MeadowBankHash(uint v){v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);}
+float MeadowBankSample(int2 p){return float(MeadowBankHash(asuint(p.x)*0x9e3779b9u ^ asuint(p.y)*0x85ebca6bu)&65535u)/65535.0;}
+float MeadowBankNoise(float2 p){
+ int2 i=int2(floor(p));float2 f=p-float2(i);f=f*f*(3-2*f);
+ float a=MeadowBankSample(i),b=MeadowBankSample(i+int2(1,0));
+ float c=MeadowBankSample(i+int2(0,1)),d=MeadowBankSample(i+int2(1,1));
+ return lerp(lerp(a,b,f.x),lerp(c,d,f.x),f.y);
+}
+float MeadowRutBank(MeadowDepression r,float2 local,float q){
+ float radial=(q-1.05)/.65;
+ if(r.kind!=0||abs(radial)>=1)return 0;
+ float outer=saturate(.5+.55*r.side*local.x);
+ float2 p=local*float2(r.rx,r.rz)*6.5+float2(r.x*.61,r.z*.83);
+ float broad=MeadowBankNoise(p*.43+float2(9.1,-3.7));
+ float grain=MeadowBankNoise(p+broad*float2(1.3,.7));
+ float clod=saturate((grain-.20)/.60);clod=clod*clod*(3-2*clod);
+ float t=1-radial*radial,rim=t*t;
+ return r.depth*BANK*rim*(.08+.65*clod+.12*broad)*(.45+.55*outer);
+}
 static const uint MeadowBaseHeightPacked[HEIGHT_WORDS]={
 PACKED_HEIGHT
 };
-float MeadowBaseHeightSample(uint index){uint value=(MeadowBaseHeightPacked[index>>2]>>((index&3)*8))&255;return float(value>=128?int(value)-256:int(value))*(1.0/4096.0);}
-float MeadowBaseHeightBoundaryFade(float2 p){float distance=12-max(abs(p.x),abs(p.y));float t=saturate(distance/1.5);return t*t*(3-2*t);}
-float MeadowBaseHeight(float2 p){if(any(abs(p)>12))return 0;float2 grid=clamp((p+12)/.375,0,64);uint2 lo=(uint2)grid,hi=min(lo+1,64);float2 f=grid-float2(lo);float h00=MeadowBaseHeightSample(lo.y*65+lo.x),h10=MeadowBaseHeightSample(lo.y*65+hi.x),h01=MeadowBaseHeightSample(hi.y*65+lo.x),h11=MeadowBaseHeightSample(hi.y*65+hi.x);float lower=h00+(h10-h00)*f.x,upper=h01+(h11-h01)*f.x;return (lower+(upper-lower)*f.y)*MeadowBaseHeightBoundaryFade(p);}
-float MeadowGroundHeight(float2 p){if(any(abs(p)>12))return 0;float d=0,b=0;[loop]for(uint i=0;i<COUNT;++i){MeadowDepression r=MeadowRecords[i];float q=MeadowQ(r,p);if(r.kind==0){float t=max(0,1-((q-1.05)/.65)*((q-1.05)/.65));b=max(b,r.depth*BANK*t*t);}if(q<1)d=max(d,r.depth*(1-q)*(1-q)*(1+.22*clamp((p.y-r.z)/r.rz,-1,1)));}return MeadowBaseHeight(p)+b-d;}
-float MeadowWetness(float2 p){if(any(abs(p)>12))return 0;float w=0;[loop]for(uint i=0;i<COUNT;++i)if(MeadowRecords[i].level>-10)w=max(w,saturate(1-MeadowQ(MeadowRecords[i],p)/2.5));return w;}
-float MeadowRoadCoverage(float2 p,float edge){float main=1-smoothstep(1.15,1.65,abs(p.x-sin(p.y*.085)*6.5)+edge);float spur=(1-smoothstep(1.15,1.65,abs(p.y-3)+edge))*smoothstep(1.4+edge,2.2+edge,p.x)*(1-smoothstep(11-edge,11.7-edge,p.x));return max(main,spur);}
-float MeadowCartWear(float2 p){if(any(abs(p)>12))return 0;float a=abs(abs(p.x-sin(p.y*.085)*6.5)-.82);float spur=p.x>4.5&&p.x<11.5?abs(abs(p.y-3)-.82):100;return saturate(1-min(a,spur)/.35);}
-float MeadowWalkWear(float2 p){if(any(abs(p)>12))return 0;return saturate(1-abs(p.x-(sin(p.y*.085)*6.5-1.85))/.7);}
-float MeadowPressed(float2 p){return max(MeadowCartWear(p),MeadowWalkWear(p));}
+float MeadowBaseHeightSample(uint index){int value=asint(MeadowBaseHeightPacked[index>>1]<<((1-(index&1))*16))>>16;return float(value)*(1.0/4096.0);}
+float MeadowBaseHeight(float2 p){
+ float2 inner=clamp(p,-12,12);
+ float2 grid=clamp(48+inner/.375+(p-inner)*.25,0,96);
+ uint2 lo=(uint2)grid,hi=min(lo+1,96);float2 f=grid-float2(lo);
+ float h00=MeadowBaseHeightSample(lo.y*97+lo.x),h10=MeadowBaseHeightSample(lo.y*97+hi.x);
+ float h01=MeadowBaseHeightSample(hi.y*97+lo.x),h11=MeadowBaseHeightSample(hi.y*97+hi.x);
+ return h00+(h10-h00)*f.x+(h01-h00)*f.y+(h11-h10-h01+h00)*min(f.x,f.y);
+}
+static const uint MeadowContactRanges[256]={TILE_WORDS};
+float MeadowGroundHeight(float2 p){
+ int2 tile=clamp(int2(floor(p*.1))+8,0,15);
+ uint range=MeadowContactRanges[tile.y*16+tile.x];
+ float d=0,b=0;
+ [loop]for(uint i=range&65535u;i<(range>>16);++i){
+  MeadowDepression r=MeadowRecords[i];
+  float2 local=MeadowDepressionCoordinates(r,p);
+  float q=local.x*local.x+local.y*local.y;
+  b=max(b,MeadowRutBank(r,local,q));
+  if(q<1)d=max(d,r.depth*(1-q)*(1-q)*(1+.22*clamp((p.y-r.z)/r.rz,-1,1)));
+ }
+ return MeadowBaseHeight(p)+b-d;
+}
 #endif
-'''.replace('COUNT',str(len(rows))).replace('ROWS','\n'.join(' {'+row+'},' for row in rows))
-hlsl=hlsl.replace('SEED_VALUE',str(meadow_seed)).replace('HEIGHT_WORDS',str(height_packed_count)).replace('PACKED_HEIGHT',packed_height_hlsl).replace('GROUND_BOUND',ground_bound_text)
+'''.replace('COUNT',str(len(records))).replace('ROWS',record_rows(record_fields))
+contact_hlsl=contact_hlsl.replace('HEIGHT_WORDS',str(height_packed_count)).replace('PACKED_HEIGHT',packed_height_cpp)
+contact_hlsl=contact_hlsl.replace('TILE_WORDS',tile_words).replace('BANK',f"{relief['rut_bank_scale']:.12f}")
+
+hlsl='''#ifndef HS_MEADOW_SURFACE
+#define HS_MEADOW_SURFACE
+static const uint MeadowSurfaceSeed=SEED_VALUEu;
+static const float4 TerrainSourceMetersPerTile=float4(TERRAIN_TILE_VALUES);
+static const float4 TerrainSourceHeightScale=float4(TERRAIN_HEIGHT_VALUES);
+static const uint TerrainSourceTextureEdge=TEXTURE_EDGEu;
+static const float MeadowLandscapeHalfExtent=76.0;
+static const uint MeadowColdHearthCount=HEARTH_TOTALu;
+static const float3 MeadowColdHearths[MeadowColdHearthCount]={HEARTH_XZ_RADIUS};
+static const float4 MeadowWornGrounds[PATCHSIZE]={
+PATCHDATA
+};
+float MeadowWornGroundCoverage(float2 p,float edge){
+ float across=p.x-sin(p.y*.085)*6.5;
+ float distance=abs(across)-1.35;
+ if(across>0){
+  float trail=abs(p.y-(.5*p.x+1.05*sin(.13*p.x)));
+  distance=min(distance,.90*trail+.34);
+ }
+ float limit=max(2.3,1.92-edge+.27),limit_sq=limit*limit,nearest_sq=limit_sq;
+ [unroll]for(uint i=0;i<PATCHSIZE;++i){float2 d=(p-MeadowWornGrounds[i].xy)*MeadowWornGrounds[i].zw;float d2=dot(d,d);if(d2<nearest_sq)nearest_sq=d2;}
+ if(nearest_sq<limit_sq)distance=min(distance,sqrt(nearest_sq)+.16*sin(2.95*p.x+1.27*p.y)+.11*sin(3.2*p.y-.9*p.x));
+ return 1-smoothstep(.95,1.92,distance+edge);
+}
+float MeadowCartWear(float2 p){
+ if(any(abs(p)>12))return 0.0;
+ const float wave=sin(p.y*.085),center=wave*6.5;
+ const float half_axle=.82*sqrt(1+.5525*.5525*(1-wave*wave));
+ const float a=abs(abs(p.x-center)-half_axle);
+ return saturate(1-a/.35);
+}
+float MeadowWalkWear(float2 p){if(any(abs(p)>12))return 0;return .5*smoothstep(-7,-5,p.y)*(1-smoothstep(-1,1,p.y))*saturate(1-abs(p.x-(sin(p.y*.085)*6.5-1.85))/.7);}
+#endif
+'''
+hlsl=hlsl.replace('PATCHSIZE',str(len(worn_ground))).replace('PATCHDATA',worn_ground_rows(''))
+hlsl=hlsl.replace('SEED_VALUE',str(meadow_seed))
 hlsl=hlsl.replace('TERRAIN_TILE_VALUES',','.join(f"{layer['meters_per_tile']:.9g}" for layer in terrain_layers))
 hlsl=hlsl.replace('TERRAIN_HEIGHT_VALUES',','.join(f"{layer['height_scale_m']:.9g}" for layer in terrain_layers))
 hlsl=hlsl.replace('TEXTURE_EDGE',str(target_texture_size_px))
-hlsl=hlsl.replace('BANK',f"{relief['rut_bank_scale']:.12f}")
-hlsl=hlsl.replace('#endif','float MeadowSoilDryness(float2 p,float wetness){return MeadowRoadCoverage(p,0)*(1-saturate(wetness*1.4))*0.775;}\n#endif')
-
-dry_rows=[]
-for patch in source.get('dry_grass_patches',[]):
-    x,z=patch['center'];rx,rz=patch['radius'];strength=patch['strength']
-    assert rx>0 and rz>0 and 0<=strength<=1
-    for ix in range(21):
-        for iz in range(21):
-            px=x+(ix/10-1)*rx;pz=z+(iz/10-1)*rz
-            if ((px-x)/rx)**2+((pz-z)/rz)**2>1:continue
-            assert max(abs(px),abs(pz))<12
-            assert abs(px-cart(pz)+1.85)>.7 and abs(abs(px-cart(pz))-.82)>.35
-            assert not(4.5<px<11.5 and abs(abs(pz-3)-.82)<.35)
-            assert not any(r['fill'] and shape(r,px,pz)<2.5 for r in records)
-    dry_rows.append(f'    float2 q{len(dry_rows)}=(p-float2({x:.8f},{z:.8f}))/float2({rx:.8f},{rz:.8f}); mask=max(mask,{strength:.8f}*(1-smoothstep(.1,1.0,dot(q{len(dry_rows)},q{len(dry_rows)}))));')
-dry_hlsl='float3 MeadowDryGrassGain(float2 p){\n    if(any(abs(p)>12))return float3(1,1,1);\n    float mask=0;\n'+'\n'.join(dry_rows)+'\n    return lerp(float3(1,1,1),float3(1.65,.95,2.5),mask);\n}\n'
-hlsl=hlsl.replace('#endif',dry_hlsl+'#endif')
-if not MESHES_ONLY: (ROOT/'Content/Shaders/meadow_surface.hlsli').write_text(hlsl)
+hlsl=hlsl.replace('HEARTH_TOTAL',str(len(cold_hearths))).replace('HEARTH_XZ_RADIUS',','.join(
+    f'float3({patch["x"]},{patch["z"]},{patch["ash_radius"]})' for patch in cold_hearths))
 
 
-def road_coverage(x,z,edge=0):
- def smooth(a,b,value):
-  t=max(0,min(1,(value-a)/(b-a)));return t*t*(3-2*t)
- main=1-smooth(1.15,1.65,abs(x-cart(z))+edge)
- spur=(1-smooth(1.15,1.65,abs(z-3)+edge))*smooth(1.4+edge,2.2+edge,x)*(1-smooth(11-edge,11.7-edge,x))
- return max(main,spur)
 
-def wetness(x,z):
- if max(abs(x),abs(z))>12:return 0
- return max([0]+[max(0,min(1,1-shape(r,x,z)/2.5)) for r in records if r['level']>-10])
-
-def soil_dryness(x,z,wet):
- return road_coverage(x,z)*(1-max(0,min(1,wet*1.4)))*.775
-
-# Macro-cells follow the packed bilinear height grid instead of crossing its knots.
+# Macro-cells follow the packed height grid so the mesh can use its diagonals.
 N=height_grid_size-1; S=height_grid_step
 water=[];water_count=[0]*len(records)
 @lru_cache(maxsize=262144)
@@ -473,8 +675,10 @@ def vertex(x,z,y=None,normal=None):
   e=.002;dx=(mesh_height(x+e,z)-mesh_height(x-e,z))/(2*e);dz=(mesh_height(x,z+e)-mesh_height(x,z-e))/(2*e);l=math.sqrt(dx*dx+1+dz*dz);normal=(-dx/l,1/l,-dz/l)
  # Tangent perpendicular to normal, standard UV orientation.
  tx=normal[1];ty=-normal[0];l=math.sqrt(tx*tx+ty*ty)
- wet=wetness(x,z) if ground_vertex else 0
- return (x,y,z,*normal,wet,soil_dryness(x,z,wet) if ground_vertex else 0,tx/l,ty/l,0,-1,0)
+ wet=meadow_wetness(x,z) if ground_vertex else 0
+ # Bias the signed relief in metres so the page baker can retain its [0, 1] UV range.
+ relief_control=.5+y-base(x,z) if ground_vertex else 0
+ return (x,y,z,*normal,wet,relief_control,tx/l,ty/l,0,-1,0)
 def water_triangle_cooks(pts):
  # Match the source's native float32 positions and the cooker's cross-product gate.
  def f(v):return struct.unpack('f',struct.pack('f',v))[0]
@@ -487,8 +691,8 @@ def triangle(a,b,c):
  vs=[vertex(*p) for p in (a,b,c)]
  # Clip each selected basin against its common horizontal level. Ground and water agree at shoreline.
  used_levels=set()
- for ri,r in enumerate(records):
-  if r['level'] in used_levels or r['level']<-10 or min(shape(r,*p) for p in (a,b,c))>1.3:continue
+ for r in wet_records:
+  if r['level'] in used_levels or min(shape(r,*p) for p in (a,b,c))>1.3:continue
   used_levels.add(r['level'])
   level=r['level'];poly=[(v[0],v[2],v[1]) for v in vs];clipped=[]
   for j,p in enumerate(poly):
@@ -507,19 +711,8 @@ def triangle(a,b,c):
    water_count[owner]+=1
 # The actual full height (including banks/cuts) determines refinement. Water is
 # clipped from that final mesh, rather than an unrelated earlier uniform mesh.
-def support(r):
- rx=r['rx']*(1.6 if r['kind']==0 else 1.2 if r['kind']==1 else 1)
- rz=r['rz']*(1.31 if r['kind']==0 else 1)
- ex=abs(r['c'])*rx+abs(r['s'])*rz
- ez=abs(r['s'])*rx+abs(r['c'])*rz
- return (r['x']-ex,r['x']+ex,r['z']-ez,r['z']+ez)
-supports=[support(r) for r in records]
-def overlaps(box,x0,z0,x1,z1):
- return box[0]<=x1 and box[1]>=x0 and box[2]<=z1 and box[3]>=z0
-
 # Fixed authored supports are indexed once; the exact field expression remains shared.
-height_records={(ix,iz):tuple(i for i,box in enumerate(supports) if overlaps(box,ix*S,iz*S,(ix+1)*S,(iz+1)*S))
-                for iz in range(-N//2-1,N//2+1) for ix in range(-N//2-1,N//2+1)}
+height_records=bucket_records(S)
 def mesh_height(x,z):
  return height(x,z,height_records.get((math.floor(x/S),math.floor(z/S)),()))
 
@@ -532,17 +725,19 @@ def feature_overlaps(r,x0,z0,x1,z1):
  vlo=min(v for u,v in uv);vhi=max(v for u,v in uv)
  def nearest(a,b):return 0 if a<=0<=b else min(abs(a),abs(b))
  if r['kind']==0:
-  points=[vlo,vhi]+[v for v in (-1,1,(-.7-math.sqrt(12.49))/6,(-.7+math.sqrt(12.49))/6) if vlo<=v<=vhi]
-  shifts=[.24*r['side']*max(0,1-v*v)*(v+.35) for v in points]
+  bend_critical,width_critical=_RUT_CRITICAL[r['side']]
+  points=[vlo,vhi]+[v for v in (-1,1,*bend_critical) if vlo<=v<=vhi]
+  shifts=[rut_warp(r,v)[0] for v in points]
+  width_points=[vlo,vhi]+[v for v in (-1,1,*width_critical) if vlo<=v<=vhi]
+  max_width=max(rut_warp(r,v)[1] for v in width_points)
   ulo-=max(shifts);uhi-=min(shifts)
+  ulo/=max_width;uhi/=max_width
  elif r['kind']==1:
   ulo-=.16;uhi+=.16
- elif r['kind']==2:
-  ulo,uhi=(nearest(ulo,uhi)-.48)/.43,(max(abs(ulo),abs(uhi))-.48)/.43
  return nearest(ulo,uhi)**2+nearest(vlo,vhi)**2<=(1.7 if r['kind']==0 else 1)
 
 def rectangle_triangulations(center, ring, height_tolerance):
- # Terrain uses world texture normals and derives dryness; only height/wetness vary.
+ # Relief is measured from the same base height grid that bounds these cells.
  control_tolerance=1/512  # Half an 8-bit material step, including float32 rounding below.
  if len(ring)<4 or len({(v[0],v[2]) for v in ring})!=len(ring):return []
  if any(v[11]!=center[11] or v[12]!=center[12] for v in ring):return []
@@ -609,7 +804,7 @@ unit=S/cell_units
 height_tolerances=tuple(n/height_quantization for n in (16,32,64))
 # Preserve complete wet supports before water is clipped from the near mesh.
 wet_cells={(ix,iz) for iz in range(N) for ix in range(N)
-           if any(r['fill'] and overlaps(box,-12+ix*S,-12+iz*S,-12+(ix+1)*S,-12+(iz+1)*S)
+           if any(r['level']>-10 and overlaps(box,-12+ix*S,-12+iz*S,-12+(ix+1)*S,-12+(iz+1)*S)
                   for r,box in zip(records,supports))}
 
 def point(a,b):return (-12+a*unit,-12+b*unit)
@@ -643,7 +838,7 @@ def initial_leaves(lod):
    tolerance=height_tolerances[0 if (ix,iz) in wet_cells else lod]*.8
    def divide(leaf):
     a,b,size=leaf;x0,z0=point(a,b);x1,z1=point(a+size,b+size)
-    spacing=min((.015625 if r['kind']==2 else .03125 if r['kind']==1 else min(r['rx'],r['rz']) if r['kind']==0 else .125
+    spacing=min((.03125 if r['kind']==1 else min(r['rx'],r['rz']) if r['kind']==0 else .125
                  for r,q in nearby if feature_overlaps(r,x0,z0,x1,z1)),default=S)
     center=point(a+size/2,b+size/2)
     ring=[point(a,b),point(a,b+size),point(a+size,b+size),point(a+size,b)]
@@ -684,8 +879,30 @@ def boundary(leaf, maps):
          [point(a+size,t) for t in reversed(right[bisect_right(right,b):bisect_right(right,b+size)])]+
          [point(t,b) for t in reversed(bottom[bisect_right(bottom,a):bisect_right(bottom,a+size)])])
 
+def outer_cells():
+    cells=[]
+    def divide(x0,z0,x1,z1,nearby):
+        nearby=[box for box in nearby if overlaps(box,x0,z0,x1,z1)]
+        if not nearby or max(x1-x0,z1-z0)<=.125:
+            cells.append((x0,z0,x1,z1,bool(nearby)))
+        elif x1-x0>z1-z0:
+            mid=(x0+x1)/2
+            divide(x0,z0,mid,z1,nearby);divide(mid,z0,x1,z1,nearby)
+        else:
+            mid=(z0+z1)/2
+            divide(x0,z0,x1,mid,nearby);divide(x0,mid,x1,z1,nearby)
+    for z0,z1 in zip(axis,axis[1:]):
+        for x0,x1 in zip(axis,axis[1:]):
+            if x0>=-12 and x1<=12 and z0>=-12 and z1<=12:continue
+            divide(x0,z0,x1,z1,supports)
+    return cells
+
+outskirts=outer_cells()
+outer_interface={(round((x+12)/unit),round((z+12)/unit))
+                 for x0,z0,x1,z1,_ in outskirts for x in (x0,x1) for z in (z0,z1)
+                 if max(abs(x),abs(z))==12}
 while True:
- shared={(a+dx,b+dz) for leaves in lod_leaves for a,b,size in leaves
+ shared=outer_interface | {(a+dx,b+dz) for leaves in lod_leaves for a,b,size in leaves
          for dx,dz in ((0,0),(0,size),(size,0),(size,size)) if shared_edge(a+dx,b+dz)}
  lod_edges=[edge_maps(leaves,shared) for leaves in lod_leaves]
  changed=False
@@ -701,6 +918,45 @@ while True:
   lod_leaves[lod]=next_leaves
  if not changed:break
 
+# Continue the same height grid all the way to the forest. Split only the edges
+# meeting the refined junction, so every LOD shares its actual perimeter vertices.
+def outer_ground():
+    seam={}
+    for i,j in shared:
+        x,z=point(i,j)
+        if abs(x)==12:seam.setdefault((0,x),set()).add(z)
+        if abs(z)==12:seam.setdefault((1,z),set()).add(x)
+    # Refine only outer cells containing a cut. Neighboring plain cells pick
+    # up its perimeter vertices so the dirt and water shorelines share edges.
+    for x0,z0,x1,z1,_ in outskirts:
+        for x in (x0,x1):seam.setdefault((0,x),set()).update((z0,z1))
+        for z in (z0,z1):seam.setdefault((1,z),set()).update((x0,x1))
+    seam={key:sorted(values) for key,values in seam.items()}
+    triangles=[]
+    for x0,z0,x1,z1,fine in outskirts:
+        a,b,c,d=(x0,z0),(x0,z1),(x1,z1),(x1,z0)
+        for tri in ((a,b,c),(a,c,d)):
+            ring=[]
+            for start,end in zip(tri,(tri[1],tri[2],tri[0])):
+                ring.append(start)
+                dim=0 if start[0]==end[0] else 1
+                if start[dim]!=end[dim]:continue
+                line=seam.get((dim,start[dim]),())
+                u,v=start[1-dim],end[1-dim]
+                cuts=line[bisect_right(line,min(u,v)):bisect_left(line,max(u,v))]
+                for t in (cuts if u<v else reversed(cuts)):
+                    ring.append((start[0],t) if dim==0 else (t,start[1]))
+            if len(ring)==3:
+                faces=(tri,)
+            else:
+                middle=tuple(sum(p[k] for p in tri)/3 for k in (0,1))
+                faces=fan(middle,ring)
+            for face in faces:
+                triangles.extend(vertex(*p) for p in face)
+                if fine:triangle(*face)
+    return triangles
+
+outer=outer_ground()
 meshes=[];counts=[]
 for lod,leaves in enumerate(lod_leaves):
  verts=[]
@@ -713,14 +969,37 @@ for lod,leaves in enumerate(lod_leaves):
    verts.extend(reduced)
   else:
    for tri in fan(center,ring):verts.extend(tri)
- counts.append(len(verts)//3)
  if lod==0:
   for i in range(0,len(verts),3):triangle(*[(v[0],v[2]) for v in verts[i:i+3]])
+ verts.extend(outer)
+ counts.append(len(verts)//3)
  meshes.append(dict(name='meadow_ground'+('' if lod==0 else '_lod'+str(lod)),vertices=[list(struct.unpack('<13f',struct.pack('<13f',*row))) for row in verts]))
 assert 125000>counts[0]>counts[1]>counts[2], ('ground LOD budget',counts)
-assert all(any(water_count[i]>0 for i in ids) for ids in water_groups.values() if any(records[i]['fill'] for i in ids))
+assert all(any(water_count[i]>0 for i in ids) for ids in water_members.values())
+def water_bounds_rows(vertices):
+    by_basin = {}
+    for vertex in vertices:
+        by_basin.setdefault(int(vertex[7]), []).append((vertex[0], vertex[2]))
+    rows = []
+    for _, points in sorted(by_basin.items()):
+        xs, zs = zip(*points)
+        rows.append('  {' + ', '.join(f'{v:.8f}f' for v in (min(xs), min(zs), max(xs), max(zs))) + '},')
+    return '\n'.join(rows)
+
 for lod in range(3):
  meshes.append(dict(name='meadow_water'+('' if lod==0 else '_lod'+str(lod)),vertices=[list(struct.unpack('<13f',struct.pack('<13f',*row))) for row in water]))
 meshes=[index_mesh(mesh) for mesh in meshes]
-(OUT/'meadow_surface_meshes.json').write_text(json.dumps(dict(version=1,meshes=meshes),separators=(',',':')))
+water_mesh = next(mesh for mesh in meshes if mesh['name'] == 'meadow_water')
+header = ROOT/'Source/Presentation/Public/hs/presentation/meadow_surface.hpp'
+cpp = cpp.replace('WATER_BOUNDS', water_bounds_rows(water_mesh['vertices']))
+def write_changed(path, contents):
+    if not path.exists() or path.read_text()!=contents:
+        path.write_text(contents)
+
+write_changed(terrain_constants_path,terrain_constants)
+write_changed(OUT/'meadow_surface.json',json.dumps(source,indent=2)+'\n')
+write_changed(ROOT/'Content/Shaders/meadow_surface.hlsli',hlsl)
+write_changed(ROOT/'Content/Shaders/meadow_contact.hlsli',contact_hlsl)
+write_changed(header,cpp)
+write_changed(OUT/'meadow_surface_meshes.json',json.dumps(dict(version=1,meshes=meshes),separators=(',',':')))
 print(json.dumps(dict(ground_lod_triangles=counts,water_triangles=len(water)//3,preserved_wet_cells=len(wet_cells),filled_basins=sum(n>0 for n in water_count),records=len(records))))

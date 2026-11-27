@@ -171,17 +171,12 @@ def atlas():
                 patch = np.clip((np.sin(xx*31+np.cos(yy*25))*np.cos(yy*32)-.05)*2,0,1)
                 rgb = rgb*(1-patch[...,None]*.55) + patch[...,None]*[.21,.25,.10]
         elif name=="fence_wood":
-            grain = np.sin(xx*130 + np.sin(yy*13)*7 + np.sin(xx*17+yy*6)*3)
-            fine = np.sin(xx*370+yy*8)
-            knot = np.sqrt(((xx-.62)/.23)**2+((yy-.39)/.12)**2)
-            rings = np.sin(knot*32)*np.exp(-knot*.65)
-            cracks = np.maximum(0,grain-.94)*np.clip(np.sin(yy*21)*.5+.3,0,1)*.9
-            photo_luma=np.mean(sampled_bark,axis=2)
-            rgb = np.zeros((n,n,3)) + [.39,.35,.29] + (grain*.012+fine*.005+rings*.018+broad*.7+noise*.65+(photo_luma-.4)*.035)[...,None]
-            rgb -= cracks[...,None]
-            height = grain*.018+fine*.004+rings*.022-cracks*.10
-            ao = .97-cracks*.6
-            rough[:] = .92
+            # Blender-baked, aligned scan maps replace the periodic grain pattern.
+            wood = SOURCE / "Wood"
+            rgb = read_png_rgb(wood / "basecolor.png")
+            rough = read_png_rgb(wood / "roughness.png")[...,0]
+            ao = read_png_rgb(wood / "ao.png")[...,0]
+            assert rgb.shape == (n,n,3), "Wood bake must match the atlas interior"
         else:
             radius = np.sqrt((x*.8)**2+((t-.5)*2)**2)
             rings = np.sin(radius*55+np.sin(xx*13)*.5)
@@ -189,12 +184,19 @@ def atlas():
             rgb = np.zeros((n,n,3)) + [.41,.32,.22] + (rings*.035+noise)[...,None] - split[...,None]*.18
             height = rings*.06-split*.13
             rough[:] = .94
-        dy, dx = np.gradient(height)
-        v = np.stack((-dx*22, -dy*22, np.ones_like(dx)),axis=2)
-        v /= np.linalg.norm(v,axis=2)[...,None]
+        if name == "fence_wood":
+            encoded_normal = read_png_rgb(SOURCE / "Wood" / "normal.png")
+            encoded_normal[...,1] = 1 - encoded_normal[...,1]
+            surface_roughness = rough
+        else:
+            dy, dx = np.gradient(height)
+            v = np.stack((-dx*22, -dy*22, np.ones_like(dx)),axis=2)
+            v /= np.linalg.norm(v,axis=2)[...,None]
+            encoded_normal = v*.5+.5
+            surface_roughness = rough+noise*.7
         data = {"basecolor":np.dstack((np.clip(rgb,0,1), np.ones_like(xx))),
-                "surface":np.dstack((np.clip(rough+noise*.7,0,1), np.clip(ao,0,1),np.zeros_like(xx),np.ones_like(xx))),
-                "normal":np.dstack((v*.5+.5,np.ones_like(xx)))}
+                "surface":np.dstack((np.clip(surface_roughness,0,1), np.clip(ao,0,1),np.zeros_like(xx),np.ones_like(xx))),
+                "normal":np.dstack((encoded_normal,np.ones_like(xx)))}
         by, bx = (i//4)*CELL, (i%4)*CELL
         for target, role in ((base,"basecolor"),(surf,"surface"),(normal,"normal")):
             rgba = np.rint(np.clip(data[role],0,1)*255).astype(np.uint8)
@@ -207,7 +209,7 @@ def atlas():
     write_png(OUT/"FBXTextures"/"ground_detail_roughness.png",rough_rgba)
     report={"size":[SIZE,SIZE],"gutter_px":GUTTER,"opaque_alpha":255,"normal_convention":"Runtime UV V-down; XY=-height image gradients. Blender/FBX +Y copy flips green.",
             "surface_channels":{"R":"roughness","G":"ambient occlusion","B":"unused zero","A":"opaque 255"},
-            "source_reuse":[provenance],"tiles":[{"name":name,"rect_px":[(i%4)*CELL+GUTTER,(i//4)*CELL+GUTTER,CELL-2*GUTTER,CELL-2*GUTTER]} for i,name in enumerate(TILES)]}
+            "source_reuse":[provenance,{"source":"ContentSource/Models/Environment/GroundDetail/Wood/source.json","tile":"fence_wood","license":"CC0-1.0"}],"tiles":[{"name":name,"rect_px":[(i%4)*CELL+GUTTER,(i//4)*CELL+GUTTER,CELL-2*GUTTER,CELL-2*GUTTER]} for i,name in enumerate(TILES)]}
     (OUT/"atlas_regions.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
 
 
@@ -462,7 +464,7 @@ def twigs(lod):
     return b
 
 
-def board(b, origin, axis, width, depth, length, lod, seed):
+def board(b, origin, axis, width, depth, length, lod, seed, *, carved_grain=True):
     rng=random.Random(seed);origin=Vector(origin);axis=Vector(axis).normalized()
     side=Vector((1,0,0)) if abs(axis.z)>.8 else Vector((0,0,1))
     other=axis.cross(side).normalized()
@@ -470,7 +472,7 @@ def board(b, origin, axis, width, depth, length, lod, seed):
     cross=[(-1+bevel,-1), (1-bevel,-1),(1,-1+bevel),(1,1-bevel),
            (1-bevel,1),(-1+bevel,1),(-1,1-bevel),(-1,-1+bevel)]
     rings=[]
-    segments=(7,4,2)[lod]
+    segments=((7,4,2) if carved_grain else (4,3,2))[lod]
     for j in range(segments):
         t=j/(segments-1);ring=[]
         for k,(a,c) in enumerate(cross):
@@ -497,7 +499,7 @@ def board(b, origin, axis, width, depth, length, lod, seed):
             uv=[(.5,.5),(.5+cross[k][0]*.48,.5+cross[k][1]*.48),(.5+cross[kk][0]*.48,.5+cross[kk][1]*.48)]
             if reverse:pts.reverse();uv.reverse()
             b.face(pts,uv,"fence_end",False)
-    if lod==0:
+    if carved_grain and lod==0:
         for k in range(3):
             t=.20+k*.23;start=origin+axis*(length*t)+other*(depth*.51)
             b.sheet(start,side,axis,other,.10,width*.035,"fence_wood",rows=5,curl=.002,thickness=.001,phase=k)

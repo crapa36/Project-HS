@@ -12,7 +12,7 @@
     {
       "id": "roughness_scale",
       "type": "float",
-      "default": 1.0
+      "default": 1.32
     },
     {
       "id": "tint",
@@ -390,9 +390,9 @@
     },
     {
       "id": "material_ao",
-      "op": "constant",
+      "op": "context",
       "type": "float",
-      "value": 1.0
+      "name": "sampled_ao"
     },
     {
       "id": "material_tint",

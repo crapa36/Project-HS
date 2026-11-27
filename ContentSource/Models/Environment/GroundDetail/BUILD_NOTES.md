@@ -13,6 +13,8 @@ Authored in Blender 5.2.2 LTS for Project HS. No downloaded assets or paid gener
 - Blender/FBX/GLB use a separate normal image with green flipped relative to the runtime V-down basis. Roughness export is the exact surface R channel. The canonical runtime surface map retains AO G.
 - The original project bark source is reused only inside the new twig/lichen texture cells; its hash is recorded in atlas_regions.json. Other atlas cells are authored deterministically.
 
+The shared `fence_wood` atlas cell was subsequently replaced with a Blender bake of Poly Haven's CC0 Fine Grained Wood. Its packed authoring source, separate maps and reproduction instructions are in `Wood/`. The original v001 authoring statement above describes the initial asset set; current wood provenance is recorded separately in `Wood/source.json`.
+
 ## Topology budget
 
 | Archetype | LOD0 tris | LOD1 tris | LOD2 tris |
