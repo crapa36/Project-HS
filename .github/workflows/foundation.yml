@@ -25,7 +25,7 @@ jobs:
         shell: pwsh
         run: |
           $cmake = ./Tools/bootstrap_cmake.ps1 -PrintPath
-          & (Join-Path (Split-Path $cmake) 'ctest.exe') --preset msvc-core --no-tests=error --output-on-failure
+          & (Join-Path (Split-Path $cmake) 'ctest.exe') --preset msvc-core --timeout 60 --no-tests=error --output-on-failure
       - name: Retain full failure details
         if: failure()
         shell: pwsh

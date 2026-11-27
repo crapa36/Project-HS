@@ -33,14 +33,14 @@ Release는 MSVC 개발자 PowerShell에서 구성한 뒤 정식 빌드 진입점
 ```powershell
 ./tools/cmake.ps1 --preset msvc-release
 ./tools/cmake.ps1 --build --preset msvc-release
-./Build/msvc-release/bin/ProjectHS.exe
+./Build/msvc-release/ProjectHS.exe
 ```
 
 개발 빌드의 시각 비교 룸은 다음 명령으로 엽니다. 캐릭터와 각 애니메이션, 프롭·아이템·투사체·VFX를 공간별로 동시에 재생하며 게임 출력음은 실행 중에만 음소거합니다.
 기존 게임의 지형지물 배치와 분리된 빈 테스트 맵이며, 조명·하늘·노출·재질과 렌더링 경로는 게임 설정을 재사용합니다. 다른 맵의 정적 GI를 강제로 적용하지 않습니다.
 
 ```powershell
-./Build/msvc-debug/bin/ProjectHS.exe --test-room
+./Build/msvc-debug/ProjectHS.exe --test-room
 ```
 
 오른쪽 마우스로 일반 게임처럼 이동하고 마우스 휠로 카메라를 조절합니다. Space는 일시정지·재개, R은 카메라 초기화, F12는 전체 화면을 지정한 기본 빌드의 산출물 폴더에 저장하며 Escape는 종료합니다. 이 룸은 Release에서 제외됩니다.
@@ -49,7 +49,7 @@ Release는 MSVC 개발자 PowerShell에서 구성한 뒤 정식 빌드 진입점
 번호·이름·위치는 `test-room-catalog.csv`, 실제 캡처 시간과 콘텐츠 세대는 `test-room-capture.json`에 기록됩니다. 전체 화면 피격·저체력 효과는 해당 전시물 가까이에서 보거나 그 번호를 캡처할 때만 적용해 다른 전시물의 색을 바꾸지 않습니다.
 
 ```powershell
-./Build/msvc-debug/bin/ProjectHS.exe --test-room-capture=1 --test-room-time=0.5
+./Build/msvc-debug/ProjectHS.exe --test-room-capture=1 --test-room-time=0.5
 ```
 
 표면·HDR 원인 분석이 필요할 때만 기존 `--capture-diagnostics`를 함께 지정합니다. 사용이 끝난 대형 원본 캡처는 즉시 삭제합니다.
@@ -61,5 +61,5 @@ Release는 MSVC 개발자 PowerShell에서 구성한 뒤 정식 빌드 진입점
 시뮬레이션 규칙 변경은 콘텐츠를 다시 빌드한 뒤 게임을 재시작해 적용합니다. 실행 중인 Generation의 규칙 파일을 감시·교체하지 않습니다. AI 실험은 검증된 spec의 timeline을 자식 프로세스에서 직접 실행하며, 부모는 watchdog과 결과 수집을 담당합니다.
 
 녹화·smoke·리플레이·명시적 capture가 없는 플레이는 상세 진단 로그를 수집하지 않습니다.
-Debug도 자동 녹화하지 않습니다. `--record-playtest`로 녹화를 요청하고 `--no-playtest-recording`으로 끌 수 있습니다.
+Debug에서 `--replay=<폴더>`는 기존 입력을 재생하며 틱마다 녹화된 체크섬과 대조합니다. 새 녹화는 `--record-playtest`, `--playtest-output=<폴더>` 또는 비교 보고서를 만드는 `--replay-compare=<폴더>`로 요청합니다. 녹화 옵션 뒤에 `--no-playtest-recording`을 주면 녹화를 끕니다.
 AI smoke·녹화·리플레이에서는 기존 결과 파일을 만들고, 성능 조사는 `--capture-diagnostics`로 요청합니다.

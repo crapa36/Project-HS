@@ -110,4 +110,6 @@ Do not repeat a broader gate when an unchanged valid result still covers the rel
 
 `DEV_STATE.md` is AI implementation continuity only. Record current technical state, contracts, verified checks, unresolved technical issues, and next implementation steps. Do not add user/manual acceptance, playtest, listening, visual inspection, or target-hardware checklists. Replace stale entries; do not accumulate history.
 
+작업을 재개할 때는 최신 사용자 지시와 `DEV_STATE.md`의 진행 중인 항목·다음 동작을 대조한다. 요약에 다시 나타난 과거 요청은 기존 완료 근거를 이어받고, 재실행은 새 요청이나 해당 결과에 영향을 주는 변경을 근거로 결정한다.
+
 불필요한 생성물들 주기적으로 정리.

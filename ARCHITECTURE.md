@@ -77,14 +77,16 @@ failure publication keeps the first error and its fixed-size message.
   not pull package codecs, content tools, DXC or native renderer prerequisites into
   low-level builds. Presentation links this value target, not `hs_render_data`.
 - RenderData's generic package framing, material schema/sidecar, and texture package
-  codecs are bounded static leaves: `hs_render_data_package` depends on Core and
-  RenderData values; material and texture leaves depend on the package leaf.
+  codecs have separate static targets. `hs_render_data_package` depends on Core
+  and exports the RenderData public headers. Material and texture codecs depend on it.
   `hs_render_data` aggregates these leaves with the remaining runtime codecs.
   The material package and shader producers share the content-only parser for
   v7 material graphs. Both use the typed closure prepared by the material
   compiler. The JSON schemas describe authoring inputs. Cooker dependencies track
   the executable parser and the actual material and shader sources.
-  The texture package producer links the texture leaf.
+  Environment, character and VFX texture package producers link the texture codec.
+  The runtime shader producer reads binding constants from the public headers.
+  The VFX producer uses their inline DDS reader and VFX payload declarations.
 - RenderData's `hs_terrain_surface` codec leaf links `hs_render_data` and only its
   actual consumers; terrain codec edits do not relink unrelated content producers.
 - `hs_runtime_contracts` is a header usage-requirements target for native-free
@@ -207,6 +209,9 @@ camera and existing Main owner directly. Tool RenderViews takes samples for
 explicitly configured Preview/Capture owners; output size, capacity and role are
 not inferred from frame samples. Both entries use the same native view renderer,
 with tool-only per-view results and no snapshot-to-package compatibility recursion.
+Development captures request VFX submission counts and CPU timing separately from the
+gameplay result. Tool views read projection and history from the owner of the successful
+submission. Auxiliary views preserve the Main capture when Main is part of the package.
 Camera and scene inputs use arena-local Float3 metres. The renderer derives the
 camera-relative reconstruction basis from the actual eye; callers do not submit
 scene/view origins or request world rebasing. Per-view previous submission,
@@ -215,7 +220,7 @@ Lighting owns two per-slot buffers: stable light records and a grid header follo
 by complete local-light membership masks. Directional lights retain their prefix
 and separate shading loop. With no local lights, only records/header upload is
 registered; shaders do not read unused cell masks. Retained layouts distinguish
-that topology, and both buffers follow the existing submission completion owner.
+that topology and the exact upload slot and byte range. Both buffers follow the existing submission completion owner.
 Development previews are package producers in Runtime and the existing native
 fixtures. They own synthetic scene/pose spans and choose their camera and VFX
 inputs before Render; the renderer does not replace the supplied scene. ImGui
@@ -372,6 +377,8 @@ Simulation GPU submission history and accepted UI Present history are independen
 
 PresentationCatalog and SimulationRules are typed tables. Their developer file
 decoders are the separate hs_presentation_io and hs_game_rules_io libraries.
+The presentation catalog codec links only Core and GameDomain. The game data
+cooker can rebuild its products independently of scene projection and layout.
 Release Runtime decodes the content-linker's bounded binary sections into typed
 owners; generated C++ retains the small image manifest. Developer Runtime retains
 the selected-Generation loaders. The admitted startup Generation retains its exact
@@ -392,7 +399,7 @@ The base Runtime target does not force that image's
 full cook into unrelated consumers. Runtime integration tests use their selected
 Generation; shipping content tests retain image and pack ownership checks.
 Single-config Release can build with HS_BUILD_CONTENT_TOOLS=OFF using an existing
-`Actions/shipping/content.generated.cpp` and `bin/Content/content.hsp` in the build directory.
+`Actions/shipping/content.generated.cpp` and `Content/content.hsp` beside the build-root `ProjectHS.exe`. The native development executables in `bin/` open this same pack.
 This path has no content-producer or Generation-verification dependency. Missing
 files fail configuration; Runtime still verifies that their identities match.
 DXC, ImGui and a loose font binary are not required for this runtime-only build;
@@ -402,7 +409,7 @@ The SDK lock supplies the DLLs and notices for both local deployment and install
 The Intel adapters deploy the selected SR, FG and XeLL DLLs. FG requires XeLL.
 DirectSR preview files are local to the build. DirectStorage DLLs are ordinary
 file dependencies so a missing runtime can be restored without relinking the renderer.
-The linker atomically replaces bin/Content/content.hsp before updating its generated
+The linker atomically replaces Content/content.hsp before updating its generated
 compile input. These two files are not a transaction: Runtime rejects an interrupted
 pair by matching the compiled 64-byte header and file extent. An already opened
 owner retains its original file. The Release installer reads that same compiled
@@ -626,7 +633,8 @@ AssetPipeline. Its producer identity follows RendererD3D12 implementation change
 unrelated render-test host edits do not invalidate the archive. Runtime frame
 composition is excluded from the offline baker. Feature pass registration,
 post-processing subgraphs, cluster frame registration, visibility, LOD,
-layered translucency pass recording and material sampler feedback belong to the game renderer.
+layered translucency pass recording, local-shadow frame submission and material sampler feedback belong to the game renderer. Local-shadow resource ownership and teardown are shared.
+The game renderer admits frame payloads, prepares Hero volume records and selects the active camera. Both adapters share view target preparation and teardown.
 The development game renderer also owns Dear ImGui and its Win32 and D3D12 backends. The bakers
 share device bootstrap, capture, resource and teardown code, including
 translucency target storage and canonical descriptor initialization.
@@ -652,7 +660,7 @@ separate diagnostics.
 CPU frame/task capture can omit GPU timing queries and their measurement-only
 resolve. This is explicit in diagnostic metadata; absent GPU measurements are
 not zero-duration work. Direct and Compute own separate query/readback storage
-inside each submission slot; CPU reads only completed slots. Copy timing uses its
+inside each submission slot; CPU reads only completed slots. Each view caches its latest completed frame metrics. The full timing stream owns the detailed pass rows. Copy timing uses its
 own storage when the device supports Copy queue timestamps. Development captures
 keep texture-transfer queries separate from Main queries, so Main storage can grow
 after accepted transfers without replacing an in-flight query/readback owner.
@@ -757,8 +765,11 @@ Copy completion permits window reuse, and final publication or safe cancellation
 releases it. Existing one-shot and reserved/mapping-only paths keep their contracts.
 Local texture pressure excludes nonlocal upload heaps on discrete adapters; total
 physical-memory diagnostics still report both segments.
-Development residency category and storage totals change with the allocation
-ledger, so reporting reads fixed totals rather than walking allocations again.
+Development captures read live, retiring, reclaimed and host staging totals from
+the allocation ledger. The latest frame supplies memory and queue statistics.
+The 240-frame cadence history retains timing, view identity and completion only.
+Local, nonlocal and host budgets share a poll timestamp. The residency manager
+retains each domain's last successful observation and tracks freshness separately.
 Release omits continuous diagnostic totals and reads admission budgets directly.
 The renderer exports its layout-affecting development define to native consumers;
 budget observations and completion-based retirement retain their own lifetimes.
@@ -896,7 +907,8 @@ separate from optional diagnostic recording. Auto-FG cadence is retained only
 while that policy is active, and accepts samples after submission completion.
 Debug frame/completion histories and transition memory snapshots are collected
 only when the existing timing-stream capture is enabled. Explicit Debug snapshot
-queries may read current memory; normal frames do not build that history.
+queries for the settings UI read the current residency budget. Detailed allocation
+and physical texture totals are collected for the frame performance stream.
 GetDiagnostics and its Runtime UI telemetry consumers are absent from Release;
 actual monitor/HDR/settings receipts remain independent.
 Installation verifies staged executable/pack copies outside the game process;
@@ -941,7 +953,13 @@ compiler APIs delegate to the same emitters for standalone compatibility calls.
 
 `hs_environment_layout` is an internal Presentation target that compiles the
 existing environment builder once. `hs_presentation` exposes it transitively;
-layout-only scene producers link it directly. `hs_generation_lock` similarly
+layout-only scene producers link it directly. The layout library uses GameDomain's
+arena value headers. The game data cooker publishes the level geometry as
+`game-data/arena-layout`. Simulation rules, HLOD, static shadows and scene probes
+consume this product. The terrain-surface baker keys its inline ground-instance build on
+the half extent from that same layout. The three producers link independently of
+the simulation rules codec.
+`hs_generation_lock` similarly
 compiles AssetManifest publication locking once and is exposed by
 `hs_asset_manifest`. Action producers link this narrow locking target; consumers
 that parse selected manifests still link `hs_asset_manifest`. These targets retain
@@ -1008,9 +1026,10 @@ Supported builds use single-config generators, as the Ninja presets do. Configur
 rejects multi-config generators so Release cannot expose developer targets whose
 implementations are excluded from the shipping configuration.
 
-Debug and Release executable builds prepare the same fixed pack incrementally
-through `hs_shipping_image`, then link its small generated manifest. Runtime
-installation copies that pack in both configurations. Ordinary builds do not
+Debug and Release generate the fixed pack and its compiled manifest together.
+In runtime builds with content tools, the pack target and development hosts
+also update the root game executable, which opens that same pack. Runtime
+installation copies the pack in both configurations. Ordinary builds do not
 copy a runtime Generation; `hs_content_generation` is an explicit offline/native
 fixture snapshot target. Native rendering fixtures read the official compiled
 image through the shipping-image IO leaf and manifest; they do not require that

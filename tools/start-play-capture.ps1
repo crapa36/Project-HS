@@ -36,8 +36,8 @@ function Publish-Session($Data,[string]$Path) {
 }
 if(![IO.Path]::IsPathRooted($BuildDirectory)){$BuildDirectory=Join-Path $repoRoot $BuildDirectory}
 $buildRoot=(Resolve-Path -LiteralPath $BuildDirectory).Path
-$binary=Join-Path $buildRoot 'bin/ProjectHS.exe'
-$pack=Join-Path $buildRoot 'bin/Content/content.hsp'
+$binary=Join-Path $buildRoot 'ProjectHS.exe'
+$pack=Join-Path $buildRoot 'Content/content.hsp'
 $cache=Join-Path $buildRoot 'CMakeCache.txt'
 foreach($file in @($binary,$pack,$cache)){if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "Missing capture input: $file"}}
 $cacheText=[IO.File]::ReadAllText($cache)

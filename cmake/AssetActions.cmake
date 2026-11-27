@@ -13,6 +13,7 @@ function(hs_add_asset_action)
         OUTPUT "${A_RESULT}"
         COMMAND "$<TARGET_FILE:${A_BUILDER}>" ${A_ARGS}
         DEPENDS ${A_BUILDER} ${A_STATIC_INPUTS} ${A_UPSTREAM_RESULTS}
+        DEPENDS_EXPLICIT_ONLY
         DEPFILE "${A_DEPFILE}"
         BYPRODUCTS "${A_DEPFILE}"
         VERBATIM
@@ -38,5 +39,6 @@ function(hs_compose_selection scope manifest result_list listed_results)
             --build-root "${CMAKE_CURRENT_BINARY_DIR}" --scope "${scope}"
             --result-list "${result_list}" ${extra_args}
         DEPENDS hs_generation "${result_list}" ${${listed_results}} ${ARGN}
+        DEPENDS_EXPLICIT_ONLY
         VERBATIM)
 endfunction()
