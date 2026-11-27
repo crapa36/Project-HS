@@ -17,7 +17,7 @@ SC.render.bake.max_ray_distance=.12
 SC.render.bake.margin=24
 SC.render.bake.use_clear=True
 SC.cycles.bake_type='NORMAL'
-JOBS={};ART=[]
+JOBS={}
 
 def select_only(objects,active):
     bpy.ops.object.select_all(action='DESELECT')
@@ -30,6 +30,11 @@ def apply_modifier(obj,name):
 def prepare(name):
     low=bpy.data.objects[name]
     low.location=(0,0,0)
+    if name.startswith('trunk_'):
+        # Authored tiled bark retains its chart boundaries for HLOD simplification.
+        # Repacking into a unique atlas loses texel density and those boundaries.
+        JOBS[name]={'low':low,'tiled_bark':True}
+        return
     high=low.copy();high.data=low.data.copy();high.name='HP_'+name;SC.collection.objects.link(high)
     # Reference UVs/materials remain on the high-poly source. Subdivision and real
     # surface displacement provide a geometrical source for tangent-space baking.
@@ -55,11 +60,12 @@ def prepare(name):
     low.data.materials.clear();target=bpy.data.materials.new('Baked_'+name);target.use_nodes=True;low.data.materials.append(target)
     for poly in low.data.polygons:poly.material_index=0
     JOBS[name]={'low':low,'high':high,'target':target,'source_materials':original_materials}
-    ART.extend([low,high])
     print(name,'high_faces',len(high.data.polygons),'low_faces',len(low.data.polygons))
 
 def bake(name,role):
-    job=JOBS[name];low=job['low'];high=job['high'];target=job['target']
+    job=JOBS[name]
+    if job.get('tiled_bark'):return
+    low=job['low'];high=job['high'];target=job['target']
     # Temporarily use emission for data/color channels, keeping high-poly reference UVs.
     saved=[]
     for mat in job['source_materials']:
@@ -105,9 +111,13 @@ def build_lods():
     # Game-ready LODs preserve UV0 and tangent-space bake correspondence.
     for base in [o for o in SC.objects if o.type=='MESH' and o.name.startswith(('trunk_','leaf_','rock_','grass_')) and '_lod' not in o.name]:
         base.location=(0,0,0)
+        if base.name.startswith('grass_'):
+            for level in (1, 2):
+                SC.objects[f'{base.name}_lod{level}'].location = base.location
+            continue
         for level,ratio in [(1,.50),(2,.20)]:
             ob=base.copy();ob.data=base.data.copy();ob.name=base.name+'_lod'+str(level);SC.collection.objects.link(ob)
-            if base.name.startswith(('leaf','grass','trunk')):
+            if base.name.startswith(('leaf','trunk')):
                 # Remove complete independent curved cards, retaining atlas UVs. A
                 # spatially distributed subset avoids intersections and giant holes.
                 import bmesh
@@ -130,14 +140,13 @@ def build_lods():
                 bmesh.ops.delete(bm,geom=remove,context='VERTS');bm.to_mesh(ob.data);bm.free()
             else:
                 mod=ob.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True;apply_modifier(ob,mod.name)
-            ART.append(ob)
     # Conservative simple contact proxies, exported in metres at the same pivots.
     for name in ['trunk_'+str(i) for i in range(3)]+['rock_'+str(i) for i in range(4)]:
         if name.startswith('trunk'):
             bpy.ops.mesh.primitive_cylinder_add(vertices=12,radius=.30,depth=2.2,location=(0,0,1.1))
         else:
             bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=1,radius=1,location=(0,0,.6));bpy.context.object.scale=(1.1,.95,.72)
-        ob=bpy.context.object;ob.name='UCX_'+name+'_00';select_only([ob],ob);bpy.ops.object.transform_apply(location=True,rotation=True,scale=True);ART.append(ob);ob.hide_render=True;ob.hide_set(True)
+        ob=bpy.context.object;ob.name='UCX_'+name+'_00';select_only([ob],ob);bpy.ops.object.transform_apply(location=True,rotation=True,scale=True);ob.hide_render=True;ob.hide_set(True)
 
 def finish():
     assets=[o for o in SC.objects if o.type=='MESH' and o.name.startswith(('trunk_','leaf_','rock_','grass_'))]
@@ -158,12 +167,25 @@ def finish():
         bpy.data.meshes.remove(copy)
     (OUT/'environment_meshes.json').write_text(json.dumps({'version':1,'meshes':meshes},separators=(',',':')),encoding='utf-8')
     (OUT/'asset_manifest.json').write_text(json.dumps({'units':'metres','assets':stats,'highpoly':[o.name for o in SC.objects if o.name.startswith('HP_')],'collision':[o.name for o in SC.objects if o.name.startswith('UCX_')]},indent=2),encoding='utf-8')
-    material={"version":1}
-    for group,count in [('bark',3),('rock',4)]:
+    material_path=PACK/'baked_materials.json'
+    material=json.loads(material_path.read_text(encoding='utf-8')) if material_path.exists() else {"version":1}
+    # Blender's +Y normals need the same V-basis conversion as the mesh export.
+    import numpy as np
+    for role in ('normal','detail_normal'):
+        source=bpy.data.images.load(str(PACK/'textures'/('mesh_bark_'+role+'.png')),check_existing=False)
+        source.colorspace_settings.name='Non-Color'
+        pixels=np.empty(len(source.pixels),dtype=np.float32);source.pixels.foreach_get(pixels);pixels[1::4]=1-pixels[1::4]
+        converted=bpy.data.images.new('RuntimeBark_'+role,width=source.size[0],height=source.size[1],alpha=False,float_buffer=False)
+        converted.colorspace_settings.name='Non-Color';converted.pixels.foreach_set(pixels)
+        converted.filepath_raw=str(BAKED/('bark_tile_'+role+'.png'));converted.file_format='PNG';converted.save()
+        bpy.data.images.remove(converted);bpy.data.images.remove(source)
+    material['bark']=[{'base_color':'textures/mesh_bark_basecolor.png','normal':'baked/bark_tile_normal.png','surface_ra':'textures/mesh_bark_surface_ra.png','detail_normal':'baked/bark_tile_detail_normal.png'} for _ in range(3)]
+    for group,count in [('rock',4)]:
         material[group]=[{role:'baked/'+group+'_'+str(i)+'_'+suffix+'.png' for role,suffix in [('base_color','basecolor'),('normal','normal'),('surface_ra','surface'),('detail_normal','detail')]} for i in range(count)]
     material['foliage_normals']={g:['baked/foliage_'+g+'_atlas_'+str(i)+'_normal.png' for i in range(n)] for g,n in [('grass',2),('leaf',3)]}
     (PACK/'baked_materials.json').write_text(json.dumps(material,indent=2),encoding='utf-8')
     for name,job in JOBS.items():
+        if job.get('tiled_bark'):continue
         mat=job['target'];ns=mat.node_tree.nodes;lk=mat.node_tree.links;bs=ns.get('Principled BSDF')
         for role in ['basecolor','surface','normal']:
             tex=ns.new('ShaderNodeTexImage')
@@ -175,14 +197,6 @@ def finish():
                 if role=='basecolor':lk.new(tex.outputs['Color'],bs.inputs['Base Color'])
                 else:
                     sep=ns.new('ShaderNodeSeparateColor');lk.new(tex.outputs['Color'],sep.inputs['Color']);lk.new(sep.outputs['Red'],bs.inputs['Roughness'])
-    # One FBX per archetype with all three LOD objects and collision proxy.
-    for group,count in [('trunk',3),('leaf',3),('rock',4),('grass',4)]:
-        for i in range(count):
-            name=group+'_'+str(i);objects=[bpy.data.objects[name],bpy.data.objects[name+'_lod1'],bpy.data.objects[name+'_lod2']]
-            collision=bpy.data.objects.get('UCX_'+name+'_00')
-            if collision:objects.append(collision)
-            select_only(objects,objects[0]);bpy.ops.export_scene.fbx(filepath=str(OUT/(name+'.fbx')),use_selection=True,object_types={'MESH'},apply_unit_scale=True,apply_scale_options='FBX_SCALE_UNITS',axis_forward='-Z',axis_up='Y',use_tspace=True,mesh_smooth_type='FACE',bake_anim=False,path_mode='RELATIVE',add_leaf_bones=False)
-            if collision:collision.hide_render=True;collision.hide_set(True)
     # Dedicated FBX export converts local foliage UVs to full atlas coordinates.
     runpy.run_path(str(ROOT/'tools/art/export_environment_fbx.py'))
     for ob in SC.objects:

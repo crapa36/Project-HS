@@ -33,13 +33,15 @@ for group,count in [('trunk',3),('leaf',3),('rock',4),('grass',4)]:
             ob=src.copy();ob.data=src.data.copy();ob.name=object_name;bpy.context.scene.collection.objects.link(ob);ob.hide_set(False);copies.append(ob)
             if group in ['leaf','grass']:
                 entries=SPEC['foliage'][group]['entries'];uv=ob.data.uv_layers.active;uv.name='UV0'
+                pages=[]
                 for face in ob.data.polygons:
                     page,x,y,w,h,_=entries[face.material_index]
+                    pages.append(page)
                     for li in face.loop_indices:
                         u,v=uv.data[li].uv;uv.data[li].uv=((x+u*w)/2048,1-(y+v*h)/2048)
-                    face.material_index=page
                 ob.data.materials.clear()
                 for page in range(3 if group=='leaf' else 2):ob.data.materials.append(page_materials[group,page])
+                ob.data.polygons.foreach_set('material_index',np.asarray(pages,dtype=np.int32))
             if object_name.startswith('UCX_'):
                 import bmesh
                 bm=bmesh.new();bm.from_mesh(ob.data);bmesh.ops.triangulate(bm,faces=list(bm.faces));bm.to_mesh(ob.data);bm.free()

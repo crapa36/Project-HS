@@ -37,13 +37,24 @@
     {
       "path": "ContentSource\\Textures\\Environment\\textures\\mesh_rock_normal.png",
       "sha256": "47493dc938ef5c24e2e4b1998552e600e0bc0a43d1541f81a5dc210dfa9f9a0b"
+    },
+    {
+      "path": "ContentSource\\Models\\Environment\\MeadowProps\\Waypost\\waypost_paint.png",
+      "sha256": "e85e6782398a92151c638ae8eac087064accf87c053d936afe3472563e585cb3"
     }
   ],
   "overrides": {
     "daisy": "jute",
     "stem": "rope",
     "leaf_ochre": "stone",
-    "leaf_brown": "moss"
+    "leaf_brown": "moss",
+    "leaf_green": "waypost_village",
+    "clover": "waypost_hunting_ground",
+    "buttercup": "dry_straw",
+    "violet_upper": "charcoal_and_scorched_stone",
+    "lichen_bark": "pine_needles",
+    "pollen": "birch_leaf",
+    "leaf_under": "birch_bark"
   },
   "textures": {
     "basecolor": "ContentSource\\Textures\\Environment\\textures\\meadow_additions_v004_basecolor.png",
@@ -51,5 +62,16 @@
     "normal": "ContentSource\\Textures\\Environment\\textures\\meadow_additions_v004_normal.png"
   },
   "unowned_cells_pixel_identical": true,
-  "moss_pattern": "isotropic random clusters and fine particle normal; no directional sine grain"
+  "moss_pattern": "isotropic random clusters and fine particle normal; no directional sine grain",
+  "wood_refresh": {
+    "source": "ContentSource/Models/Environment/GroundDetail/Wood/source.json",
+    "cell_px": [
+      0,
+      1536,
+      512,
+      512
+    ],
+    "method": "copy corresponding current ground_detail cell only; preserve other cells",
+    "license": "CC0-1.0"
+  }
 }

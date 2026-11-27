@@ -324,11 +324,79 @@
       }
     },
     {
+      "id": "slope_world",
+      "op": "context",
+      "type": "float3",
+      "name": "shading_normal"
+    },
+    {
+      "id": "slope_x",
+      "op": "extract",
+      "type": "float",
+      "input": {
+        "node": "slope_world",
+        "type": "float3"
+      },
+      "component": 0
+    },
+    {
+      "id": "slope_y",
+      "op": "extract",
+      "type": "float",
+      "input": {
+        "node": "slope_world",
+        "type": "float3"
+      },
+      "component": 1
+    },
+    {
+      "id": "slope_z",
+      "op": "extract",
+      "type": "float",
+      "input": {
+        "node": "slope_world",
+        "type": "float3"
+      },
+      "component": 2
+    },
+    {
+      "id": "slope_xzy",
+      "op": "construct",
+      "type": "float3",
+      "components": [
+        {
+          "node": "slope_x",
+          "type": "float"
+        },
+        {
+          "node": "slope_z",
+          "type": "float"
+        },
+        {
+          "node": "slope_y",
+          "type": "float"
+        }
+      ]
+    },
+    {
+      "id": "slope_with_detail",
+      "op": "normal_rnm",
+      "type": "float3",
+      "a": {
+        "node": "slope_xzy",
+        "type": "float3"
+      },
+      "b": {
+        "node": "normal_rnm",
+        "type": "float3"
+      }
+    },
+    {
       "id": "normal_x",
       "op": "extract",
       "type": "float",
       "input": {
-        "node": "normal_rnm",
+        "node": "slope_with_detail",
         "type": "float3"
       },
       "component": 0
@@ -338,7 +406,7 @@
       "op": "extract",
       "type": "float",
       "input": {
-        "node": "normal_rnm",
+        "node": "slope_with_detail",
         "type": "float3"
       },
       "component": 1
@@ -348,7 +416,7 @@
       "op": "extract",
       "type": "float",
       "input": {
-        "node": "normal_rnm",
+        "node": "slope_with_detail",
         "type": "float3"
       },
       "component": 2

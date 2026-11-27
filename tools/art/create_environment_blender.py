@@ -130,16 +130,67 @@ def build_tree(variant):
     a['species']=b['species']=group
     return a,b
 
-def build_grass(variant):
-    rng=random.Random(1200+variant);g=Builder()
-    entries=[i for i,r in enumerate(SPEC['foliage']['grass']['entries']) if (i+variant)%4==0]
-    for card in range(11+variant*2):
-        entry=entries[card%len(entries)];r=SPEC['foliage']['grass']['entries'][entry]
-        angle=card*2.399963;right=Vector((math.cos(angle),math.sin(angle),0))
-        up=Vector((math.cos(angle+.7)*.13,math.sin(angle+.7)*.13,1)).normalized()
-        center=Vector((rng.uniform(-.23,.23),rng.uniform(-.23,.23),0));h=rng.uniform(.42,.92)
-        g.card(center,right,up,h*r[3]/r[4],h,entry,.07)
-    obj=g.object('grass_'+str(variant),GRASSES);obj.location=(variant*2,-5,0)
+def round_grass_normals(mesh):
+    # The blade's two edges shade as a curved sheet without widening its silhouette.
+    mesh.calc_tangents(uvmap='UVMap')
+    uv = mesh.uv_layers.active.data
+    normals = [None] * len(mesh.loops)
+    for face in mesh.polygons:
+        us = [uv[i].uv.x for i in face.loop_indices]
+        center = .5 * (min(us) + max(us))
+        for i in face.loop_indices:
+            delta = uv[i].uv.x - center
+            side = 0 if abs(delta) < 1e-6 else math.copysign(1, delta)
+            loop = mesh.loops[i]
+            normals[i] = (loop.normal + loop.tangent * (.55 * side)).normalized()
+    mesh.normals_split_custom_set(normals)
+
+
+def build_grass(variant, level=0):
+    rng = random.Random(1200 + variant)
+    grass = Builder()
+    # Opaque, root-to-tip green strips in the existing grass atlas, including its coarse mips.
+    swatches = ((2, .395, .410), (4, .520, .585), (6, .395, .710),
+                (10, .545, .585), (21, .395, .635))
+    roots = (21, 19, 24, 22)[variant]
+    blade_width = (.56, 1.26, 1.0, 1.26)[variant]
+    for root in range(roots):
+        azimuth = root * 2.399963 + rng.uniform(-.17, .17)
+        radius = .86 * math.sqrt((root + .5) / roots)
+        center = Vector((radius * math.cos(azimuth), radius * math.sin(azimuth), 0))
+        crown_angle = rng.uniform(0, math.tau)
+        for leaf in range(2):
+            angle = crown_angle + leaf * 2.399963 + rng.uniform(-.55, .55)
+            lean = Vector((math.cos(angle), math.sin(angle), 0))
+            twist = angle + rng.uniform(-.55, .55)
+            across = Vector((-math.sin(twist), math.cos(twist), 0))
+            base = center + lean * rng.uniform(.008, .065)
+            height = rng.uniform(.28, .73) * (1.09 if variant == 1 else 1)
+            width = height * rng.uniform(.18, .29) * blade_width * .35
+            reach = height * rng.uniform(.28, .85)
+            entry, u, v_center = rng.choice(swatches)
+            previous = previous_uv = None
+            for t in ((0, .38, .70, 1), (0, .55, 1), (0, 1))[level]:
+                spine = base + lean * (reach * t * (.22 + .78*t)) + Vector((0, 0, height*t))
+                v = v_center + .055 - .11*t
+                if t == 1:
+                    grass.face([previous[0], previous[1], spine],
+                               [previous_uv[0], previous_uv[1], (u, v)], entry)
+                else:
+                    half = .5 * width * (1 - t*t)
+                    pair = (spine - across*half, spine + across*half)
+                    uv = ((u - .010*(1-t*t), v), (u + .010*(1-t*t), v))
+                    if previous is not None:
+                        grass.face([previous[0], previous[1], pair[1], pair[0]],
+                                   [previous_uv[0], previous_uv[1], uv[1], uv[0]], entry)
+                    previous, previous_uv = pair, uv
+    name = f'grass_{variant}' + (f'_lod{level}' if level else '')
+    obj = grass.object(name, GRASSES)
+    round_grass_normals(obj.data)
+    obj.location = (variant*2, -5, 0)
+    obj.hide_render = bool(level)
+    obj.hide_set(bool(level))
+    return obj
 
 def build_rock(variant):
     rng=random.Random(370+variant)
@@ -179,6 +230,6 @@ def export():
 if __name__ == '__main__':
     for variant in range(3): build_tree(variant)
     for variant in range(4):
-        build_grass(variant)
+        for level in range(3): build_grass(variant, level)
         build_rock(variant)
     export()
