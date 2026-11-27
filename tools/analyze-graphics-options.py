@@ -108,7 +108,7 @@ DEPENDENCIES = {
 
 
 LEGACY_PASS_NAMES = {
-    "HeroPeelFront": "Translucency.PeelFront", "HeroPeelExit": "Translucency.GatherExitDepth",
+    "HeroPeelFront": "Translucency.PeelFront",
     "HeroLayerComposite": "Translucency.CompositeLayer", "HeroTransparentGuide": "Translucency.CompositeFront",
     "HeroOitTail": "Translucency.AccumulateUnpeeled", "HeroCopyBackground": "Translucency.CopyBackground",
     "HeroClearOverflow": "Translucency.ClearUnpeeledFragmentCount", "SurfaceResolve": "Material.Resolve",

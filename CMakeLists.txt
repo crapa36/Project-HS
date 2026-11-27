@@ -5,7 +5,8 @@ project(ProjectHS VERSION 0.2.0 LANGUAGES C CXX)
 # Single runtime pack location, shared by linker and installer (not a cache option).
 set(HS_SHIPPING_PACK_RELATIVE_PATH "Content/content.hsp")
 set(HS_SHIPPING_SOURCE_RELATIVE_PATH "Actions/shipping/content.generated.cpp")
-set(HS_RUNTIME_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
+set(HS_RUNTIME_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+set(HS_NATIVE_HOST_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
 
 include(FetchContent)
 
@@ -52,7 +53,7 @@ if(HS_BUILD_TYPE_UPPER STREQUAL "RELEASE")
 endif()
 if(HS_BUILD_RUNTIME AND NOT HS_BUILD_CONTENT_TOOLS AND HS_SINGLE_CONFIG_RELEASE)
     foreach(shipping_input IN ITEMS
-            "${HS_SHIPPING_SOURCE_RELATIVE_PATH}" "bin/${HS_SHIPPING_PACK_RELATIVE_PATH}")
+            "${HS_SHIPPING_SOURCE_RELATIVE_PATH}" "${HS_SHIPPING_PACK_RELATIVE_PATH}")
         if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/${shipping_input}")
             message(FATAL_ERROR
                 "Prebuilt Release requires ${shipping_input} in ${CMAKE_CURRENT_BINARY_DIR}; build with HS_BUILD_CONTENT_TOOLS=ON to produce the shipping pair first.")
@@ -247,7 +248,7 @@ hs_configure_target(hs_game_domain)
 add_library(hs_environment_layout STATIC
     Source/Presentation/Private/environment_layout.cpp)
 target_include_directories(hs_environment_layout PUBLIC Source/Presentation/Public)
-target_link_libraries(hs_environment_layout PUBLIC hs_core hs_game_domain hs_render_data_values)
+target_link_libraries(hs_environment_layout PUBLIC hs_core $<COMPILE_ONLY:hs_game_domain> hs_render_data_values)
 hs_configure_target(hs_environment_layout)
 
 add_library(
@@ -264,7 +265,8 @@ hs_configure_target(hs_presentation)
 
 # Developer files decode here; shipping tables decode from bounded binary sections.
 add_library(hs_presentation_io STATIC EXCLUDE_FROM_ALL Source/Presentation/Private/presentation_catalog.cpp)
-target_link_libraries(hs_presentation_io PUBLIC hs_presentation)
+target_include_directories(hs_presentation_io PUBLIC Source/Presentation/Public)
+target_link_libraries(hs_presentation_io PUBLIC hs_core hs_game_domain)
 hs_configure_target(hs_presentation_io)
 
 add_library(
@@ -344,7 +346,8 @@ if(MSVC)
     target_compile_options(hs_meshoptimizer_codec PRIVATE "$<$<CONFIG:Debug>:/O2;/Ob2>")
 endif()
 add_library(hs_render_data_package STATIC Source/RenderData/Private/render_asset_format.cpp)
-target_link_libraries(hs_render_data_package PUBLIC hs_core hs_render_data_values)
+target_include_directories(hs_render_data_package PUBLIC Source/RenderData/Public)
+target_link_libraries(hs_render_data_package PUBLIC hs_core)
 hs_configure_target(hs_render_data_package)
 add_library(hs_render_data_material STATIC
     Source/RenderData/Private/material_schema.cpp
@@ -421,7 +424,7 @@ target_link_libraries(hs_generation PRIVATE hs_core hs_generation_lock nlohmann_
 target_compile_definitions(hs_generation PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_generation)
 if(MSVC)
-    target_sources(hs_generation PRIVATE "Source/Apps/AssetGeneration/long_paths.manifest")
+    target_sources(hs_generation PRIVATE "Source/Apps/Common/long_paths.manifest")
 endif()
 endif()
 
@@ -474,11 +477,10 @@ add_library(
     Source/RendererD3D12/Private/renderer_entity_surface.cpp
     Source/RendererD3D12/Private/renderer_decal_surface.cpp
     Source/RendererD3D12/Private/renderer_decal_materials.cpp
-    Source/RendererD3D12/Private/renderer_views.cpp
     Source/RendererD3D12/Private/renderer_settings.cpp
     Source/RendererD3D12/Private/renderer_named_animation.cpp
     Source/RendererD3D12/Private/renderer_virtual_shadow.cpp
-    Source/RendererD3D12/Private/renderer_local_shadow.cpp
+    Source/RendererD3D12/Private/renderer_local_shadow_resources.cpp
     Source/RendererD3D12/Private/renderer_hlod.cpp
     Source/RendererD3D12/Private/renderer_hlod_runtime.cpp
     Source/RendererD3D12/Private/renderer_volumetrics.cpp
@@ -516,6 +518,8 @@ set(hs_renderer_composition
     Source/RendererD3D12/Private/renderer_local_probe.cpp
     Source/RendererD3D12/Private/renderer_local_probe_runtime.cpp)
 add_library(hs_renderer_d3d12 STATIC ${hs_renderer_composition}
+    Source/RendererD3D12/Private/renderer_views.cpp
+    Source/RendererD3D12/Private/renderer_local_shadow.cpp
     Source/RendererD3D12/Private/renderer_frame.cpp
     Source/RendererD3D12/Private/renderer_texture_feedback.cpp
     Source/RendererD3D12/Private/render_features.cpp
@@ -664,7 +668,7 @@ set(HS_MATERIAL_SURFACE_LIBRARY
 endif()
 
 if(HS_BUILD_RUNTIME)
-function(hs_copy_runtime_asset source destination)
+function(hs_copy_runtime_asset source destination output_list)
     get_filename_component(destination_directory "${destination}" DIRECTORY)
     add_custom_command(
         OUTPUT "${destination}"
@@ -673,31 +677,29 @@ function(hs_copy_runtime_asset source destination)
         DEPENDS "${source}"
         VERBATIM
     )
-    set(HS_RUNTIME_ASSET_OUTPUTS ${HS_RUNTIME_ASSET_OUTPUTS} "${destination}" PARENT_SCOPE)
+    set(${output_list} ${${output_list}} "${destination}" PARENT_SCOPE)
 endfunction()
 
 
 hs_copy_runtime_asset(
     "${agility_SOURCE_DIR}/build/native/bin/x64/D3D12Core.dll"
-    "${HS_RUNTIME_DIRECTORY}/D3D12/D3D12Core.dll")
+    "${HS_RUNTIME_DIRECTORY}/D3D12/D3D12Core.dll" HS_AGILITY_OUTPUTS)
 if(NOT HS_SINGLE_CONFIG_RELEASE)
     hs_copy_runtime_asset(
         "${agility_SOURCE_DIR}/build/native/bin/x64/d3d12SDKLayers.dll"
-        "${HS_RUNTIME_DIRECTORY}/D3D12/d3d12SDKLayers.dll")
+        "${HS_RUNTIME_DIRECTORY}/D3D12/d3d12SDKLayers.dll" HS_AGILITY_OUTPUTS)
     hs_copy_runtime_asset(
         "${winpix_SOURCE_DIR}/bin/x64/WinPixEventRuntime.dll"
-        "${HS_RUNTIME_DIRECTORY}/WinPixEventRuntime.dll")
-    set(HS_DEVELOPMENT_NATIVE_OUTPUTS
-        "${HS_RUNTIME_DIRECTORY}/D3D12/d3d12SDKLayers.dll"
-        "${HS_RUNTIME_DIRECTORY}/WinPixEventRuntime.dll")
+        "${HS_RUNTIME_DIRECTORY}/WinPixEventRuntime.dll" HS_RUNTIME_ASSET_OUTPUTS)
+    hs_copy_runtime_asset(
+        "${winpix_SOURCE_DIR}/bin/x64/WinPixEventRuntime.dll"
+        "${HS_NATIVE_HOST_DIRECTORY}/WinPixEventRuntime.dll" HS_NATIVE_HOST_OUTPUTS)
 endif()
 include(cmake/RenderSDKs.cmake)
 hs_configure_render_sdks()
 add_custom_target(hs_runtime_native_assets DEPENDS
-    "${HS_RUNTIME_DIRECTORY}/D3D12/D3D12Core.dll"
-    ${HS_DEVELOPMENT_NATIVE_OUTPUTS}
-    ${HS_RENDER_SDK_NATIVE_OUTPUTS})
-add_custom_target(hs_runtime_assets DEPENDS ${HS_RUNTIME_ASSET_OUTPUTS})
+    ${HS_AGILITY_OUTPUTS} ${HS_NATIVE_HOST_OUTPUTS})
+add_custom_target(hs_runtime_assets DEPENDS ${HS_AGILITY_OUTPUTS} ${HS_RUNTIME_ASSET_OUTPUTS})
 
 add_executable(ProjectHS Source/Apps/ProjectHS/main.cpp
     Source/Apps/ProjectHS/command_line.cpp)
@@ -709,6 +711,7 @@ hs_configure_target(ProjectHS)
 if(MSVC)
     target_sources(ProjectHS PRIVATE "Source/Apps/Common/per_monitor_dpi.manifest")
 endif()
+set_property(TARGET ProjectHS PROPERTY RUNTIME_OUTPUT_DIRECTORY "${HS_RUNTIME_DIRECTORY}")
 add_dependencies(ProjectHS hs_runtime_assets)
 
 if(NOT HS_SINGLE_CONFIG_RELEASE)
@@ -724,7 +727,7 @@ hs_configure_target(hs_experiment)
 if(MSVC)
     target_sources(hs_experiment PRIVATE "Source/Apps/Common/per_monitor_dpi.manifest")
 endif()
-add_dependencies(hs_experiment hs_runtime_assets)
+add_dependencies(hs_experiment hs_runtime_native_assets)
 endif()
 
 if(HS_BUILD_TESTS)
@@ -749,7 +752,7 @@ if(HS_BUILD_CONTENT_TOOLS)
         Source/Apps/SceneProbeBake/main.cpp
         Source/Apps/Common/world_transport_scene.cpp)
     target_link_libraries(hs_scene_probe_bake PRIVATE hs_asset_pipeline hs_probe_baker hs_render_data
-        hs_asset_manifest hs_jobs hs_game_rules_io hs_environment_layout nlohmann_json::nlohmann_json)
+        hs_asset_manifest hs_jobs hs_environment_layout nlohmann_json::nlohmann_json)
     target_compile_definitions(hs_scene_probe_bake PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     hs_configure_target(hs_scene_probe_bake)
     if(MSVC)
@@ -760,7 +763,7 @@ if(HS_BUILD_CONTENT_TOOLS)
         Source/Apps/StaticShadowBake/main.cpp
         Source/Apps/Common/world_transport_scene.cpp)
     target_link_libraries(hs_static_shadow_bake PRIVATE hs_asset_pipeline hs_probe_baker hs_render_data
-        hs_asset_manifest hs_game_rules_io hs_environment_layout nlohmann_json::nlohmann_json)
+        hs_asset_manifest hs_environment_layout nlohmann_json::nlohmann_json)
     target_compile_definitions(hs_static_shadow_bake PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     hs_configure_target(hs_static_shadow_bake)
     if(MSVC)
@@ -768,10 +771,9 @@ if(HS_BUILD_CONTENT_TOOLS)
     endif()
     add_dependencies(hs_static_shadow_bake hs_runtime_native_assets)
     add_executable(hs_terrain_surface_bake
-        Source/Apps/TerrainSurfaceBake/main.cpp
-        Source/Apps/Common/world_transport_scene.cpp)
+        Source/Apps/TerrainSurfaceBake/main.cpp)
     target_link_libraries(hs_terrain_surface_bake PRIVATE hs_asset_pipeline hs_probe_baker hs_render_data hs_terrain_surface
-        hs_asset_manifest hs_game_rules_io hs_environment_layout nlohmann_json::nlohmann_json DirectXTex d3d11 dxgi)
+        hs_asset_manifest $<COMPILE_ONLY:hs_environment_layout> nlohmann_json::nlohmann_json DirectXTex d3d11 dxgi)
     target_compile_definitions(hs_terrain_surface_bake PRIVATE
         WIN32_LEAN_AND_MEAN NOMINMAX)
     hs_configure_target(hs_terrain_surface_bake)
@@ -890,11 +892,19 @@ target_link_libraries(hs_environment PRIVATE
     hs_core nlohmann_json::nlohmann_json DirectXTex d3d11 dxgi ole32 bcrypt)
 target_compile_definitions(hs_environment PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_environment)
+if(MSVC)
+    set_property(TARGET hs_environment PROPERTY MSVC_RUNTIME_CHECKS "")
+    target_compile_options(hs_environment PRIVATE "$<$<CONFIG:Debug>:/O2;/Ob2>")
+endif()
 add_executable(hs_environment_mesh_cook
     Source/Apps/EnvironmentMeshes/main.cpp
     Source/Apps/Content/environment_mesh_cooker.cpp)
 target_link_libraries(hs_environment_mesh_cook PRIVATE hs_asset_pipeline hs_core nlohmann_json::nlohmann_json)
 hs_configure_target(hs_environment_mesh_cook)
+if(MSVC)
+    set_property(TARGET hs_environment_mesh_cook PROPERTY MSVC_RUNTIME_CHECKS "")
+    target_compile_options(hs_environment_mesh_cook PRIVATE "$<$<CONFIG:Debug>:/O2;/Ob2>")
+endif()
 set(HS_ENVIRONMENT_MANIFEST
     "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Textures/Environment/project_hs_environment_materials_v9_LEAN.json")
 hs_add_asset_action(
@@ -909,9 +919,11 @@ hs_add_asset_action(
         --build-root "${CMAKE_CURRENT_BINARY_DIR}")
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS hs_environment_texture=1)
 set(HS_ENVIRONMENT_TEXTURE_RESULTS)
-foreach(group IN ITEMS terrain rock bark grass leaf ground_detail)
-    if(group STREQUAL "terrain")
-        set(roles base_color surface_ra normal detail_normal height)
+foreach(group IN ITEMS terrain rock bark grass leaf ground_detail water)
+    if(group STREQUAL "water")
+        set(roles normal)
+    elseif(group STREQUAL "terrain")
+        set(roles surface_ra normal detail_normal height)
     elseif(group STREQUAL "ground_detail")
         set(roles base_color surface_ra normal)
     elseif(group STREQUAL "rock" OR group STREQUAL "bark")
@@ -983,7 +995,7 @@ set(HS_RENDER_TEXTURE_NAMES
     bark_basecolor bark_surface bark_normal bark_detail
     grass_basecolor grass_normal grass_roughness
     leaf_basecolor leaf_normal leaf_roughness
-    ground_detail_basecolor ground_detail_surface ground_detail_normal)
+    ground_detail_basecolor ground_detail_surface ground_detail_normal water_normal)
 foreach(texture_name IN LISTS HS_RENDER_TEXTURE_NAMES)
     if(texture_name STREQUAL "terrain_gaussian" OR texture_name STREQUAL "terrain_histogram")
         set(texture_upstream
@@ -1075,9 +1087,9 @@ hs_configure_target(hs_render_material_shader)
 set(HS_RENDER_SHADER_RESULTS)
 add_executable(hs_render_runtime_shader
     Source/Apps/RenderRuntimeShader/main.cpp)
-target_link_libraries(hs_render_runtime_shader PRIVATE hs_asset_pipeline)
+target_include_directories(hs_render_runtime_shader PRIVATE Source/RenderData/Public)
 target_link_libraries(hs_render_runtime_shader PRIVATE
-    hs_render_data hs_core nlohmann_json::nlohmann_json bcrypt)
+    hs_asset_pipeline hs_core nlohmann_json::nlohmann_json)
 target_compile_definitions(hs_render_runtime_shader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_render_runtime_shader)
 foreach(family IN ITEMS terrain-page project particle-simulation fullscreen ui-draw geometry visibility visibility-classification static-visibility depth-pyramid skin-cache cluster-refinement ambient-occlusion adaptive-gtao reconstruction-guides sdk-presentation hdr-post light-list virtual-shadow volumetrics scene-hlod local-probe-bake)
@@ -1114,7 +1126,8 @@ set(HS_AUTHORED_MATERIAL_NAMES
     grass_0 grass_1 grass_2 grass_3 terrain ground_detail)
 set(HS_GROUND_DETAIL_MESH_NAMES
     flower_daisy flower_buttercup flower_violet clover_patch ground_leaves twig_cluster fence_short
-    shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy)
+    shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy waypost
+    wicker_basket haystack spent_fire trailing_vine log_fresh log_rotten pine_field birch_field)
 set(HS_CHARACTER_MATERIAL_NAMES
     archer_skin archer_cloth archer_cutout archer_equipment slime_features slime_body monster_pbr)
 set(HS_DEFERRED_MATERIAL_INPUTS)
@@ -1222,7 +1235,7 @@ endif()
 set(HS_RENDER_ACTION_RESULTS)
 foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
     set(action_result "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/${name}/result.json")
-    set(material_upstream "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/${name}/result.json")
+    set(shader_result "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/${name}/result.json")
     set(parameter_result "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/material/${name}/parameters/result.json")
     set(material_source "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Materials/${name}.json")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${material_source}")
@@ -1252,7 +1265,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
     endif()
     hs_add_asset_action(
         BUILDER hs_render_material_shader
-        RESULT "${material_upstream}"
+        RESULT "${shader_result}"
         DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/${name}/result.d"
         STATIC_INPUTS
             "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Materials/${name}.json"
@@ -1281,7 +1294,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         STATIC_INPUTS "${material_source}"
         ARGS --parameters --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
-    list(APPEND HS_RENDER_SHADER_RESULTS "${material_upstream}")
+    list(APPEND HS_RENDER_SHADER_RESULTS "${shader_result}")
     list(APPEND HS_RENDER_ACTION_RESULTS "${action_result}" "${parameter_result}")
     hs_add_asset_action(
         BUILDER hs_render_package
@@ -1292,7 +1305,6 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         UPSTREAM_RESULTS
             ${material_geometry_results}
             ${material_texture_results}
-            ${material_upstream}
             ${parameter_result}
         ARGS --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
@@ -1324,9 +1336,9 @@ foreach(name IN LISTS HS_GROUND_DETAIL_MESH_NAMES)
 endforeach()
 list(APPEND HS_RENDER_ACTION_RESULTS ${HS_GROUND_DETAIL_GEOMETRY_RESULTS})
 set(HS_SCENE_HLOD_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/hlod/arena/result.json")
-set(HS_SCENE_HLOD_UPSTREAMS "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/simulation-payload/result.json")
+set(HS_SCENE_HLOD_UPSTREAMS "${HS_ARENA_LAYOUT_RESULT}")
 set(HS_SCENE_RENDER_RESULTS
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/simulation-payload/result.json"
+    "${HS_ARENA_LAYOUT_RESULT}"
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/terrain/result.json"
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/material/terrain/parameters/result.json")
 foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
@@ -1356,6 +1368,10 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/${name}/result.json")
 endforeach()
 list(REMOVE_DUPLICATES HS_SCENE_RENDER_RESULTS)
+# The offline probes and static shadow maps capture opaque geometry.
+list(REMOVE_ITEM HS_SCENE_RENDER_RESULTS
+    "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/water/normal/result.json"
+    "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/texture/environment_water_normal/result.json")
 set(HS_SCENE_PROBE_RESOLVE_RESULTS "${HS_LIGHTING_PROBE_RESULT}" ${HS_SCENE_RENDER_RESULTS})
 set(HS_SCENE_PROBE_RESULT_LIST "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hs-content/scene-probe-input-results.txt")
 hs_write_result_list("${HS_SCENE_PROBE_RESULT_LIST}" ${HS_SCENE_PROBE_RESOLVE_RESULTS})
@@ -1488,13 +1504,17 @@ add_executable(hs_render_character_texture_package
     Source/Apps/RenderCharacterTexturePackage/main.cpp
     Source/Apps/Content/character_fbx.cpp
     Source/Apps/Content/character_texture_cooker.cpp)
-target_link_libraries(hs_render_character_texture_package PRIVATE hs_asset_pipeline)
 target_include_directories(hs_render_character_texture_package SYSTEM PRIVATE "${HS_FBX_SDK_ROOT}/include")
 target_link_libraries(hs_render_character_texture_package PRIVATE
-    hs_render_data hs_core nlohmann_json::nlohmann_json
-    DirectXTex fbxsdk fbx_xml fbx_zlib ws2_32 windowscodecs d3d11 ole32 bcrypt)
+    hs_asset_pipeline hs_render_data_texture hs_core nlohmann_json::nlohmann_json
+    DirectXTex fbxsdk fbx_xml fbx_zlib ws2_32 windowscodecs d3d11 ole32)
 target_compile_definitions(hs_render_character_texture_package PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_render_character_texture_package)
+if(MSVC)
+    foreach(cooker IN ITEMS hs_character_content hs_render_character_texture_package)
+        target_sources(${cooker} PRIVATE "Source/Apps/Common/long_paths.manifest")
+    endforeach()
+endif()
 set(HS_CHARACTER_TEXTURE_RESULTS)
 foreach(mode IN ITEMS ${HS_CHARACTER_MODES} monster-materials)
     set(texture_result
@@ -1516,9 +1536,9 @@ add_executable(hs_vfx_content
     Source/Apps/Content/vfx_gradient_cooker.cpp
     Source/Apps/Content/vfx_program_cooker.cpp
     Source/Apps/Content/vfx_mesh_cooker.cpp)
-target_include_directories(hs_vfx_content PRIVATE Source/RendererD3D12/Public)
+target_include_directories(hs_vfx_content PRIVATE Source/RendererD3D12/Public Source/RenderData/Public)
 target_link_libraries(hs_vfx_content PRIVATE
-    hs_asset_pipeline hs_content_json hs_render_data_values
+    hs_asset_pipeline hs_content_json hs_core
     nlohmann_json::nlohmann_json DirectXTex ole32)
 target_compile_definitions(hs_vfx_content PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_vfx_content)
@@ -1549,9 +1569,8 @@ add_custom_target(hs_vfx_products
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/mesh-atlas/result.json")
 add_executable(hs_render_vfx_texture_package
     Source/Apps/RenderVfxTexturePackage/main.cpp)
-target_link_libraries(hs_render_vfx_texture_package PRIVATE hs_asset_pipeline)
 target_link_libraries(hs_render_vfx_texture_package PRIVATE
-    hs_render_data hs_core nlohmann_json::nlohmann_json bcrypt)
+    hs_asset_pipeline hs_render_data_texture hs_core nlohmann_json::nlohmann_json)
 target_compile_definitions(hs_render_vfx_texture_package PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_render_vfx_texture_package)
 set(HS_RENDER_VFX_TEXTURE_RESULTS)
@@ -1583,6 +1602,7 @@ set(HS_RUNTIME_FULL_RESULTS
     "${HS_SCENE_PROBE_RESULT}"
     "${HS_LIGHTING_PROBE_RESULT}"
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/audio/result.json"
+    "${HS_ARENA_LAYOUT_RESULT}"
     ${HS_SIMULATION_FINALIZER_RESULTS}
     ${HS_PRESENTATION_FINALIZER_RESULTS}
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/finalize-simulation/result.json"
@@ -1603,8 +1623,7 @@ set(HS_RUNTIME_FULL_RESULTS
     ${HS_CHARACTER_TEXTURE_RESULTS})
 if(HS_BUILD_RUNTIME)
     set(HS_TERRAIN_SURFACE_INPUT_RESULTS
-        ${HS_SIMULATION_FINALIZER_RESULTS}
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/finalize-simulation/result.json"
+        "${HS_ARENA_LAYOUT_RESULT}"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/meadow_ground/result.json"
@@ -1612,7 +1631,7 @@ if(HS_BUILD_RUNTIME)
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/material/terrain/parameters/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/terrain/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/runtime/terrain-page/result.json")
-    foreach(channel IN ITEMS base_color surface_ra normal detail_normal height)
+    foreach(channel IN ITEMS surface_ra normal detail_normal height)
         list(APPEND HS_TERRAIN_SURFACE_INPUT_RESULTS
             "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/terrain/${channel}/result.json")
     endforeach()
@@ -1637,18 +1656,13 @@ if(HS_BUILD_RUNTIME)
     list(APPEND HS_RUNTIME_FULL_RESULTS "${HS_TERRAIN_SURFACE_RESULT}")
 
     # Keep the bake input independent of its output; runtime quality is not selected here.
-    set(HS_STATIC_SCENE_INPUT_RESULTS
-        ${HS_SIMULATION_FINALIZER_RESULTS}
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/finalize-simulation/result.json"
-        ${HS_SCENE_RENDER_RESULTS})
-    list(REMOVE_DUPLICATES HS_STATIC_SCENE_INPUT_RESULTS)
     set(HS_STATIC_SHADOW_INPUT_LIST
         "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hs-content/static-shadow-input-results.txt")
     set(HS_STATIC_SHADOW_INPUT
         "${CMAKE_CURRENT_BINARY_DIR}/Generations/current/static-shadow-input.json")
-    hs_write_result_list("${HS_STATIC_SHADOW_INPUT_LIST}" ${HS_STATIC_SCENE_INPUT_RESULTS})
+    hs_write_result_list("${HS_STATIC_SHADOW_INPUT_LIST}" ${HS_SCENE_RENDER_RESULTS})
     hs_compose_selection(static-shadow-input "${HS_STATIC_SHADOW_INPUT}"
-        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_STATIC_SCENE_INPUT_RESULTS)
+        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_SCENE_RENDER_RESULTS)
     hs_add_asset_action(NAME hs_render_static_shadow_candidate BUILDER hs_static_shadow_bake
         RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/arena-static-shadow/result.json"
         DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/arena-static-shadow/result.d"
@@ -1662,7 +1676,7 @@ if(HS_BUILD_RUNTIME)
     set(HS_SCENE_PROBE_BAKE_INPUT
         "${CMAKE_CURRENT_BINARY_DIR}/Generations/current/scene-probe-bake-input.json")
     hs_compose_selection(scene-probe-bake-input "${HS_SCENE_PROBE_BAKE_INPUT}"
-        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_STATIC_SCENE_INPUT_RESULTS
+        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_SCENE_RENDER_RESULTS
         "${HS_SCENE_PROBE_RESULT}"
         "${HS_LIGHTING_PROBE_RESULT}"
         "${HS_QUALITY_PROFILES_RESULT}"
@@ -1699,7 +1713,7 @@ add_custom_command(
     VERBATIM)
 add_custom_command(
     OUTPUT "${HS_RUNTIME_DIRECTORY}/${HS_SHIPPING_PACK_RELATIVE_PATH}"
-    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/${HS_SHIPPING_SOURCE_RELATIVE_PATH}"
+        "${CMAKE_CURRENT_BINARY_DIR}/${HS_SHIPPING_SOURCE_RELATIVE_PATH}"
     COMMAND "$<TARGET_FILE:hs_content_linker>" --build-root "${CMAKE_CURRENT_BINARY_DIR}"
         --font "${HS_FONT_DIRECTORY}/NotoSansKR.ttf"
         --renderer-result-list "${HS_RUNTIME_FULL_RESULT_LIST}"
@@ -1719,13 +1733,18 @@ if(HS_BUILD_RUNTIME)
     add_library(hs_shipping_content OBJECT EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/${HS_SHIPPING_SOURCE_RELATIVE_PATH}")
     target_link_libraries(hs_shipping_content PRIVATE hs_runtime_contracts)
     target_link_libraries(hs_shipping_content PUBLIC hs_core)
-    if(HS_BUILD_CONTENT_TOOLS)
-        add_dependencies(hs_shipping_content hs_shipping_image)
-    endif()
     hs_configure_target(hs_shipping_content)
     target_link_libraries(ProjectHS PRIVATE hs_shipping_content)
     if(TARGET hs_experiment)
         target_link_libraries(hs_experiment PRIVATE hs_shipping_content)
+    endif()
+    if(HS_BUILD_CONTENT_TOOLS)
+        # These targets can republish the same pack that the root game opens.
+        foreach(consumer IN ITEMS hs_shipping_image hs_experiment hs_render_test_runner)
+            if(TARGET ${consumer})
+                add_dependencies(${consumer} ProjectHS)
+            endif()
+        endforeach()
     endif()
 endif()
 
@@ -1907,11 +1926,11 @@ foreach(hs_development_host IN ITEMS hs_experiment hs_render_test_runner hs_comb
     endif()
 endforeach()
 
-# D3D12 hosts load Agility and optional renderer DLLs relative to the process image.
-foreach(host IN ITEMS ProjectHS hs_experiment hs_render_test_runner hs_scene_probe_bake
+# Development hosts share the game pack and Agility SDK one directory above their executables.
+foreach(host IN ITEMS hs_experiment hs_render_test_runner hs_scene_probe_bake
         hs_static_shadow_bake hs_terrain_surface_bake hs_render_graph_multi_queue_tests
         hs_residency_streaming_tests)
     if(TARGET ${host})
-        set_property(TARGET ${host} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${HS_RUNTIME_DIRECTORY}")
+        set_property(TARGET ${host} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${HS_NATIVE_HOST_DIRECTORY}")
     endif()
 endforeach()
