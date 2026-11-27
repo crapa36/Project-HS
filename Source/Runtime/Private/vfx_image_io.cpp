@@ -1,3 +1,4 @@
+#include "vfx_stable_id.hpp"
 #include <hs/runtime/vfx_image_io.hpp>
 #include <hs/render_data/vfx_payload_ids.hpp>
 #include <hs/core/cooked_format.hpp>
@@ -8,6 +9,7 @@
 #include <string_view>
 #include <utility>
 #include <cmath>
+#include <numbers>
 #include <bit>
 #include <optional>
 namespace hs {
@@ -23,6 +25,16 @@ constexpr std::uint64_t HashEffectName(std::string_view name) noexcept
     std::uint64_t hash = 14695981039346656037ull;
     for (const unsigned char character : name) { hash ^= character; hash *= 1099511628211ull; }
     return hash;
+}
+std::uint32_t SourceSeedSalt(std::uint64_t effect_id, std::uint32_t source_id) noexcept
+{
+    const auto mix = [](std::uint32_t v) {
+        v ^= v >> 16; v *= 0x7feb352du;
+        v ^= v >> 15; v *= 0x846ca68bu;
+        return v ^ (v >> 16);
+    };
+    return mix(static_cast<std::uint32_t>(effect_id)) ^
+           mix(static_cast<std::uint32_t>(effect_id >> 32)) ^ mix(source_id);
 }
 std::uint8_t MeshIndex(std::uint32_t shape) noexcept
 {
@@ -157,86 +169,84 @@ void PrepareVfxMoteRecipes(VfxImageData &image)
     auto &outputs = image.mote_output_recipes;
     auto &sparks = image.spark_schedules;
     sparks.clear();
-    const auto valid = [](VfxRange range, std::size_t size) {
-        return range.first <= size && range.count <= size - range.first;
-    };
-    const auto hash = [](std::string_view value) {
-        std::uint32_t result = 2166136261u;
-        for (const unsigned char c : value) { result ^= c; result *= 16777619u; }
-        return result;
-    };
+    constexpr std::array spark_effects{
+        HashEffectName("particle.basic_attack"), HashEffectName("particle.skill.charged_shot"),
+        HashEffectName("particle.skill.explosive_arrow"), HashEffectName("particle.skill.piercing_shot"),
+        HashEffectName("particle.skill.ricochet_arrow"),
+        HashEffectName("particle.upgrade.arrow_rain.incoming_arrow")};
     sources.assign(p.sources.size(), {});
     for (std::size_t i = 0; i < p.sources.size(); ++i)
     {
         const auto &source = p.sources[i];
         auto &recipe = sources[i];
         recipe.cosmetic = source.type == VfxSourceType::CurlMotes && source.authoritative == 0;
-        if (valid(source.parameters, p.parameters.size()))
+        const auto parameters = p.parameters.subspan(source.parameters.first, source.parameters.count);
+        bool common_params_valid{}, rate_valid{}, residual_valid{};
         {
             bool count_seen = false, curl_seen = false, drag_seen = false;
             bool okay = true;
-            for (const auto &parameter : p.parameters.subspan(source.parameters.first, source.parameters.count))
+            for (const auto &parameter : parameters)
             {
-                if (parameter.key == hash("count"))
+                if (parameter.key == ShapeId("count"))
                 {
                     if (count_seen || parameter.type != VfxParameterType::Int ||
                         parameter.bits == 0 || parameter.bits > 1024) { okay = false; break; }
                     count_seen = true; recipe.count = parameter.bits;
                 }
-                else if (parameter.key == hash("curl") || parameter.key == hash("drag"))
+                else if (parameter.key == ShapeId("curl") || parameter.key == ShapeId("drag"))
                 {
-                    auto &seen = parameter.key == hash("curl") ? curl_seen : drag_seen;
+                    auto &seen = parameter.key == ShapeId("curl") ? curl_seen : drag_seen;
                     if (seen || parameter.type != VfxParameterType::Float) { okay = false; break; }
                     seen = true;
                     const float value = std::bit_cast<float>(parameter.bits);
                     if (!std::isfinite(value) || value < 0.0f) { okay = false; break; }
-                    (parameter.key == hash("curl") ? recipe.curl : recipe.drag) = value;
+                    (parameter.key == ShapeId("curl") ? recipe.curl : recipe.drag) = value;
                 }
                 else { okay = false; break; }
             }
-            recipe.common_params_valid = okay && count_seen;
+            common_params_valid = okay && count_seen;
         }
-        if (valid(source.parameters, p.parameters.size()) && source.parameters.count == 1)
+        if (source.parameters.count == 1)
         {
             const auto &parameter = p.parameters[source.parameters.first];
-            if (parameter.key == hash("count_per_second") && parameter.type == VfxParameterType::Int)
+            if (parameter.key == ShapeId("count_per_second") && parameter.type == VfxParameterType::Int)
             {
                 recipe.rate = std::bit_cast<std::int32_t>(parameter.bits);
-                recipe.rate_valid = recipe.rate > 0 && recipe.rate <= 1024;
+                rate_valid = recipe.rate > 0 && recipe.rate <= 1024;
             }
         }
-        if (valid(source.parameters, p.parameters.size()) && source.parameters.count == 2)
+        if (source.parameters.count == 2)
         {
             std::uint32_t residual_count{};
             float residual_speed{};
             bool okay = true;
-            for (const auto &parameter : p.parameters.subspan(source.parameters.first, source.parameters.count))
+            for (const auto &parameter : parameters)
             {
-                if (parameter.key == hash("count") && parameter.type == VfxParameterType::Int &&
+                if (parameter.key == ShapeId("count") && parameter.type == VfxParameterType::Int &&
                     !residual_count)
                     residual_count = parameter.bits;
-                else if (parameter.key == hash("inward_speed") && parameter.type == VfxParameterType::Float &&
+                else if (parameter.key == ShapeId("inward_speed") && parameter.type == VfxParameterType::Float &&
                          residual_speed == 0.0f)
                 {
                     residual_speed = std::bit_cast<float>(parameter.bits);
                 }
                 else { okay = false; break; }
             }
-            recipe.residual_valid = okay && residual_count > 0 && residual_count <= 1024 &&
+            residual_valid = okay && residual_count > 0 && residual_count <= 1024 &&
                 std::isfinite(residual_speed) && residual_speed > 0.0f;
-            if (recipe.residual_valid) { recipe.count = residual_count; recipe.speed = residual_speed; }
+            if (residual_valid) { recipe.count = residual_count; recipe.speed = residual_speed; }
         }
-        if (valid(source.parameters, p.parameters.size()) && source.parameters.count == 3)
+        if (source.parameters.count == 3)
         {
             bool count_seen = false, cone_seen = false, drag_seen = false, okay = true;
-            for (const auto &parameter : p.parameters.subspan(source.parameters.first, source.parameters.count))
+            for (const auto &parameter : parameters)
             {
-                if (parameter.key == hash("count") && parameter.type == VfxParameterType::Int &&
+                if (parameter.key == ShapeId("count") && parameter.type == VfxParameterType::Int &&
                     !count_seen && parameter.bits > 0 && parameter.bits <= 64)
                 { recipe.count = parameter.bits; count_seen = true; }
-                else if (parameter.key == hash("cone_deg") && parameter.type == VfxParameterType::Float && !cone_seen)
+                else if (parameter.key == ShapeId("cone_deg") && parameter.type == VfxParameterType::Float && !cone_seen)
                 { recipe.cone_degrees = std::bit_cast<float>(parameter.bits); cone_seen = true; }
-                else if (parameter.key == hash("drag") && parameter.type == VfxParameterType::Float && !drag_seen)
+                else if (parameter.key == ShapeId("drag") && parameter.type == VfxParameterType::Float && !drag_seen)
                 { recipe.drag = std::bit_cast<float>(parameter.bits); drag_seen = true; }
                 else { okay = false; break; }
             }
@@ -244,8 +254,87 @@ void PrepareVfxMoteRecipes(VfxImageData &image)
                 std::isfinite(recipe.cone_degrees) && recipe.cone_degrees > 0.0f && recipe.cone_degrees <= 90.0f &&
                 std::isfinite(recipe.drag) && recipe.drag >= 0.0f && recipe.drag <= 10.0f;
         }
+        recipe.output_range = source.outputs;
+        recipe.knots = {source.knots[0], source.knots[1]};
+        recipe.effect_id = p.effect_lookup[source.effect - 1].effect_id;
+        recipe.seed_salt = SourceSeedSalt(recipe.effect_id, source.stable_id);
+        const auto &effect = p.effects[source.effect - 1];
+        const bool event_effect = effect.input_mode == 0 && effect.timing_kind == 0;
+        const bool common_payload = effect.payload_kind == hs::vfx_payload::PointEvent ||
+            effect.payload_kind == hs::vfx_payload::PresentationContext;
+        const bool residual_effect = event_effect && effect.payload_kind == hs::vfx_payload::EntityAttachment &&
+            recipe.effect_id == HashEffectName("particle.skill.charged_shot.cancel");
+        const bool spark_effect = effect.input_mode == 1 && effect.timing_kind == 0 &&
+            effect.payload_kind == hs::vfx_payload::Projectile && effect.seconds <= 60 &&
+            std::find(spark_effects.begin(), spark_effects.end(), recipe.effect_id) != spark_effects.end();
+        if (spark_effect) recipe.effect_routes |= kVfxMoteProjectileSpark;
+        if (effect.input_mode == 0 && effect.timing_kind == 1 &&
+            effect.payload_kind == hs::vfx_payload::SafeGapSector)
+            recipe.effect_routes |= kVfxMoteSafeSector;
+        if (event_effect)
+        {
+            if (effect.payload_kind == hs::vfx_payload::PointEvent)
+            {
+                if (effect.seconds == .65f && recipe.effect_id == HashEffectName("particle.skill.trap"))
+                    recipe.effect_routes |= kVfxMoteTrapPoint;
+                if (recipe.effect_id == HashEffectName("particle.status.bleed_tick"))
+                    recipe.effect_routes |= kVfxMoteBleedTick;
+                if (recipe.effect_id == HashEffectName("particle.status.burn_tick"))
+                    recipe.effect_routes |= kVfxMoteBurnTick;
+            }
+            if (effect.payload_kind == hs::vfx_payload::CircleArea &&
+                recipe.effect_id == HashEffectName("particle.enemy.suicide.charge"))
+                recipe.effect_routes |= kVfxMoteSuicideCircle;
+        }
+        if (effect.input_mode == 1 && effect.timing_kind == 1)
+        {
+            if (effect.payload_kind == hs::vfx_payload::CircleArea)
+            {
+                if (recipe.effect_id == HashEffectName("persistent.trap.pending")) recipe.effect_routes |= kVfxMoteTrapPending;
+                if (recipe.effect_id == HashEffectName("persistent.trap.armed")) recipe.effect_routes |= kVfxMoteTrapArmed;
+                if (recipe.effect_id == HashEffectName("particle.upgrade.retreat.start_trap")) recipe.effect_routes |= kVfxMoteTrapRetreat;
+            }
+            if (effect.payload_kind == hs::vfx_payload::EntityAttachment)
+            {
+                if (recipe.effect_id == HashEffectName("persistent.status.bleed")) recipe.effect_routes |= kVfxMoteBleedOwner;
+                if (recipe.effect_id == HashEffectName("persistent.status.burn")) recipe.effect_routes |= kVfxMoteBurnOwner;
+                if (recipe.effect_id == HashEffectName("persistent.status.slow") ||
+                    recipe.effect_id == HashEffectName("persistent.status.mark")) recipe.effect_routes |= kVfxMoteStatusPresence;
+                if (recipe.effect_id == HashEffectName("particle.pickup.xp.idle") ||
+                    recipe.effect_id == HashEffectName("particle.pickup.heal.idle") ||
+                    recipe.effect_id == HashEffectName("particle.pickup.magnet.idle") ||
+                    recipe.effect_id == HashEffectName("particle.pickup.relic_chest.idle")) recipe.effect_routes |= kVfxMotePickupPresence;
+                if (recipe.effect_id == HashEffectName("particle.upgrade.charged.overcharge_loop")) recipe.effect_routes |= kVfxMoteChargedPresence;
+                if (recipe.effect_id == HashEffectName("particle.enemy.suicide.countdown_loop")) recipe.effect_routes |= kVfxMoteSuicidePresence;
+            }
+        }
+        const bool knots_valid = source.knot_count == 2 && source.knots[1] > source.knots[0];
+        const bool curl_source = source.type == VfxSourceType::CurlMotes && source.outputs.count != 0;
+        if (curl_source && knots_valid && common_params_valid && event_effect && common_payload)
+        {
+            recipe.burst_delay = source.knots[0] * effect.seconds;
+            recipe.burst_lifetime = (source.knots[1] - source.knots[0]) * effect.seconds;
+        }
+        recipe.residual_route_valid = curl_source && source.stable_id == ShapeId("residual_motes") &&
+            knots_valid && source.knots[0] == 0.0f && source.knots[1] == 1.0f && source.parameters.count == 2 &&
+            residual_valid && residual_effect;
+        recipe.rate_route_valid = curl_source && knots_valid && source.parameters.count == 1 && rate_valid &&
+            (!(recipe.effect_routes & kVfxMoteChargedPresence) || recipe.rate == 3) &&
+            (!(recipe.effect_routes & kVfxMotePickupPresence) ||
+                (recipe.rate == 3 && source.knots[0] == 0.0f && source.knots[1] == 1.0f));
+        recipe.tick_route_valid = curl_source && source.stable_id == ShapeId("tick_motes") &&
+            knots_valid && source.knots[0] == 0.0f && source.knots[1] == 1.0f && source.parameters.count == 1 &&
+            common_params_valid && recipe.count == 3;
+        recipe.spark_valid = curl_source && source.stable_id == ShapeId("micro_sparks") &&
+            knots_valid && source.parameters.count == 3 && recipe.spark_valid && spark_effect;
     }
-
+    const auto common_pattern = [](const VfxOutputRecord &output) -> std::uint32_t {
+        if (output.profile != VfxOutputProfile::SpriteAdd) return 0xffffffffu;
+        if (output.shape == ShapeId("soft_leaf_mote") && output.motion == VfxMotionKind::SlowUpwardHelix) return 0;
+        if (output.shape == ShapeId("small_motes") && output.motion == VfxMotionKind::VeryShortLocalDrift) return 1;
+        if (output.shape == ShapeId("diamond_motes") && output.motion == VfxMotionKind::ShortUpwardSpiral) return 2;
+        return 0xffffffffu;
+    };
     outputs.assign(p.outputs.size(), {});
     constexpr std::string_view mask_path = "Content/Textures/VFX/vfx_authored_mask_array.dds";
     constexpr std::string_view gradient_path = "Content/Textures/VFX/vfx_gradient_lut.dds";
@@ -259,55 +348,49 @@ void PrepareVfxMoteRecipes(VfxImageData &image)
         recipe.appearance.hdr = output.hdr;
         recipe.appearance.color = {output.rgba[0] * output.hdr, output.rgba[1] * output.hdr,
             output.rgba[2] * output.hdr, output.rgba[3]};
-        recipe.output_color_valid = std::isfinite(output.hdr) && output.hdr > 0.0f &&
-            std::all_of(output.rgba.begin(), output.rgba.end(),
-                [](float value) { return std::isfinite(value); }) &&
+        const bool output_color_valid = output.hdr > 0.0f &&
             output.rgba[3] >= 0.0f && output.rgba[3] <= 1.0f &&
             std::isfinite(recipe.appearance.color.x) && std::isfinite(recipe.appearance.color.y) &&
             std::isfinite(recipe.appearance.color.z);
         recipe.mask_quality_mask = 0;
-        if (valid(output.textures, p.texture_bindings.size()))
+        const auto textures = p.texture_bindings.subspan(output.textures.first, output.textures.count);
+        for (std::uint32_t quality = 0; quality < 3; ++quality)
         {
-            for (std::uint32_t quality = 0; quality < 3; ++quality)
+            bool okay = true;
+            bool selected = false;
+            for (const auto &binding : textures)
             {
-                bool okay = true;
-                bool selected = false;
-                for (const auto &binding : p.texture_bindings.subspan(output.textures.first, output.textures.count))
-                {
-                    if (binding.role != hash("authored_mask_array")) continue;
-                    if (binding.min_quality > 2 || !std::isfinite(binding.strength) ||
-                        binding.strength < 0.0f || binding.strength > 1.0f) { okay = false; break; }
-                    if (binding.min_quality > quality) continue;
-                    const auto path = TexturePath(p, binding);
-                    if (path != mask_path || selected ||
-                        binding.selection != hash("stable_seed_mod_group_size") ||
-                        !valid(binding.slices, p.slice_indices.size()) || binding.slices.count == 0)
-                    { okay = false; break; }
-                    for (const auto slice : p.slice_indices.subspan(binding.slices.first, binding.slices.count))
-                        if (slice >= 12) { okay = false; break; }
-                    if (!okay) break;
-                    recipe.mask_slices[quality] = binding.slices;
-                    recipe.mask_strengths[quality] = binding.strength;
-                    recipe.mask_present_mask |= static_cast<std::uint8_t>(1u << quality);
-                    selected = true;
-                }
-                if (okay) recipe.mask_quality_mask |= static_cast<std::uint8_t>(1u << quality);
-                else recipe.mask_present_mask &= static_cast<std::uint8_t>(~(1u << quality));
+                if (binding.role != ShapeId("authored_mask_array")) continue;
+                if (binding.strength < 0.0f || binding.strength > 1.0f) { okay = false; break; }
+                if (binding.min_quality > quality) continue;
+                const auto path = TexturePath(p, binding);
+                if (path != mask_path || selected ||
+                    binding.selection != ShapeId("stable_seed_mod_group_size") ||
+                    binding.slices.count == 0)
+                { okay = false; break; }
+                for (const auto slice : p.slice_indices.subspan(binding.slices.first, binding.slices.count))
+                    if (slice >= 12) { okay = false; break; }
+                if (!okay) break;
+                recipe.mask_slices[quality] = binding.slices;
+                recipe.mask_strengths[quality] = binding.strength;
+                recipe.mask_present_mask |= static_cast<std::uint8_t>(1u << quality);
+                selected = true;
             }
+            if (okay) recipe.mask_quality_mask |= static_cast<std::uint8_t>(1u << quality);
+            else recipe.mask_present_mask &= static_cast<std::uint8_t>(~(1u << quality));
         }
-        if (valid(output.parameters, p.parameters.size()))
         {
             bool size_seen = false, curve_seen = false, okay = true;
             for (const auto &parameter : p.parameters.subspan(output.parameters.first, output.parameters.count))
             {
-                if (parameter.key == hash("size"))
+                if (parameter.key == ShapeId("size"))
                 {
                     if (size_seen || parameter.type != VfxParameterType::Float) { okay = false; break; }
                     recipe.persistent_size = std::bit_cast<float>(parameter.bits);
                     size_seen = true;
                     if (!std::isfinite(recipe.persistent_size) || recipe.persistent_size <= 0.0f) { okay = false; break; }
                 }
-                else if (parameter.key == hash("scale_curve_ref"))
+                else if (parameter.key == ShapeId("scale_curve_ref"))
                 {
                     if (curve_seen || parameter.type != VfxParameterType::CurveRow || parameter.bits >= 7u)
                     { okay = false; break; }
@@ -317,176 +400,64 @@ void PrepareVfxMoteRecipes(VfxImageData &image)
             }
             recipe.persistent_params_valid = okay;
         }
-        if (valid(output.textures, p.texture_bindings.size()) && output.textures.count == 3)
+        bool spark_textures_valid = false;
+        if (textures.size() == 3)
         {
             bool gradient = false, curve = false, optional_mask = false, okay = true;
-            for (const auto &binding : p.texture_bindings.subspan(output.textures.first, output.textures.count))
+            for (const auto &binding : textures)
             {
                 const auto path = TexturePath(p, binding);
-                if (binding.role == hash("profile.global") && path == gradient_path && !gradient) gradient = true;
-                else if (binding.role == hash("profile.global") && path == curve_path && !curve) curve = true;
-                else if (binding.role == hash("profile.optional_detail") && path == mask_path &&
+                if (binding.role == ShapeId("profile.global") && path == gradient_path && !gradient) gradient = true;
+                else if (binding.role == ShapeId("profile.global") && path == curve_path && !curve) curve = true;
+                else if (binding.role == ShapeId("profile.optional_detail") && path == mask_path &&
                          !optional_mask && binding.slices.count == 0) optional_mask = true;
                 else { okay = false; break; }
             }
-            recipe.spark_textures_valid = okay && gradient && curve && optional_mask;
+            spark_textures_valid = okay && gradient && curve && optional_mask;
         }
-    }
-
-    constexpr std::array spark_effects{
-        HashEffectName("particle.basic_attack"), HashEffectName("particle.skill.charged_shot"),
-        HashEffectName("particle.skill.explosive_arrow"), HashEffectName("particle.skill.piercing_shot"),
-        HashEffectName("particle.skill.ricochet_arrow"),
-        HashEffectName("particle.upgrade.arrow_rain.incoming_arrow")};
-    for (std::size_t i = 0; i < p.sources.size(); ++i)
-    {
-        const auto &source = p.sources[i];
-        auto &recipe = sources[i];
-        recipe.stable_id = source.stable_id;
-        recipe.output_range = source.outputs;
-        recipe.knots = {source.knots[0], source.knots[1]};
-        recipe.output_range_valid = valid(source.outputs, p.outputs.size());
-        const bool effect_valid = source.effect && source.effect <= p.effects.size() &&
-            p.effects[source.effect - 1].handle == source.effect;
-        bool event_effect = false, common_payload = false, residual_effect = false, spark_effect = false;
-        if (effect_valid)
-        {
-            recipe.effect_id = p.effect_lookup[source.effect - 1].effect_id;
-            const auto &effect = p.effects[source.effect - 1];
-            event_effect = effect.input_mode == 0 && effect.timing_kind == 0 &&
-                std::isfinite(effect.seconds) && effect.seconds > 0;
-            common_payload = effect.payload_kind == hs::vfx_payload::PointEvent ||
-                effect.payload_kind == hs::vfx_payload::PresentationContext;
-            residual_effect = event_effect && effect.payload_kind == hs::vfx_payload::EntityAttachment &&
-                recipe.effect_id == HashEffectName("particle.skill.charged_shot.cancel");
-            spark_effect = effect.input_mode == 1 && effect.timing_kind == 0 &&
-                effect.payload_kind == hs::vfx_payload::Projectile && std::isfinite(effect.seconds) &&
-                effect.seconds > 0 && effect.seconds <= 60 &&
-                std::find(spark_effects.begin(), spark_effects.end(), recipe.effect_id) != spark_effects.end();
-            const bool identified = effect.sources.count != 0;
-            if (identified && event_effect && effect.payload_kind == hs::vfx_payload::PointEvent)
-                recipe.effect_routes |= kVfxMoteBurstPoint;
-            if (identified && event_effect && effect.payload_kind == hs::vfx_payload::PresentationContext)
-                recipe.effect_routes |= kVfxMoteBurstContext;
-            if (identified && residual_effect) recipe.effect_routes |= kVfxMoteResidualEntity;
-            if (identified && spark_effect) recipe.effect_routes |= kVfxMoteProjectileSpark;
-            if (identified && effect.input_mode == 0 && effect.timing_kind == 1 &&
-                effect.payload_kind == hs::vfx_payload::SafeGapSector)
-                recipe.effect_routes |= kVfxMoteSafeSector;
-            if (identified && effect.input_mode == 0 && effect.timing_kind == 0)
-            {
-                if (effect.payload_kind == hs::vfx_payload::PointEvent)
-                {
-                    if (effect.seconds == .65f && recipe.effect_id == HashEffectName("particle.skill.trap"))
-                        recipe.effect_routes |= kVfxMoteTrapPoint;
-                    if (event_effect && recipe.effect_id == HashEffectName("particle.status.bleed_tick"))
-                        recipe.effect_routes |= kVfxMoteBleedTick;
-                    if (event_effect && recipe.effect_id == HashEffectName("particle.status.burn_tick"))
-                        recipe.effect_routes |= kVfxMoteBurnTick;
-                }
-                if (effect.payload_kind == hs::vfx_payload::CircleArea &&
-                    recipe.effect_id == HashEffectName("particle.enemy.suicide.charge"))
-                    recipe.effect_routes |= kVfxMoteSuicideCircle;
-            }
-            if (identified && effect.input_mode == 1 && effect.timing_kind == 1)
-            {
-                if (effect.payload_kind == hs::vfx_payload::CircleArea)
-                {
-                    if (recipe.effect_id == HashEffectName("persistent.trap.pending")) recipe.effect_routes |= kVfxMoteTrapPending;
-                    if (recipe.effect_id == HashEffectName("persistent.trap.armed")) recipe.effect_routes |= kVfxMoteTrapArmed;
-                    if (recipe.effect_id == HashEffectName("particle.upgrade.retreat.start_trap")) recipe.effect_routes |= kVfxMoteTrapRetreat;
-                }
-                if (effect.payload_kind == hs::vfx_payload::EntityAttachment)
-                {
-                    if (recipe.effect_id == HashEffectName("persistent.status.bleed")) recipe.effect_routes |= kVfxMoteBleedOwner;
-                    if (recipe.effect_id == HashEffectName("persistent.status.burn")) recipe.effect_routes |= kVfxMoteBurnOwner;
-                    if (recipe.effect_id == HashEffectName("persistent.status.slow") ||
-                        recipe.effect_id == HashEffectName("persistent.status.mark")) recipe.effect_routes |= kVfxMoteStatusPresence;
-                    if (recipe.effect_id == HashEffectName("particle.pickup.xp.idle") ||
-                        recipe.effect_id == HashEffectName("particle.pickup.heal.idle") ||
-                        recipe.effect_id == HashEffectName("particle.pickup.magnet.idle") ||
-                        recipe.effect_id == HashEffectName("particle.pickup.relic_chest.idle")) recipe.effect_routes |= kVfxMotePickupPresence;
-                    if (recipe.effect_id == HashEffectName("particle.upgrade.charged.overcharge_loop")) recipe.effect_routes |= kVfxMoteChargedPresence;
-                    if (recipe.effect_id == HashEffectName("particle.enemy.suicide.countdown_loop")) recipe.effect_routes |= kVfxMoteSuicidePresence;
-                }
-            }
-        }
-        const bool knots_valid = source.knot_count == 2 && std::isfinite(source.knots[0]) &&
-            std::isfinite(source.knots[1]) && source.knots[0] >= 0.0f &&
-            source.knots[1] > source.knots[0] && source.knots[1] <= 1.0f;
-        const bool curl_source = effect_valid && source.type == VfxSourceType::CurlMotes &&
-            valid(source.parameters, p.parameters.size()) && recipe.output_range_valid &&
-            source.outputs.count != 0;
-        recipe.common_route_valid = curl_source && knots_valid && recipe.common_params_valid && event_effect && common_payload;
-        recipe.residual_route_valid = curl_source && source.stable_id == hash("residual_motes") &&
-            knots_valid && source.knots[0] == 0.0f && source.knots[1] == 1.0f && source.parameters.count == 2 &&
-            recipe.residual_valid && residual_effect;
-        recipe.rate_route_valid = curl_source && knots_valid && source.parameters.count == 1 && recipe.rate_valid &&
-            (!(recipe.effect_routes & kVfxMoteChargedPresence) || recipe.rate == 3) &&
-            (!(recipe.effect_routes & kVfxMotePickupPresence) ||
-                (recipe.rate == 3 && source.knots[0] == 0.0f && source.knots[1] == 1.0f));
-        recipe.tick_route_valid = curl_source && source.stable_id == hash("tick_motes") &&
-            knots_valid && source.knots[0] == 0.0f && source.knots[1] == 1.0f && source.parameters.count == 1 &&
-            recipe.common_params_valid && recipe.count == 3;
-        recipe.spark_valid = curl_source && source.stable_id == hash("micro_sparks") &&
-            knots_valid && source.parameters.count == 3 && recipe.spark_valid && spark_effect;
-    }
-    const auto common_pattern = [&](const VfxOutputRecord &output) -> std::uint32_t {
-        if (output.profile != VfxOutputProfile::SpriteAdd) return 0xffffffffu;
-        if (output.shape == hash("soft_leaf_mote") && output.motion == VfxMotionKind::SlowUpwardHelix) return 0;
-        if (output.shape == hash("small_motes") && output.motion == VfxMotionKind::VeryShortLocalDrift) return 1;
-        if (output.shape == hash("diamond_motes") && output.motion == VfxMotionKind::ShortUpwardSpiral) return 2;
-        return 0xffffffffu;
-    };
-    for (std::size_t i = 0; i < p.outputs.size(); ++i)
-    {
-        const auto &output = p.outputs[i];
-        auto &recipe = outputs[i];
-        recipe.empty_parameters_valid = valid(output.parameters, p.parameters.size()) &&
-            output.parameters.count == 0;
-        if (output.source >= sources.size()) continue;
+        const bool empty_parameters = output.parameters.count == 0;
         auto &source = sources[output.source];
-        const bool linked = source.output_range_valid &&
-            i >= source.output_range.first && i - source.output_range.first < source.output_range.count;
-        if (!linked) continue;
-        recipe.common_recipe_index = source.common_route_valid && recipe.empty_parameters_valid
+        recipe.common_recipe_index = source.burst_lifetime > 0 && output_color_valid && empty_parameters
             ? common_pattern(output) : 0xffffffffu;
-        recipe.residual_route_valid = source.residual_route_valid && recipe.empty_parameters_valid &&
+        recipe.residual_route_valid = source.residual_route_valid && output_color_valid && empty_parameters &&
             output.profile == VfxOutputProfile::SpriteAdd &&
-            output.shape == hash("camera_billboard") &&
-            output.motion == VfxMotionKind::ParticlesPulledInward && recipe.min_quality <= 2 &&
+            output.shape == ShapeId("camera_billboard") &&
+            output.motion == VfxMotionKind::ParticlesPulledInward &&
             std::all_of(output.rgba.begin(), output.rgba.end(),
-                [](float value) { return std::isfinite(value) && value >= 0.0f; });
+                [](float value) { return value >= 0.0f; });
+        if (recipe.common_recipe_index != 0xffffffffu || recipe.residual_route_valid)
+        {
+            const auto &effect = p.effects[p.sources[output.source].effect - 1];
+            auto &routes = sources[effect.sources.first].effect_routes;
+            if (recipe.residual_route_valid) routes |= kVfxMoteResidualEntity;
+            else if (effect.payload_kind == hs::vfx_payload::PointEvent) routes |= kVfxMoteBurstPoint;
+            else routes |= kVfxMoteBurstContext;
+        }
         const bool soft_disc = output.profile == VfxOutputProfile::SpriteAdd &&
-            output.shape == hash("soft_motes") && output.shape_domain == hash("sprite") &&
-            output.shape_scale_rule == hash("component_size") && output.shape_component_kind == hash("particle") &&
-            output.coverage_type == hash("analytic") && output.coverage_ref == hash("soft_disc") &&
-            output.motion == VfxMotionKind::RareInwardDrift && recipe.empty_parameters_valid;
+            output.shape == ShapeId("soft_motes") && output.shape_domain == ShapeId("sprite") &&
+            output.shape_scale_rule == ShapeId("component_size") && output.shape_component_kind == ShapeId("particle") &&
+            output.coverage_type == ShapeId("analytic") && output.coverage_ref == ShapeId("soft_disc") &&
+            output.motion == VfxMotionKind::RareInwardDrift && empty_parameters;
         recipe.rate_route_valid = source.rate_route_valid && soft_disc &&
-            source.stable_id == hash("ambient_motes") && source.knots[0] == 0.0f &&
+            p.sources[output.source].stable_id == ShapeId("ambient_motes") && source.knots[0] == 0.0f &&
             source.knots[1] == 1.0f && source.output_range.count == 1 && source.rate == 3 &&
             recipe.min_quality == static_cast<std::uint32_t>(VfxQuality::Medium) &&
-            recipe.output_color_valid;
-        recipe.persistent_route_valid = source.rate_route_valid && soft_disc && recipe.output_color_valid &&
-            ((source.effect_routes & (kVfxMoteChargedPresence | kVfxMotePickupPresence))
-                ? recipe.min_quality == static_cast<std::uint32_t>(VfxQuality::Medium)
-                : recipe.min_quality <= 2);
-        recipe.tick_route_valid = source.tick_route_valid && recipe.empty_parameters_valid &&
-            output.profile == VfxOutputProfile::SpriteAdd && output.shape == hash("small_motes") &&
-            output.motion == VfxMotionKind::VeryShortLocalDrift && output.shape_domain == hash("sprite") &&
-            output.shape_scale_rule == hash("component_size") && output.shape_component_kind == hash("particle") &&
-            output.coverage_type == hash("analytic") && output.coverage_ref == hash("diamond_spark") &&
-            recipe.min_quality <= 2;
+            output_color_valid;
+        recipe.persistent_route_valid = source.rate_route_valid && soft_disc && output_color_valid &&
+            (!(source.effect_routes & (kVfxMoteChargedPresence | kVfxMotePickupPresence)) ||
+             recipe.min_quality == static_cast<std::uint32_t>(VfxQuality::Medium));
+        recipe.tick_route_valid = source.tick_route_valid && output_color_valid && empty_parameters &&
+            output.profile == VfxOutputProfile::SpriteAdd && output.shape == ShapeId("small_motes") &&
+            output.motion == VfxMotionKind::VeryShortLocalDrift && output.shape_domain == ShapeId("sprite") &&
+            output.shape_scale_rule == ShapeId("component_size") && output.shape_component_kind == ShapeId("particle") &&
+            output.coverage_type == ShapeId("analytic") && output.coverage_ref == ShapeId("diamond_spark");
         const bool spark = source.spark_schedule == 0xffffffffu && source.spark_valid &&
-            recipe.spark_textures_valid && recipe.output_color_valid && recipe.empty_parameters_valid &&
-            output.profile == VfxOutputProfile::SpriteAdd && output.shape == hash("velocity_billboard") &&
-            output.shape_domain == hash("sprite") && output.shape_scale_rule == hash("component_size") &&
-            output.shape_component_kind == hash("particle") && output.coverage_type == hash("analytic") &&
-            output.coverage_ref == hash("velocity_streak") &&
-            output.motion == VfxMotionKind::SparseRearwardSparks && recipe.min_quality <= 2 &&
-            std::isfinite(output.motion_rate_hz) && output.motion_rate_hz >= 0.0f &&
-            std::isfinite(output.motion_amplitude) && output.motion_amplitude >= 0.0f && output.motion_amplitude <= 1.0f &&
-            std::isfinite(output.motion_inset_fraction) && output.motion_inset_fraction >= 0.0f && output.motion_inset_fraction <= 1.0f;
+            spark_textures_valid && output_color_valid && empty_parameters &&
+            output.profile == VfxOutputProfile::SpriteAdd && output.shape == ShapeId("velocity_billboard") &&
+            output.shape_domain == ShapeId("sprite") && output.shape_scale_rule == ShapeId("component_size") &&
+            output.shape_component_kind == ShapeId("particle") && output.coverage_type == ShapeId("analytic") &&
+            output.coverage_ref == ShapeId("velocity_streak") &&
+            output.motion == VfxMotionKind::SparseRearwardSparks;
         if (spark)
         {
             const auto seconds = p.effects[p.sources[output.source].effect - 1].seconds;
@@ -1313,7 +1284,8 @@ void PrepareVfxRibbonLinkRecipes(const VfxProgramView &program,
             effect.payload_kind != payload)
             continue;
         if ((kind == VfxRibbonLinkKind::CapturedPath || kind == VfxRibbonLinkKind::CapturedLine ||
-             kind == VfxRibbonLinkKind::CapturedContext || kind == VfxRibbonLinkKind::PickupCollect) &&
+             kind == VfxRibbonLinkKind::CapturedContext || kind == VfxRibbonLinkKind::PickupCollect ||
+             kind == VfxRibbonLinkKind::ArrowRain) &&
             (!std::isfinite(effect.seconds) || effect.seconds <= 0.0f))
             continue;
         auto &recipe = effect_recipes[effect_index];
@@ -1321,8 +1293,6 @@ void PrepareVfxRibbonLinkRecipes(const VfxProgramView &program,
         recipe.importance = effect.importance;
         recipe.kind = kind;
         recipe.seconds = effect.seconds;
-        recipe.window_start = kind == VfxRibbonLinkKind::PickupCollect ? .1f : 0.0f;
-        recipe.window_end = 1.0f;
         recipe.outputs.first = static_cast<std::uint32_t>(output_recipes.size());
         bool core_found = false;
         if (kind != VfxRibbonLinkKind::PickupCollect)
@@ -1387,6 +1357,8 @@ void PrepareVfxRibbonLinkRecipes(const VfxProgramView &program,
                         prepared.output.width_head = output.width;
                         prepared.output.width_tail = output.width;
                         recipe.segments = output.segments;
+                        recipe.start_seconds = source.knots[0] * effect.seconds;
+                        recipe.history_seconds = effect.seconds - recipe.start_seconds;
                     }
                     else
                     {
@@ -1414,7 +1386,12 @@ void PrepareVfxRibbonLinkRecipes(const VfxProgramView &program,
             }
         }
         recipe.outputs.count = static_cast<std::uint32_t>(output_recipes.size()) - recipe.outputs.first;
-        if (recipe.kind != VfxRibbonLinkKind::Unsupported && recipe.outputs.count == 0)
+        if (kind == VfxRibbonLinkKind::PickupCollect && recipe.outputs.count > 1)
+        {
+            output_recipes.resize(recipe.outputs.first);
+            recipe.outputs.count = 0;
+        }
+        if (recipe.outputs.count == 0)
             recipe.kind = VfxRibbonLinkKind::Unsupported;
     }
 }
@@ -1591,8 +1568,9 @@ void PrepareVfxDistortionRecipes(VfxProgramView p, std::vector<VfxRange> &ranges
                 }
                 if(!params_ok||!has_strength||!std::isfinite(strength)||strength<=0||!std::isfinite(radius)||radius<=0||
                    (explicit_radius&&!has_radius)||(radial&&!has_falloff))continue;
-                recipes.push_back({effect_id,e.handle,s.stable_id,e.payload_kind,e.importance,e.input_mode,e.timing_kind,
-                    o.min_quality,s.knot_count,shape->kind,o.motion,s.knots,e.seconds,radius,strength,o.rgba[3]});
+                const auto seed_xor = VfxIdMix(effect_id) ^ VfxIdMix(s.stable_id) ^ VfxIdMix(static_cast<std::uint64_t>(o.motion));
+                recipes.push_back({seed_xor,e.payload_kind,e.importance,e.input_mode,e.timing_kind,
+                    o.min_quality,s.knot_count,shape->kind,s.knots,e.seconds,radius,strength,o.rgba[3]});
             }
         }
         range.count=static_cast<std::uint32_t>(recipes.size())-range.first;
@@ -1668,7 +1646,8 @@ void PrepareVfxDecalRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     else {texture_ok=false;break;}
                 }
                 if(!texture_ok||!global||!detail||(kind==VfxDecalKind::Organic&&!coverage))continue;
-                recipes.push_back({effect_id,e.handle,s.stable_id,e.payload_kind,e.importance,e.input_mode,e.timing_kind,
+                const auto seed_xor = VfxIdMix(effect_id) ^ VfxIdMix(s.stable_id) ^ VfxIdMix(static_cast<std::uint64_t>(o.motion));
+                recipes.push_back({seed_xor,e.payload_kind,e.importance,e.input_mode,e.timing_kind,
                     o.min_quality,s.knot_count,kind,s.knots,e.seconds,o.hdr,o.rgba[3],edge_glow,
                     {o.rgba[0],o.rgba[1],o.rgba[2]},o.gradient_row,base_cells,slice_base,texture_min_quality});
             }
@@ -1682,7 +1661,6 @@ void PrepareVfxLightRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
 {
     ranges.assign(p.effects.size(), {}); recipes.clear();
     const auto valid_range=[](VfxRange r,std::size_t n){return r.first<=n && r.count<=n-r.first;};
-    const auto mix=[](std::uint64_t v){v^=v>>30;v*=0xbf58476d1ce4e5b9ull;v^=v>>27;v*=0x94d049bb133111ebull;return v^(v>>31);};
     for(std::size_t ei=0;ei<p.effects.size();++ei)
     {
         auto &range=ranges[ei]; range.first=static_cast<std::uint32_t>(recipes.size());
@@ -1728,7 +1706,7 @@ void PrepareVfxLightRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                 if(!std::isfinite(o.rgba[0])||!std::isfinite(o.rgba[1])||!std::isfinite(o.rgba[2])||o.rgba[0]<0||o.rgba[1]<0||o.rgba[2]<0||
                     !std::isfinite(o.hdr)||o.hdr<=0||!std::isfinite(o.rgba[3])||o.rgba[3]<0||o.rgba[3]>1)continue;
                 const auto output_id=(static_cast<std::uint64_t>(o.motion)<<32)|o.gradient_row;
-                recipes.push_back({mix(effect_id)^mix(source.stable_id)^mix(output_id),e.payload_kind,e.importance,o.min_quality,source.knot_count,
+                recipes.push_back({VfxIdMix(effect_id)^VfxIdMix(source.stable_id)^VfxIdMix(output_id),e.payload_kind,e.importance,o.min_quality,source.knot_count,
                     e.seconds,metres,source.knots,{o.rgba[0],o.rgba[1],o.rgba[2]},o.hdr*o.rgba[3],keys,interpolation,hero});
             }
         }
@@ -1746,12 +1724,11 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
         const auto &effect=p.effects[ei]; auto &range=ranges[ei];
         range.first=static_cast<std::uint32_t>(recipes.size());
         const auto effect_id=p.effect_lookup[ei].effect_id;
-        const auto base_recipe=[&](std::uint32_t si, std::uint32_t oi, const VfxSourceRecord &source,
+        const auto base_recipe=[&](std::uint32_t oi, const VfxSourceRecord &source,
                                    const VfxOutputRecord &output, VfxGroundRecipeKind kind){
             VfxGroundRecipe recipe{};
-            recipe.source_index=si;
             recipe.output_index=oi; recipe.gradient_row=output.gradient_row; recipe.payload_kind=effect.payload_kind;
-            recipe.timing_kind=effect.timing_kind; recipe.min_quality=output.min_quality;
+            recipe.min_quality=output.min_quality;
             recipe.kind=kind;
             recipe.knot_count=source.knot_count; recipe.knots=source.knots; recipe.seconds=effect.seconds;
             recipe.hdr_rgb={output.rgba[0]*output.hdr,output.rgba[1]*output.hdr,output.rgba[2]*output.hdr};
@@ -1773,6 +1750,12 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
             return found?std::optional<std::uint32_t>{found->bits}:std::nullopt;
         };
         std::uint32_t profiles{};
+        if (effect.input_mode == 0 && effect.timing_kind == 0 && std::isfinite(effect.seconds) &&
+            effect.seconds > 0.0f && effect.sources.count == 2 && effect.payload_kind == hs::vfx_payload::PresentationContext)
+        {
+            if (effect_id == HashEffectName("particle.session.wave_start")) profiles |= kVfxGroundEventWaveStart;
+            else if (effect_id == HashEffectName("particle.session.wave_warning")) profiles |= kVfxGroundEventWaveWarning;
+        }
         for(std::uint32_t si=effect.sources.first;si<effect.sources.first+effect.sources.count;++si)
         {
             const auto &source=p.sources[si];
@@ -1815,7 +1798,7 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     const auto edge=parameter(ShapeId("edge_width"));
                     if(!start || !end || !edge || *start<=0 || *end<=*start || *edge<=0) continue;
                     VfxGroundRecipe recipe{};
-                    recipe=base_recipe(si,oi,source,output,VfxGroundRecipeKind::ExpandingRing);
+                    recipe=base_recipe(oi,source,output,VfxGroundRecipeKind::ExpandingRing);
                     recipe.primary=*start; recipe.secondary=*end; recipe.tertiary=*edge;
                     recipes.push_back(recipe);
                     continue;
@@ -1827,12 +1810,14 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     std::isfinite(output.hdr) && output.hdr>0 &&
                     std::all_of(output.rgba.begin(),output.rgba.end(),[](float v){return std::isfinite(v);}))
                 {
+                    if (effect.handle != ei + 1 || effect.input_mode != 0 || effect.timing_kind != 1 ||
+                        effect.payload_kind != hs::vfx_payload::SafeGapSector) continue;
                     const auto spokes=parameter_bits(output,ShapeId("spokes"),VfxParameterType::Int);
                     const auto rings=parameter_bits(output,ShapeId("ring_count"),VfxParameterType::Int);
                     const auto speed=parameter_bits(output,ShapeId("rotation_speed"),VfxParameterType::Float);
                     if(!spokes || !rings || !speed || !*spokes || !*rings || *spokes>0x7fffffffu || *rings>0x7fffffffu ||
                         !std::isfinite(std::bit_cast<float>(*speed))) continue;
-                    auto recipe=base_recipe(si,oi,source,output,VfxGroundRecipeKind::SafeSector);
+                    auto recipe=base_recipe(oi,source,output,VfxGroundRecipeKind::SafeSector);
                     recipe.tick_count=*spokes; recipe.pulse_curve_interpolation=*rings;
                     recipe.primary=std::bit_cast<float>(*speed);
                     recipes.push_back(recipe);
@@ -1865,7 +1850,7 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     if(!primary || (ring&&(!aa || *aa!=ShapeId("fwidth")))) continue;
                     const float value=std::bit_cast<float>(*primary);
                     if(!std::isfinite(value)||value<=0||(ring&&value>=.65f)) continue;
-                    auto recipe=base_recipe(si,oi,source,output,ring?VfxGroundRecipeKind::ChargedBoundary:VfxGroundRecipeKind::ChargedInterior);
+                    auto recipe=base_recipe(oi,source,output,ring?VfxGroundRecipeKind::ChargedBoundary:VfxGroundRecipeKind::ChargedInterior);
                     recipe.shape = ring ? VfxGroundShape::StateRing : VfxGroundShape::Circle;
                     recipe.primary=value;
                     recipes.push_back(recipe);
@@ -1911,7 +1896,7 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                        kind==VfxGroundRecipeKind::BrokenCrown || kind==VfxGroundRecipeKind::ClosedCrownRing)
                     {
                         if(output.rgba[3]<0.0f || output.rgba[3]>1.0f) continue;
-                        VfxGroundRecipe recipe=base_recipe(si,oi,source,output,kind);
+                        VfxGroundRecipe recipe=base_recipe(oi,source,output,kind);
                         if(kind==VfxGroundRecipeKind::StateRing)
                         {
                             recipe.texture_contract_valid=PrepareStateRingTextureContract(p,output,false);
@@ -1992,7 +1977,7 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                         !std::isfinite(output.motion_amplitude) || output.motion_amplitude<0 || output.motion_amplitude>1 ||
                         !std::isfinite(output.motion_inset_fraction) || output.motion_inset_fraction<0 || output.motion_inset_fraction>1 ||
                         !std::all_of(output.rgba.begin(),output.rgba.end(),[](float v){return std::isfinite(v);})) continue;
-                    VfxGroundRecipe recipe=base_recipe(si,oi,source,output,authored_kind);
+                    VfxGroundRecipe recipe=base_recipe(oi,source,output,authored_kind);
                     if(authored_kind==VfxGroundRecipeKind::HexConstellation)
                     {
                         const auto segments=parameter_bits(output,ShapeId("segments"),VfxParameterType::Int);
@@ -2115,7 +2100,7 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     !std::all_of(output.rgba.begin(),output.rgba.end(),[](float v){return std::isfinite(v);}) ||
                     !std::isfinite(output.motion_rate_hz)||!std::isfinite(output.motion_amplitude)||
                     !std::isfinite(output.motion_inset_fraction)) continue;
-                auto recipe=base_recipe(si,oi,source,output,kind);
+                auto recipe=base_recipe(oi,source,output,kind);
                 const bool ring_gaps = effect.payload_kind == hs::vfx_payload::RingWithGaps;
                 const bool circle = effect.payload_kind == hs::vfx_payload::CircleArea;
                 const bool context = effect.payload_kind == hs::vfx_payload::PresentationContext;
@@ -2153,27 +2138,46 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
             if (source_rows.empty()) continue;
             auto &group = source_rows.front();
             group.source_row_count = static_cast<std::uint32_t>(source_rows.size());
+            if (effect.sources.count == 2)
+                group.context_source = static_cast<std::uint8_t>(si - effect.sources.first);
+            if (profiles & (kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning))
+            {
+                const bool first = group.context_source == 0;
+                const auto expected_id = (profiles & kVfxGroundEventWaveWarning)
+                    ? (first ? ShapeId("danger_boundary") : ShapeId("radial_ticks"))
+                    : (first ? ShapeId("gameplay_boundary") : ShapeId("interior_secondary"));
+                group.wave_source_supported = source.outputs.count == 1 && source.parameters.count == 0 &&
+                    valid(source.parameters,p.parameters.size()) && source.stable_id == expected_id;
+            }
             for(const auto &recipe : source_rows)
             {
                 const auto profile=p.outputs[recipe.output_index].profile;
                 if(profile==VfxOutputProfile::GroundSdfAdd)profiles|=kVfxGroundEventDirectAdd;
                 if(profile==VfxOutputProfile::GroundSdfSoft)profiles|=kVfxGroundEventDirectSoft;
+                if (effect.input_mode == 1)
+                {
+                    if (recipe.direct_output) group.source_outputs |= GroundDirectShape;
+                    if (recipe.kind == VfxGroundRecipeKind::RepeatingChevron && effect.timing_kind == 1 &&
+                        effect.payload_kind == hs::vfx_payload::LineArea)
+                        group.source_outputs |= GroundRepeatingChevron;
+                }
                 if (effect.input_mode != 0) continue;
                 switch (recipe.kind)
                 {
-                case VfxGroundRecipeKind::ExpandingRing: group.source_event_outputs |= GroundExpandingRing; break;
-                case VfxGroundRecipeKind::HexConstellation: group.source_event_outputs |= GroundHexConstellation; break;
-                case VfxGroundRecipeKind::BossSignature: group.source_event_outputs |= GroundBossSignature; break;
+                case VfxGroundRecipeKind::ExpandingRing: group.source_outputs |= GroundExpandingRing; break;
+                case VfxGroundRecipeKind::HexConstellation: group.source_outputs |= GroundHexConstellation; break;
+                case VfxGroundRecipeKind::BossSignature: group.source_outputs |= GroundBossSignature; break;
                 case VfxGroundRecipeKind::CrossRing:
                 case VfxGroundRecipeKind::BrokenHex:
-                case VfxGroundRecipeKind::AxialFracture: group.source_event_outputs |= GroundContactShape; break;
+                case VfxGroundRecipeKind::AxialFracture: group.source_outputs |= GroundContactShape; break;
                 default:
                     // Wave context emits its arena circle through the dedicated wave path.
                     if (recipe.direct_output && effect.payload_kind != hs::vfx_payload::PresentationContext)
-                        group.source_event_outputs |= GroundDirectShape;
+                        group.source_outputs |= GroundDirectShape;
                     break;
                 }
             }
+            if (effect.input_mode == 1 && group.source_outputs) profiles |= kVfxGroundPersistentGeometry;
         }
         range.count=static_cast<std::uint32_t>(recipes.size())-range.first;
         if(range.count)
@@ -2187,14 +2191,6 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
             }
             if(effect_id==HashEffectName("particle.skill.charged_shot.pulse"))
                 profiles|=kVfxGroundEventChargedPulse;
-            if((profiles&kVfxGroundEventFixedDuration) && effect.sources.count==2 &&
-                effect.payload_kind==hs::vfx_payload::PresentationContext)
-            {
-                if(effect_id==HashEffectName("particle.session.wave_start"))
-                    profiles|=kVfxGroundEventWaveStart;
-                else if(effect_id==HashEffectName("particle.session.wave_warning"))
-                    profiles|=kVfxGroundEventWaveWarning;
-            }
             if(effect.input_mode==1 && effect.timing_kind==1 &&
                 effect.payload_kind==hs::vfx_payload::EntityAttachment)
             {
@@ -2215,22 +2211,6 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                 if(charged) profiles|=kVfxGroundEntityCharged;
             }
             recipes[range.first].admission_profiles=profiles;
-            const auto wave_profiles = profiles & (kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning);
-            if (wave_profiles != 0)
-            {
-                const bool warning = (wave_profiles & kVfxGroundEventWaveWarning) != 0;
-                for (auto &row : std::span(recipes).subspan(range.first, range.count))
-                {
-                    const auto &source = p.sources[row.source_index];
-                    const auto offset = row.source_index - effect.sources.first;
-                    const auto expected_source_id = warning
-                        ? (offset == 0 ? ShapeId("danger_boundary") : ShapeId("radial_ticks"))
-                        : (offset == 0 ? ShapeId("gameplay_boundary") : ShapeId("interior_secondary"));
-                    row.wave_source_supported = source.outputs.count == 1 &&
-                        source.parameters.count == 0 && valid(source.parameters,p.parameters.size()) &&
-                        source.stable_id == expected_source_id;
-                }
-            }
         }
     }
 }
@@ -2460,6 +2440,26 @@ void PrepareVfxFlashRecipes(VfxProgramView p, std::vector<VfxFlashEffectRecipe> 
     }
 }
 
+struct PersistentStatusRoute { std::uint64_t id; PersistentVfxKind kind; std::uint32_t payload; bool fixed, bleed; };
+constexpr PersistentStatusRoute kPersistentStatusRoutes[]{
+    {HashEffectName("particle.player.bow_draw"), PersistentVfxKind::PlayerBowDraw, hs::vfx_payload::EntityAttachment, false, false},
+    {HashEffectName("particle.upgrade.charged.full_ready"), PersistentVfxKind::ChargedFullReady, hs::vfx_payload::EntityAttachment, true, false},
+    {HashEffectName("particle.upgrade.empowered_ready"), PersistentVfxKind::EmpoweredReady, hs::vfx_payload::EntityAttachment, false, false},
+    {HashEffectName("particle.upgrade.retarget"), PersistentVfxKind::MultishotRetarget, hs::vfx_payload::ProjectilePath, true, false},
+    {HashEffectName("particle.upgrade.ricochet.bleed_extend"), PersistentVfxKind::RicochetBleedExtend, hs::vfx_payload::EntityAttachment, true, true},
+};
+
+const PersistentStatusRoute *FindPersistentStatusRoute(const VfxEffectRecord &effect, std::uint64_t id)
+{
+    if (effect.input_mode != 1) return nullptr;
+    for (const auto &route : kPersistentStatusRoutes)
+        if (id == route.id && effect.payload_kind == route.payload &&
+            effect.timing_kind == (route.fixed ? 0u : 1u) &&
+            (!route.fixed || (std::isfinite(effect.seconds) && effect.seconds > 0.0f)))
+            return &route;
+    return nullptr;
+}
+
 void PrepareVfxPersistentFlashRecipes(VfxProgramView p,
     std::vector<VfxRange> &stamp_ranges, std::vector<VfxPersistentStampRecipe> &stamps,
     std::vector<VfxRange> &fire_ranges, std::vector<VfxPersistentFireRecipe> &fire,
@@ -2527,25 +2527,14 @@ void PrepareVfxPersistentFlashRecipes(VfxProgramView p,
     };
     stamp_ranges.assign(p.effects.size(), {});
     stamps.clear();
-    struct StampRoute { std::uint64_t id; PersistentVfxKind kind; std::uint32_t payload; bool fixed, bleed; };
-    constexpr StampRoute stamp_routes[]{
-        {HashEffectName("particle.player.bow_draw"), PersistentVfxKind::PlayerBowDraw, hs::vfx_payload::EntityAttachment, false, false},
-        {HashEffectName("particle.upgrade.charged.full_ready"), PersistentVfxKind::ChargedFullReady, hs::vfx_payload::EntityAttachment, true, false},
-        {HashEffectName("particle.upgrade.empowered_ready"), PersistentVfxKind::EmpoweredReady, hs::vfx_payload::EntityAttachment, false, false},
-        {HashEffectName("particle.upgrade.retarget"), PersistentVfxKind::MultishotRetarget, hs::vfx_payload::ProjectilePath, true, false},
-        {HashEffectName("particle.upgrade.ricochet.bleed_extend"), PersistentVfxKind::RicochetBleedExtend, hs::vfx_payload::EntityAttachment, true, true},
-    };
     for (std::size_t ei = 0; ei < p.effects.size(); ++ei)
     {
         const auto &effect = p.effects[ei];
         auto &range = stamp_ranges[ei];
         range.first = static_cast<std::uint32_t>(stamps.size());
-        if (effect.handle != ei + 1 || effect.input_mode != 1 || !valid(effect.sources, p.sources.size())) continue;
-        for (const auto &route : stamp_routes)
+        if (effect.handle != ei + 1 || !valid(effect.sources, p.sources.size())) continue;
+        if (const auto *route = FindPersistentStatusRoute(effect, p.effect_lookup[ei].effect_id))
         {
-            if (!matches_effect(effect.handle, route.id) || effect.payload_kind != route.payload ||
-                effect.timing_kind != (route.fixed ? 0u : 1u) ||
-                (route.fixed && (!std::isfinite(effect.seconds) || effect.seconds <= 0.0f))) continue;
             for (std::uint32_t si = effect.sources.first; si < effect.sources.first + effect.sources.count; ++si)
             {
                 const auto &source = p.sources[si];
@@ -2564,17 +2553,17 @@ void PrepareVfxPersistentFlashRecipes(VfxProgramView p,
                     output.coverage_ref != ShapeId("status_symbol_sdf") ||
                     output.motion != VfxMotionKind::FastStampBreakout || output.motion_rate_hz != 0.0f ||
                     output.motion_amplitude != 0.0f || output.motion_inset_fraction != 0.0f ||
-                    output.min_quality != 0 || !stamp_curve(output, 4) || !stamp_textures(output, route.bleed) ||
+                    output.min_quality != 0 || !stamp_curve(output, 4) || !stamp_textures(output, route->bleed) ||
                     !std::isfinite(output.hdr) || output.hdr <= 0.0f || !std::isfinite(output.rgba[3]) ||
                     output.rgba[3] < 0.0f || output.rgba[3] > 1.0f ||
                     !std::isfinite(output.rgba[0] * output.hdr) ||
                     !std::isfinite(output.rgba[1] * output.hdr) ||
                     !std::isfinite(output.rgba[2] * output.hdr)) continue;
                 VfxPersistentStampRecipe recipe{};
-                recipe.effect_id = route.id;
+                recipe.effect_id = route->id;
                 recipe.effect_handle = effect.handle;
-                recipe.source_visual_kind = static_cast<std::uint32_t>(route.kind);
-                recipe.payload_kind = route.payload;
+                recipe.source_visual_kind = static_cast<std::uint32_t>(route->kind);
+                recipe.payload_kind = route->payload;
                 recipe.source_stable_id = source.stable_id;
                 recipe.timing_kind = effect.timing_kind;
                 recipe.fixed_seconds = effect.seconds;
@@ -2585,10 +2574,10 @@ void PrepareVfxPersistentFlashRecipes(VfxProgramView p,
                 recipe.spawn.appearance.hdr = output.hdr;
                 recipe.spawn.appearance.color = {output.rgba[0] * output.hdr, output.rgba[1] * output.hdr,
                     output.rgba[2] * output.hdr, output.rgba[3]};
-                recipe.bleed_extend = route.bleed;
+                recipe.bleed_extend = route->bleed;
                 recipe.supported_quality_mask = 0x7;
                 for (const auto &binding : p.texture_bindings.subspan(output.textures.first, output.textures.count))
-                    if (route.bleed && binding.role == ShapeId("authored_mask_array"))
+                    if (route->bleed && binding.role == ShapeId("authored_mask_array"))
                         for (std::size_t quality = 0; quality < 3; ++quality)
                         {
                             recipe.mask_slices[quality] = binding.slices;
@@ -2796,7 +2785,6 @@ void PrepareVfxBallisticRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
 {
     const auto hash=[](std::string_view s){std::uint32_t h=2166136261u;for(unsigned char c:s){h^=c;h*=16777619u;}return h;};
     const auto hash64=[](std::string_view s){std::uint64_t h=14695981039346656037ull;for(unsigned char c:s){h^=c;h*=1099511628211ull;}return h;};
-    constexpr auto mix=[](std::uint32_t v){v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;v^=v>>16;return v;};
     const auto valid=[](VfxRange r,std::size_t n){return r.first<=n&&r.count<=n-r.first;};
     struct Shape { std::uint32_t id; VfxMotionKind motion; std::uint8_t mesh; float min_size,max_size,min_speed,max_speed,gravity,cone,min_spin,max_spin; };
     const Shape shapes[]{
@@ -2813,25 +2801,22 @@ void PrepareVfxBallisticRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
         const auto &effect=p.effects[ei]; auto &range=ranges[ei]; range.first=static_cast<std::uint32_t>(recipes.size());
         if(effect.handle!=ei+1||!valid(effect.sources,p.sources.size()))continue;
         const auto effect_id=p.effect_lookup[ei].effect_id;
+        const auto *status = FindPersistentStatusRoute(effect, effect_id);
+        if (!status && (effect.input_mode != 0 || effect.timing_kind != 0)) continue;
         for(std::uint32_t si=effect.sources.first;si<effect.sources.first+effect.sources.count;++si)
         {
             const auto &source=p.sources[si];
-            const bool persistent=effect.input_mode==1&&source.stable_id==hash("status_shards")&&
-                (effect_id==hash64("particle.player.bow_draw")||effect_id==hash64("particle.upgrade.charged.full_ready")||
-                 effect_id==hash64("particle.upgrade.empowered_ready")||effect_id==hash64("particle.upgrade.retarget")||
-                 effect_id==hash64("particle.upgrade.ricochet.bleed_extend"));
+            const bool persistent = status != nullptr;
             if(source.effect!=effect.handle||source.type!=VfxSourceType::BallisticCollision||source.knot_count!=2||
                !std::isfinite(source.knots[0])||!std::isfinite(source.knots[1])||source.knots[0]<0||source.knots[1]<=source.knots[0]||source.knots[1]>1||
                !valid(source.parameters,p.parameters.size())||!valid(source.outputs,p.outputs.size())||
-               (persistent&&(source.knots[0]!=0||source.authoritative!=0||source.stable_id!=hash("status_shards"))))continue;
-            if((persistent&&(source.outputs.count!=1||source.parameters.count!=1))||
-               (!persistent&&(effect.input_mode!=0||effect.timing_kind!=0)))continue;
+               (persistent&&(source.stable_id!=hash("status_shards")||source.knots[0]!=0||source.authoritative!=0||
+                            source.outputs.count!=1||source.parameters.count!=1)))continue;
             const double delay=static_cast<double>(effect.seconds)*source.knots[0]*60.;
             if(!persistent&&(!std::isfinite(effect.seconds)||effect.seconds<=0||!std::isfinite(delay)))continue;
             const double birth_floor=persistent?0.0:std::floor(delay),birth_ceil=persistent?0.0:std::ceil(delay);
             const float birth_fraction=persistent?0.0f:static_cast<float>(delay-birth_floor);
-            const auto seed_salt=mix(static_cast<std::uint32_t>(effect_id))^
-                mix(static_cast<std::uint32_t>(effect_id>>32))^mix(source.stable_id);
+            const auto seed_salt = SourceSeedSalt(effect_id, source.stable_id);
             std::uint32_t count{};float gravity{},bounce{},drag=.8f,speed=-1,cone{};std::uint32_t seen{};bool params_ok=true;
             for(const auto &v:p.parameters.subspan(source.parameters.first,source.parameters.count))
             {
@@ -2866,10 +2851,7 @@ void PrepareVfxBallisticRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     if(path!="Content/Textures/VFX/vfx_gradient_lut.dds"&&path!="Content/Textures/VFX/vfx_curve_lut.dds"){textures_ok=false;break;}
                 }
                 if(!textures_ok)continue;
-                if(persistent&&(effect.payload_kind!=(effect_id==hash64("particle.upgrade.retarget")?hs::vfx_payload::ProjectilePath:hs::vfx_payload::EntityAttachment)||
-                    effect.timing_kind!=((effect_id==hash64("particle.upgrade.charged.full_ready")||
-                    effect_id==hash64("particle.upgrade.retarget")||effect_id==hash64("particle.upgrade.ricochet.bleed_extend"))?0u:1u)||
-                    (effect.timing_kind==0&&(!std::isfinite(effect.seconds)||effect.seconds<=0))||output.shape!=hash("small_shards")||
+                if(persistent&&(output.shape!=hash("small_shards")||
                     output.shape_domain!=hash("sprite")||output.shape_scale_rule!=hash("component_size")||output.shape_component_kind!=hash("particle")||
                     output.coverage_type!=hash("analytic")||output.coverage_ref!=hash("small_shards")||output.motion_rate_hz!=0||
                     output.motion_amplitude!=0||output.motion_inset_fraction!=0||output.min_quality!=1||output.textures.count!=2))continue;
@@ -2885,18 +2867,22 @@ void PrepareVfxBallisticRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                     if(!ok||!g||!c||count!=5)continue;
                 }
                 VfxBallisticRecipe row{};
-                row.effect_id=effect_id;row.source_seed_salt=seed_salt;row.payload_kind=effect.payload_kind;
+                row.source_seed_salt=seed_salt;row.payload_kind=effect.payload_kind;
                 row.importance=effect.importance;row.min_quality=output.min_quality;row.gradient_row=output.gradient_row;
                 row.mesh_index=shape->mesh;row.count=count;
                 row.direction=forward?VfxBallisticDirection::ProjectileVelocity:
                     output.motion==VfxMotionKind::ShortBallisticFan?VfxBallisticDirection::EventNormal:VfxBallisticDirection::Up;
-                row.persistent_status=persistent;row.cosmetic=source.authoritative==0;
+                if (status) row.source_visual_kind=static_cast<std::uint8_t>(status->kind);
+                row.cosmetic=source.authoritative==0;
                 row.birth_floor_ticks=birth_floor;row.birth_ceil_ticks=birth_ceil;row.birth_fraction=birth_fraction;
                 row.event_lifetime=static_cast<float>(effect.seconds*(source.knots[1]-source.knots[0]));
-                row.end_knot=source.knots[1];row.seconds=effect.seconds;
+                row.end_knot=source.knots[1];row.fixed_seconds=status && status->fixed ? effect.seconds : 0.0f;
                 row.min_size=shape->min_size;row.max_size=shape->max_size;row.min_speed=shape->min_speed;row.max_speed=shape->max_speed;
                 row.gravity=(seen&2)?gravity:shape->gravity;row.bounce=(seen&4)?bounce:0;row.drag=(seen&8)?drag:.8f;
-                row.speed=(seen&16)?speed:-1;row.cone=(seen&32)?cone:shape->cone;row.min_spin=shape->min_spin;row.max_spin=shape->max_spin;
+                row.speed=(seen&16)?speed:-1;
+                const float cone_degrees = (seen & 32) ? cone : shape->cone;
+                row.cone_cosine = std::cos(cone_degrees * std::numbers::pi_v<float> / 180.0f);
+                row.min_spin=shape->min_spin;row.max_spin=shape->max_spin;
                 row.color={output.rgba[0],output.rgba[1],output.rgba[2],output.rgba[3]};row.hdr=output.hdr;
                 recipes.push_back(row);
             }

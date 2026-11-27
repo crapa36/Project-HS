@@ -27,26 +27,26 @@ void Recipe(CanonicalBytes &b, const VfxLightRecipe &r)
 }
 void Recipe(CanonicalBytes &b, const VfxBallisticRecipe &r)
 {
-    b.Fields(r.effect_id,r.source_seed_salt,r.payload_kind,r.importance,r.min_quality,r.gradient_row,r.mesh_index,r.count,
-        r.direction,r.persistent_status,r.cosmetic,r.birth_floor_ticks,r.birth_ceil_ticks,r.birth_fraction,r.event_lifetime,r.end_knot,
-        r.seconds,r.min_size,r.max_size,r.min_speed,r.max_speed,r.gravity,r.bounce,r.drag,r.speed,r.cone,r.min_spin,r.max_spin);
+    b.Fields(r.source_seed_salt,r.payload_kind,r.importance,r.min_quality,r.gradient_row,r.mesh_index,r.count,
+        r.direction,r.source_visual_kind,r.cosmetic,r.birth_floor_ticks,r.birth_ceil_ticks,r.birth_fraction,r.event_lifetime,r.end_knot,
+        r.fixed_seconds,r.min_size,r.max_size,r.min_speed,r.max_speed,r.gravity,r.bounce,r.drag,r.speed,r.cone_cosine,r.min_spin,r.max_spin);
     Vec(b,r.color); b.Scalar(r.hdr);
 }
 void Recipe(CanonicalBytes &b, const VfxDistortionRecipe &r)
 {
-    b.Fields(r.effect_id,r.effect_handle,r.source_stable_id,r.payload_kind,r.importance,r.input_mode,r.timing_kind,r.min_quality,r.knot_count,r.kind,r.motion);
+    b.Fields(r.seed_xor,r.payload_kind,r.importance,r.input_mode,r.timing_kind,r.min_quality,r.knot_count,r.kind);
     Array(b,r.knots); b.Fields(r.seconds,r.radius,r.strength,r.alpha);
 }
 void Recipe(CanonicalBytes &b, const VfxDecalRecipe &r)
 {
-    b.Fields(r.effect_id,r.effect_handle,r.source_stable_id,r.payload_kind,r.importance,r.input_mode,r.timing_kind,r.min_quality,r.knot_count,r.kind);
+    b.Fields(r.seed_xor,r.payload_kind,r.importance,r.input_mode,r.timing_kind,r.min_quality,r.knot_count,r.kind);
     Array(b,r.knots); b.Fields(r.seconds,r.hdr,r.alpha,r.edge_glow); Vec(b,r.linear_rgb);
     b.Fields(r.gradient_row,r.voronoi_cells,r.texture_slice_base,r.texture_min_quality);
 }
 void Recipe(CanonicalBytes &b, const VfxGroundRecipe &r)
 {
-    b.Fields(r.source_index,r.source_row_count,r.output_index,
-        r.gradient_row,r.payload_kind,r.timing_kind,r.min_quality,
+    b.Fields(r.source_row_count,r.output_index,
+        r.gradient_row,r.payload_kind,r.min_quality,
         r.kind,r.knot_count);
     Array(b,r.knots); Range(b,r.pulse_curve_keys);
     b.Fields(r.pulse_curve_interpolation,r.tick_count,r.seconds,r.primary,r.secondary);
@@ -55,7 +55,7 @@ void Recipe(CanonicalBytes &b, const VfxGroundRecipe &r)
     b.Sequence(r.mask_variants,[](CanonicalBytes &out,const VfxGroundRecipe::MaskVariant &mask) {
         Range(out,mask.slices); out.Fields(mask.strength,mask.valid,mask.present);
     });
-    b.Fields(r.texture_contract_valid,r.wave_source_supported,r.direct_output,r.shape,r.source_event_outputs,r.admission_profiles);
+    b.Fields(r.texture_contract_valid,r.wave_source_supported,r.direct_output,r.shape,r.source_outputs,r.context_source,r.admission_profiles);
 }
 void Recipe(CanonicalBytes &b, const VfxFlashEffectRecipe &r)
 {
@@ -84,15 +84,15 @@ void Recipe(CanonicalBytes &b, const VfxOwnedStatusTickRecipe &r)
 }
 void Recipe(CanonicalBytes &b, const VfxMoteSourceRecipe &r)
 {
-    b.Fields(r.count,r.rate,r.curl,r.drag,r.speed,r.cone_degrees,r.common_params_valid,r.rate_valid,r.residual_valid,r.spark_valid);
-    b.Fields(r.effect_id,r.effect_routes,r.stable_id); Range(b,r.output_range); Array(b,r.knots);
-    b.Fields(r.output_range_valid,r.common_route_valid,r.residual_route_valid,r.rate_route_valid,r.tick_route_valid,r.spark_schedule,r.cosmetic);
+    b.Fields(r.count,r.rate,r.curl,r.drag,r.speed,r.cone_degrees,r.spark_valid);
+    b.Fields(r.effect_id,r.effect_routes,r.seed_salt); Range(b,r.output_range); Array(b,r.knots);
+    b.Fields(r.burst_delay,r.burst_lifetime,r.residual_route_valid,r.rate_route_valid,r.tick_route_valid,r.spark_schedule,r.cosmetic);
 }
 void Recipe(CanonicalBytes &b, const VfxMoteOutputRecipe &r)
 {
     b.Fields(r.min_quality,r.appearance.gradient_row); b.Sequence(r.mask_slices,[](CanonicalBytes &out,VfxRange v){Range(out,v);}); Array(b,r.mask_strengths);
-    b.Fields(r.persistent_curve_row,r.persistent_size,r.appearance.hdr); Vec(b,r.appearance.color); b.Fields(r.mask_present_mask,r.mask_quality_mask,r.output_color_valid,r.persistent_params_valid,r.spark_textures_valid);
-    b.Fields(r.common_recipe_index,r.empty_parameters_valid,r.residual_route_valid,r.rate_route_valid,r.tick_route_valid,r.persistent_route_valid);
+    b.Fields(r.persistent_curve_row,r.persistent_size,r.appearance.hdr); Vec(b,r.appearance.color); b.Fields(r.mask_present_mask,r.mask_quality_mask,r.persistent_params_valid);
+    b.Fields(r.common_recipe_index,r.residual_route_valid,r.rate_route_valid,r.tick_route_valid,r.persistent_route_valid);
 }
 void Recipe(CanonicalBytes &b, const VfxScreenEffectRecipe &r)
 {
@@ -167,7 +167,7 @@ void Recipe(CanonicalBytes &b,const VfxRibbonLinkOutputRecipe &r)
 }
 void Recipe(CanonicalBytes &b,const VfxRibbonLinkEffectRecipe &r)
 {
-    b.Fields(r.effect_handle,r.importance,r.kind,r.seconds,r.window_start,r.window_end,
+    b.Fields(r.effect_handle,r.importance,r.kind,r.seconds,r.start_seconds,r.history_seconds,
         r.taper,r.segments); Range(b,r.outputs);
 }
 void Recipe(CanonicalBytes &b,const VfxRibbonEventSourceRecipe &r)
@@ -253,7 +253,7 @@ void Binding(CanonicalBytes &b,const ParticleSpriteBinding &r) { b.Fields(r.spri
 std::vector<std::byte> CanonicalVfxImageBytes(const VfxImage &image)
 {
     // The cooked wire pack version and ActionKey identity remain independent.
-    CanonicalBytes b("project-hs-vfx-image",19);
+    CanonicalBytes b("project-hs-vfx-image",25);
     b.Sequence(image.definitions,Definitions<CookedVfxDefinition>); b.Sequence(image.emitters,Emitter); b.Sequence(image.sprites,Sprite);
     b.Sequence(image.authored_mesh_indices,[](CanonicalBytes &out,std::uint8_t x){out.Scalar(x);});
     b.Sequence(image.legacy_effect_policies,[](CanonicalBytes &out,const VfxLegacyEffectPolicy &row){out.Fields(row.importance,row.decorative);});

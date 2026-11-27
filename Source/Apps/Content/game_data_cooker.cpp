@@ -1,5 +1,6 @@
 #include "game_data_parameters.hpp"
 #include "game_data_numbers.hpp"
+#include "arena_layout_payload.hpp"
 
 #include <algorithm>
 #include <array>
@@ -212,6 +213,66 @@ void RequireIdAndLogic(const Json &entry, std::string_view file, const std::stri
 
 } // namespace
 
+ArenaLayoutPayload BuildArenaLayout(const Json &level)
+{
+    ArenaLayoutPayload layout{};
+    const auto &arena = level["arena"];
+    const auto width = RequireNumber(arena, "level", "$/entries/0/arena", "width_m");
+    if (width != RequireNumber(arena, "level", "$/entries/0/arena", "depth_m"))
+        ThrowValidationError("level", "$/entries/0/arena", "boundary extent must use matching width and depth");
+    layout.half_extent = CheckedFloatValue(width * 0.5, "level",
+                                           "$/entries/0/arena/width_m");
+    const auto &boundary = RequireArray(arena, "level", "$/entries/0/arena", "boundary_points_m");
+    if (boundary.size() > kArenaBoundaryMaxPoints) ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "too many boundary points");
+    layout.boundary.count = static_cast<std::uint8_t>(boundary.size());
+    for (std::size_t i = 0; i < boundary.size(); ++i)
+    {
+        if (!boundary[i].is_array() || boundary[i].size() != 2) ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "each point requires x and y");
+        const auto point_path = "$/entries/0/arena/boundary_points_m/" +
+                                std::to_string(i);
+        layout.boundary.points[i] = {
+            CoordinateFloat(boundary[i][0], "level", point_path + "/0"),
+            CoordinateFloat(boundary[i][1], "level", point_path + "/1")};
+        if (!std::isfinite(layout.boundary.points[i].x) || !std::isfinite(layout.boundary.points[i].y) ||
+            std::abs(layout.boundary.points[i].x) > layout.half_extent ||
+            std::abs(layout.boundary.points[i].y) > layout.half_extent)
+            ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "points must be finite and within arena extent");
+    }
+    if (layout.boundary.count < 3 || !ContainsArenaPoint(layout.boundary, {0.0f, 0.0f}))
+        ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "boundary must contain origin");
+    for (std::size_t i = 0; i < layout.boundary.count; ++i)
+    {
+        const auto &a = layout.boundary.points[i];
+        const auto &b = layout.boundary.points[(i + 1) % layout.boundary.count];
+        const auto &c = layout.boundary.points[(i + 2) % layout.boundary.count];
+        if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) >= 0.0f)
+            ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "points must be clockwise and strictly convex");
+    }
+    const auto &obstacles = RequireArray(arena, "level", "$/entries/0/arena", "obstacles");
+    if (obstacles.size() > kArenaObstacleMaxCount)
+        ThrowValidationError("level", "$/entries/0/arena/obstacles", "too many obstacles");
+    layout.obstacle_count = static_cast<std::uint8_t>(obstacles.size());
+    for (std::size_t i = 0; i < obstacles.size(); ++i)
+    {
+        const auto path = "$/entries/0/arena/obstacles/" + std::to_string(i);
+        const auto kind = RequireString(obstacles[i], "level", path, "kind");
+        if (kind == "tree") layout.obstacles[i].kind = ArenaObstacleKind::Tree;
+        else if (kind == "rock") layout.obstacles[i].kind = ArenaObstacleKind::Rock;
+        else ThrowValidationError("level", path + "/kind", "unknown obstacle kind");
+        const auto &center = RequireArray(obstacles[i], "level", path, "center_m");
+        if (center.size() != 2) ThrowValidationError("level", path + "/center_m", "center requires x and y");
+        layout.obstacles[i].center = {
+            CoordinateFloat(center[0], "level", path + "/center_m/0"),
+            CoordinateFloat(center[1], "level", path + "/center_m/1")};
+        layout.obstacles[i].radius = RequiredFloat(obstacles[i], "level", path, "radius_m");
+        if (!std::isfinite(layout.obstacles[i].center.x) || !std::isfinite(layout.obstacles[i].center.y) ||
+            !std::isfinite(layout.obstacles[i].radius) || layout.obstacles[i].radius <= 0.0f ||
+            !ContainsArenaPoint(layout.boundary, layout.obstacles[i].center, layout.obstacles[i].radius))
+            ThrowValidationError("level", path, "obstacle must be finite, positive, and inside arena");
+    }
+    return layout;
+}
+
 hs::PresentationCamera ReadPresentationCamera(const ContentSources &sources)
 {
     const auto &camera = sources.documents.at("characters")["entries"][0]["camera"];
@@ -241,7 +302,8 @@ hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, 
     return presentation;
 }
 
-hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera)
+hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera,
+                                         const ArenaLayoutPayload &layout)
 {
     hs::SimulationRules data{};
     data.version = 7;
@@ -371,60 +433,10 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
     progression.stop_normal_spawns_at_final_boss = RequireMember(RequireMember(level, "level", "$/entries/0", "session"), "level", "$/entries/0/session", "stop_new_normal_enemy_spawns_at_final_boss").get<bool>();
     const auto &session = RequireMember(level, "level", "$/entries/0", "session");
     progression.boss_spawn_ticks = {ToTicks(RequireNumber(session, "level", "$/entries/0/session", "first_mid_boss_seconds"), "level", "$/entries/0/session/first_mid_boss_seconds"), ToTicks(RequireNumber(session, "level", "$/entries/0/session", "second_mid_boss_seconds"), "level", "$/entries/0/session/second_mid_boss_seconds"), ToTicks(RequireNumber(session, "level", "$/entries/0/session", "final_boss_seconds"), "level", "$/entries/0/session/final_boss_seconds")};
-    const auto &arena = level["arena"];
-    const auto width = RequireNumber(arena, "level", "$/entries/0/arena", "width_m");
-    if (width != RequireNumber(arena, "level", "$/entries/0/arena", "depth_m"))
-        ThrowValidationError("level", "$/entries/0/arena", "boundary extent must use matching width and depth");
-    data.arena_half_extent = CheckedFloatValue(width * 0.5, "level",
-                                               "$/entries/0/arena/width_m");
-    const auto &boundary = RequireArray(arena, "level", "$/entries/0/arena", "boundary_points_m");
-    if (boundary.size() > kArenaBoundaryMaxPoints) ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "too many boundary points");
-    data.arena_boundary.count = static_cast<std::uint8_t>(boundary.size());
-    for (std::size_t i = 0; i < boundary.size(); ++i)
-    {
-        if (!boundary[i].is_array() || boundary[i].size() != 2) ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "each point requires x and y");
-        const auto point_path = "$/entries/0/arena/boundary_points_m/" +
-                                std::to_string(i);
-        data.arena_boundary.points[i] = {
-            CoordinateFloat(boundary[i][0], "level", point_path + "/0"),
-            CoordinateFloat(boundary[i][1], "level", point_path + "/1")};
-        if (!std::isfinite(data.arena_boundary.points[i].x) || !std::isfinite(data.arena_boundary.points[i].y) ||
-            std::abs(data.arena_boundary.points[i].x) > data.arena_half_extent ||
-            std::abs(data.arena_boundary.points[i].y) > data.arena_half_extent)
-            ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "points must be finite and within arena extent");
-    }
-    if (data.arena_boundary.count < 3 || !ContainsArenaPoint(data.arena_boundary, {0.0f, 0.0f}))
-        ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "boundary must contain origin");
-    for (std::size_t i = 0; i < data.arena_boundary.count; ++i)
-    {
-        const auto &a = data.arena_boundary.points[i];
-        const auto &b = data.arena_boundary.points[(i + 1) % data.arena_boundary.count];
-        const auto &c = data.arena_boundary.points[(i + 2) % data.arena_boundary.count];
-        if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) >= 0.0f)
-            ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "points must be clockwise and strictly convex");
-    }
-    const auto &obstacles = RequireArray(arena, "level", "$/entries/0/arena", "obstacles");
-    if (obstacles.size() > kArenaObstacleMaxCount)
-        ThrowValidationError("level", "$/entries/0/arena/obstacles", "too many obstacles");
-    data.arena_obstacle_count = static_cast<std::uint8_t>(obstacles.size());
-    for (std::size_t i = 0; i < obstacles.size(); ++i)
-    {
-        const auto path = "$/entries/0/arena/obstacles/" + std::to_string(i);
-        const auto kind = RequireString(obstacles[i], "level", path, "kind");
-        if (kind == "tree") data.arena_obstacles[i].kind = ArenaObstacleKind::Tree;
-        else if (kind == "rock") data.arena_obstacles[i].kind = ArenaObstacleKind::Rock;
-        else ThrowValidationError("level", path + "/kind", "unknown obstacle kind");
-        const auto &center = RequireArray(obstacles[i], "level", path, "center_m");
-        if (center.size() != 2) ThrowValidationError("level", path + "/center_m", "center requires x and y");
-        data.arena_obstacles[i].center = {
-            CoordinateFloat(center[0], "level", path + "/center_m/0"),
-            CoordinateFloat(center[1], "level", path + "/center_m/1")};
-        data.arena_obstacles[i].radius = RequiredFloat(obstacles[i], "level", path, "radius_m");
-        if (!std::isfinite(data.arena_obstacles[i].center.x) || !std::isfinite(data.arena_obstacles[i].center.y) ||
-            !std::isfinite(data.arena_obstacles[i].radius) || data.arena_obstacles[i].radius <= 0.0f ||
-            !ContainsArenaPoint(data.arena_boundary, data.arena_obstacles[i].center, data.arena_obstacles[i].radius))
-            ThrowValidationError("level", path, "obstacle must be finite, positive, and inside arena");
-    }
+    data.arena_half_extent = layout.half_extent;
+    data.arena_boundary = layout.boundary;
+    data.arena_obstacles = layout.obstacles;
+    data.arena_obstacle_count = layout.obstacle_count;
 
     const auto &character = sources.documents.at("characters")["entries"][0];
     const auto spawn_view = DeriveMaxZoomView(camera);

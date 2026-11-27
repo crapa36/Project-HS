@@ -375,7 +375,7 @@ void CheckPackAssetReads(bool native)
         std::cout << "SKIP native pack IO: " << initialized.Message() << '\n';
         return;
     }
-    Check(bool(initialized) && io.NativeEnabled() == native, "pack IO initialization mode mismatch");
+    Check(bool(initialized), "pack IO initialization failed");
     io.SetWaitForReads(true);
     if (native)
     {
@@ -628,25 +628,19 @@ int main()
         residency.UpdateBudget({true, 1'000, 600, 2'000, 100});
         Check(residency.CanAdmit(250), "safe local-budget admission rejected");
         Check(!residency.CanAdmit(350), "unsafe local-budget admission accepted");
-        const auto fallback = residency.Register(hs::ResidencyCategory::Texture, 80, true);
-        const auto streamed = residency.Register(hs::ResidencyCategory::Texture, 200, false);
-        const auto staging = residency.Register(hs::ResidencyCategory::Staging, 40, false);
-        const auto nonlocal_skin = residency.Register(hs::ResidencyCategory::Skin, 64, false,
+        const auto fallback = residency.Register(80, true);
+        const auto streamed = residency.Register(200, false);
+        const auto staging = residency.Register(40, false);
+        const auto nonlocal_skin = residency.Register(64, false,
             hs::ResidencyStorage::GpuAllocation, hs::ResidencySegment::NonLocal);
         Check(fallback && streamed && staging && nonlocal_skin, "residency tickets were not allocated");
         auto accounting = residency.Accounting();
-        const auto texture_category = static_cast<std::size_t>(hs::ResidencyCategory::Texture);
-        const auto skin_category = static_cast<std::size_t>(hs::ResidencyCategory::Skin);
-        Check(accounting.live_total == 384 && accounting.local_live_bytes[texture_category] == 280 &&
-            accounting.nonlocal_live_bytes[skin_category] == 64,
-            "native allocation categories or memory segments were not accounted");
+        Check(accounting.live_total == 384, "native allocation total is incorrect");
         Check(!residency.Retire(fallback, {1, 0, 0}), "pinned fallback was retired");
         Check(residency.Retire(nonlocal_skin, {2, 0, 0}) && residency.Retire(nonlocal_skin, {0, 0, 4}),
             "nonlocal retirement did not merge queue completions");
         accounting = residency.Accounting();
-        Check(accounting.live_total == 320 && accounting.retiring_total == 64 &&
-            accounting.nonlocal_live_bytes[skin_category] == 0 &&
-            accounting.nonlocal_retiring_bytes[skin_category] == 64,
+        Check(accounting.live_total == 320 && accounting.retiring_total == 64,
             "repeated retirement moved native bytes more than once");
         Check(residency.Retire(staging, {0, 0, 3}), "staging retirement failed");
         Check(residency.Collect({0, 0, 2}) == 0, "staging reclaimed before copy completion");
@@ -661,13 +655,12 @@ int main()
               "residency explicit release accounting mismatch");
         Check(residency.Collect({2, 0, 4}) == 1, "nonlocal native bytes were not reclaimed at completion");
         accounting = residency.Accounting();
-        Check(accounting.retiring_total == 0 && accounting.nonlocal_retiring_bytes[skin_category] == 0 &&
-            accounting.reclaimed_total == 304, "native collection left retired category bytes");
+        Check(accounting.retiring_total == 0 &&
+            accounting.reclaimed_total == 304, "native collection left retired bytes");
         residency.Reset();
         accounting = residency.Accounting();
         Check(accounting.live_total == 0 && accounting.retiring_total == 0 && accounting.reclaimed_total == 0 &&
-            accounting.live_bytes[texture_category] == 0 && accounting.local_live_bytes[texture_category] == 0 &&
-            !accounting.budget.valid, "reset retained native bytes or budget observations");
+            !residency.Budget().valid, "reset retained native bytes or budget observations");
 
         // Admission uses cached domain totals on the normal reservation lifecycle.
         hs::ResidencyManager admission;
@@ -677,8 +670,7 @@ int main()
         const auto gpu_reservation = admission.ReserveGpu(300);
         const auto host_reservation = admission.ReserveHost(700);
         accounting = admission.Accounting();
-        Check(accounting.gpu_reserved_total == 300 && accounting.gpu_reserved_by_segment[0] == 300 &&
-            accounting.host_reserved_total == 700 && accounting.host_staging_total == 0 && accounting.live_total == 0,
+        Check(accounting.host_staging_total == 0 && accounting.live_total == 0,
             "reservation bytes were mixed with native allocations");
         auto host_facts = admission.HostAdmissionFacts();
         Check(gpu_reservation && host_reservation && admission.CanAdmit(600) && !admission.CanAdmit(601) &&
@@ -690,8 +682,7 @@ int main()
         Check(admission.CommitHost(host_reservation, 400) && admission.CanStage(600) && !admission.CanStage(601),
             "host commit did not shrink held admission");
         accounting = admission.Accounting();
-        Check(accounting.host_reserved_total == 0 && accounting.host_staging_total == 400 &&
-            accounting.gpu_reserved_total == 300, "host commit did not transfer and shrink its storage accounting");
+        Check(accounting.host_staging_total == 400, "host commit did not transfer storage accounting");
         const auto second_host_reservation = admission.ReserveHost(600);
         host_facts = admission.HostAdmissionFacts();
         Check(second_host_reservation && host_facts.held_bytes == 1000 && !admission.ReserveHost(1),
@@ -706,12 +697,11 @@ int main()
             "retiring reservation admission changed before completion");
         Check(admission.ReleaseNow(host_reservation) && admission.CanStage(1000), "host abort leaked admission");
         accounting = admission.Accounting();
-        Check(accounting.host_reserved_total == 0 && accounting.host_staging_total == 0 &&
-            accounting.gpu_reserved_total == 0, "completed reservations retained storage accounting");
+        Check(accounting.host_staging_total == 0, "released host storage remained in the capture totals");
         admission.Reset();
         admission.UpdateBudget({true, 1000, 0, 0, 0, true, 1000});
         admission.RecordNativeGrowth(hs::ResidencySegment::Local, 100);
-        const auto native = admission.Register(hs::ResidencyCategory::Texture, 100, false);
+        const auto native = admission.Register(100, false);
         Check(native && admission.CanAdmit(800) && !admission.CanAdmit(801) && admission.ReleaseNow(native) &&
             !admission.CanAdmit(801), "release incorrectly credited an old DXGI snapshot");
         admission.UpdateBudget({true, 1000, 0, 0, 0, true, 1000});
@@ -721,11 +711,11 @@ int main()
         hs::ResidencyBudgetSnapshot domains{true, 1'000, 100, 1'000, 200, true, 4'000};
         domains.nonlocal_valid = true;
         observations.UpdateBudget(domains);
-        const auto local_growth = observations.Register(hs::ResidencyCategory::Geometry, 100, false,
+        const auto local_growth = observations.Register(100, false,
             hs::ResidencyStorage::GpuAllocation, hs::ResidencySegment::Local);
-        const auto nonlocal_growth = observations.Register(hs::ResidencyCategory::Staging, 120, false,
+        const auto nonlocal_growth = observations.Register(120, false,
             hs::ResidencyStorage::GpuAllocation, hs::ResidencySegment::NonLocal);
-        Check(observations.Accounting().gpu_growth_since_snapshot == 0,
+        Check(observations.GpuPressureFacts().growth_since_snapshot == 0,
             "logical allocation bytes were treated as observed native growth");
         hs::ResidencyManager local_pressure;
         hs::ResidencyBudgetSnapshot split_budget{true, 1'000, 0, 1'000, 0};
@@ -740,18 +730,18 @@ int main()
         observations.RecordNativeGrowth(hs::ResidencySegment::Local, 100);
         observations.RecordNativeGrowth(hs::ResidencySegment::NonLocal, 120);
         observations.UpdateBudget({});
-        auto domain_accounting = observations.Accounting();
-        Check(local_growth && nonlocal_growth && domain_accounting.budget.valid &&
-            domain_accounting.budget.nonlocal_valid && domain_accounting.local_growth_since_snapshot == 100 &&
-            domain_accounting.nonlocal_growth_since_snapshot == 120 &&
+        auto pressure = observations.GpuPressureFacts();
+        Check(local_growth && nonlocal_growth && pressure.budget.valid &&
+            pressure.budget.nonlocal_valid && pressure.local_growth_since_snapshot == 100 &&
+            pressure.nonlocal_growth_since_snapshot == 120 &&
             !observations.CanAdmit(1, 10, hs::ResidencySegment::Local) &&
             !observations.CanStage(1), "failed refresh erased last-valid data or left stale admission open");
         hs::ResidencyBudgetSnapshot local_only{true, 1'000, 220, 0, 0, false, 0};
         observations.UpdateBudget(local_only);
-        domain_accounting = observations.Accounting();
-        Check(domain_accounting.local_growth_since_snapshot == 0 &&
-            domain_accounting.nonlocal_growth_since_snapshot == 120 &&
-            domain_accounting.budget.local_usage == 220 && domain_accounting.budget.nonlocal_usage == 200 &&
+        pressure = observations.GpuPressureFacts();
+        Check(pressure.local_growth_since_snapshot == 0 &&
+            pressure.nonlocal_growth_since_snapshot == 120 &&
+            pressure.budget.local_usage == 220 && pressure.budget.nonlocal_usage == 200 &&
             observations.CanAdmit(1, 10, hs::ResidencySegment::Local) &&
             !observations.CanAdmit(1, 10, hs::ResidencySegment::NonLocal),
             "partial refresh absorbed or replaced another segment's growth/last-valid observation");
@@ -760,29 +750,26 @@ int main()
         nonlocal_only.nonlocal_budget = 1'000;
         nonlocal_only.nonlocal_usage = 320;
         observations.UpdateBudget(nonlocal_only);
-        domain_accounting = observations.Accounting();
-        Check(domain_accounting.nonlocal_growth_since_snapshot == 0 &&
-            domain_accounting.budget.local_usage == 220 && domain_accounting.budget.nonlocal_usage == 320,
+        pressure = observations.GpuPressureFacts();
+        Check(pressure.nonlocal_growth_since_snapshot == 0 &&
+            pressure.budget.local_usage == 220 && pressure.budget.nonlocal_usage == 320,
             "successful non-local refresh did not independently absorb only its own growth");
         hs::ResidencyManager unified;
         hs::ResidencyBudgetSnapshot unified_budget{true, 1'000, 0, 0, 0, true, 1'000};
         unified_budget.unified_memory = true;
         unified.UpdateBudget(unified_budget);
         Check(unified.GpuPressureFacts().budget.unified_memory &&
-              unified.HostAdmissionFacts().budget.unified_memory &&
-              unified.Accounting().budget.unified_memory,
+              unified.HostAdmissionFacts().budget.unified_memory,
             "UMA budget topology was not published consistently to consumers");
         {
             hs::ScopedGpuAdmission admission(unified, 500, 400);
-            Check(admission && unified.Accounting().gpu_reserved_by_segment[0] == 900 &&
-                unified.Accounting().gpu_reserved_by_segment[1] == 0,
+            Check(admission && !unified.CanAdmit(1),
                 "UMA upload reservation was not combined with LOCAL capacity");
         }
         unified_budget.unified_memory = false;
         unified.UpdateBudget(unified_budget);
         Check(!unified.GpuPressureFacts().budget.unified_memory &&
-              !unified.HostAdmissionFacts().budget.unified_memory &&
-              !unified.Accounting().budget.unified_memory,
+              !unified.HostAdmissionFacts().budget.unified_memory,
             "updated non-UMA budget topology left stale UMA consumer facts");
 
         hs::StreamingManager streaming;

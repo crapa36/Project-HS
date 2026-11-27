@@ -2,7 +2,6 @@
 #include "../Content/environment_mesh_cooker.hpp"
 
 #include <algorithm>
-#include <array>
 #include <iostream>
 #include <iterator>
 #include <string_view>
@@ -12,20 +11,6 @@ namespace
 namespace fs = std::filesystem;
 namespace ap = hs::asset_pipeline;
 using namespace hs::environment_producer;
-
-std::vector<std::string> MeshProductNames()
-{
-    constexpr std::array names{"trunk_0", "trunk_1", "trunk_2", "leaf_0", "leaf_1",
-        "leaf_2", "rock_0", "rock_1", "rock_2", "rock_3", "grass_0", "grass_1",
-        "grass_2", "grass_3", "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
-        "ground_leaves", "twig_cluster", "fence_short", "shrub_low", "stump_roots", "crate_intact",
-        "crate_broken", "barrel_intact", "barrel_broken", "cart_broken", "fence_broken", "fence_splitrail",
-        "sack_tied", "fallen_log", "rock_mossy", "meadow_ground", "meadow_water"};
-    std::vector<std::string> products;
-    for (const auto *name : names) for (const auto *lod : {"", "_lod1", "_lod2"})
-        products.push_back("environment_" + std::string(name) + lod + ".meshbin");
-    return products;
-}
 
 void Produce(const fs::path &source_root, const fs::path &build_root)
 {
@@ -38,7 +23,7 @@ void Produce(const fs::path &source_root, const fs::path &build_root)
     spec.recipe_id = "project-hs.environment.meshes";
     spec.recipe_version = 1;
     spec.namespace_path = "environment/meshes";
-    auto names = MeshProductNames();
+    const auto names = hs::content::EnvironmentMeshProductNames();
     AddInputs(spec, source_root, {mesh_source, mesh_source.parent_path() / "meadow_surface_meshes.json"});
     std::ranges::sort(spec.inputs, {}, &ap::Input::logical_id);
     if (IsCurrent(build_root, spec, names)) {

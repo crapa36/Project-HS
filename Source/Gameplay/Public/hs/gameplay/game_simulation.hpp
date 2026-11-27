@@ -31,10 +31,10 @@ struct SimulationConfig
     SimulationScenarioPolicy scenario{};
     // Recorded/test sessions publish checksums; ordinary play can request them explicitly.
     bool capture_checksums{true};
-    // Session-start switch for optional upgrade/relic synergy detail. Fixed balance
-    // aggregates and gameplay state are collected identically in either mode.
+    // Independently controls detailed balance fields such as upgrade effects, stat utility,
+    // enemy populations and lifetimes, kills by skill, and pickup totals.
     bool capture_detailed_balance{true};
-    // Independent session-start capture; false marks unique hit-rate aggregates unavailable.
+    // Independent session-start hit-rate capture; false marks unique hit-rate aggregates unavailable.
     bool capture_hit_rates{true};
 };
 
@@ -80,12 +80,12 @@ class GameSimulation
     [[nodiscard]] GameplayChecksum ComputeChecksum() const;
     [[nodiscard]] const SimulationRules &Rules() const noexcept;
     [[nodiscard]] SessionProbe GetSessionProbe() const;
-    [[nodiscard]] SimulationDiagnostics GetDiagnostics() const;
+    [[nodiscard]] const BalanceTelemetry &GetBalanceTelemetry() const & noexcept;
+    const BalanceTelemetry &GetBalanceTelemetry() const && = delete;
     [[nodiscard]] SimulationObservation GetObservation() const;
     [[nodiscard]] ScopedTickReadView BorrowTickReadView() const;
     [[nodiscard]] Result ApplyDebugCommand(const DebugCommand &command);
     void ApplyUiAction(const UiAction &action);
-    [[nodiscard]] Result ApplySimulationRules(const SimulationRules &rules);
     [[nodiscard]] std::span<const DomainSignal> PendingDomainSignals() const noexcept;
     void ClearDomainSignals();
     [[nodiscard]] Result Shutdown();

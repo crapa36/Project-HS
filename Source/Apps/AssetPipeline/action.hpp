@@ -66,7 +66,6 @@ struct ActionSpec
     std::string recipe_id;
     std::uint32_t recipe_version{};
     std::string namespace_path;
-    bool include_namespace_field = true;
     std::vector<Input> inputs;
     std::vector<UpstreamProduct> upstream;
 };

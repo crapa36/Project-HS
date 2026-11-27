@@ -62,12 +62,11 @@ class PlaytestRecorder
 
     [[nodiscard]] Result Start(const PlaytestRecorderConfig &config);
     [[nodiscard]] Result Record(const InputFrame &input, GameplayChecksum checksum,
-                                const SimulationObservation &probe,
+                                const SessionProbe &probe, const BalanceTelemetry &balance,
                                 std::span<const PresentationEvent> events,
                                 std::uint64_t session_id = 0);
     [[nodiscard]] Result Finish(bool execution_valid);
-    [[nodiscard]] const std::filesystem::path &Directory() const noexcept;
-    [[nodiscard]] bool Active() const noexcept;
+    [[nodiscard]] std::filesystem::path Directory() const;
 
   private:
     struct Impl;

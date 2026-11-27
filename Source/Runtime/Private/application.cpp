@@ -50,7 +50,6 @@
 #include "camera_pose.hpp"
 
 #include <hs/core/fixed_step_clock.hpp>
-#include <hs/core/process_info.hpp>
 #include <hs/gameplay/game_simulation.hpp>
 #include <hs/jobs/task_system.hpp>
 #include <hs/renderer/renderer.hpp>
@@ -300,7 +299,7 @@ Result RefillDiagnosticEnemies(GameSimulation &simulation, std::uint32_t target,
 #endif
 } // namespace
 
-ApplicationResult RunApplication(const ApplicationConfig &config)
+ApplicationResult RunApplication(const ApplicationConfig &config, const std::filesystem::path &runtime_directory)
 {
 #ifdef HS_DEVELOPMENT_TOOLS
     // Visible performance experiments use the same clock and interpolation as interactive play.
@@ -357,14 +356,13 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #else
     constexpr runtime_detail::DiagnosticClock capture_clock = nullptr;
 #endif
-    const auto executable_directory = CurrentExecutableDirectory();
-    if (executable_directory.empty())
+    if (runtime_directory.empty())
     {
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
-                                "Cannot resolve the executable directory.")};
+                                "Cannot resolve the runtime directory.")};
     }
     const auto artifact_directory = config.artifact_directory.empty()
-        ? executable_directory / "Artifacts" / "runtime" : config.artifact_directory;
+        ? runtime_directory / "Artifacts" / "runtime" : config.artifact_directory;
     auto content_owner = std::make_shared<shipping::PreparedContent>();
     auto &prepared_content = *content_owner;
 #ifdef HS_DEVELOPMENT_TOOLS
@@ -379,7 +377,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
     else
 #endif
     {
-        if (auto loaded = shipping::LoadPreparedContent(executable_directory, shipping::ImageInfo(), prepared_content); !loaded)
+        if (auto loaded = shipping::LoadPreparedContent(runtime_directory, shipping::ImageInfo(), prepared_content); !loaded)
             return {loaded};
     }
     const auto &shipped_content = prepared_content.owner;
@@ -419,7 +417,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #endif
 #ifdef HS_DEVELOPMENT_TOOLS
     const auto content_hash = prepared_content.content_hash;
-    const auto simulation_rules_hash = SimulationRulesHash(simulation_rules);
 #endif
     VfxCatalog vfx_catalog;
     if (auto bound = vfx_catalog.Bind(prepared_content.vfx.View()); !bound)
@@ -427,6 +424,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #ifdef HS_DEVELOPMENT_TOOLS
     PlaytestReplay replay;
     const auto replaying = !config.replay_directory.empty();
+    const auto simulation_rules_hash = config.record_playtest || (replaying && !config.replay_compare)
+        ? SimulationRulesHash(simulation_rules) : 0;
     if (replaying)
     {
         if (auto loaded = LoadPlaytestReplay(config.replay_directory, replay); !loaded)
@@ -838,7 +837,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
             if (!shipped_content)
             {
                 ShippedContentOwner font_file;
-                if (auto opened = ShippedContentOwner::Open(executable_directory / L"Fonts" / L"NotoSansKR.ttf", font_file); !opened) return opened;
+                if (auto opened = ShippedContentOwner::Open(runtime_directory / L"Fonts" / L"NotoSansKR.ttf", font_file); !opened) return opened;
                 if (!font_file.Size() || font_file.Size() > UINT32_MAX)
                     return Result::Failure(ErrorCode::InvalidArgument, "hs_runtime", "Developer font extent is invalid.");
                 startup_font.resize(static_cast<std::size_t>(font_file.Size()));
@@ -883,7 +882,12 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         renderer_config.frame_generation_allowed = false; // Startup/loading/menu are not gameplay frames.
         renderer_config.interpolate = realtime;
         // Scripted runs must not accept developer-UI input or vary their captures with its state.
-        renderer_config.devtools_visible = !config.smoke && config.skill_vfx_capture >= kCombatSkillCount;
+#ifdef HS_DEVELOPMENT_TOOLS
+        const bool devtools_visible = !config.smoke && config.skill_vfx_capture >= kCombatSkillCount;
+        renderer_config.devtools_visible = devtools_visible;
+#else
+        renderer_config.devtools_visible = false;
+#endif
         const auto &initial_sprite_bindings = vfx_catalog.Image().sprite_bindings;
         renderer_config.bleed_status_sprite = initial_sprite_bindings.bleed_status_sprite;
         renderer_config.burn_status_sprite = initial_sprite_bindings.burn_status_sprite;
@@ -972,14 +976,14 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         bool execution_receipt_pending{true};
         const auto publish_graphics_receipt = [&]() {
             execution_receipt_pending = true;
+            const auto canonical = renderer.GetGraphicsSettingsStatus();
             const auto receipt = RendererGraphicsReceipt(renderer, active_graphics, active_settings_generation,
-                static_cast<HWND>(window.Handle()), validation_enabled);
+                canonical, static_cast<HWND>(window.Handle()), validation_enabled);
             channels.renderer_graphics_ui.store(receipt, std::memory_order_release);
             channels.NotifyMain();
 #ifdef HS_DEVELOPMENT_TOOLS
             if (graphics_settings_lines)
             {
-                const auto canonical = renderer.GetGraphicsSettingsStatus();
                 std::vector<std::string> rows;
                 std::string signature = std::format("{}\n", active_settings_generation);
                 for (const auto &descriptor : GraphicsSettingDescriptors())
@@ -1140,7 +1144,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         std::vector<Sequence> owned_status_mote_sequences;
         std::vector<Sequence> replaced_legacy_mesh_sequences, replaced_burst_shell_sequences;
         std::vector<std::size_t> vfx_row_indices;
-        std::vector<runtime_detail::VfxSessionState::PersistentBurstKey> status_burst_keys;
         std::vector<ParticleSpawnCommand> status_shard_commands;
         const auto explosive_arrow_main = MakeAssetId("particle.skill.explosive_arrow.main").value;
         auto &active_effects = vfx_session.active_effects;
@@ -1205,15 +1208,10 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         if (!status_started)
             record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
                 "Could not initialize diagnostic status."));
-        std::ofstream event_file, timeline_file;
+        std::ofstream event_file;
         if (capture_diagnostics)
-        {
             event_file.open(artifact_directory / "events.ndjson", std::ios::binary);
-            timeline_file.open(artifact_directory / "timeline.csv", std::ios::binary);
-        }
         runtime_detail::DiagnosticLog event_lines(event_file, capture_diagnostics);
-        runtime_detail::DiagnosticLog timeline_lines(timeline_file, capture_diagnostics,
-            "frame,tick,cpu_us,memory_bytes,ecs_count,queue_depth\n");
         std::ofstream performance_file, gpu_live_file;
         std::optional<runtime_detail::DiagnosticLog> performance_lines, gpu_live_lines;
         runtime_detail::PerformanceLogState performance_state;
@@ -1381,19 +1379,12 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         std::uint32_t typed_vfx_decal_peak{};
         std::uint32_t typed_vfx_volume_peak{};
         std::uint64_t typed_vfx_flash_submitted_total{};
-#endif
-        std::uint64_t static_scene_upload_count{};
-#ifdef HS_DEVELOPMENT_TOOLS
         std::uint64_t vfx_fire_budget_limited_frames{};
         std::uint64_t vfx_mote_budget_limited_frames{};
         std::uint64_t vfx_birth_budget_limited_frames{};
         std::size_t vfx_birth_requested_rows{}, vfx_birth_allowed_rows{};
         std::uint64_t vfx_profile_budget_limited_frames{};
         std::size_t vfx_profile_requested_memberships{}, vfx_profile_admitted_memberships{};
-        std::size_t vfx_profile_ground_reserved_peak_rows{}, vfx_profile_light_reserved_peak_rows{}, vfx_profile_decal_reserved_peak_rows{};
-        std::size_t vfx_profile_volume_reserved_peak_rows{}, vfx_profile_screen_reserved_peak_rows{};
-        std::size_t vfx_profile_distortion_reserved_peak_rows{}, vfx_profile_distortion_reserved_peak_gaps{};
-        std::size_t vfx_profile_ground_reserved_peak_gaps{}, vfx_profile_ribbon_reserved_peak_rows{}, vfx_profile_ribbon_reserved_peak_outputs{};
         std::size_t vfx_fire_admission_peak_bytes{};
         std::uint64_t typed_vfx_unsupported_inputs{};
 #endif
@@ -1415,6 +1406,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #ifdef HS_DEVELOPMENT_TOOLS
         std::uint64_t previous_capture_log_ticks{};
         std::string performance_row;
+        RendererFrameCapture frame_capture;
 #endif
         RendererFrameResult frame;
         for (;;)
@@ -1758,17 +1750,18 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                     }
                     resized = true;
                 }
-                DevToolsFrameData devtools{
-                    static_cast<std::uint32_t>(task_system.WorkerCount()),
-                    static_cast<std::uint32_t>(channels.action_edges.Size()),
-                    static_cast<std::uint32_t>(channels.presentation_events.Size()),
-                    0,
-                    static_cast<std::uint32_t>(channels.resize_commands.Size()),
-                    static_cast<std::uint32_t>(channels.debug_commands.Size()),
-                    channels.dropped_input_edges.load(std::memory_order_relaxed),
-                    channels.dropped_presentation_events.load(std::memory_order_relaxed),
-                    0};
+                DevToolsFrameData devtools{};
 #if defined(HS_DEVELOPMENT_TOOLS)
+                if (devtools_visible)
+                {
+                    devtools.worker_count = static_cast<std::uint32_t>(task_system.WorkerCount());
+                    devtools.input_queue_depth = static_cast<std::uint32_t>(channels.action_edges.Size());
+                    devtools.presentation_queue_depth = static_cast<std::uint32_t>(channels.presentation_events.Size());
+                    devtools.resize_queue_depth = static_cast<std::uint32_t>(channels.resize_commands.Size());
+                    devtools.debug_queue_depth = static_cast<std::uint32_t>(channels.debug_commands.Size());
+                    devtools.dropped_input = channels.dropped_input_edges.load(std::memory_order_relaxed);
+                    devtools.dropped_presentation = channels.dropped_presentation_events.load(std::memory_order_relaxed);
+                }
                 devtools.preview = preview_edit;
                 devtools.test_room = asset_test_room.has_value();
                 devtools.station_labels = room_labels;
@@ -1792,12 +1785,10 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                     .current_publication = snapshots.current.header.dynamic_pair_revision},
                     previous_vfx, current_vfx, snapshots.current.instances,
                     snapshots.current.captured_instances);
-                if (snapshots.has_current && (new_vfx_pair ||
-                    (vfx_session.has_status_burst_tick &&
-                     snapshots.current.header.tick < vfx_session.last_status_burst_tick)))
+                if (snapshots.has_current)
                 {
-                    vfx_session.RetireUnownedPersistentBursts(true,
-                        snapshots.current.header.tick, [&](const auto &key) noexcept {
+                    vfx_session.RetireUnownedPersistentBursts(snapshots.current.header.tick,
+                        new_vfx_pair, [&](const auto &key) noexcept {
                             const auto kind = static_cast<PersistentVfxKind>(key.visual_kind);
                             return vfx_pair_facts.Current(key.stable_id, kind, current_vfx) ||
                                 vfx_pair_facts.Previous(key.stable_id, kind, previous_vfx);
@@ -1898,7 +1889,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                     VfxPreparedLegacyEvent prepared;
                     if (auto expanded = vfx_catalog.PrepareEvent(
                             ready_event, active_decorative_particle_fraction, prepared,
-                            prepared_legacy_emitters, false, false, ground_suppression); !expanded)
+                            prepared_legacy_emitters, ground_suppression); !expanded)
                     {
                         record_thread_failure(expanded);
                         break;
@@ -1997,19 +1988,11 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         prepared_mote_bursts);
 
                     // Reserve later essential shard births before spending on decorations.
-                    status_burst_keys.clear();
                     status_shard_commands.clear();
-                    vfx_session.SelectUnseenPersistentBurstOwners(typed_vfx.persistent, vfx_row_indices);
-                    status_burst_keys.reserve(vfx_row_indices.size());
-                    for (const auto index : vfx_row_indices)
-                    {
-                        const auto &owner = typed_vfx.persistent[index];
-                        status_burst_keys.push_back({owner.stable_id, owner.source_visual_kind});
-                    }
+                    vfx_session.PreparePersistentBursts(typed_vfx.persistent, vfx_row_indices);
                     runtime_detail::AppendVfxSelectedPersistentStatusShardCommands(
                         vfx_catalog.Image(), typed_vfx.persistent, vfx_row_indices,
                         snapshots.current.header.tick, status_shard_commands);
-                    vfx_session.ReservePersistentBursts(status_burst_keys.size());
 
                     // Required rows, including compatibility fallback, are outside the soft cap.
                     std::size_t profile_output_bytes{};
@@ -2032,7 +2015,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                     for (const auto &plan : prepared_legacy_events)
                         required_rows[plan.definition->kind == VfxDefinitionKind::Line ? 1 : 0] =
                             Add(required_rows[plan.definition->kind == VfxDefinitionKind::Line ? 1 : 0],
-                                plan.maximum_required_count);
+                                plan.required_count);
                     const auto required_suffix = Add(status_stamp_flashes.size(), required_fire);
                     const auto select_birth_rows = [&](std::array<std::size_t, 3> &rows,
                         std::span<BirthRequest> requests) {
@@ -2094,7 +2077,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         std::size_t frame_distortion_gaps{};
                         std::size_t frame_ground_gaps{}, frame_ribbon_outputs{};
                         std::size_t frame_mesh_rows{}, frame_fresnel_rows{}, frame_surface_persistent_rows{};
-                        const auto frame_surface_captures = Add(vfx_session.decoded.entity_surface_captures.size(),
+                        auto frame_surface_captures = Add(vfx_session.decoded.entity_surface_captures.size(),
                             active_effects.ProfileEvents(VfxEventProfile::EntitySurface).size());
                         for (const auto profile : {VfxEventProfile::Ground, VfxEventProfile::Light,
                                                   VfxEventProfile::Distortion, VfxEventProfile::Decal,
@@ -2163,26 +2146,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                                 frame_rows[screen_profile] = Add(frame_rows[screen_profile], persistent_rows[screen_profile]);
                             }
                         }
-                        typed_ground_spawns.reserve(frame_rows[ground_profile]);
-                        typed_mesh_spawns.reserve(frame_mesh_rows);
-                        typed_fresnels.reserve(frame_fresnel_rows);
-                        typed_surfaces.reserve(frame_rows[surface_profile]);
-                        surface_persistent.reserve(frame_surface_persistent_rows);
-                        vfx_session.decoded.entity_surface_captures.reserve(frame_surface_captures);
-                        surface_capture_inputs.reserve(frame_surface_captures);
-                        if (frame_ground_gaps > std::numeric_limits<std::uint32_t>::max() ||
-                            frame_ribbon_outputs > std::numeric_limits<std::uint32_t>::max())
-                            throw std::length_error("VFX frame pool exceeds uint32 offsets");
-                        ground_gap_angles.reserve(frame_ground_gaps);
-                        ribbon_inputs.Reserve(frame_rows[ribbon_profile], frame_ribbon_outputs);
-                        typed_lights.reserve(frame_rows[light_profile]);
-                        if (frame_distortion_gaps > std::numeric_limits<std::uint32_t>::max())
-                            throw std::length_error("too many frame distortion gap angles");
-                        typed_distortions.reserve(frame_rows[distortion_profile]);
-                        distortion_gap_angles.reserve(frame_distortion_gaps);
-                        typed_decals.reserve(frame_rows[decal_profile]);
-                        typed_volumes.reserve(frame_rows[volume_profile]);
-                        typed_screen.reserve(frame_rows[screen_profile]);
                         auto required_birth_bytes = Multiply(required_rows[0], sizeof(ParticleSpawnCommand));
                         required_birth_bytes = Add(required_birth_bytes,
                             Multiply(required_rows[1], sizeof(VfxLineSpawnCommand)));
@@ -2218,52 +2181,44 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                             frame_surface_captures};
                         admission.surface_capture_input_storage = {sizeof(runtime_detail::VfxEntitySurfaceEventCapture),
                             frame_surface_captures};
-                        if (!profile_additions.empty() &&
-                            !active_effects.PrepareAppendBatch(profile_additions, prepared_profiles, &admission))
+                        const bool append_profiles = !profile_additions.empty();
+                        if (append_profiles)
                         {
-                            record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
-                                "VFX event profiles could not be prepared."));
-                            break;
+                            if (!active_effects.PrepareAppendBatch(profile_additions, prepared_profiles, &admission))
+                            {
+                                record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
+                                    "VFX event profiles could not be prepared."));
+                                break;
+                            }
+                            frame_ground_gaps = admission.reserved_ground_gaps;
+                            frame_ribbon_outputs = admission.reserved_ribbon_outputs;
+                            frame_distortion_gaps = admission.reserved_distortion_gaps;
+                            frame_surface_captures = admission.reserved_surface_captures;
                         }
                         profile_output_bytes = Add(admission.FrameBaseBytes(), admission.admitted_bytes);
-                        if (!profile_additions.empty())
-                        {
-                            typed_ground_spawns.reserve(admission.reserved_frame_rows[ground_profile]);
-                            ground_gap_angles.reserve(admission.reserved_ground_gaps);
-                            ribbon_inputs.Reserve(admission.reserved_frame_rows[ribbon_profile], admission.reserved_ribbon_outputs);
-                            typed_lights.reserve(admission.reserved_frame_rows[light_profile]);
-                            typed_distortions.reserve(admission.reserved_frame_rows[distortion_profile]);
-                            distortion_gap_angles.reserve(admission.reserved_distortion_gaps);
-                            typed_decals.reserve(admission.reserved_frame_rows[decal_profile]);
-                            typed_volumes.reserve(admission.reserved_frame_rows[volume_profile]);
-                            typed_screen.reserve(admission.reserved_frame_rows[screen_profile]);
-                            typed_surfaces.reserve(admission.reserved_frame_rows[surface_profile]);
-                            vfx_session.decoded.entity_surface_captures.reserve(admission.reserved_surface_captures);
-                            surface_capture_inputs.reserve(admission.reserved_surface_captures);
-                        }
+                        const auto &output_rows = append_profiles ? admission.reserved_frame_rows : frame_rows;
+                        typed_ground_spawns.reserve(output_rows[ground_profile]);
+                        typed_mesh_spawns.reserve(frame_mesh_rows);
+                        typed_fresnels.reserve(frame_fresnel_rows);
+                        typed_surfaces.reserve(output_rows[surface_profile]);
+                        surface_persistent.reserve(frame_surface_persistent_rows);
+                        surface_capture_inputs.reserve(frame_surface_captures);
+                        if (frame_ground_gaps > std::numeric_limits<std::uint32_t>::max() ||
+                            frame_ribbon_outputs > std::numeric_limits<std::uint32_t>::max())
+                            throw std::length_error("VFX frame pool exceeds uint32 offsets");
+                        ground_gap_angles.reserve(frame_ground_gaps);
+                        ribbon_inputs.Reserve(output_rows[ribbon_profile], frame_ribbon_outputs);
+                        typed_lights.reserve(output_rows[light_profile]);
+                        if (frame_distortion_gaps > std::numeric_limits<std::uint32_t>::max())
+                            throw std::length_error("too many frame distortion gap angles");
+                        typed_distortions.reserve(output_rows[distortion_profile]);
+                        distortion_gap_angles.reserve(frame_distortion_gaps);
+                        typed_decals.reserve(output_rows[decal_profile]);
+                        typed_volumes.reserve(output_rows[volume_profile]);
+                        typed_screen.reserve(output_rows[screen_profile]);
 #ifdef HS_DEVELOPMENT_TOOLS
                         if (capture_diagnostics)
                         {
-                            vfx_profile_ground_reserved_peak_rows = std::max(vfx_profile_ground_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[ground_profile] : admission.reserved_frame_rows[ground_profile]);
-                            vfx_profile_ground_reserved_peak_gaps = std::max(vfx_profile_ground_reserved_peak_gaps,
-                                profile_additions.empty() ? frame_ground_gaps : admission.reserved_ground_gaps);
-                            vfx_profile_ribbon_reserved_peak_rows = std::max(vfx_profile_ribbon_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[ribbon_profile] : admission.reserved_frame_rows[ribbon_profile]);
-                            vfx_profile_ribbon_reserved_peak_outputs = std::max(vfx_profile_ribbon_reserved_peak_outputs,
-                                profile_additions.empty() ? frame_ribbon_outputs : admission.reserved_ribbon_outputs);
-                            vfx_profile_light_reserved_peak_rows = std::max(vfx_profile_light_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[light_profile] : admission.reserved_frame_rows[light_profile]);
-                            vfx_profile_distortion_reserved_peak_rows = std::max(vfx_profile_distortion_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[distortion_profile] : admission.reserved_frame_rows[distortion_profile]);
-                            vfx_profile_distortion_reserved_peak_gaps = std::max(vfx_profile_distortion_reserved_peak_gaps,
-                                profile_additions.empty() ? frame_distortion_gaps : admission.reserved_distortion_gaps);
-                            vfx_profile_decal_reserved_peak_rows = std::max(vfx_profile_decal_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[decal_profile] : admission.reserved_frame_rows[decal_profile]);
-                            vfx_profile_volume_reserved_peak_rows = std::max(vfx_profile_volume_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[volume_profile] : admission.reserved_frame_rows[volume_profile]);
-                            vfx_profile_screen_reserved_peak_rows = std::max(vfx_profile_screen_reserved_peak_rows,
-                                profile_additions.empty() ? frame_rows[screen_profile] : admission.reserved_frame_rows[screen_profile]);
                             vfx_profile_requested_memberships = Add(vfx_profile_requested_memberships,
                                 admission.requested_cosmetic_memberships);
                             vfx_profile_admitted_memberships = Add(vfx_profile_admitted_memberships,
@@ -2272,8 +2227,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                                 admission.requested_cosmetic_memberships;
                         }
 #endif
-                        vfx_session.ReserveSurfaceCaptures(profile_additions.empty() ? 0 :
-                            prepared_profiles.AdditionalProfileRows(VfxEventProfile::EntitySurface));
                     }
                     select_birth_rows(required_rows, birth_requests);
 
@@ -2287,26 +2240,15 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                     std::ranges::sort(replaced_particle_sequences);
                     vfx_row_indices.clear();
                     runtime_detail::AppendVfxPreparedBallisticBursts(prepared_ballistic_bursts,
-                        prepared_births.particle_spawns, &vfx_row_indices);
+                        prepared_births.particle_spawns, vfx_row_indices);
                     const auto &lookup = vfx_catalog.Program().effect_lookup;
-                    const auto replace_mesh = [&](std::size_t index) {
+                    for (const auto index : vfx_row_indices)
+                    {
                         const auto &input = typed_vfx.events[index];
                         replaced_legacy_mesh_sequences.push_back(input.sequence);
                         if (input.effect_handle && input.effect_handle <= lookup.size() &&
                             lookup[input.effect_handle - 1].effect_id == explosive_arrow_main)
                             replaced_burst_shell_sequences.push_back(input.sequence);
-                    };
-                    for (const auto index : vfx_row_indices) replace_mesh(index);
-                    for (std::size_t first = 0; first < prepared_ballistic_bursts.size();)
-                    {
-                        const auto index = prepared_ballistic_bursts[first].event_index;
-                        bool eligible{}, admitted{};
-                        do {
-                            const auto &plan = prepared_ballistic_bursts[first++];
-                            eligible |= plan.count != 0; admitted |= plan.admitted_count != 0;
-                        } while (first < prepared_ballistic_bursts.size() &&
-                            prepared_ballistic_bursts[first].event_index == index);
-                        if (eligible && !admitted) replace_mesh(index);
                     }
                     std::ranges::sort(replaced_legacy_mesh_sequences);
                     std::ranges::sort(replaced_burst_shell_sequences);
@@ -2326,13 +2268,9 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         prepared_births.effect_lines.size(), prepared_births.flashes.size()};
                     for (auto &plan : prepared_legacy_events)
                     {
-                        if (auto replaced = vfx_catalog.SetPreparedReplacements(plan, prepared_legacy_emitters,
+                        vfx_catalog.RemoveReplacedEmitters(plan, prepared_legacy_emitters,
                             std::ranges::binary_search(replaced_particle_sequences, plan.event->sequence),
-                            std::ranges::binary_search(replaced_legacy_mesh_sequences, plan.event->sequence)); !replaced)
-                        {
-                            record_thread_failure(replaced);
-                            break;
-                        }
+                            std::ranges::binary_search(replaced_legacy_mesh_sequences, plan.event->sequence));
                         const auto storage = plan.definition->kind == VfxDefinitionKind::Line ? 1 : 0;
                         required_rows[storage] = Add(required_rows[storage], plan.required_count);
                         if (plan.count) birth_requests.push_back({plan.count, &plan.admitted_count, plan.importance, 0});
@@ -2469,13 +2407,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                 retained_particle_count = runtime_detail::vfx_birth_retirement::RetireCompatibilityBirthRows(
                     pending_particle_spawns, retained_particle_count, replaced_particle_sequences,
                     owned_status_sequences, replaced_legacy_mesh_sequences, replaced_burst_shell_sequences);
-                if (!vfx_session.CommitPersistentBursts(status_burst_keys,
-                        status_shard_commands, pending_particle_spawns))
-                {
-                    record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
-                        "Prepared persistent VFX births changed before publication."));
-                    break;
-                }
+                vfx_session.CommitPersistentBursts(status_shard_commands, pending_particle_spawns);
                 runtime_detail::AppendVfxTypedGroundCommands(
                     vfx_catalog.Image(), typed_vfx.persistent,
                     snapshots.has_current ? snapshots.current.header.tick : Tick{}, typed_ground_spawns, ground_gap_angles);
@@ -2644,7 +2576,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #endif
                 }
                 active_effects.Compact(vfx_session.decoded.entity_surface_captures);
-                const auto frame_start = std::chrono::steady_clock::now();
 #ifdef HS_DEVELOPMENT_TOOLS
                 const auto render_start_qpc = performance_lines ? read_performance_qpc() : 0;
 #endif
@@ -2657,18 +2588,15 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #if defined(HS_DEVELOPMENT_TOOLS)
                 runtime_detail::PreviewScene preview_scene;
                 if (!asset_test_room) preview_scene.Prepare(config, preview_edit, package_snapshots);
-                camera = runtime_detail::PreviewScene::Camera(config, preview_edit, camera);
                 if (asset_test_room && config.test_room_capture)
                 {
                     const auto &subject = asset_test_room->entries[*config.test_room_capture - 1];
                     camera.target = subject.position;
                     camera.target.y += runtime_detail::PreviewScene::TargetHeight(subject.mesh);
-                    if (!config.preview_camera_override)
-                    {
-                        camera.distance = subject.capture_distance;
-                        camera.yaw_degrees = 180.0f; camera.pitch_degrees = 25.0f;
-                    }
+                    camera.distance = subject.capture_distance;
+                    camera.yaw_degrees = 180.0f; camera.pitch_degrees = 25.0f;
                 }
+                camera = runtime_detail::PreviewScene::Camera(config, preview_edit, camera);
 #endif
                 const auto *displayed_ui =
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -2731,10 +2659,11 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 #ifdef HS_DEVELOPMENT_TOOLS
                 const auto frame_config_revision = graphics_config_revision;
                 const auto frame_settings_generation = active_settings_generation;
-#endif
-                const auto rendered = renderer.Render(render_input, frame);
-#if defined(HS_DEVELOPMENT_TOOLS)
+                const auto rendered = capture_diagnostics ? renderer.Render(render_input, frame, frame_capture)
+                                                          : renderer.Render(render_input, frame);
                 preview_edit = frame.preview;
+#else
+                const auto rendered = renderer.Render(render_input, frame);
 #endif
                 const auto receipts = runtime_detail::AcceptRendererReceipts(frame,
                     channels.ui_packets, snapshots.ui_frame,
@@ -2788,8 +2717,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         ? static_cast<double>(render_cpu_end - render_cpu_begin) * 0.1 : 0.0;
                     const auto qpc_microseconds = performance_frequency
                         ? 1'000'000.0 / static_cast<double>(performance_frequency) : 0.0;
-                    const auto &cpu = frame.cpu_timings;
-                    const auto &gpu = renderer.LastCompletedGpuPassTimings();
+                    const auto &cpu = frame_capture.cpu_timings;
+                    const auto &gpu = renderer.LastCompletedGpuFrameTiming();
                     const auto &diagnostic = renderer.LastRenderedFrameDiagnostics();
                     const auto &memory = diagnostic.memory;
                     const auto &queues = diagnostic.queues;
@@ -2865,22 +2794,21 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                 if (capture_diagnostics)
                 {
                     typed_vfx_ground_peak = std::max(
-                        typed_vfx_ground_peak, frame.typed_vfx_ground_count);
-                    typed_vfx_ground_submitted_total += frame.typed_vfx_ground_count;
+                        typed_vfx_ground_peak, frame_capture.typed_vfx_ground_count);
+                    typed_vfx_ground_submitted_total += frame_capture.typed_vfx_ground_count;
                     typed_vfx_flash_peak = std::max(
-                        typed_vfx_flash_peak, frame.typed_vfx_flash_count);
-                    typed_vfx_flash_submitted_total += frame.typed_vfx_flash_count;
-                    typed_vfx_mesh_peak = std::max(typed_vfx_mesh_peak, frame.typed_vfx_mesh_count);
-                    typed_vfx_fresnel_peak = std::max(typed_vfx_fresnel_peak, frame.typed_vfx_fresnel_count);
-                    typed_vfx_ribbon_peak = std::max(typed_vfx_ribbon_peak, frame.typed_vfx_ribbon_count);
-                    typed_vfx_ribbon_dropped += frame.typed_vfx_ribbon_dropped;
-                    typed_vfx_light_peak = std::max(typed_vfx_light_peak,frame.typed_vfx_light_count);
-                    typed_vfx_distortion_peak = std::max(typed_vfx_distortion_peak,frame.typed_vfx_distortion_count);
-                    typed_vfx_decal_peak = std::max(typed_vfx_decal_peak,frame.typed_vfx_decal_count);
-                    typed_vfx_volume_peak = std::max(typed_vfx_volume_peak,frame.typed_vfx_volume_count);
+                        typed_vfx_flash_peak, frame_capture.typed_vfx_flash_count);
+                    typed_vfx_flash_submitted_total += frame_capture.typed_vfx_flash_count;
+                    typed_vfx_mesh_peak = std::max(typed_vfx_mesh_peak, frame_capture.typed_vfx_mesh_count);
+                    typed_vfx_fresnel_peak = std::max(typed_vfx_fresnel_peak, frame_capture.typed_vfx_fresnel_count);
+                    typed_vfx_ribbon_peak = std::max(typed_vfx_ribbon_peak, frame_capture.typed_vfx_ribbon_count);
+                    typed_vfx_ribbon_dropped += frame_capture.typed_vfx_ribbon_dropped;
+                    typed_vfx_light_peak = std::max(typed_vfx_light_peak,frame_capture.typed_vfx_light_count);
+                    typed_vfx_distortion_peak = std::max(typed_vfx_distortion_peak,frame_capture.typed_vfx_distortion_count);
+                    typed_vfx_decal_peak = std::max(typed_vfx_decal_peak,frame_capture.typed_vfx_decal_count);
+                    typed_vfx_volume_peak = std::max(typed_vfx_volume_peak,frame_capture.typed_vfx_volume_count);
                 }
 #endif
-                static_scene_upload_count = frame.static_scene_upload_count;
                 channels.rendered_frames.store(frame.frame, std::memory_order_release);
                 channels.devtools_capture_mouse.store(frame.capture_mouse,
                                                        std::memory_order_release);
@@ -2898,22 +2826,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                 last_tick = config.test_room_capture ? source_snapshot_tick : frame.rendered_tick;
 #else
                 last_tick = frame.rendered_tick;
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-                if (capture_diagnostics)
-                {
-                    gpu_live_row.clear();
-                    runtime_detail::AppendCsvValues(gpu_live_row, frame.frame, last_tick,
-                        std::chrono::duration_cast<std::chrono::microseconds>(
-                            std::chrono::steady_clock::now() - frame_start).count(),
-                        CurrentProcessWorkingSetBytes(),
-                        snapshots.current.instances.size() + (snapshots.current.static_scene
-                            ? snapshots.current.static_scene->instances.size() : 0),
-                        devtools.input_queue_depth + devtools.presentation_queue_depth + devtools.particle_queue_depth +
-                            devtools.resize_queue_depth + devtools.debug_queue_depth);
-                    gpu_live_row += '\n';
-                    timeline_lines.Append(gpu_live_row);
-                }
 #endif
                 if (active_frame_cap != 0 && realtime && !renderer.UsesNativeFrameLimiter())
                 {
@@ -3047,7 +2959,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         if (capture_diagnostics)
         {
             const bool events_written = event_lines.Finish();
-            const bool timeline_written = timeline_lines.Finish();
             const bool performance_written = !performance_lines || performance_lines->Finish();
             const bool gpu_live_written = !gpu_live_lines || gpu_live_lines->Finish();
             const bool graphics_settings_written = !graphics_settings_lines || graphics_settings_lines->Finish();
@@ -3059,13 +2970,13 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                 catch (const std::exception &) { hero_written = false; }
             }
 #endif
-            event_file.close(); timeline_file.close();
+            event_file.close();
             if (performance_lines) performance_file.close();
             if (gpu_live_lines) gpu_live_file.close();
             if (graphics_settings_lines) graphics_settings_file.close();
-            const bool io_ok = events_written && timeline_written &&
+            const bool io_ok = events_written &&
                 performance_written && gpu_live_written && graphics_settings_written && hero_written &&
-                !event_file.fail() && !timeline_file.fail() &&
+                !event_file.fail() &&
                 !performance_file.fail() && !gpu_live_file.fail() &&
                 (!graphics_settings_lines || !graphics_settings_file.fail());
             const auto expected_gpu_frames = gpu_live_lines ? performance_lines->Records() : 0;
@@ -3073,20 +2984,17 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                 performance_state.GpuFrameCoverageComplete(expected_gpu_frames);
             const bool complete = io_ok && gpu_drain_succeeded && gpu_frame_coverage_complete &&
                 event_lines.Complete() &&
-                timeline_lines.Complete() &&
                 (!performance_lines || performance_lines->Complete()) &&
                 (!gpu_live_lines || gpu_live_lines->Complete()) &&
                 (!graphics_settings_lines || graphics_settings_lines->Complete());
             const bool status_written = write_diagnostics_status(std::format(
                 "{{\"schema\":1,\"mode\":\"{}\",\"complete\":{},\"io_failed\":{},"
-                "\"event_records\":{},\"event_dropped\":{},\"timeline_records\":{},"
-                "\"timeline_dropped\":{},"
+                "\"event_records\":{},\"event_dropped\":{},"
                 "\"performance_records\":{},\"gpu_live_records\":{},\"graphics_settings_records\":{},"
                 "\"gpu_frames_written\":{},\"gpu_expected_frames\":{},\"gpu_last_frame\":{},\"gpu_timing_requested\":{},"
                 "\"gpu_frame_coverage_complete\":{},\"gpu_drain_succeeded\":{},\"gpu_invalid_frames\":{}}}\n",
                 "capture", complete ? "true" : "false",
                 io_ok ? "false" : "true", event_lines.Records(), event_lines.Dropped(),
-                timeline_lines.Records(), timeline_lines.Dropped(),
                 performance_lines ? performance_lines->Records() : 0,
                 gpu_live_lines ? gpu_live_lines->Records() : 0,
                 graphics_settings_lines ? graphics_settings_lines->Records() : 0,
@@ -3115,16 +3023,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                                   "\"vfx_profile_requested_memberships\":{},"
                                   "\"vfx_profile_admitted_memberships\":{},"
                                   "\"vfx_profile_budget_limited_frames\":{},"
-                                  "\"vfx_profile_light_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_ground_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_ground_reserved_peak_gaps\":{},"
-                                  "\"vfx_profile_ribbon_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_ribbon_reserved_peak_outputs\":{},"
-                                  "\"vfx_profile_distortion_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_distortion_reserved_peak_gaps\":{},"
-                                  "\"vfx_profile_decal_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_volume_reserved_peak_rows\":{},"
-                                  "\"vfx_profile_screen_reserved_peak_rows\":{},"
                                   "\"typed_vfx_mesh_peak\":{},"
                                   "\"typed_vfx_fresnel_peak\":{},"
                                   "\"typed_vfx_ribbon_peak\":{},"
@@ -3133,7 +3031,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                                   "\"typed_vfx_distortion_peak\":{},"
                                   "\"typed_vfx_decal_peak\":{},"
                                   "\"typed_vfx_volume_peak\":{},"
-                                  "\"static_scene_upload_count\":{},"
                                   "\"baked_static_shadow_active\":{},"
                                   "\"baked_static_shadow_pages\":{},"
                                   "\"baked_static_shadow_staging_bytes\":{},"
@@ -3156,18 +3053,10 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                                   vfx_birth_requested_rows, vfx_birth_allowed_rows, vfx_birth_budget_limited_frames,
                                   vfx_profile_requested_memberships, vfx_profile_admitted_memberships,
                                   vfx_profile_budget_limited_frames,
-                                  vfx_profile_light_reserved_peak_rows,
-                                  vfx_profile_ground_reserved_peak_rows,
-                                  vfx_profile_ground_reserved_peak_gaps,
-                                  vfx_profile_ribbon_reserved_peak_rows, vfx_profile_ribbon_reserved_peak_outputs,
-                                  vfx_profile_distortion_reserved_peak_rows, vfx_profile_distortion_reserved_peak_gaps,
-                                  vfx_profile_decal_reserved_peak_rows,
-                                  vfx_profile_volume_reserved_peak_rows, vfx_profile_screen_reserved_peak_rows,
                                   typed_vfx_mesh_peak, typed_vfx_fresnel_peak,
                                   typed_vfx_ribbon_peak, typed_vfx_ribbon_dropped,
                                   typed_vfx_light_peak, typed_vfx_distortion_peak, typed_vfx_decal_peak,
                                   typed_vfx_volume_peak,
-                                  static_scene_upload_count,
                                   shadow_cache.baked_active, shadow_cache.baked_pages, shadow_cache.baked_staging_bytes,
                                   shadow_cache.cpu_plan_prepared, shadow_cache.csm_required, shadow_cache.guarantee_reason_bits,
                                   shadow_cache.required_coarse_pages, shadow_cache.maximum_coarse_commands,
@@ -3244,10 +3133,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         GameSimulation simulation;
         SettingsData projection_settings = initial_projection_settings;
 #ifdef HS_DEVELOPMENT_TOOLS
-        const bool capture_balance = config.record_playtest || config.capture_diagnostics ||
-            (config.smoke && !config.test_room) || replaying;
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
         if (auto initialized = simulation.Initialize(
                 {.seed = effective_seed, .automatic_choices = config.smoke,
                  .start_in_main_menu = !config.smoke && !config.test_room,
@@ -3257,8 +3142,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                               .automatic_spawning = config.diagnostic_enemy_count == 0 && !config.test_room},
                  .capture_checksums = config.diagnostic_enemy_count == 0 && !config.test_room &&
                                       (config.smoke || config.record_playtest || replaying),
-                 .capture_detailed_balance = capture_balance,
-                 .capture_hit_rates = capture_balance},
+                 .capture_detailed_balance = config.record_playtest,
+                 .capture_hit_rates = config.record_playtest},
                 simulation_rules);
             !initialized)
         {
@@ -3767,8 +3652,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         enemy_animations.Update(model, model.domain_signals);
                     }
                     const auto &probe = model.session;
-#ifdef HS_DEVELOPMENT_TOOLS
                     channels.PublishSessionProbe(probe, model.session_id);
+#ifdef HS_DEVELOPMENT_TOOLS
                     if (replaying && !config.replay_compare && tick.checksum !=
                                          replay.frames[replay_frame_index].expected_checksum)
                     {
@@ -3778,8 +3663,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         break;
                     }
                     if (replaying) ++replay_frame_index;
-#else
-                    channels.PublishSessionProbe(probe, model.session_id);
 #endif
                     channels.camera_target_x.store(probe.player_position.x,
                                                    std::memory_order_release);
@@ -3803,16 +3686,11 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
 
                     try
                     {
-#ifdef HS_DEVELOPMENT_TOOLS
-                        const bool recording = playtest_recorder.Active();
-#else
-                        constexpr bool recording = false;
-#endif
                         channels.PublishAudioTick({model.session_id, probe.tick, tick.phase,
                             {probe.player_position.x, 0.0f, probe.player_position.y}});
 #ifdef HS_DEVELOPMENT_TOOLS
                         channels.ProjectDomainSignalsOnce(model.domain_signals, *launch_ground,
-                            capture_diagnostics, recording ? &record_events : nullptr);
+                            capture_diagnostics, config.record_playtest ? &record_events : nullptr);
 #else
                         channels.ProjectDomainSignalsOnce(model.domain_signals, *launch_ground,
                             false, nullptr);
@@ -3820,21 +3698,18 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
                         if (const auto footstep = footstep_timeline.Advance(
                                 model, enemy_animations.PlayerMotionEpoch(), *launch_ground))
                             channels.PublishAudioEvent(*footstep);
-                        if (recording)
-                        {
 #ifdef HS_DEVELOPMENT_TOOLS
-                            const auto diagnostics = simulation.GetDiagnostics();
-                            SimulationObservation recorded_probe;
-                            static_cast<SessionProbe &>(recorded_probe) = probe;
-                            recorded_probe.balance = diagnostics.balance;
+                        if (config.record_playtest)
+                        {
                             if (auto recorded = playtest_recorder.Record(
-                                    input, tick.checksum, recorded_probe, record_events, model.session_id); !recorded)
+                                    input, tick.checksum, probe, simulation.GetBalanceTelemetry(),
+                                    record_events, model.session_id); !recorded)
                             {
                                 record_thread_failure(recorded);
                                 break;
                             }
-#endif
                         }
+#endif
                     }
                     catch (const std::exception &failure)
                     {
@@ -4629,7 +4504,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config)
         channels.dropped_presentation_events.load() == 0;
 #endif
 #ifdef HS_DEVELOPMENT_TOOLS
-    if (playtest_recorder.Active())
+    if (config.record_playtest)
     {
         if (auto finished = playtest_recorder.Finish(valid); !finished)
         {

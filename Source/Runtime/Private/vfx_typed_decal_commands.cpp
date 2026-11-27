@@ -1,3 +1,4 @@
+#include "vfx_stable_id.hpp"
 #include "vfx_typed_decal_commands.hpp"
 #include <hs/render_data/vfx_payload_ids.hpp>
 #include <cmath>
@@ -9,7 +10,6 @@ namespace
 constexpr auto kPointPayload = hs::vfx_payload::PointEvent;
 constexpr auto kContextPayload = hs::vfx_payload::PresentationContext;
 constexpr auto kCirclePayload = hs::vfx_payload::CircleArea;
-std::uint64_t Mix(std::uint64_t v){v^=v>>30;v*=0xbf58476d1ce4e5b9ull;v^=v>>27;v*=0x94d049bb133111ebull;return v^(v>>31);}
 bool Finite(Float3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
 
 struct Anchor{Float3 position{},direction{0,0,1};float radius{1.25f};};
@@ -38,7 +38,7 @@ void Append(const VfxDecalRecipe&r,const Anchor&a,float age,std::uint64_t owner,
  v.normalized_age=(age-r.knots[0])/(r.knots[r.knot_count-1]-r.knots[0]);v.gradient_row=r.gradient_row;v.quality=quality;v.importance=importance;v.stable_seed=seed;
  v.kind=r.kind;v.voronoi_cells=r.voronoi_cells;v.edge_glow=r.edge_glow;v.texture_slice=r.texture_slice_base+(seed%4);
  if(v.kind==VfxDecalKind::Fracture)v.alpha*=1-v.normalized_age;
- v.stable_id=Mix(owner^Mix(r.effect_id)^Mix(r.source_stable_id)^Mix(static_cast<std::uint64_t>(r.kind==VfxDecalKind::Fracture?VfxMotionKind::FractureAtPeak:VfxMotionKind::StaticProjectedResidue)));if(!v.stable_id)v.stable_id=1;
+ v.stable_id=VfxIdMix(owner ^ r.seed_xor);if(!v.stable_id)v.stable_id=1;
  out.push_back(v);
 }
 }

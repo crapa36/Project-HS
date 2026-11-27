@@ -51,20 +51,20 @@ class PickupWorkOwner
         queued_ids_.clear();
         next_ = 0;
         indexed_ = true;
-        has_extent_ = false;
         needs_compaction_ = false;
     }
-    void Invalidate() noexcept { indexed_ = false; }
+    void SetArenaExtent(float extent) noexcept
+    {
+        if (extent_ != extent && !locations_.empty()) indexed_ = false;
+        extent_ = extent;
+    }
     [[nodiscard]] bool NeedsCompaction() const noexcept { return needs_compaction_; }
     void AfterCompaction() noexcept { needs_compaction_ = false; }
 
-    void OnSpawn(const PickupActor &pickup, float arena_half_extent)
+    void OnSpawn(const PickupActor &pickup)
     {
         if (!indexed_) return;
-        if (has_extent_ && extent_ != arena_half_extent) { Invalidate(); return; }
         indexed_ = false;
-        extent_ = arena_half_extent;
-        has_extent_ = true;
         Index(pickup, false);
         indexed_ = true;
     }
@@ -102,10 +102,9 @@ class PickupWorkOwner
 
     void Begin(std::span<const PickupActor> pickups, Float2 player,
                float attraction_radius, float collection_radius,
-               bool auto_collect, float arena_half_extent)
+               bool auto_collect)
     {
-        if (!indexed_ || !has_extent_ || extent_ != arena_half_extent)
-            Rebuild(pickups, arena_half_extent);
+        if (!indexed_) Rebuild(pickups);
         queued_ids_.clear();
         next_ = 0;
         Append(buckets_[kActiveBucket]);
@@ -163,7 +162,7 @@ class PickupWorkOwner
     std::vector<Id> queued_ids_;
     std::size_t next_{};
     float extent_{};
-    bool indexed_{true}, has_extent_{}, needs_compaction_{};
+    bool indexed_{true}, needs_compaction_{};
 
     int Coordinate(float value) const noexcept
     {
@@ -216,12 +215,10 @@ class PickupWorkOwner
         for (auto &bucket : buckets_) bucket.clear();
         locations_.clear();
     }
-    void Rebuild(std::span<const PickupActor> pickups, float arena_half_extent)
+    void Rebuild(std::span<const PickupActor> pickups)
     {
         indexed_ = false;
         ClearIndices();
-        extent_ = arena_half_extent;
-        has_extent_ = true;
         for (const auto &pickup : pickups) Index(pickup, false);
         indexed_ = true;
     }

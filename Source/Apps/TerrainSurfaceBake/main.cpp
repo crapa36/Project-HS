@@ -1,8 +1,9 @@
 #include "../AssetPipeline/action.hpp"
-#include "../Common/world_transport_scene.hpp"
+#include "../Content/arena_layout_payload.hpp"
 
 #include <hs/asset_manifest/selected_generation.hpp>
 #include <hs/core/types.hpp>
+#include <hs/presentation/environment_layout.hpp>
 #include <hs/render_data/terrain_surface.hpp>
 #include <hs/render_data/texture_package.hpp>
 #include <hs/renderer/renderer.hpp>
@@ -27,7 +28,7 @@
 extern "C"
 {
 __declspec(dllexport) extern const UINT D3D12SDKVersion = 619;
-__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+__declspec(dllexport) extern const char *D3D12SDKPath = "..\\D3D12\\";
 }
 
 namespace
@@ -39,7 +40,6 @@ constexpr std::string_view kAction = "render.terrain.surface";
 constexpr std::string_view kNamespace = "render/terrain/surface";
 constexpr std::string_view kMetadata = "render/terrain/arena_surface.rpkg";
 constexpr std::string_view kMetadataFile = "arena_surface.rpkg";
-constexpr std::uint64_t kGameplaySeed = 1;
 
 void Require(bool condition, const std::string &message)
 {
@@ -183,10 +183,18 @@ int main(int argc, char **argv)
         const TerrainBc7Encoder encoder;
         spec.recipe_id = "project-hs.render.terrain-surface/native-seed-1-bc7-layout6-tiles-apron" + encoder.identity;
         spec.recipe_version = 6;
-        Require(!generation.product_paths.empty(), "Terrain bake input Generation is empty");
+        fs::path layout_path;
+        Require(generation.Require("game-data/arena-layout", layout_path));
+        const auto layout_bytes = ap::ReadBytes(layout_path);
+        Require(ap::Sha256Bytes(std::as_bytes(std::span(layout_bytes))) ==
+                generation.product_digests.at("game-data/arena-layout"), "Selected terrain arena layout digest mismatch");
+        const auto arena = hs::content::DecodeArenaLayoutPayload(layout_bytes);
+        // The meadow surface uses only the extent. The manifest tracks changes of selected layout.
+        spec.inputs.push_back({"terrain-bake/arena-half-extent", pointer,
+            ap::Sha256Bytes(std::as_bytes(std::span(&arena.half_extent, 1)))});
         std::set<std::string> visited;
         std::vector<std::string> pending{
-            "game-data/simulation-rules", "render/material/terrain.rpkg", "render/meadow_ground.rpkg",
+            "render/material/terrain.rpkg", "render/meadow_ground.rpkg",
             "terrain/producer/bake_cs.dxil", "terrain/producer/mip_cs.dxil"};
         while (!pending.empty())
         {
@@ -214,8 +222,7 @@ int main(int argc, char **argv)
             return 0;
         }
 
-        const auto scene = hs::app::WorldTransportScene(generation, kGameplaySeed);
-        Require(scene && !scene->instances.empty(), "Terrain bake world scene is empty");
+        const auto terrain = hs::BuildMeadowSurface(arena.half_extent).front();
         const auto action_directory = build / "Actions" / kNamespace;
         const auto stage = ap::CreateStage(action_directory);
         try
@@ -250,7 +257,7 @@ int main(int argc, char **argv)
                                    bytes.size(), std::move(product_dependencies)};
             };
             rd::TextureDescription description{};
-            Require(hs::D3D12Renderer::BakeTerrainSurfacePages(std::move(config), scene,
+            Require(hs::D3D12Renderer::BakeTerrainSurfacePages(std::move(config), terrain,
                 [&](std::span<const rd::TerrainSurfaceSection> incoming, rd::TextureDescription global,
                     std::array<std::byte, 32> identity) {
                     description = global;

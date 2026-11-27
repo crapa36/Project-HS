@@ -203,10 +203,15 @@ struct UpgradeRelicSynergyTelemetry
 
 struct BalanceTelemetry
 {
-    // False means optional detailed synergy fields were deliberately not captured.
+    // Controls optional detailed balance fields, including upgrade effects and skill uses.
     bool detailed_balance_captured{true};
-    // False means skill_casts_with_hit and enemy_hits were not collected, not zero hits.
+    // Independently controls unique hit-rate totals: skill casts with a hit and enemy hits.
     bool hit_rates_captured{true};
+    // Raw skill hit events and attack counts support either detailed balance or hit rates.
+    [[nodiscard]] constexpr bool CapturesAttackCounts() const noexcept
+    {
+        return detailed_balance_captured || hit_rates_captured;
+    }
     std::array<std::uint64_t, kCombatSkillCount> skill_uses{};
     std::array<std::uint64_t, kCombatSkillCount> skill_casts_with_hit{};
     std::array<std::uint64_t, kCombatSkillCount> skill_hit_events{};
@@ -291,11 +296,6 @@ struct SessionProbe
 };
 
 struct SimulationObservation : SessionProbe
-{
-    BalanceTelemetry balance{};
-};
-
-struct SimulationDiagnostics
 {
     BalanceTelemetry balance{};
 };

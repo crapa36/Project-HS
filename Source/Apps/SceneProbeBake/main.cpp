@@ -27,7 +27,7 @@
 extern "C"
 {
 __declspec(dllexport) extern const UINT D3D12SDKVersion = 619;
-__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+__declspec(dllexport) extern const char *D3D12SDKPath = "..\\D3D12\\";
 }
 
 namespace hs::scene_probe_bake
@@ -155,7 +155,7 @@ int ProduceSceneProbe(int argc, char **argv)
         spec.action_id = kAction;
         spec.namespace_path = kNamespace;
         spec.recipe_id = "project-hs.render.scene-probes/native-irradiance-grid";
-        spec.recipe_version = 6;
+        spec.recipe_version = 7;
         // The bake layout is an explicit byte input. Its logical product id is
         // also the final baked product id, so it must not be represented as
         // an upstream product of this Action.
@@ -185,12 +185,12 @@ int ProduceSceneProbe(int argc, char **argv)
             ap::Sha256Bytes(std::as_bytes(std::span(source_bytes.data(), source_bytes.size())))});
         spec.inputs.push_back(ap::HashInput("scene-probe/schema", source / "Schemas/scene_probe.schema.json"));
 
-        hs::app::BakeProductInputs inputs(build, generation);
+        hs::app::BakeProductInputs inputs(build, generation, pointer);
         std::set<std::string> closure;
         std::vector<std::string> pending;
         pending.insert(pending.end(), layout.dependencies.begin(), layout.dependencies.end());
         // Capture uploads source-only terrain records and never dispatches page-bake kernels.
-        for (const auto id : {"game-data/simulation-rules", "render/config/quality_profiles.rpkg",
+        for (const auto id : {"game-data/arena-layout", "render/config/quality_profiles.rpkg",
                 "render/lighting/coated_ggx_dfg.dds", "render/shader/light_list_cs.dxil"})
             pending.emplace_back(id);
         for (const auto &[id, _] : generation.product_paths)

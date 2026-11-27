@@ -51,6 +51,6 @@ void UpdateGraphicsTelemetry(GraphicsSettingsUiModel &model,
 #endif
 [[nodiscard]] std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
     D3D12Renderer &renderer, const GraphicsSettings &graphics, std::uint64_t generation,
-    HWND window_handle, bool validation);
+    const SettingsApplyResult &canonical, HWND window_handle, bool validation);
 
 } // namespace hs

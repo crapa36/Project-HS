@@ -189,7 +189,8 @@ void GameSimulation::SimulationWorld::SpawnEnemy(EnemyKind kind, Float2 position
         actors.pending_enemy_spawns.push_back(std::move(enemy));
     else
         actors.enemies.push_back(std::move(enemy));
-    ++Metrics().enemy_spawned[static_cast<std::size_t>(kind)];
+    if (Metrics().detailed_balance_captured)
+        ++Metrics().enemy_spawned[static_cast<std::size_t>(kind)];
 }
 
 void GameSimulation::SimulationWorld::QueueEnemySpawn(EnemyKind kind, std::uint64_t random_key)
@@ -261,7 +262,8 @@ void GameSimulation::SimulationWorld::CommitBossSpawns()
             actors.pending_enemy_spawns.push_back(std::move(boss));
         else
             actors.enemies.push_back(std::move(boss));
-        ++Metrics().enemy_spawned[3u + static_cast<std::size_t>(kind)];
+        if (Metrics().detailed_balance_captured)
+            ++Metrics().enemy_spawned[3u + static_cast<std::size_t>(kind)];
         EmitVfx(DomainSignalKind::BossSpawned, pending.position, {}, 1.0f, 0.3f,
                 static_cast<std::uint8_t>(kind));
     }
@@ -297,8 +299,9 @@ void GameSimulation::SimulationWorld::SpawnPickup(PickupKind kind, Float2 positi
     pickup.guaranteed_boss_chest = guaranteed;
     assert(actors.pickups.empty() || actors.pickups.back().id.value < pickup.id.value);
     actors.pickups.push_back(pickup);
-    progression.pickup_work.OnSpawn(pickup, rules.arena_half_extent);
-    ++Metrics().pickup_drops[static_cast<std::size_t>(kind)];
+    progression.pickup_work.OnSpawn(pickup);
+    if (Metrics().detailed_balance_captured)
+        ++Metrics().pickup_drops[static_cast<std::size_t>(kind)];
     if (kind != PickupKind::Experience)
         EmitVfx(DomainSignalKind::PickupSpawned, pickup.position, {}, 1.0f,
                 0.2f, static_cast<std::uint8_t>(kind), pickup.id.value);
@@ -1461,7 +1464,8 @@ void GameSimulation::SimulationWorld::BossAi(EnemyRow boss)
     const auto player_velocity = Multiply(
         Subtract(actors.player.position, actors.player.previous_position), 60.0f);
     const auto cast_id = TakeSimulationIdentity(next_cast_id);
-    ++Metrics().enemy_attack_attempts[EnemyTelemetryIndex(boss)];
+    if (Metrics().CapturesAttackCounts())
+        ++Metrics().enemy_attack_attempts[EnemyTelemetryIndex(boss)];
     const auto add = [&](BossAction action) {
         if(combat_state.next_boss_schedule_sequence==std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("Boss action ordering sequence exhausted.");
@@ -1781,7 +1785,8 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
             const auto attack_direction = Normalize(Subtract(actors.player.position, enemy.motion.position));
             if (LengthSquared(attack_direction) > 0.0001f)
                 enemy.action.facing = attack_direction;
-            ++Metrics().enemy_attack_attempts[EnemyTelemetryIndex(enemy)];
+            if (Metrics().CapturesAttackCounts())
+                ++Metrics().enemy_attack_attempts[EnemyTelemetryIndex(enemy)];
             enemy.action.attack_cast_id = TakeSimulationIdentity(next_enemy_attack_id);
             enemy.action.attacking = true;
             enemy.action.attack_resolve = tick + enemy.action.warning_ticks;

@@ -268,19 +268,6 @@ fs::path NamespacePath(std::string_view value, const std::string &action_id)
     return relative;
 }
 
-std::string ResultNamespace(const Json &result, const std::string &action_id)
-{
-    std::string value;
-    if (result.contains("namespace_path"))
-        value = RequiredString(result, "namespace_path", action_id);
-    else if (action_id == "audio")
-        value = "audio";
-    else
-        Fail("invalid-schema", action_id, "missing namespace_path");
-    NamespacePath(value, action_id);
-    return value;
-}
-
 struct Product
 {
     std::string action_id;
@@ -706,7 +693,7 @@ void Compose(const fs::path &root, const std::string &scope,
         CheckPath(root, relative, "-");
         const Json result = ReadJson(result_path, "missing-action-result", "-");
         const std::string action_id = RequiredString(result, "action_id", "-");
-        const std::string namespace_path = ResultNamespace(result, action_id);
+        const auto namespace_path = RequiredString(result, "namespace_path", action_id);
         if (!IsActionId(action_id) ||
             result_path.lexically_normal() !=
                 (root / "Actions" / NamespacePath(namespace_path, action_id) /
@@ -921,7 +908,7 @@ void GarbageCollect(const fs::path &root)
             NamespacePath(namespace_path, "-");
             const auto result = ReadJson(entry.path(), "missing-action-result", "-");
             const auto action_id = RequiredString(result, "action_id", "-");
-            if (!IsActionId(action_id) || ResultNamespace(result, action_id) != namespace_path ||
+            if (!IsActionId(action_id) || RequiredString(result, "namespace_path", action_id) != namespace_path ||
                 entry.path() != actions / NamespacePath(namespace_path, action_id) / "result.json")
                 Fail("invalid-action-result", action_id, "ActionResult path/namespace mismatch");
             if (!action_ids.insert(action_id).second)

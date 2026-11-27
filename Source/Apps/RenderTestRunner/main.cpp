@@ -7,6 +7,7 @@
 #include <hs/presentation/environment_layout.hpp>
 #include <hs/render_data/surface_layout.hpp>
 #include <hs/render_data/renderer_catalog.hpp>
+#include <hs/render_data/terrain_source_constants.hpp>
 #include <hs/renderer/renderer.hpp>
 #include <hs/runtime/shipping_content.hpp>
 #include "view_fixture.hpp"
@@ -34,7 +35,7 @@
 extern "C"
 {
 __declspec(dllexport) extern const UINT D3D12SDKVersion = 619;
-__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+__declspec(dllexport) extern const char *D3D12SDKPath = "..\\D3D12\\";
 }
 
 namespace
@@ -441,7 +442,7 @@ int main(int argc, char **argv)
         const auto &image = hs::shipping::ImageInfo();
         auto owner = std::make_shared<hs::ShippedContentOwner>();
         failure_code = "HS_SHIPPING_IMAGE_INVALID";
-        Require(hs::shipping::OpenImage(hs::CurrentExecutableDirectory(), image, *owner));
+        Require(hs::shipping::OpenImage(hs::CurrentExecutableDirectory().parent_path(), image, *owner));
         std::vector<std::byte> renderer_table_bytes;
         Require(hs::shipping::ReadRange(*owner,
             image.tables[static_cast<std::size_t>(hs::shipping::ShippingTable::Renderer)], renderer_table_bytes));
@@ -489,7 +490,11 @@ int main(int argc, char **argv)
                 image.tables[static_cast<std::size_t>(hs::shipping::ShippingTable::Simulation)], simulation_table_bytes));
             auto rules = std::make_unique<hs::SimulationRules>();
             Require(hs::DecodeSimulationRules(simulation_table_bytes, *rules));
-            world_scene = hs::app::WorldTransportScene(*rules, config.content_generation_id, 0);
+            if (rules->arena_obstacle_count > rules->arena_obstacles.size())
+                throw std::runtime_error("simulation rules contain an invalid obstacle count");
+            world_scene = hs::app::WorldTransportScene(rules->arena_half_extent, rules->arena_boundary,
+                std::span(rules->arena_obstacles).first(rules->arena_obstacle_count),
+                config.content_generation_id, 0);
             receipt["owned_view_scene"] = {
                 {"layout_abi", world_scene->layout_abi},
                 {"eligible_static_member_count", world_scene->eligible_static_members.size()},
@@ -578,7 +583,9 @@ int main(int argc, char **argv)
             static_meadow.mesh = hs::RenderMesh::MeadowSurface;
             static_meadow.environment_variant = 0;
             static_meadow.position = {0, 0, 10};
-            static_meadow.scale = {.04f, .04f, .04f};
+            // Keep the full meadow bound behind the rock as the authored landscape changes size.
+            constexpr float meadow_scale = 0.3f / hs::render_data::kMeadowLandscapeHalfExtent;
+            static_meadow.scale = {meadow_scale, meadow_scale, meadow_scale};
             visibility_filled->instances = {static_occluder, static_meadow};
             visibility_empty_scene = hs::FreezeStaticRenderScene(std::move(visibility_empty));
             visibility_filled_scene = hs::FreezeStaticRenderScene(std::move(visibility_filled));
@@ -1018,7 +1025,6 @@ int main(int argc, char **argv)
         receipt["validation_errors"] = validation_errors;
         if (export_diagnostics) receipt["validation_status"] = ValidationStatusReceipt(native_validation);
         receipt["frames"] = residency_streaming_probe ? rendered_frame_count : frames;
-        receipt["static_scene_upload_count"] = frame_result.static_scene_upload_count;
         receipt["enhanced_barriers"] = renderer.UsesEnhancedBarriers();
 
         receipt["execution_valid"] = collection_valid && validation_errors == 0;

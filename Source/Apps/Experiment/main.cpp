@@ -32,7 +32,7 @@
 extern "C"
 {
 __declspec(dllexport) extern const UINT D3D12SDKVersion = 619;
-__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+__declspec(dllexport) extern const char *D3D12SDKPath = "..\\D3D12\\";
 }
 
 namespace
@@ -294,7 +294,8 @@ RunSimulationExperiment(const hs::ExperimentSpec &spec,
     }
 
     hs::GameSimulation simulation;
-    if (auto initialized = simulation.Initialize({spec.seed, true, false},
+    if (auto initialized = simulation.Initialize({.seed = spec.seed, .automatic_choices = true,
+                                                 .capture_detailed_balance = false, .capture_hit_rates = false},
                                                  rules);
         !initialized)
     {
@@ -337,7 +338,7 @@ RunSimulationExperiment(const hs::ExperimentSpec &spec,
         hs::InputFrame input;
         input.target_tick = target;
         tick = simulation.TickFixed(input);
-        const auto probe = simulation.GetObservation();
+        const auto probe = simulation.GetSessionProbe();
         const auto cpu_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                 std::chrono::steady_clock::now() - tick_start)
                                 .count();
@@ -367,7 +368,7 @@ RunSimulationExperiment(const hs::ExperimentSpec &spec,
             break;
     }
 
-    const auto probe = simulation.GetObservation();
+    const auto probe = simulation.GetSessionProbe();
     if (auto shutdown = simulation.Shutdown(); !shutdown && result) result = shutdown;
     const bool valid = result.Succeeded() && timeline.good() && events.good();
     nlohmann::json output{{"schema_version", 1},
@@ -420,6 +421,7 @@ int main(int argc, char **argv)
         : arguments.simulation_only;
 
     const auto executable = hs::CurrentExecutablePath();
+    const auto runtime_directory = executable.parent_path().parent_path();
     std::filesystem::path generation_pointer;
     std::unique_ptr<hs::SimulationRules> simulation_rules;
     if (simulation_only) simulation_rules = std::make_unique<hs::SimulationRules>();
@@ -466,7 +468,7 @@ int main(int argc, char **argv)
     {
         const auto &info = hs::shipping::ImageInfo();
         hs::ShippedContentOwner owner;
-        if (auto opened = hs::shipping::OpenImage(executable.parent_path(), info, owner); !opened)
+        if (auto opened = hs::shipping::OpenImage(runtime_directory, info, owner); !opened)
         {
             std::cerr << opened.Message() << '\n';
             return 2;
@@ -526,7 +528,7 @@ int main(int argc, char **argv)
     config.seed = spec.seed;
     config.maximum_ticks = spec.termination.maximum_tick;
     config.artifact_directory = arguments.artifact_directory.value_or(
-        executable.parent_path() / "Artifacts" / spec.scenario_id);
+        runtime_directory / "Artifacts" / spec.scenario_id);
     config.generation_pointer = generation_pointer;
     if (auto applied = hs::ApplyExperimentOverrides(spec, config); !applied)
     {
@@ -566,7 +568,7 @@ int main(int argc, char **argv)
                          ? RunSimulationExperiment(
                                spec, config.artifact_directory,
                                *simulation_rules)
-                         : hs::RunApplication(config);
+                         : hs::RunApplication(config, runtime_directory);
     if (!run.result)
     {
         std::cerr << run.result.Subsystem() << ": " << run.result.Message() << '\n';

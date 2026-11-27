@@ -169,7 +169,7 @@ Float3 SparkDirection(const SparkBasis &basis, float cone_degrees, std::uint32_t
 template<class Input>
 void AppendRateMotes(const VfxImage &image, const Input &owner,
                           Float3 position, float extent, const VfxEffectRecord &effect,
-                          std::uint64_t effect_id, double current_ticks,
+                          double current_ticks,
                           double duration_ticks, std::vector<VfxFlashSpawnInput> &result,
                           VfxMoteRowQuota *quota)
 {
@@ -187,14 +187,9 @@ void AppendRateMotes(const VfxImage &image, const Input &owner,
         if (!source_recipe.rate_route_valid) continue;
         auto *source_quota = source_recipe.cosmetic ? quota : nullptr;
 
-        const auto source_seed = Mix(owner.stable_seed ^
-            Mix(static_cast<std::uint32_t>(effect_id)) ^
-            Mix(static_cast<std::uint32_t>(effect_id >> 32)) ^
-            Mix(source_recipe.stable_id));
+        const auto source_seed = Mix(owner.stable_seed ^ source_recipe.seed_salt);
 
-        const auto output_index = source_recipe.output_range.first;
-        if (output_index >= image.mote_output_recipes.size()) continue;
-        const auto &output_recipe = image.mote_output_recipes[output_index];
+        const auto &output_recipe = image.mote_output_recipes[source_recipe.output_range.first];
         if (!output_recipe.rate_route_valid ||
             output_recipe.min_quality > static_cast<std::uint32_t>(owner.quality))
             continue;
@@ -288,7 +283,7 @@ void AppendPersistentTrapMotes(const VfxImage &image,
         (!std::isfinite(duration_ticks) || duration_ticks <= 0.0))
         return;
 
-    AppendRateMotes(image, owner, circle.center, circle.radius, effect, lookup->effect_id,
+    AppendRateMotes(image, owner, circle.center, circle.radius, effect,
                           current_ticks, duration_ticks, result, quota);
 }
 }
@@ -320,14 +315,10 @@ void PrepareVfxTypedMoteBursts(const VfxImage &image, VfxEventView inputs,
                 if (!source_recipe.residual_route_valid) continue;
                 const auto count = source_recipe.count;
                 const auto speed = source_recipe.speed;
-                for (std::size_t output_index = source_recipe.output_range.first;
-                     output_index < static_cast<std::size_t>(source_recipe.output_range.first) + source_recipe.output_range.count;
-                     ++output_index)
+                for (const auto &output_recipe : image.mote_output_recipes.subspan(
+                         source_recipe.output_range.first, source_recipe.output_range.count))
                 {
-                    if (output_index >= image.mote_output_recipes.size()) continue;
-                    const auto &output_recipe = image.mote_output_recipes[output_index];
                     if (!output_recipe.residual_route_valid ||
-                        !output_recipe.output_color_valid ||
                         output_recipe.min_quality > static_cast<std::uint32_t>(input.quality)) continue;
                     VfxFlashSpawnInput base;
                     base.position = anchor;
@@ -338,9 +329,7 @@ void PrepareVfxTypedMoteBursts(const VfxImage &image, VfxEventView inputs,
                     base.appearance = std::cref(output_recipe.appearance);
                     if (!DecodeMask(image, output_recipe, input, base)) continue;
                     prepared.push_back({base, count, count,
-                        input.stable_seed ^ Mix(static_cast<std::uint32_t>(lookup->effect_id)) ^
-                            Mix(static_cast<std::uint32_t>(lookup->effect_id >> 32)) ^
-                            Mix(source_recipe.stable_id),
+                        input.stable_seed ^ source_recipe.seed_salt,
                         effect.importance, 1.0f, 0.0f, speed, speed * effect.seconds,
                         VfxPreparedMoteSampler::Residual,
                         source_recipe.cosmetic});
@@ -364,26 +353,21 @@ void PrepareVfxTypedMoteBursts(const VfxImage &image, VfxEventView inputs,
         for (std::uint32_t si = effect.sources.first; si < effect.sources.first + effect.sources.count; ++si)
         {
             const auto &source_recipe = image.mote_source_recipes[si];
-            if (!source_recipe.common_route_valid) continue;
-            const auto source_seed = Mix(input.stable_seed ^ Mix(static_cast<std::uint32_t>(lookup->effect_id)) ^
-                Mix(static_cast<std::uint32_t>(lookup->effect_id >> 32)) ^ Mix(source_recipe.stable_id));
-            for (std::size_t output_index = source_recipe.output_range.first;
-                 output_index < static_cast<std::size_t>(source_recipe.output_range.first) + source_recipe.output_range.count;
-                 ++output_index)
+            if (source_recipe.burst_lifetime <= 0) continue;
+            const auto source_seed = Mix(input.stable_seed ^ source_recipe.seed_salt);
+            for (const auto &output_recipe : image.mote_output_recipes.subspan(
+                     source_recipe.output_range.first, source_recipe.output_range.count))
             {
-                if (output_index >= image.mote_output_recipes.size()) continue;
-                const auto &output_recipe = image.mote_output_recipes[output_index];
                 if (output_recipe.common_recipe_index >= std::size(recipes) ||
-                    !output_recipe.output_color_valid ||
                     output_recipe.min_quality > static_cast<std::uint32_t>(input.quality)) continue;
                 const auto &recipe = recipes[output_recipe.common_recipe_index];
                 VfxFlashSpawnInput base;
                 base.position = position; base.shape = recipe.kind; base.size = recipe.size * scale;
-                base.delay = source_recipe.knots[0] * effect.seconds; base.lifetime = (source_recipe.knots[1] - source_recipe.knots[0]) * effect.seconds;
+                base.delay = source_recipe.burst_delay; base.lifetime = source_recipe.burst_lifetime;
                 base.event_tick = input.event_tick; base.appearance = std::cref(output_recipe.appearance);
                 base.drag = source_recipe.drag; base.orbit_rate = recipe.rate;
                 base.orbit_radius = (recipe.kind == VfxImpactShape::LeafMote ? source_recipe.curl : recipe.kind == VfxImpactShape::SmallMote ? 0.0f : .15f) * scale;
-                if (!std::isfinite(base.size) || base.size <= 0 || !std::isfinite(base.delay) || !std::isfinite(base.lifetime) || base.lifetime <= 0 ||
+                if (!std::isfinite(base.size) || base.size <= 0 ||
                     !std::isfinite(base.orbit_radius) || !DecodeMask(image, output_recipe, input, base)) continue;
                 prepared.push_back({base, source_recipe.count, source_recipe.count, source_seed,
                     effect.importance, scale, recipe.radius, recipe.speed, 0.0f,
@@ -559,14 +543,10 @@ void PrepareVfxOwnedStatusTickOutputs(
                     {
                         const auto &source_recipe = image.mote_source_recipes[si];
                         if (!source_recipe.tick_route_valid) continue;
-                        for (std::size_t output_index = source_recipe.output_range.first;
-                             output_index < static_cast<std::size_t>(source_recipe.output_range.first) + source_recipe.output_range.count;
-                             ++output_index)
+                        for (const auto &output_recipe : image.mote_output_recipes.subspan(
+                                 source_recipe.output_range.first, source_recipe.output_range.count))
                         {
-                            if (output_index >= image.mote_output_recipes.size()) continue;
-                            const auto &output_recipe = image.mote_output_recipes[output_index];
                             if (!output_recipe.tick_route_valid ||
-                                !output_recipe.output_color_valid ||
                                 output_recipe.min_quality > static_cast<std::uint32_t>(event.quality) ||
                                 output_recipe.min_quality > static_cast<std::uint32_t>(owner.quality)) continue;
                             VfxFlashSpawnInput base;
@@ -574,8 +554,7 @@ void PrepareVfxOwnedStatusTickOutputs(
                             base.size = recipes[1].size; base.lifetime = tick->seconds; base.event_tick = event.event_tick;
                             base.drag = source_recipe.drag; base.appearance = std::cref(output_recipe.appearance);
                             if (!DecodeMask(image, output_recipe, event, base)) continue;
-                            const auto seed = Mix(event.stable_seed ^ Mix(static_cast<std::uint32_t>(status_recipe->effect_id)) ^
-                                Mix(static_cast<std::uint32_t>(status_recipe->effect_id >> 32)) ^ Mix(source_recipe.stable_id));
+                            const auto seed = Mix(event.stable_seed ^ source_recipe.seed_salt);
                             prepared.push_back({base, source_recipe.count, source_recipe.count, seed,
                                 status.importance, 1.0f, recipes[1].radius, recipes[1].speed,
                                 0.0f, VfxPreparedMoteSampler::StatusTick, false, event.sequence});
@@ -608,7 +587,7 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
             const auto &effect = program.effects[input.effect_handle - 1];
             const auto *recipe = EffectRecipe(image, effect);
             if (!recipe || !(recipe->effect_routes & kVfxMoteTrapPoint)) continue;
-            AppendRateMotes(image, input, point->position, point->authored_scale, effect, recipe->effect_id,
+            AppendRateMotes(image, input, point->position, point->authored_scale, effect,
                 (current_tick - input.event_tick), 39.0, result, quota);
             continue;
         }
@@ -633,7 +612,7 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
             // attack-telegraph owner, which RefreshVfxGroundEventOwner retires.
             const auto elapsed = current_tick - input.geometry_start_tick;
             const auto duration = input.geometry_end_tick - input.geometry_start_tick;
-            AppendRateMotes(image, input, circle->center, circle->radius, effect, input.geometry_effect_id,
+            AppendRateMotes(image, input, circle->center, circle->radius, effect,
                                   elapsed, static_cast<double>(duration), result, quota);
             continue;
         }
@@ -667,14 +646,10 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
             const double first_value=std::max(0.0,std::floor((elapsed-start-lifetime_ticks)*rate/60.0)+1);
             const double last_value=std::floor((std::min(elapsed,end)-start)*rate/60.0);
             if(first_value>last_value || last_value>std::numeric_limits<std::uint32_t>::max()) continue;
-            const auto seed=Mix(input.stable_seed ^ Mix(static_cast<std::uint32_t>(identity->effect_id)) ^
-                Mix(static_cast<std::uint32_t>(identity->effect_id>>32)) ^ Mix(source_recipe.stable_id));
-            for (std::size_t output_index = source_recipe.output_range.first;
-                 output_index < static_cast<std::size_t>(source_recipe.output_range.first) + source_recipe.output_range.count;
-                 ++output_index)
+            const auto seed=Mix(input.stable_seed ^ source_recipe.seed_salt);
+            for (const auto &output_recipe : image.mote_output_recipes.subspan(
+                     source_recipe.output_range.first, source_recipe.output_range.count))
             {
-                if (output_index >= image.mote_output_recipes.size()) continue;
-                const auto &output_recipe = image.mote_output_recipes[output_index];
                 if(!output_recipe.persistent_route_valid||
                     output_recipe.min_quality>static_cast<std::uint32_t>(input.quality))continue;
                 const auto first_ordinal = static_cast<std::uint32_t>(first_value);
@@ -784,13 +759,11 @@ void AppendVfxPersistentMoteCommands(const VfxImage &image,
 
             const auto ordinals = VisibleMoteOrdinals(current_ticks, start_ticks, rate);
             if (ordinals.first == ordinals.end) continue;
-            const auto source_seed = Mix(owner.stable_seed ^
-                Mix(static_cast<std::uint32_t>(lookup->effect_id)) ^
-                Mix(static_cast<std::uint32_t>(lookup->effect_id >> 32)) ^
-                Mix(source_recipe.stable_id));
+            const auto source_seed = Mix(owner.stable_seed ^ source_recipe.seed_salt);
             const auto ordinal_count = static_cast<std::size_t>(ordinals.end - ordinals.first);
-            ReserveAppendWithinQuota(result, vfx_retained_size::Multiply(ordinal_count, source_recipe.output_range.count),
-                                     source_quota);
+            const auto outputs = image.mote_output_recipes.subspan(
+                source_recipe.output_range.first, source_recipe.output_range.count);
+            ReserveAppendWithinQuota(result, vfx_retained_size::Multiply(ordinal_count, outputs.size()), source_quota);
             for (auto ordinal = ordinals.first; ordinal < ordinals.end; ++ordinal)
             {
                 const double birth = std::ceil(start_ticks + static_cast<double>(ordinal) * 60.0 / rate - 1.0e-6);
@@ -803,11 +776,8 @@ void AppendVfxPersistentMoteCommands(const VfxImage &image,
                 std::uint32_t mote_seed{};
                 Float3 offset{}, velocity{};
                 float horizontal{};
-                for (std::size_t output_index = source_recipe.output_range.first;
-                     output_index < static_cast<std::size_t>(source_recipe.output_range.first) + source_recipe.output_range.count;
-                     ++output_index)
+                for (const auto &output_recipe : outputs)
                 {
-                    const auto &output_recipe = image.mote_output_recipes[output_index];
                     if (!output_recipe.persistent_route_valid ||
                         output_recipe.min_quality > static_cast<std::uint32_t>(owner.quality))
                         continue;
@@ -978,10 +948,7 @@ void VfxPersistentSparkState::Append(
                     continue;
                 ReserveAppendWithinQuota(result, 1, source_quota);
                 if (!AdmitMoteRow(source_quota)) continue;
-                const auto seed = Mix(owner.stable_seed ^
-                    Mix(static_cast<std::uint32_t>(lookup->effect_id)) ^
-                    Mix(static_cast<std::uint32_t>(lookup->effect_id >> 32)) ^
-                    Mix(source_recipe.stable_id) ^ Mix(ordinal + 1));
+                const auto seed = Mix(owner.stable_seed ^ source_recipe.seed_salt ^ Mix(ordinal + 1));
                 if (!basis) basis = PrepareSparkBasis(projectile->velocity, speed);
                 const Float3 direction = SparkDirection(*basis,
                     source_recipe.cone_degrees, seed);

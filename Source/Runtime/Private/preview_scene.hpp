@@ -40,6 +40,7 @@ struct PreviewScene
         {
             camera.yaw_degrees = config.preview_camera_yaw; camera.pitch_degrees = config.preview_camera_pitch;
             camera.distance = config.preview_camera_distance;
+            if (config.preview_camera_target) camera.target = *config.preview_camera_target;
         }
         else
         {

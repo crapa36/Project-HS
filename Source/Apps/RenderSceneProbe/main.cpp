@@ -230,7 +230,7 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot,const fs::path
     spec.inputs.push_back({"native-dag/scene-probe-results",resultList,ap::Sha256Bytes(Bytes(resultBytes))});
     Products products(buildRoot,resultBytes); Identities environment,materials,lights,layout;
     std::set<std::string> directDependencies;
-    auto read=[&](std::string id,std::string nameSpace,Identities &identity) {
+    auto read=[&](std::string id,std::string_view nameSpace,Identities &identity) {
         products.Read(id,nameSpace,identity); directDependencies.insert(std::move(id));
     };
     read(source.environment,"render/lighting/default_probe",environment);
@@ -247,8 +247,8 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot,const fs::path
         const auto parameters="render/material/"+std::string(name)+"/parameters";
         read(parameters+".rpkg",parameters,materials);
     }
-    read(std::string(kArenaLayout),"game-data/simulation-payload",layout);
-    products.Read(kArenaLayout,"game-data/simulation-payload",lights);
+    read(std::string(kArenaLayout),kArenaLayout,layout);
+    products.Read(kArenaLayout,kArenaLayout,lights);
     // This package contains layout only; native capture hashes the actual
     // runtime instances, LightViews, material state and shader products.
     layout["ContentSource/Lighting/local_probes.json"]=sourceDigest;

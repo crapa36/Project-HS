@@ -26,6 +26,19 @@ ApplicationConfig ParseProjectHsArguments(
         destination = candidate;
         return true;
     };
+    const auto parse_triplet = [&](std::string_view text) -> std::optional<Float3> {
+        const auto first = text.find(',');
+        if (first == std::string_view::npos) return std::nullopt;
+        const auto second = text.find(',', first + 1);
+        if (second == std::string_view::npos) return std::nullopt;
+        Float3 value{};
+        if (!parse_number(text.substr(0, first), value.x) ||
+            !parse_number(text.substr(first + 1, second - first - 1), value.y) ||
+            !parse_number(text.substr(second + 1), value.z) ||
+            !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
+            return std::nullopt;
+        return value;
+    };
 #endif
     for (const std::string_view argument : args)
     {
@@ -181,31 +194,24 @@ ApplicationConfig ParseProjectHsArguments(
         else if (argument.starts_with("--preview-camera="))
         {
             const auto value = argument.substr(17);
-            const auto first = value.find(',');
-            const auto second = first == std::string_view::npos
-                                    ? first : value.find(',', first + 1);
-            if (first != std::string_view::npos && second != std::string_view::npos)
+            const auto split = value.find('@');
+            const auto orbit = parse_triplet(value.substr(0, split));
+            if (!orbit || orbit->x < -360.0f || orbit->x > 720.0f ||
+                orbit->y < -80.0f || orbit->y > 80.0f ||
+                orbit->z < 1.0f || orbit->z > 100.0f)
+                continue;
+            std::optional<Float3> target;
+            if (split != std::string_view::npos)
             {
-                float yaw{}, pitch{}, distance{};
-                const auto yaw_result = std::from_chars(value.data(), value.data() + first, yaw);
-                const auto pitch_result = std::from_chars(value.data() + first + 1,
-                                                          value.data() + second, pitch);
-                const auto distance_result = std::from_chars(value.data() + second + 1,
-                                                              value.data() + value.size(), distance);
-                if (yaw_result.ec == std::errc{} && yaw_result.ptr == value.data() + first &&
-                    pitch_result.ec == std::errc{} && pitch_result.ptr == value.data() + second &&
-                    distance_result.ec == std::errc{} &&
-                    distance_result.ptr == value.data() + value.size() &&
-                    std::isfinite(yaw) && std::isfinite(pitch) && std::isfinite(distance) &&
-                    yaw >= -360.0f && yaw <= 720.0f && pitch >= -80.0f && pitch <= 80.0f &&
-                    distance >= 1.0f && distance <= 100.0f)
-                {
-                    config.preview_camera_override = true;
-                    config.preview_camera_yaw = yaw;
-                    config.preview_camera_pitch = pitch;
-                    config.preview_camera_distance = distance;
-                }
+                target = parse_triplet(value.substr(split + 1));
+                if (!target || std::max({std::abs(target->x), std::abs(target->y), std::abs(target->z)}) > 1000.0f)
+                    continue;
             }
+            config.preview_camera_override = true;
+            config.preview_camera_yaw = orbit->x;
+            config.preview_camera_pitch = orbit->y;
+            config.preview_camera_distance = orbit->z;
+            config.preview_camera_target = target;
         }
         else if (argument == "--vfx-showcase")
         {
@@ -257,7 +263,6 @@ ApplicationConfig ParseProjectHsArguments(
         else if (argument.starts_with("--replay="))
         {
             config.replay_directory = argument.substr(9);
-            config.record_playtest = true;
         }
         else if (argument.starts_with("--replay-compare="))
         {

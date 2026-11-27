@@ -19,7 +19,7 @@ struct VfxPreparedBallisticBurst
     std::uint32_t source_seed{}, importance{};
     Tick tick{}, birth_tick{};
     Float3 center{}, axis{};
-    float birth_fraction{}, scale{1.0f}, radius{}, lifetime{};
+    float scale{1.0f}, radius{};
     Sequence sequence{};
     bool cosmetic{};
 };
@@ -28,7 +28,7 @@ void PrepareVfxTypedBallisticBursts(const VfxImage &image, VfxEventView inputs,
     std::vector<VfxPreparedBallisticBurst> &plans);
 void AppendVfxPreparedBallisticBursts(std::span<const VfxPreparedBallisticBurst> plans,
     std::vector<ParticleSpawnCommand> &output,
-    std::vector<std::size_t> *emitted_event_indices = nullptr);
+    std::vector<std::size_t> &replaced_event_indices);
 
 // Call only for newly activated attachment owners. Each owner creates its five
 // immutable status_shards initial conditions at current_tick.

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,9 +31,8 @@ void UpdateGraphicsTelemetry(GraphicsSettingsUiModel &model,
         extent(diagnostics.reconstruction.render_extent), extent(diagnostics.reconstruction.output_extent),
         fps(rendered_fps));
     const auto mib = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); };
-    const auto &memory = diagnostics.current_memory;
-    const auto current = memory.budget_available
-        ? std::format("{:.1f} / {:.1f} MiB", mib(memory.local_usage_bytes), mib(memory.local_budget_bytes))
+    const auto current = diagnostics.budget_available
+        ? std::format("{:.1f} / {:.1f} MiB", mib(diagnostics.local_usage_bytes), mib(diagnostics.local_budget_bytes))
         : std::string("확인 중");
     const auto peak = diagnostics.transition_peak_local_usage_bytes
         ? std::format("{:.1f} MiB", mib(*diagnostics.transition_peak_local_usage_bytes))
@@ -44,12 +44,11 @@ void UpdateGraphicsTelemetry(GraphicsSettingsUiModel &model,
 
 std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
     D3D12Renderer &renderer, const GraphicsSettings &graphics, std::uint64_t generation,
-    HWND window_handle, [[maybe_unused]] bool validation)
+    const SettingsApplyResult &canonical, HWND window_handle, [[maybe_unused]] bool validation)
 {
     auto model = std::make_shared<GraphicsSettingsUiModel>();
     model->requested = graphics;
     model->generation = generation;
-    const auto canonical = renderer.GetGraphicsSettingsStatus();
     if (canonical.actual_applied_available)
     {
         model->requested = canonical.requested;
@@ -62,7 +61,6 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
     const auto reconstruction = renderer.GetReconstructionStatus();
     const auto presentation = renderer.GetPresentationStatus();
     const auto lighting = renderer.GetLightingStatus();
-    const auto streaming = renderer.GetTextureStreamingStatus();
     const auto capabilities = renderer.GetGraphicsCapabilities();
     if (presentation.availability == "available" && presentation.maximum_multiplier >= 2)
         model->frame_generation_maximum = presentation.maximum_multiplier;
@@ -74,9 +72,9 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
             {id, token, token, std::move(reason), available});
         else if (available || !found->available) { found->available = available; found->reason = std::move(reason); }
     };
-    const auto status = [&](SettingId id, std::string effective, std::string reason) {
+    const auto status = [&](SettingId id, std::string effective, std::optional<std::string> reason = std::nullopt) {
         // Keep detailed native reasons in diagnostics; the settings page needs a short readable summary.
-        if (!reason.empty() && static_cast<unsigned char>(reason.front()) < 0x80)
+        if (!reason || (!reason->empty() && static_cast<unsigned char>(reason->front()) < 0x80))
         {
             const auto requested = GraphicsSettingToken(model->requested, id);
             const auto selected = std::ranges::find_if(model->choices, [&](const auto &entry) {
@@ -88,7 +86,7 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
                 : requested == effective ? "요청한 설정으로 적용했습니다"
                 : "현재 장치와 설정에서 가능한 값으로 적용했습니다";
         }
-        model->resolved.push_back({id, std::move(effective), std::move(reason)});
+        model->resolved.push_back({id, std::move(effective), std::move(*reason)});
     };
     constexpr std::array<std::pair<std::string_view, SettingId>, 12> capability_settings{{
         std::pair<std::string_view, SettingId>{"sr_provider", SettingId::ReconstructionProvider},
@@ -184,10 +182,10 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
             : "화면 설정의 적용 결과를 기다리는 중입니다");
     choice(SettingId::DisplayOutput, graphics.display_output.value, false, "저장된 모니터를 현재 찾을 수 없습니다");
     choice(SettingId::OutputExtent, GraphicsSettingToken(graphics, SettingId::OutputExtent), false, "직접 지정한 창 크기입니다");
-    status(SettingId::ReconstructionProvider, reconstruction.effective_provider.value, reconstruction.requested_availability + ": " + reconstruction.fallback_reason);
+    status(SettingId::ReconstructionProvider, reconstruction.effective_provider.value);
     status(SettingId::ReconstructionQuality, reconstruction.effective_quality.value, reconstruction.fallback_reason);
     status(SettingId::OutputExtent, std::format("{}x{}", reconstruction.output_extent.width, reconstruction.output_extent.height), "실제로 출력하는 해상도입니다");
-    status(SettingId::FrameGenerationProvider, presentation.effective_provider.value, presentation.availability + ": " + presentation.fallback_reason);
+    status(SettingId::FrameGenerationProvider, presentation.effective_provider.value);
     status(SettingId::FrameGenerationMode, std::string(GraphicsEnumToken(presentation.active_mode)), presentation.fallback_reason);
     status(SettingId::FrameGenerationMultiplier, FrameGenerationMultiplierPolicyToken(presentation), presentation.maximum_multiplier
         ? std::format("지원하는 프레임 생성 배수: 2~{}배", presentation.maximum_multiplier)
@@ -195,7 +193,7 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
         : "프레임 생성을 켜면 지원하는 배수를 확인합니다");
     status(SettingId::LowLatency, presentation.low_latency_active ? "on" : "off", presentation.fallback_reason);
     status(SettingId::AoMode, std::string(GraphicsEnumToken(lighting.active.ao_mode)), lighting.ao_fallback_reason);
-    status(SettingId::GiMode, std::string(GraphicsEnumToken(lighting.active.gi_mode)), {});
+    status(SettingId::GiMode, std::string(GraphicsEnumToken(lighting.active.gi_mode)), "");
     status(SettingId::ReflectionMode, std::string(GraphicsEnumToken(lighting.active.reflection_mode)), lighting.reflection_fallback_reason);
     status(SettingId::ShadowMode, std::string(GraphicsEnumToken(lighting.active.shadow_mode)), lighting.shadow_fallback_reason + "; " + lighting.local_shadows.reason);
     const auto &adaptive = lighting.adaptive_shading;
@@ -205,11 +203,8 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
             GraphicsEnumToken(adaptive.requested), adaptive.raster_resolved, adaptive.compute_resolved,
             adaptive.raster_ready, adaptive.compute_ready, adaptive.usable, adaptive.vrs_tier,
             adaptive.vrs_tile_size, adaptive.allocated_bytes, adaptive.raster_reason, adaptive.compute_reason));
-    const auto streaming_reason = std::format("Ready {}; native asset I/O {}; sampler feedback {}; {} textures / {} physical bytes. {}",
-        streaming.ready, streaming.native_asset_io, streaming.sampler_feedback, streaming.texture_count,
-        streaming.physical_bytes, streaming.reason);
-    status(SettingId::TextureQuality, std::string(GraphicsEnumToken(streaming.applied_quality)), streaming_reason);
-    status(SettingId::TextureBudgetMib, streaming.applied_budget_mib ? std::to_string(streaming.applied_budget_mib) : "0", streaming_reason);
+    for (const auto id : {SettingId::TextureQuality, SettingId::TextureBudgetMib})
+        status(id, canonical.actual_applied_available ? GraphicsSettingToken(canonical.actual_applied, id) : std::string{});
     for (const auto &descriptor : GraphicsSettingDescriptors())
         if (std::ranges::find(model->resolved, descriptor.id, &GraphicsUiStatus::setting) == model->resolved.end())
             status(descriptor.id, canonical.actual_applied_available

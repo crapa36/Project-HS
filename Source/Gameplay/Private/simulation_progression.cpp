@@ -17,9 +17,12 @@ void GameSimulation::SimulationWorld::CollectPickup(PickupActor &pickup)
     pickup.dead = true;
     if (HasRelic(actors.player.relic_mask, RelicKind::PickupReward))
         HandlePickupReward(pickup.kind);
-    ++Metrics().pickup_collected[static_cast<std::size_t>(pickup.kind)];
-    if (pickup.attracted_by_magnet_stat)
-        ++Metrics().stat_utility[static_cast<std::size_t>(StatKind::MagnetRadius)];
+    if (Metrics().detailed_balance_captured)
+    {
+        ++Metrics().pickup_collected[static_cast<std::size_t>(pickup.kind)];
+        if (pickup.attracted_by_magnet_stat)
+            ++Metrics().stat_utility[static_cast<std::size_t>(StatKind::MagnetRadius)];
+    }
     if (pickup.kind != PickupKind::Experience)
     {
         constexpr std::array<DomainSignalKind, kPickupKindCount> effects{
@@ -356,7 +359,8 @@ bool GameSimulation::SimulationWorld::AssignStat(StatKind stat, bool continue_pr
             rules.stats.base_maximum_hp *
             (1.0f + allocation.amount_per_point * actors.player.stats[index]));
         const auto restored = RoundDamage(allocation.immediate_current_hp_restore_per_point);
-        Metrics().stat_utility[index] += static_cast<std::uint64_t>(restored);
+        if (Metrics().detailed_balance_captured)
+            Metrics().stat_utility[index] += static_cast<std::uint64_t>(restored);
         Heal(restored);
     }
     if (actors.player.pending_stat_points && std::ranges::all_of(actors.player.stats, [&](auto value) {
@@ -399,7 +403,7 @@ void GameSimulation::SimulationWorld::XpCardPhase()
     auto &work = progression.pickup_work;
     work.Begin(actors.pickups, actors.player.position, EffectiveMagnetRadius(),
                rules.growth.experience_pickup_radius,
-               config.scenario.auto_collect_progression, rules.arena_half_extent);
+               config.scenario.auto_collect_progression);
     while (const auto id = work.Next())
     {
         auto found = std::lower_bound(actors.pickups.begin(), actors.pickups.end(), *id,

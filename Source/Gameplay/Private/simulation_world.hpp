@@ -547,7 +547,9 @@ struct GameSimulation::SimulationWorld
     void QueueEnemyDisplacement(EnemyRow enemy, Float2 displacement) noexcept;
     float EffectiveMagnetRadius() const noexcept;
     static std::size_t EnemyTelemetryIndex(ConstEnemyRow enemy) noexcept;
-    Tick EffectiveCooldownTicks(SkillKind skill) const noexcept;
+    float CooldownReduction() const noexcept;
+    Tick EffectiveCooldownTicks(SkillKind skill, float reduction) const noexcept;
+    void StartSkillCooldown(SkillKind skill) noexcept;
     std::optional<EnemyRow> FindEnemy(std::uint64_t id) noexcept;
     std::optional<ConstEnemyRow> FindEnemy(std::uint64_t id) const noexcept;
     bool IsBoss(ConstEnemyRow enemy) const noexcept;

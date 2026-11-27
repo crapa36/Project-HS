@@ -330,14 +330,12 @@ void TestPreparedVfxOwnerRoutes()
     mote_sources[0].effect_id = bleed_id.value;
     mote_sources[0].effect_routes = kVfxMoteBleedOwner;
     mote_sources[0].count = 2;
-    mote_sources[0].stable_id = 11;
     mote_sources[0].tick_route_valid = true;
     mote_sources[0].output_range = {0, 1};
     mote_sources[1].effect_id = tick_id.value;
     mote_sources[1].effect_routes = kVfxMoteBleedTick;
     std::array<VfxMoteOutputRecipe, 1> mote_outputs{};
     mote_outputs[0].tick_route_valid = true;
-    mote_outputs[0].output_color_valid = true;
     mote_outputs[0].min_quality = 2;
     image.mote_source_recipes = mote_sources;
     image.mote_output_recipes = mote_outputs;

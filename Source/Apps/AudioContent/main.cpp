@@ -192,7 +192,6 @@ void Produce(const fs::path &source_root, const fs::path &build_root)
     spec.recipe_id = std::string(kRecipeId);
     spec.recipe_version = kRecipeVersion;
     spec.namespace_path = "audio";
-    spec.include_namespace_field = false; // Preserve the original Audio ActionResult schema.
     spec.inputs.push_back({"ContentSource/GameData/audio_cues.json", source_catalog, catalog_digest});
     for (const auto &wave : waves)
         spec.inputs.push_back(ap::HashInput("ContentSource/Audio/" + wave, source_audio / wave));
