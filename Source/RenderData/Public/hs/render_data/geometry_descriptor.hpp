@@ -26,6 +26,7 @@ struct GeometryDescriptor
     std::span<const GeometrySubmesh> submeshes;
     std::span<const ExpandedVertex> ground_support;
     bool payload_ready{true};
+    std::span<const std::array<float, 3>> optical_axis_ratios;
 };
 struct GeometryDescriptorStorage
 {
@@ -38,11 +39,12 @@ struct GeometryDescriptorStorage
     std::vector<GeometrySubmesh> submeshes;
     std::vector<ExpandedVertex> ground_support;
     bool payload_ready{true};
+    std::vector<std::array<float, 3>> optical_axis_ratios;
     [[nodiscard]] GeometryDescriptor View() const noexcept
     {
         return {asset_id, bulk_index, flags, vertex_count, index_count, meshlet_count, vertex_ref_count,
             max_material_index, max_bone_index, bounds, chunks, dependencies, submeshes, ground_support,
-            payload_ready};
+            payload_ready, optical_axis_ratios};
     }
 };
 struct GeometryGpuView
@@ -65,4 +67,5 @@ void ValidateGeometryDescriptorMetadata(const GeometryDescriptor &, const Geomet
     std::span<const std::byte> authenticated_bytes, const GeometryDescriptor &);
 [[nodiscard]] std::vector<ExpandedVertex> BuildGroundSupport(
     std::span<const ExpandedVertex> vertices, float ground_offset);
+[[nodiscard]] std::vector<std::array<float, 3>> OpticalAxisRatios(const GeometryData &geometry);
 } // namespace hs::render_data

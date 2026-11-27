@@ -4,9 +4,11 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 
@@ -413,21 +415,21 @@ void ValidateGeometryHierarchyPages(const GeometryHierarchy &hierarchy,
 {
     ValidateGeometryHierarchy(hierarchy);
     Require(pages.size() == hierarchy.pages.size(), "page payload count disagrees with directory");
-    std::vector<std::vector<std::byte>> encoded_vertices;
     if (!source.empty())
     {
         Require(source.size() == std::uint64_t(hierarchy.source_triangle_count) * 3,
                 "original source occurrence count disagrees with hierarchy");
-        encoded_vertices.reserve(pages.size());
+        ValidateExpandedVertices(source);
     }
     for (std::size_t index = 0; index < pages.size(); ++index)
     {
         const auto &page = pages[index];
         ValidatePagePayload(hierarchy, Count(index), page);
-        if (!source.empty()) encoded_vertices.push_back(EncodeExpandedVertices(page.vertices));
     }
     if (source.empty()) return;
-    const auto source_bytes = EncodeExpandedVertices(source);
+    static_assert(std::is_trivially_copyable_v<ExpandedVertex> &&
+                  sizeof(ExpandedVertex) == kExpandedVertexStride);
+    // All 76 bytes are explicitly sized fields; fixed arrays match the wire encoder.
     for (const auto &group : hierarchy.groups)
     {
         for (std::uint32_t primitive = 0; primitive < group.source_primitive_count; ++primitive)
@@ -442,17 +444,15 @@ void ValidateGeometryHierarchyPages(const GeometryHierarchy &hierarchy,
         {
             const auto &cluster = hierarchy.clusters[group.first_cluster + cluster_offset];
             const auto &page = pages[cluster.page_index];
-            const auto &page_bytes = encoded_vertices[cluster.page_index];
             for (std::uint32_t index = 0; index < cluster.index_count; index += 3)
             {
                 const auto occurrence = hierarchy.source_primitive_order[occurrence_offset++];
                 for (std::uint32_t lane = 0; lane < 3; ++lane)
                 {
-                    const auto source_offset = (std::size_t(occurrence) * 3 + lane) * kExpandedVertexStride;
-                    const auto page_offset = std::size_t(page.indices[cluster.first_index + index + lane]) * kExpandedVertexStride;
-                    Require(std::equal(source_bytes.begin() + source_offset,
-                        source_bytes.begin() + source_offset + kExpandedVertexStride,
-                        page_bytes.begin() + page_offset), "leaf triangle occurrence payload changed");
+                    const auto &source_vertex=source[std::size_t(occurrence)*3+lane];
+                    const auto &page_vertex=page.vertices[page.indices[cluster.first_index+index+lane]];
+                    Require(std::memcmp(&source_vertex,&page_vertex,sizeof(ExpandedVertex))==0,
+                        "leaf triangle occurrence payload changed");
                 }
             }
         }

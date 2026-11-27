@@ -1,6 +1,7 @@
 #include "frame_constants.hlsli"
 #include "particle_bindings.hlsli"
 #include "meadow_surface.hlsli"
+#include "meadow_contact.hlsli"
 
 StructuredBuffer<uint> ParticleSpawnOwners : register(t17);
 RWStructuredBuffer<ParticleData> WritableParticles : register(u0);
@@ -85,8 +86,8 @@ float ParticleCollisionFloor(ParticleData particle, float2 position)
         if (section.mesh!=22u || any(section.span==0)) continue;
         const float2 delta=position-section.center;
         const float2 local=float2(dot(delta,float2(section.rotation.x,-section.rotation.y)),
-            dot(delta,section.rotation.yx))*24.0/section.span;
-        if (any(abs(local)>12.0)) continue;
+            dot(delta,section.rotation.yx))*(2*MeadowLandscapeHalfExtent)/section.span;
+        if (any(abs(local)>MeadowLandscapeHalfExtent)) continue;
         const float height=particle.CollisionMaterial.y+section.heightTransform.x+section.heightTransform.y*MeadowGroundHeight(local);
         floor_y=found ? max(floor_y,height) : height;
         found=true;

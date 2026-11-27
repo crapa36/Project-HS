@@ -66,8 +66,7 @@ struct CubeUpload
 std::uint64_t Footprints(ID3D12Device *device,const D3D12_RESOURCE_DESC &d,std::uint64_t base,CubeUpload &u)
 {
     const UINT count=UINT(d.MipLevels)*d.DepthOrArraySize; u.footprints.resize(count); u.rows.resize(count);
-    std::vector<UINT64> rowBytes(count); UINT64 ignored{};
-    device->GetCopyableFootprints(&d,0,count,base,u.footprints.data(),u.rows.data(),rowBytes.data(),&ignored);
+    device->GetCopyableFootprints(&d,0,count,base,u.footprints.data(),u.rows.data(),nullptr,nullptr);
     auto end=base;
     for(UINT i=0;i<count;++i) end=std::max(end,u.footprints[i].Offset+UINT64(u.footprints[i].Footprint.RowPitch)*u.rows[i]);
     return end;
@@ -414,12 +413,12 @@ Result LocalProbeSystem::PrepareCapture(const ShaderReader &reader,const Complet
 
 Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,TransientResourcePool &pool,
     std::uint32_t frame_slot,BarrierMode barriers,std::vector<std::byte> &package_bytes,
-    const render_data::SceneProbeRevisions *expected_capture,
-    const render_data::SceneProbeRevisions *compatibility)
+    LocalProbeOfflineGridState &grid_state,bool final_reflections,
+    const render_data::SceneProbeRevisions &expected_capture,
+    const render_data::SceneProbeRevisions &compatibility)
 {
     package_bytes.clear(); auto s=impl_->storage;
-    if ((expected_capture == nullptr) != (compatibility == nullptr) ||
-        (expected_capture && (!s || s->revisions != *expected_capture || !ValidRevisions(*compatibility))))
+    if (!s || s->revisions != expected_capture || !ValidRevisions(compatibility))
         return Failure(ErrorCode::InvalidState,"Scene-probe export revisions do not match the current capture.");
     if(s && s->package_baked && s->description.grid.NodeCount())
         return Failure(ErrorCode::InvalidState,"Export requires a captured layout. This scene already owns a baked package.");
@@ -447,11 +446,29 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
         distance_desc.DepthOrArraySize!=layers || distance_desc.MipLevels!=1 || distance_desc.Format!=DXGI_FORMAT_R32_FLOAT || distance_desc.SampleDesc.Count!=1)
         return Failure(ErrorCode::InvalidState,"Published scene-probe native resources have an unexpected payload layout.");
 
+    const bool has_grid=description.grid.NodeCount()!=0;
+    const bool grid_solve=has_grid&&!final_reflections;
+    const bool need_reflections=!grid_solve;
+    const bool need_distance=!has_grid||grid_state.cells.empty();
+    const bool need_sh=!has_grid||grid_solve;
     CubeUpload raw_upload,ggx_upload,distance_upload;
-    auto end=Footprints(s->device.Get(),raw_desc,0,raw_upload);
-    end=Footprints(s->device.Get(),ggx_desc,Align(end,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT),ggx_upload);
-    end=Footprints(s->device.Get(),distance_desc,Align(end,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT),distance_upload);
-    const auto sh_offset=Align(end,16); end=sh_offset+sh_desc.Width;
+    std::uint64_t end{};
+    if(need_reflections)
+    {
+        auto reflection_desc=raw_desc; reflection_desc.DepthOrArraySize=ggx_desc.DepthOrArraySize;
+        end=Footprints(s->device.Get(),reflection_desc,end,raw_upload);
+        end=Footprints(s->device.Get(),ggx_desc,Align(end,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT),ggx_upload);
+    }
+    if(need_distance)
+    {
+        auto selected_distance_desc=distance_desc;
+        selected_distance_desc.DepthOrArraySize=static_cast<UINT16>(has_grid?description.grid.NodeCount()*6:layers);
+        end=Footprints(s->device.Get(),selected_distance_desc,Align(end,D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT),distance_upload);
+    }
+    const auto first_distance_layer=has_grid?s->reflection_count*6:0u;
+    const auto sh_offset=Align(end,16);
+    const auto sh_size=need_sh?(has_grid?std::uint64_t(description.grid.NodeCount())*9*sizeof(Float4):sh_desc.Width):0;
+    end=sh_offset+sh_size;
     if(!end || end>256ull*1024*1024)
         return Failure(ErrorCode::InvalidState,"Scene-probe readback exceeds the bounded package size.");
     if(s->export_readback.allocation)
@@ -463,41 +480,41 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
     }
 
     RenderGraphBuilder graph;
-    const auto raw=graph.ImportTexture({s->raw.resource.Get(),s->raw.graph_completion,s->raw.graph_queue},
-        s->raw.graph_access,"SceneProbe.ExportRaw");
-    const auto ggx=graph.ImportTexture({s->ggx.resource.Get(),s->ggx.graph_completion,s->ggx.graph_queue},
-        s->ggx.graph_access,"SceneProbe.ExportPrefiltered");
-    const auto sh=graph.ImportBuffer({s->sh.resource.Get(),s->sh.graph_completion,s->sh.graph_queue},
-        s->sh.graph_access,"SceneProbe.ExportCosineSh");
-    const auto distance=graph.ImportTexture({s->distance.resource.Get(),s->distance.graph_completion,s->distance.graph_queue},
+    ResourceHandle raw{},ggx{},sh{},distance{};
+    if(need_reflections)
+    {
+        raw=graph.ImportTexture({s->raw.resource.Get(),s->raw.graph_completion,s->raw.graph_queue},s->raw.graph_access,"SceneProbe.ExportRaw");
+        ggx=graph.ImportTexture({s->ggx.resource.Get(),s->ggx.graph_completion,s->ggx.graph_queue},s->ggx.graph_access,"SceneProbe.ExportPrefiltered");
+    }
+    if(need_sh) sh=graph.ImportBuffer({s->sh.resource.Get(),s->sh.graph_completion,s->sh.graph_queue},s->sh.graph_access,"SceneProbe.ExportCosineSh");
+    if(need_distance) distance=graph.ImportTexture({s->distance.resource.Get(),s->distance.graph_completion,s->distance.graph_queue},
         s->distance.graph_access,"SceneProbe.ExportDistance");
     const auto output=graph.ImportBuffer({s->export_readback.resource.Get(),s->export_readback.graph_completion,QueueHint::Direct},Access::CopyDest,
         "SceneProbe.ExportReadback");
     auto pass=graph.AddPass(189,"SceneProbePackageReadback",QueueHint::Direct);
-    pass.Read(graph.Version(raw),Access::CopySource); pass.Read(graph.Version(ggx),Access::CopySource);
-    pass.Read(graph.Version(sh),Access::CopySource); pass.Read(graph.Version(distance),Access::CopySource);
+    for(const auto handle:{raw,ggx,sh,distance})
+        if(handle) pass.Read(graph.Version(handle),Access::CopySource);
     (void)pass.Write(graph.Version(output),Access::CopyDest);
-    graph.SetFinalAccess(graph.Version(raw),Access::AllShaderRead);
-    graph.SetFinalAccess(graph.Version(ggx),Access::AllShaderRead);
-    graph.SetFinalAccess(graph.Version(sh),Access::AllShaderRead);
-    graph.SetFinalAccess(graph.Version(distance),Access::AllShaderRead);
+    for(const auto handle:{raw,ggx,sh,distance})
+        if(handle) graph.SetFinalAccess(graph.Version(handle),Access::AllShaderRead);
     const auto raw_resource=s->raw.resource,ggx_resource=s->ggx.resource,sh_resource=s->sh.resource,distance_resource=s->distance.resource;
     pass.SetExecuteChecked([=](RenderPassContext &context) {
         auto *commands=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         auto *target=static_cast<ID3D12Resource *>(context.Resolve(output));
         if(!commands || !target) return Failure(ErrorCode::InvalidState,"Scene-probe package copy pass is missing native resources.");
-        auto copy=[&](ID3D12Resource *source,const CubeUpload &upload) {
+        auto copy=[&](ID3D12Resource *source,const CubeUpload &upload,UINT source_first=0) {
             for(UINT subresource=0;subresource<upload.footprints.size();++subresource)
             {
                 D3D12_TEXTURE_COPY_LOCATION from{}; from.pResource=source;
-                from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex=subresource;
+                from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex=source_first+subresource;
                 D3D12_TEXTURE_COPY_LOCATION to{}; to.pResource=target;
                 to.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint=upload.footprints[subresource];
                 commands->CopyTextureRegion(&to,0,0,0,&from,nullptr);
             }
         };
-        copy(raw_resource.Get(),raw_upload); copy(ggx_resource.Get(),ggx_upload); copy(distance_resource.Get(),distance_upload);
-        commands->CopyBufferRegion(target,sh_offset,sh_resource.Get(),0,sh_desc.Width);
+        copy(raw_resource.Get(),raw_upload); copy(ggx_resource.Get(),ggx_upload);
+        copy(distance_resource.Get(),distance_upload,first_distance_layer);
+        if(need_sh) commands->CopyBufferRegion(target,sh_offset,sh_resource.Get(),has_grid?UINT64(s->reflection_count)*9*sizeof(Float4):0,sh_size);
         return Result::Success();
     });
     if(auto prepared=graph.Prepare(pool);!prepared)
@@ -509,6 +526,7 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
     const auto retain_submission = [&](bool restore_final_access) {
         s->completion.Merge(completion);
         const auto retain_input = [&](AllocationResource &resource,ResourceHandle handle) {
+            if(!handle) return;
             const auto use=graph.ResourceCompletion(handle);
             resource.graph_completion.Merge(use);
             resource.graph_completion.Merge(completion);
@@ -543,13 +561,16 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
     std::vector<Float4> radiance,prefiltered,cosine_sh; std::vector<float> first_hit_distance;
     try
     {
-        const auto raw_texels=std::size_t(description.edge)*description.edge*layers;
-        radiance.resize(std::size_t(description.edge)*description.edge*s->reflection_count*6); first_hit_distance.resize(raw_texels);
-        std::size_t ggx_texels{};
-        for(std::uint32_t mip=0;mip<s->mip_count;++mip)
-            ggx_texels+=std::size_t(s->reflection_count)*6*std::max(1u,description.edge>>mip)*std::max(1u,description.edge>>mip);
-        prefiltered.resize(ggx_texels);
-        cosine_sh.resize(s->probes.size()*9);
+        if(need_reflections)
+        {
+            radiance.resize(std::size_t(description.edge)*description.edge*s->reflection_count*6);
+            std::size_t ggx_texels{};
+            for(std::uint32_t mip=0;mip<s->mip_count;++mip)
+                ggx_texels+=std::size_t(s->reflection_count)*6*std::max(1u,description.edge>>mip)*std::max(1u,description.edge>>mip);
+            prefiltered.resize(ggx_texels);
+        }
+        if(need_distance) first_hit_distance.resize(std::size_t(distance_upload.footprints.size())*description.edge*description.edge);
+        if(need_sh) cosine_sh.resize(static_cast<std::size_t>(sh_size/sizeof(Float4)));
     }
     catch(...)
     {
@@ -566,13 +587,20 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
     auto copy_rgba=[&](const CubeUpload &upload,std::uint32_t subresource,std::uint32_t edge,std::vector<Float4> &values,std::size_t &offset) {
         const auto &footprint=upload.footprints[subresource];
         for(std::uint32_t y=0;y<edge;++y)
-            for(std::uint32_t x=0;x<edge;++x)
-                std::memcpy(&values[offset++],mapped+footprint.Offset+std::size_t(y)*footprint.Footprint.RowPitch+std::size_t(x)*16,16);
+        {
+            std::memcpy(values.data()+offset,mapped+footprint.Offset+std::size_t(y)*footprint.Footprint.RowPitch,
+                std::size_t(edge)*sizeof(Float4));
+            offset+=edge;
+        }
     };
     std::size_t raw_offset{},distance_offset{};
-    for(std::uint32_t layer=0;layer<layers;++layer)
+    if(need_reflections)
     {
-        if(layer<s->reflection_count*6) copy_rgba(raw_upload,layer,description.edge,radiance,raw_offset);
+        for(std::uint32_t layer=0;layer<s->reflection_count*6;++layer)
+            copy_rgba(raw_upload,layer,description.edge,radiance,raw_offset);
+    }
+    for(std::uint32_t layer=0;layer<distance_upload.footprints.size();++layer)
+    {
         const auto &footprint=distance_upload.footprints[layer];
         for(std::uint32_t y=0;y<description.edge;++y)
             std::memcpy(first_hit_distance.data()+distance_offset+y*description.edge,
@@ -580,26 +608,31 @@ Result LocalProbeSystem::ExportBakedPackage(RenderGraphQueueExecutor &executor,T
         distance_offset+=std::size_t(description.edge)*description.edge;
     }
     std::size_t ggx_offset{};
-    for(std::uint32_t layer=0;layer<s->reflection_count*6;++layer)
+    if(need_reflections) for(std::uint32_t layer=0;layer<s->reflection_count*6;++layer)
         for(std::uint32_t mip=0;mip<s->mip_count;++mip)
             copy_rgba(ggx_upload,layer*s->mip_count+mip,std::max(1u,description.edge>>mip),prefiltered,ggx_offset);
-    std::memcpy(cosine_sh.data(),mapped+sh_offset,static_cast<std::size_t>(sh_desc.Width));
+    if(need_sh) std::memcpy(cosine_sh.data(),mapped+sh_offset,static_cast<std::size_t>(sh_size));
     D3D12_RANGE no_write{}; s->export_readback.resource->Unmap(0,&no_write);
     s->export_readback.Reset();
-    auto baked_description=description; baked_description.revisions=compatibility ? *compatibility : s->revisions;
+    if(grid_solve)
+    {
+        grid_state.grid=description.grid;
+        grid_state.coefficients=std::move(cosine_sh);
+        if(grid_state.cells.empty())
+        {
+            const auto reflections=std::span(s->probes).first(s->reflection_count);
+            try { grid_state.cells=render_data::BakeSceneProbeCells(description,reflections,first_hit_distance); }
+            catch(const std::exception &error) { return Failure(ErrorCode::InvalidState,error.what()); }
+        }
+        return Result::Success();
+    }
+    auto baked_description=description; baked_description.revisions=compatibility;
     try
     {
         const auto reflections=std::span(s->probes).first(s->reflection_count);
-        auto sh_payload=std::span<const Float4>(cosine_sh);
-        auto distance_payload=std::span<const float>(first_hit_distance);
-        std::vector<render_data::SceneProbeCell> cells;
-        if(description.grid.NodeCount())
-        {
-            sh_payload=sh_payload.subspan(s->reflection_count*9);
-            const auto node_hits=distance_payload.subspan(std::size_t(s->reflection_count)*6*description.edge*description.edge);
-            cells=render_data::BakeSceneProbeCells(description,reflections,node_hits);
-            distance_payload={};
-        }
+        const auto sh_payload=has_grid?std::span<const Float4>(grid_state.coefficients):std::span<const Float4>(cosine_sh);
+        const auto distance_payload=has_grid?std::span<const float>{}:std::span<const float>(first_hit_distance);
+        const auto cells=std::span<const render_data::SceneProbeCell>(grid_state.cells);
         package_bytes=render_data::BuildSceneProbePackage(MakeAssetId(kProduct),s->dependencies,baked_description,
             reflections,{radiance,prefiltered,sh_payload,distance_payload,cells});
     }
@@ -672,6 +705,9 @@ Result LocalProbeSystem::PrepareFrameRecordData(const LocalProbeInputs &in,Local
         s->bake_completion.IsSatisfiedBy(in.completed))plan.published=true;
     plan.current=plan.scene==in.scene&&plan.revisions==in.revisions;
     const auto total=s->capture_end;
+    const auto reflection_end=s->reflection_count*6;
+    if(plan.current&&in.scene&&total>reflection_end)
+        plan.capture_first=std::max(plan.capture_first,reflection_end);
     if(plan.current&&!plan.published&&!plan.bake_submitted&&plan.capture_first<total&&
         in.max_cube_views&&in.draw_static&&in.capture_identity_valid&&in.capture_sources_ready&&plan.capture_identity==in.capture_identity)
         plan.capture_count=std::min(in.max_cube_views,total-plan.capture_first);
@@ -764,6 +800,15 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
 #endif
         s->uploaded!=plan.before_uploaded)
         return Failure(ErrorCode::InvalidState,"Local probe prepared frame record changed before registration.");
+    bool integrate_sh{},integrate_ggx{};
+#if defined(HS_OFFLINE_PROBE_BAKER)
+    if(plan.integrate)
+    {
+        const auto finished_probe=(plan.capture_first+plan.capture_count)/6-1;
+        integrate_ggx=finished_probe<s->reflection_count;
+        integrate_sh=!integrate_ggx||!s->description.grid.NodeCount();
+    }
+#endif
     if(retained)
     {
         if(!MatchesLayout(in,plan,*retained))
@@ -771,7 +816,8 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
         std::array<UINT,9> ids{};UINT count{};
         if(plan.upload)ids[count++]=186;
         for(UINT i=0;i<plan.capture_count;++i)ids[count++]=180+i;
-        if(plan.integrate){ids[count++]=187;if((plan.capture_first+plan.capture_count)/6<=s->reflection_count)ids[count++]=188;}
+        if(integrate_sh)ids[count++]=187;
+        if(integrate_ggx)ids[count++]=188;
         if(count!=retained->pass_count)return Failure(ErrorCode::InvalidState,"Local probe retained pass count changed.");
         for(UINT i=0;i<count;++i)
             if(retained->passes[i].id!=ids[i]||!graph.BindPass(retained->passes[i].index,ids[i]))
@@ -934,31 +980,34 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             const auto finishedProbe=pending.captured_views/6-1;
             const TextureSubresourceRange rawRange{0,1,finishedProbe*6,6,0,1},ggxRange{0,s->mip_count,finishedProbe*6,6,0,1};
             const auto constantBase=UINT64(finishedProbe)*s->mip_count*256;
-            auto shPass=make_pass(187,"LocalProbeCosineShIntegration");
-            if(!retained)shPass.Read(raw,Access::ComputeRead,rawRange);
-            sh=writeBuffer(shPass,sh,Access::UnorderedWrite,BufferRange{UINT64(finishedProbe)*9*16,9*16});
-            shPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
-                auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe SH integration requires native commands.");
-                ID3D12DescriptorHeap *heaps[]{s->bake_descriptors.Get()}; c->SetDescriptorHeaps(1,heaps); c->SetComputeRootSignature(s->root.Get()); c->SetPipelineState(s->pipelines[0].Get());
-                c->SetComputeRootConstantBufferView(0,s->constants.resource->GetGPUVirtualAddress()+constantBase); c->SetComputeRootDescriptorTable(1,s->Gpu(0)); c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount));
-                c->Dispatch(9,1,1); return Result::Success();
-            });
-            if(finishedProbe<s->reflection_count)
+            if(integrate_sh)
             {
-            auto ggxPass=make_pass(188,"LocalProbeGgxPrefilter");
-            if(!retained)ggxPass.Read(raw,Access::ComputeRead,rawRange);
-            ggx=writeTexture(ggxPass,ggx,Access::UnorderedWrite,ggxRange);
-            ggxPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
-                auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe GGX integration requires native commands.");
-                ID3D12DescriptorHeap *heaps[]{s->bake_descriptors.Get()}; c->SetDescriptorHeaps(1,heaps); c->SetComputeRootSignature(s->root.Get()); c->SetPipelineState(s->pipelines[1].Get()); c->SetComputeRootDescriptorTable(1,s->Gpu(0));
-                for(std::uint32_t mip=0;mip<s->mip_count;++mip)
-                {
-                    c->SetComputeRootConstantBufferView(0,s->constants.resource->GetGPUVirtualAddress()+constantBase+UINT64(mip)*256);
-                    c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount+2*mip)); const auto e=std::max(1u,s->description.edge>>mip);
-                    c->Dispatch((e+7)/8,(e+7)/8,6);
-                }
-                return Result::Success();
-            });
+                auto shPass=make_pass(187,"LocalProbeCosineShIntegration");
+                if(!retained)shPass.Read(raw,Access::ComputeRead,rawRange);
+                sh=writeBuffer(shPass,sh,Access::UnorderedWrite,BufferRange{UINT64(finishedProbe)*9*16,9*16});
+                shPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
+                    auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe SH integration requires native commands.");
+                    ID3D12DescriptorHeap *heaps[]{s->bake_descriptors.Get()}; c->SetDescriptorHeaps(1,heaps); c->SetComputeRootSignature(s->root.Get()); c->SetPipelineState(s->pipelines[0].Get());
+                    c->SetComputeRootConstantBufferView(0,s->constants.resource->GetGPUVirtualAddress()+constantBase); c->SetComputeRootDescriptorTable(1,s->Gpu(0)); c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount));
+                    c->Dispatch(9,1,1); return Result::Success();
+                });
+            }
+            if(integrate_ggx)
+            {
+                auto ggxPass=make_pass(188,"LocalProbeGgxPrefilter");
+                if(!retained)ggxPass.Read(raw,Access::ComputeRead,rawRange);
+                ggx=writeTexture(ggxPass,ggx,Access::UnorderedWrite,ggxRange);
+                ggxPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
+                    auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe GGX integration requires native commands.");
+                    ID3D12DescriptorHeap *heaps[]{s->bake_descriptors.Get()}; c->SetDescriptorHeaps(1,heaps); c->SetComputeRootSignature(s->root.Get()); c->SetPipelineState(s->pipelines[1].Get()); c->SetComputeRootDescriptorTable(1,s->Gpu(0));
+                    for(std::uint32_t mip=0;mip<s->mip_count;++mip)
+                    {
+                        c->SetComputeRootConstantBufferView(0,s->constants.resource->GetGPUVirtualAddress()+constantBase+UINT64(mip)*256);
+                        c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount+2*mip)); const auto e=std::max(1u,s->description.edge>>mip);
+                        c->Dispatch((e+7)/8,(e+7)/8,6);
+                    }
+                    return Result::Success();
+                });
             }
             pending.finished_bake=pending.captured_views==s->capture_end;
         }

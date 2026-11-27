@@ -79,7 +79,7 @@ class RendererTextureFeedback
     struct FeedbackOwner;
     struct FeedbackFrame;
     void SampleAllocatorStats(ResidencyManager &);
-    ResidencyTicket RegisterNativeAllocation(ResidencyManager &, ResidencyCategory, std::uint64_t,
+    ResidencyTicket RegisterNativeAllocation(ResidencyManager &, std::uint64_t,
                                             bool pinned, D3D12_HEAP_TYPE);
     Result Allocate(AllocationResource &, const D3D12_RESOURCE_DESC &, D3D12_HEAP_TYPE, D3D12_RESOURCE_STATES);
     Result MakeOwner(FeedbackOwner &, const TextureStreamView &, ResidencyManager &);

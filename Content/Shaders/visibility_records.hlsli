@@ -8,6 +8,8 @@
 static const uint HsVisibilityInvalid = 0xffffffffu;
 static const uint HsVisibilityOffsetBase = HsVisibilityVariantCount;
 static const uint HsVisibilityCursorBase = HsVisibilityVariantCount * 2u;
+// Bit 8 marks per-primitive materials; draw-wide variants skip geometry reads.
+static const uint HsRasterPrimitiveMaterial = 1u << 8u;
 
 struct HsRasterRecord
 {

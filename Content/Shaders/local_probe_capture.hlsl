@@ -67,7 +67,6 @@ LocalProbeCaptureOutput HsCaptureStaticSurface(SceneOutput input,bool front,bool
     if(!HsSceneCovered(input,front || solid_exit,opaque,gradients,SceneDrawMaterial)) discard;
     const HsMaterialContext context=EnvironmentMaterialContext(input,front,gradients,SceneDrawMaterial);
     HsSurfaceClosure surface=HsMaterialEvaluateSurface(context);
-    if(input.Mesh==19u)surface.base_color*=MeadowDryGrassGain(input.EnvironmentStableWorld.xz);
     if(!surface.normal_is_world)
     {
         const float3 n=context.shading_normal;

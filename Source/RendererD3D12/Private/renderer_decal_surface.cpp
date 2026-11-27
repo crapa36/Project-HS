@@ -108,7 +108,7 @@ Result DecalSurfaceSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
     hr = allocator->CreateResource(&allocation, &d, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
         &next->constants.allocation, IID_PPV_ARGS(next->constants.resource.ReleaseAndGetAddressOf()));
     if (FAILED(hr)) return Native("Allocate decal Surface constants", hr);
-    next->constants.graph_access = Access::AllShaderRead; next->bytes += next->constants.allocation->GetSize();
+    next->constants.graph_access = Access::ConstantBuffer; next->bytes += next->constants.allocation->GetSize();
     D3D12_RANGE no_read{0, 0}; void *mapped{};
     hr = next->constants.resource->Map(0, &no_read, &mapped);
     if (FAILED(hr)) return Native("Map decal Surface constants", hr);
@@ -233,8 +233,7 @@ Result DecalSurfaceSystem::RegisterFrame(RenderGraphBuilder &graph,const DecalSu
     std::memcpy(t->mapped + SIZE_T(input.frame_slot) * kConstantStride, &constants, sizeof(constants));
     output.descriptors = t->descriptors->GetCPUDescriptorHandleForHeapStart();
     const auto cpu = [&](std::uint32_t offset) { auto h = output.descriptors; h.ptr += SIZE_T(offset) * t->descriptor_stride; return h; };
-    D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{t->constants.resource->GetGPUVirtualAddress() + UINT64(input.frame_slot) * kConstantStride, kConstantStride};
-    t->device->CreateConstantBufferView(&cbv, cpu(kDecalSurfaceCbvOffset));
+    const auto camera_address = t->constants.resource->GetGPUVirtualAddress() + UINT64(input.frame_slot) * kConstantStride;
     for (std::uint32_t index = 0; index < reads.size(); ++index)
     {
         const auto &guide = reads[index]; const auto d = guide.resource->GetDesc();
@@ -277,8 +276,8 @@ Result DecalSurfaceSystem::RegisterFrame(RenderGraphBuilder &graph,const DecalSu
     if(auto checked=t->constants.EnsureNativeContract(t->device.Get());!checked)return checked;
     const auto constants_handle = retained?retained->constants:
         graph.ImportBuffer({t->constants.resource.Get(), t->constants.graph_completion, t->constants.graph_queue,{},t->constants.NativeContract()},
-            Access::AllShaderRead, "DecalSurface.Constants");
-    if(retained&&!graph.BindBuffer(constants_handle,{t->constants.resource.Get(),t->constants.graph_completion,t->constants.graph_queue,{},t->constants.NativeContract()},Access::AllShaderRead))
+            Access::ConstantBuffer, "DecalSurface.Constants");
+    if(retained&&!graph.BindBuffer(constants_handle,{t->constants.resource.Get(),t->constants.graph_completion,t->constants.graph_queue,{},t->constants.NativeContract()},Access::ConstantBuffer))
         return Failure(ErrorCode::InvalidState,"Decal retained constant binding failed.");
     if(capture)capture->pass=graph.PassCount();
     auto passBinding=retained?graph.BindPass(retained->pass,295):
@@ -289,13 +288,14 @@ Result DecalSurfaceSystem::RegisterFrame(RenderGraphBuilder &graph,const DecalSu
     else
     {
         for(const auto &guide:reads)pass.Read(guide.version,Access::ComputeRead);
-        pass.Read(graph.Version(constants_handle),Access::AllShaderRead);
+        pass.Read(graph.Version(constants_handle),Access::ConstantBuffer);
         for(std::size_t index=0;index<handles.size();++index)written[index]=pass.Write(graph.Version(handles[index]),Access::UnorderedWrite);
     }
-    pass.SetExecute([t, heap = input.main_heap, table = input.main_table_gpu, extent = input.render_active](RenderPassContext &context) {
+    pass.SetExecute([t, heap = input.main_heap, table = input.main_table_gpu, camera_address, extent = input.render_active](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         ID3D12DescriptorHeap *heaps[]{heap}; list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(t->root.Get()); list->SetComputeRootDescriptorTable(kDecalSurfaceRootTable, table);
+        list->SetComputeRootConstantBufferView(15, camera_address);
         list->SetPipelineState(t->pipeline.Get()); list->Dispatch((extent.width + 7u) / 8u, (extent.height + 7u) / 8u, 1);
     });
     output.base = {written[0], t->outputs[0].resource.Get()}; output.normal = {written[1], t->outputs[1].resource.Get()};

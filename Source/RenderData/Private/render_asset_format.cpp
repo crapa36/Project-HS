@@ -1,4 +1,5 @@
 #include <hs/render_data/render_asset_format.hpp>
+#include "render_asset_format_internal.hpp"
 #include <hs/core/sha256.hpp>
 #include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/geometry_package.hpp>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 namespace hs::render_data
 {
@@ -28,6 +30,14 @@ constexpr std::size_t kHeaderSize = 96;
 constexpr std::size_t kDirectoryStride = 80;
 constexpr std::uint64_t kMaxPackageBytes = 64ull * 1024 * 1024;
 constexpr std::uint64_t kMaxChunkBytes = 32ull * 1024 * 1024;
+// Four 4K BC7 slices with a full chain fit in the texture payload plus metadata.
+constexpr std::uint64_t kMaxTexturePackageBytes = kMaxTextureSubresourceBytes + 1024 * 1024;
+constexpr auto kTextureChunk = static_cast<std::uint32_t>(ChunkType::TextureSubresources);
+
+constexpr std::uint64_t ChunkByteLimit(std::uint32_t type)
+{
+    return type == kTextureChunk ? kMaxTextureSubresourceBytes : kMaxChunkBytes;
+}
 constexpr std::uint32_t kMaxChunks = 64;
 constexpr std::uint32_t kMaxDependencies = 192;
 static_assert(kHeaderSize + kMaxDependencies * (2 + 128) + kMaxChunks * kDirectoryStride <=
@@ -90,37 +100,33 @@ void ValidateVertex(const ExpandedVertex &vertex, std::uint16_t wire_version = k
             "legacy expanded vertex contains an optical component ID");
 }
 
-void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value)
+// Callers establish that the complete fixed-size record fits before copying fields.
+template <typename Vertex, typename Byte>
+void TransferVertexFields(Vertex &vertex, Byte *record)
 {
-    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-    Put(bytes, offset, std::bit_cast<std::uint32_t>(value), 4);
+    static_assert(std::endian::native == std::endian::little && sizeof(float) == 4 &&
+                  std::numeric_limits<float>::is_iec559);
+    const auto field = [record]<std::size_t Offset, std::size_t Width>(auto &value) {
+        static_assert(sizeof(value) == Width && Offset + Width <= kExpandedVertexStride);
+        if constexpr (std::is_const_v<Vertex>)
+            std::memcpy(record + Offset, &value, Width);
+        else
+            std::memcpy(&value, record + Offset, Width);
+    };
+    field.template operator()<0, 12>(vertex.position);
+    field.template operator()<12, 12>(vertex.normal);
+    field.template operator()<24, 8>(vertex.bone_indices);
+    field.template operator()<32, 16>(vertex.bone_weights);
+    field.template operator()<48, 8>(vertex.uv);
+    field.template operator()<56, 16>(vertex.tangent);
+    field.template operator()<72, 2>(vertex.material_index);
+    field.template operator()<74, 2>(vertex.optical_component_id);
 }
 
-float GetFloat(std::span<const std::byte> bytes, std::size_t offset)
+ExpandedVertex DecodeVertex(const std::byte *record, std::uint16_t wire_version)
 {
-    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-    return std::bit_cast<float>(static_cast<std::uint32_t>(Get(bytes, offset, 4)));
-}
-
-ExpandedVertex DecodeVertex(std::span<const std::byte> bytes, std::size_t offset,
-                            std::uint16_t wire_version)
-{
-    ExpandedVertex vertex{};
-    for (std::size_t i = 0; i < 3; ++i)
-    {
-        vertex.position[i] = GetFloat(bytes, offset + i * 4);
-        vertex.normal[i] = GetFloat(bytes, offset + 12 + i * 4);
-    }
-    for (std::size_t i = 0; i < 4; ++i)
-    {
-        vertex.bone_indices[i] = static_cast<std::uint16_t>(Get(bytes, offset + 24 + i * 2, 2));
-        vertex.bone_weights[i] = GetFloat(bytes, offset + 32 + i * 4);
-        vertex.tangent[i] = GetFloat(bytes, offset + 56 + i * 4);
-    }
-    for (std::size_t i = 0; i < 2; ++i)
-        vertex.uv[i] = GetFloat(bytes, offset + 48 + i * 4);
-    vertex.material_index = static_cast<std::uint16_t>(Get(bytes, offset + 72, 2));
-    vertex.optical_component_id = static_cast<std::uint16_t>(Get(bytes, offset + 74, 2));
+    ExpandedVertex vertex;
+    TransferVertexFields(vertex, record);
     ValidateVertex(vertex, wire_version);
     return vertex;
 }
@@ -130,7 +136,7 @@ void ValidateEncodedVertices(std::span<const std::byte> bytes, std::uint16_t wir
     Require(!bytes.empty() && bytes.size() % kExpandedVertexStride == 0,
             "invalid expanded vertex byte count");
     for (std::size_t offset = 0; offset < bytes.size(); offset += kExpandedVertexStride)
-        (void)DecodeVertex(bytes, offset, wire_version);
+        (void)DecodeVertex(bytes.data() + offset, wire_version);
 }
 
 bool ValidId(std::string_view id)
@@ -310,33 +316,6 @@ void ValidateExpandedVertices(std::span<const ExpandedVertex> vertices)
     for (const auto &vertex : vertices) ValidateVertex(vertex);
 }
 
-std::vector<std::byte> EncodeExpandedVertices(std::span<const ExpandedVertex> vertices)
-{
-    ValidateExpandedVertices(vertices);
-    std::vector<std::byte> bytes(vertices.size() * kExpandedVertexStride);
-    for (std::size_t index = 0; index < vertices.size(); ++index)
-    {
-        const auto &vertex = vertices[index];
-        const auto offset = index * kExpandedVertexStride;
-        for (std::size_t i = 0; i < 3; ++i)
-        {
-            PutFloat(bytes, offset + i * 4, vertex.position[i]);
-            PutFloat(bytes, offset + 12 + i * 4, vertex.normal[i]);
-        }
-        for (std::size_t i = 0; i < 4; ++i)
-        {
-            Put(bytes, offset + 24 + i * 2, vertex.bone_indices[i], 2);
-            PutFloat(bytes, offset + 32 + i * 4, vertex.bone_weights[i]);
-            PutFloat(bytes, offset + 56 + i * 4, vertex.tangent[i]);
-        }
-        for (std::size_t i = 0; i < 2; ++i)
-            PutFloat(bytes, offset + 48 + i * 4, vertex.uv[i]);
-        Put(bytes, offset + 72, vertex.material_index, 2);
-        Put(bytes, offset + 74, vertex.optical_component_id, 2);
-    }
-    return bytes;
-}
-
 std::vector<ExpandedVertex> DecodeExpandedVertices(std::span<const std::byte> bytes,
                                                    std::uint16_t wire_version)
 {
@@ -348,7 +327,7 @@ std::vector<ExpandedVertex> DecodeExpandedVertices(std::span<const std::byte> by
     std::vector<ExpandedVertex> vertices;
     vertices.reserve(bytes.size() / kExpandedVertexStride);
     for (std::size_t offset = 0; offset < bytes.size(); offset += kExpandedVertexStride)
-        vertices.push_back(DecodeVertex(bytes, offset, wire_version));
+        vertices.push_back(DecodeVertex(bytes.data() + offset, wire_version));
     return vertices;
 }
 
@@ -357,12 +336,23 @@ std::array<std::byte, 32> Sha256(std::span<const std::byte> bytes)
     return hs::Sha256(bytes);
 }
 
-std::vector<std::byte> BuildPackage(AssetId asset_id,
-                                    std::span<const std::string> dependencies,
-                                    std::span<const ChunkSource> chunks)
+namespace
 {
+std::vector<std::byte> BuildPackageImpl(AssetId asset_id,
+    std::span<const std::string> dependencies,std::span<const ChunkSource> chunks,
+    std::span<const ExpandedVertex> typed_vertices)
+{
+    const bool has_typed_vertices=!typed_vertices.empty();
     Require(asset_id.value != 0 && dependencies.size() <= kMaxDependencies &&
-            !chunks.empty() && chunks.size() <= kMaxChunks, "invalid package shape");
+            (has_typed_vertices || !chunks.empty()) && chunks.size() <= kMaxChunks-
+                static_cast<std::size_t>(has_typed_vertices), "invalid package shape");
+    const auto chunk_count=chunks.size()+static_cast<std::size_t>(has_typed_vertices);
+    const auto chunk_at=[&](std::size_t index) {
+        if(has_typed_vertices&&index==0)
+            return ChunkSource{static_cast<std::uint32_t>(ChunkType::GeometryVertices),
+                kExpandedVertexWireVersion,true,{},typed_vertices.size(),kExpandedVertexStride};
+        return chunks[index-static_cast<std::size_t>(has_typed_vertices)];
+    };
     std::uint64_t dependencies_size = 0;
     std::string_view previous;
     for (const auto &id : dependencies)
@@ -374,23 +364,29 @@ std::vector<std::byte> BuildPackage(AssetId asset_id,
     }
     const auto directory_offset = CheckedAdd(kHeaderSize, dependencies_size);
     const auto directory_end = CheckedAdd(directory_offset,
-                                         CheckedMul(chunks.size(), kDirectoryStride));
+                                         CheckedMul(chunk_count, kDirectoryStride));
     auto total = directory_end;
-    for (const auto &chunk : chunks)
+    bool texture = false;
+    for (std::size_t index=0;index<chunk_count;++index)
     {
-        Require(chunk.bytes.size() <= kMaxChunkBytes && chunk.stride != 0 &&
-                chunk.count != 0 && CheckedMul(chunk.count, chunk.stride) == chunk.bytes.size(),
+        const auto chunk=chunk_at(index);
+        const bool typed_vertices_chunk=has_typed_vertices&&index==0;
+        const auto chunk_size=typed_vertices_chunk?CheckedMul(typed_vertices.size(),kExpandedVertexStride):chunk.bytes.size();
+        Require(chunk_size <= ChunkByteLimit(chunk.type) && chunk.stride != 0 &&
+                chunk.count != 0 && CheckedMul(chunk.count, chunk.stride) == chunk_size,
                 "invalid chunk size or stride");
         if (Known(chunk.type))
         {
-            ValidateKnown(chunk.type, chunk.version,
-                          chunk.bytes.size(), chunk.count, chunk.stride);
-            if (chunk.type == static_cast<std::uint32_t>(ChunkType::ExpandedVertices) || chunk.type == 14)
+            ValidateKnown(chunk.type, chunk.version,chunk_size, chunk.count, chunk.stride);
+            if (!typed_vertices_chunk &&
+                (chunk.type == static_cast<std::uint32_t>(ChunkType::ExpandedVertices) || chunk.type == 14))
                 ValidateEncodedVertices(chunk.bytes, chunk.version);
         }
-        total = CheckedAdd(total, chunk.bytes.size());
+        total = CheckedAdd(total, chunk_size);
+        texture |= chunk.type == kTextureChunk;
     }
-    Require(total <= kMaxPackageBytes, "package exceeds size limit");
+    Require(total <= (texture ? kMaxTexturePackageBytes : kMaxPackageBytes),
+            "package exceeds size limit");
     std::vector<std::byte> bytes(static_cast<std::size_t>(total));
     std::copy(kMagic.begin(), kMagic.end(), bytes.begin());
     Put(bytes, 8, kRenderPackageVersion, 2);
@@ -398,7 +394,7 @@ std::vector<std::byte> BuildPackage(AssetId asset_id,
     Put(bytes, 12, kHeaderSize, 4);
     Put(bytes, 16, asset_id.value, 8);
     Put(bytes, 56, directory_offset, 8);
-    Put(bytes, 64, chunks.size(), 4);
+    Put(bytes, 64, chunk_count, 4);
     Put(bytes, 68, kDirectoryStride, 4);
     Put(bytes, 72, kHeaderSize, 8);
     Put(bytes, 80, dependencies.size(), 4);
@@ -412,32 +408,61 @@ std::vector<std::byte> BuildPackage(AssetId asset_id,
         cursor += id.size();
     }
     cursor = static_cast<std::size_t>(directory_end);
-    for (std::size_t i = 0; i < chunks.size(); ++i)
+    for (std::size_t i = 0; i < chunk_count; ++i)
     {
-        const auto &chunk = chunks[i];
+        const auto chunk=chunk_at(i);
+        const bool typed_vertices_chunk=has_typed_vertices&&i==0;
+        const auto chunk_size=typed_vertices_chunk?CheckedMul(typed_vertices.size(),kExpandedVertexStride):chunk.bytes.size();
         const auto entry = static_cast<std::size_t>(directory_offset) + i * kDirectoryStride;
         Put(bytes, entry, chunk.type, 4);
         Put(bytes, entry + 4, chunk.version, 2);
         Put(bytes, entry + 6, chunk.required ? 1 : 0, 2);
         Put(bytes, entry + 8, cursor, 8);
-        Put(bytes, entry + 16, chunk.bytes.size(), 8);
-        Put(bytes, entry + 24, chunk.bytes.size(), 8); // v1 is uncompressed.
+        Put(bytes, entry + 16, chunk_size, 8);
+        Put(bytes, entry + 24, chunk_size, 8); // v1 is uncompressed.
         Put(bytes, entry + 32, chunk.count, 8);
         Put(bytes, entry + 40, chunk.stride, 4);
-        const auto digest = Sha256(chunk.bytes);
+        auto payload=std::span<std::byte>(bytes).subspan(cursor,static_cast<std::size_t>(chunk_size));
+        if(typed_vertices_chunk)
+        {
+            auto *record=payload.data();
+            for(const auto &vertex:typed_vertices)
+            {
+                TransferVertexFields(vertex,record);
+                ValidateVertex(vertex,chunk.version);
+                record+=chunk.stride;
+            }
+        }
+        else
+        {
+            std::copy(chunk.bytes.begin(), chunk.bytes.end(), payload.begin());
+        }
+        const auto digest=Sha256(payload);
         std::copy(digest.begin(), digest.end(), bytes.begin() + entry + 48);
-        std::copy(chunk.bytes.begin(), chunk.bytes.end(), bytes.begin() + cursor);
-        cursor += chunk.bytes.size();
+        cursor += static_cast<std::size_t>(chunk_size);
     }
     const auto digest = Sha256(std::span<const std::byte>(bytes).subspan(kHeaderSize));
     std::copy(digest.begin(), digest.end(), bytes.begin() + 24);
     return bytes;
 }
+} // namespace
+
+std::vector<std::byte> BuildPackage(AssetId asset_id,
+    std::span<const std::string> dependencies,std::span<const ChunkSource> chunks)
+{ return BuildPackageImpl(asset_id,dependencies,chunks,{}); }
+
+std::vector<std::byte> BuildPackageWithTypedGeometryVertices(AssetId asset_id,
+    std::span<const std::string> dependencies,std::span<const ChunkSource> chunks,
+    std::span<const ExpandedVertex> vertices)
+{
+    Require(!vertices.empty(),"invalid typed geometry vertex count");
+    return BuildPackageImpl(asset_id,dependencies,chunks,vertices);
+}
 
 PackageDirectory ReadPackageDirectory(std::span<const std::byte> prefix,
     std::uint64_t product_bytes, AssetId expected_asset_id)
 {
-    Require(product_bytes >= kHeaderSize && product_bytes <= kMaxPackageBytes &&
+    Require(product_bytes >= kHeaderSize && product_bytes <= kMaxTexturePackageBytes &&
             prefix.size() >= kHeaderSize && prefix.size() <= product_bytes,
             "invalid directory proof extent");
     Require(std::equal(kMagic.begin(), kMagic.end(), prefix.begin()) &&
@@ -490,7 +515,7 @@ PackageDirectory ReadPackageDirectory(std::span<const std::byte> prefix,
         const auto item_count = Get(prefix, entry + 32, 8);
         const auto item_stride = static_cast<std::uint32_t>(Get(prefix, entry + 40, 4));
         Require(flags <= 1 && Get(prefix, entry + 44, 4) == 0 && offset >= previous_end &&
-                stored_size > 0 && stored_size <= kMaxChunkBytes && raw_size <= kMaxChunkBytes &&
+                stored_size > 0 && stored_size <= ChunkByteLimit(type) && raw_size <= ChunkByteLimit(type) &&
                 item_count > 0 && item_stride > 0 && CheckedMul(item_count, item_stride) == raw_size &&
                 CheckedAdd(offset, stored_size) <= product_bytes,
                 "invalid directory chunk range");
@@ -507,12 +532,13 @@ PackageDirectory ReadPackageDirectory(std::span<const std::byte> prefix,
             offset, stored_size, item_count, item_stride});
     }
     Require(previous_end == product_bytes, "directory proof leaves trailing bytes");
+    Require(product_bytes <= kMaxPackageBytes || saw_known[kTextureChunk], "package exceeds size limit");
     return proof;
 }
 
 PackageView ReadPackage(std::span<const std::byte> bytes, AssetId expected_asset_id, PackageReadMode mode)
 {
-    Require(bytes.size() >= kHeaderSize && bytes.size() <= kMaxPackageBytes,
+    Require(bytes.size() >= kHeaderSize && bytes.size() <= kMaxTexturePackageBytes,
             "invalid package size");
     Require(std::equal(kMagic.begin(), kMagic.end(), bytes.begin()) &&
             Get(bytes, 8, 2) == kRenderPackageVersion &&
@@ -571,7 +597,7 @@ PackageView ReadPackage(std::span<const std::byte> bytes, AssetId expected_asset
         const auto item_stride = static_cast<std::uint32_t>(Get(bytes, entry + 40, 4));
         Require(flags <= 1 && Get(bytes, entry + 44, 4) == 0 &&
                 offset >= previous_end && stored_size > 0 &&
-                stored_size <= kMaxChunkBytes && raw_size <= kMaxChunkBytes &&
+                stored_size <= ChunkByteLimit(type) && raw_size <= ChunkByteLimit(type) &&
                 item_count > 0 && item_stride > 0 &&
                 CheckedMul(item_count, item_stride) == raw_size &&
                 CheckedAdd(offset, stored_size) <= bytes.size(), "invalid chunk directory entry");
@@ -597,6 +623,7 @@ PackageView ReadPackage(std::span<const std::byte> bytes, AssetId expected_asset
                                item_count, item_stride});
     }
     Require(previous_end == bytes.size(), "trailing bytes after chunks");
+    Require(bytes.size() <= kMaxPackageBytes || saw_known[kTextureChunk], "package exceeds size limit");
     return view;
 }
 } // namespace hs::render_data

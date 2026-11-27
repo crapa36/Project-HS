@@ -87,7 +87,11 @@ constexpr std::array<AssetId, kGroundDetailVariantCount> kGroundDetails{
     ProductAssetId("render/barrel_broken.rpkg"), ProductAssetId("render/cart_broken.rpkg"),
     ProductAssetId("render/fence_broken.rpkg"), ProductAssetId("render/fence_splitrail.rpkg"),
     ProductAssetId("render/sack_tied.rpkg"), ProductAssetId("render/fallen_log.rpkg"),
-    ProductAssetId("render/rock_mossy.rpkg")};
+    ProductAssetId("render/rock_mossy.rpkg"), ProductAssetId("render/waypost.rpkg"),
+    ProductAssetId("render/wicker_basket.rpkg"), ProductAssetId("render/haystack.rpkg"),
+    ProductAssetId("render/spent_fire.rpkg"), ProductAssetId("render/trailing_vine.rpkg"),
+    ProductAssetId("render/log_fresh.rpkg"), ProductAssetId("render/log_rotten.rpkg"),
+    ProductAssetId("render/pine_field.rpkg"), ProductAssetId("render/birch_field.rpkg")};
 
 void HashByte(std::uint64_t &hash, std::uint8_t value) noexcept
 {

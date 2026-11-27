@@ -2,6 +2,7 @@
 #include "renderer_development_catalog.hpp"
 #include "renderer_reconstruction.hpp"
 #include "renderer_packed_assets.hpp"
+#include <hs/render_data/static_shadow.hpp>
 #include <iterator>
 #include <stdexcept>
 #include <tuple>
@@ -175,7 +176,7 @@ Result D3D12Renderer::Impl::PrepareHardwareTextureStreaming()
     if (resource_generation_id.empty() || !resident_generation_lease)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Hardware asset streaming requires the actual resident Generation lease.");
-    if (auto result = UpdateResidencyBudget(); !result) return result;
+    UpdateResidencyBudget();
     if (auto result = asset_io.Initialize(HS_WITH_DIRECTSTORAGE != 0 && !config.packed_content, 32u * 1024u * 1024u, residency); !result)
         return result;
     if (auto result = texture_streaming.Initialize(device.Get(), allocator, config.texture_quality,
@@ -309,7 +310,6 @@ Result D3D12Renderer::Initialize(RendererConfig config)
     impl_->graphics_settings_generation_high_watermark = 0;
     impl_->graphics_settings_status = {};
     impl_->static_scene_fence_unreliable = false;
-    impl_->static_scene_upload_count = 0;
     impl_->dynamic_scene_slots.Clear();
     main_view.skin_history.Clear();
     main_view.previous_geometry_page_versions.fill(0);
@@ -625,8 +625,8 @@ Result D3D12Renderer::InitializeWorldTransportBake(RendererConfig &&native_confi
     std::array<std::uint32_t, kEnvironmentMaterialNames.size()> shadow_pages{};
     constexpr auto lod_count = static_cast<std::uint32_t>(render_data::kEnvironmentGeometryLodCount);
     for (std::size_t ordinal = 0; ordinal < shadow_pages.size(); ++ordinal)
-        shadow_pages[ordinal] = static_cast<std::uint32_t>(ordinal) * lod_count +
-            (kind == WorldTransportBakeKind::SceneProbe ? 0 : lod_count - 1);
+        shadow_pages[ordinal] = kind == WorldTransportBakeKind::SceneProbe ? static_cast<std::uint32_t>(ordinal) * lod_count :
+            render_data::EnvironmentShadowPage(static_cast<std::uint32_t>(ordinal));
     if (auto meshes = impl_->CreateEnvironmentMeshes(shadow_pages,
         Impl::EnvironmentMaterialResidency::CaptureOnly); !meshes) return meshes;
     if (auto waited = impl_->WaitForGpu(); !waited) return waited;
@@ -1009,8 +1009,8 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
         if (auto prepared = impl_->PrepareVirtualShadows(owned_view, feature_config, capacity,
                 virtual_shadows); !prepared) return prepared;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    if (impl_->config.capture_timing_stream && impl_->local_budget_observation.valid)
-        impl_->diagnostics.ObserveTransition(impl_->local_budget_observation.last_valid.CurrentUsage);
+    if (const auto &budget = impl_->residency.Budget(); impl_->config.capture_timing_stream && budget.valid)
+        impl_->diagnostics.ObserveTransition(budget.local_usage);
 #endif
     const auto previous_hdr = owned_view.display_state.hdr_active;
     bool presentation_recreated{};
@@ -1319,31 +1319,6 @@ RendererReconstructionStatus D3D12Renderer::GetReconstructionStatus() const
         plan.effective_quality, {main_view.render_width, main_view.render_height},
         {main_view.width, main_view.height}, availability(native_availability),
         native_reason, plan.temporal_enabled};
-}
-
-RendererTextureStreamingStatus D3D12Renderer::GetTextureStreamingStatus() const
-{
-    RendererTextureStreamingStatus status;
-    if (!impl_ || !impl_->initialized) { status.reason = "Renderer is not initialized."; return status; }
-    status.applied_quality = impl_->config.texture_quality;
-    status.applied_budget_mib = impl_->config.texture_budget_mib;
-    status.texture_count = impl_->texture_streaming.Count();
-    status.physical_bytes = impl_->texture_streaming.PhysicalBytes();
-    status.ready = status.texture_count != 0 && !impl_->frame_submission_faulted;
-    status.native_asset_io = impl_->asset_io.NativeEnabled();
-    status.sampler_feedback = std::ranges::any_of(impl_->material_texture_stream_ids, [&](TextureStreamId id) {
-        const auto view = impl_->texture_streaming.View(id);
-        return view.reserved && view.feedback_supported;
-    });
-    if (impl_->frame_submission_faulted) status.reason = "Partial frame submission requires a reliable drain and reinitialization.";
-    else if (!impl_->texture_streaming_capabilities.tiled_resources)
-        status.reason = "Native tiled resources are unavailable; environment textures use real reduced mip resources. Hero textures remain pinned.";
-    else if (!status.sampler_feedback)
-        status.reason = "Sampler feedback is inactive or no supported native mip tail has published. CPU demand remains available.";
-    else if (!impl_->texture_streaming_capabilities.packed_mip_arrays)
-        status.reason = "Whole-mip hardware residency covers supported single-slice materials; mip arrays use reduced resources because tiled tier4 is unavailable. Hero textures remain pinned.";
-    else status.reason = "Whole-mip hardware residency covers supported environment materials and mip arrays. Hero textures remain pinned.";
-    return status;
 }
 
 RendererLightingStatus D3D12Renderer::GetLightingStatus() const
@@ -1799,21 +1774,12 @@ std::uint32_t D3D12Renderer::LastParticleCount() const noexcept
     return impl_->last_particle_count;
 }
 
-GpuPassTimings D3D12Renderer::LastGpuPassTimings() const
-{
-    const auto &owner = *impl_->owned_views.at(impl_->active_view_id.value);
-    if (owner.last_submitted_frame_slot >= kFrameCount) return owner.completed_gpu_timings;
-    const auto &frame = impl_->frames[owner.last_submitted_frame_slot];
-    if (frame.submitted_frame_id != owner.last_submitted_frame_id ||
-        frame.submitted_view_id != owner.view_id.value) return owner.completed_gpu_timings;
-    auto timings = impl_->ReadFrameGpuTimings(frame);
-    return timings.valid && timings.view_id == owner.view_id.value ? timings : owner.completed_gpu_timings;
-}
-
-const GpuPassTimings &D3D12Renderer::LastCompletedGpuPassTimings() const noexcept
+const GpuFrameTiming &D3D12Renderer::LastCompletedGpuFrameTiming() const noexcept
 {
     const auto found = impl_->owned_views.find(impl_->active_view_id.value);
-    return found == impl_->owned_views.end() ? impl_->completed_gpu_timings : found->second->completed_gpu_timings;
+    if (found != impl_->owned_views.end()) return found->second->completed_gpu_timings;
+    static const GpuFrameTiming empty{};
+    return empty;
 }
 
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -1935,17 +1901,10 @@ Result D3D12Renderer::DrainGpuPassTimings(std::vector<GpuPassTimings> &output)
         if (!frame.timestamps_recorded) continue;
         auto timings = impl_->ReadFrameGpuTimings(frame);
         if (!timings.valid) continue;
-#if defined(HS_DEVELOPMENT_TOOLS)
         impl_->diagnostics.RecordCompleted(timings);
-#endif
-        if (timings.view_id == impl_->active_view_id.value)
-        {
-            if (timings.completed_frame_id > impl_->completed_gpu_timings.completed_frame_id)
-                impl_->completed_gpu_timings = std::move(timings);
-        }
-        else if (const auto found = impl_->owned_views.find(timings.view_id); found != impl_->owned_views.end())
-            if (timings.completed_frame_id > found->second->completed_gpu_timings.completed_frame_id)
-                found->second->completed_gpu_timings = std::move(timings);
+        if (const auto found = impl_->owned_views.find(timings.view_id); found != impl_->owned_views.end() &&
+            timings.completed_frame_id > found->second->completed_gpu_timings.completed_frame_id)
+            found->second->completed_gpu_timings = timings;
     }
     return ConsumeCompletedGpuPassTimings(output);
 #else
@@ -1978,6 +1937,7 @@ RendererQueueStats D3D12Renderer::LastQueueStats() const noexcept
 RendererResidencyStats D3D12Renderer::ResidencyStats() const noexcept
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
+    const auto &budget = impl_->residency.Budget();
     const auto accounting = impl_->residency.Accounting();
     const auto completed = impl_->graph_queue_executor.Completed();
     const auto texture = impl_->texture_streaming.Statistics(impl_->streaming, completed);
@@ -2004,9 +1964,9 @@ RendererResidencyStats D3D12Renderer::ResidencyStats() const noexcept
         geometry_state = StreamingPageState::Cancelled;
     }
     return {
-        accounting.budget.valid,
-        accounting.budget.local_budget,
-        accounting.budget.local_usage,
+        budget.valid,
+        budget.local_budget,
+        budget.local_usage,
         accounting.live_total,
         accounting.retiring_total,
         accounting.reclaimed_total,

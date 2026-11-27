@@ -153,11 +153,10 @@ Texture2D<float4> TemporalInput : register(t26, space3);
 Texture2D<float4> TemporalOutput : register(t27, space3);
 Texture2D<float2> TemporalNormalInput : register(t0, space9);
 Texture2D<uint2> TemporalMaterialInput : register(t1, space9);
-Texture2D<float4> SceneWork : register(t2, space9);
+Texture2D<float4> CompositeHdr : register(t2, space9);
 Texture2D<float4> DisplayLinear : register(t3, space9);
-Texture2D<float4> CompositeHdr : register(t4, space9);
+StructuredBuffer<float> CurrentExposure : register(t4, space9); // Current, previous.
 Texture2D<float> VfxScreenReactive : register(t1, space32);
-StructuredBuffer<float> CurrentExposure : register(t1, space10); // Current, previous.
 Texture2D<float4> UiTexture : register(t11);
 Texture2DArray<float4> ArcherDiffuse : register(t14);
 Texture2DArray<float4> ArcherNormal : register(t15);
@@ -303,7 +302,7 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.sampled_base_color = input.Color.rgb;
     ctx.sampled_roughness = 1;
     ctx.sampled_alpha = 1;
-    ctx.sampled_ao = 1;
+    ctx.sampled_ao = input.Mesh == 17u ? input.Color.a : 1.0;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     if (foliage)
     {
@@ -499,8 +498,7 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     float cosine_yaw;
     sincos(instance.Yaw, sine_yaw, cosine_yaw);
     const float3 stable_world = InstanceWorldPosition(instance, local_position);
-    const float3 grass_local = local_position -
-        float3(0, (instance.Mesh & 0x10000) != 0 ? 0.5 : 0.0, 0);
+    const float grass_height = local_position.y + ((instance.Mesh & 0x10000) != 0 ? 0.0 : 0.5);
     float3 world = stable_world;
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     const bool wind_deformed = false;
@@ -510,10 +508,8 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     HsGrassDeformation grass_deformation = (HsGrassDeformation)0;
     if (wind_deformed)
     {
-        const float3 local_height_gradient = float3(0.0,
-            abs(instance.Scale.y) > 0.000001 ? rcp(instance.Scale.y) : 0.0, 0.0);
-        grass_deformation = HsDeformGrass(stable_world, grass_local,
-            local_height_gradient, CameraTime.w, GrassBenders, GrassBenderCount.x,
+        grass_deformation = HsDeformGrass(stable_world, grass_height,
+            instance.Scale.y, CameraTime.w, GrassBenders, GrassBenderCount.x,
             GrassBenderGrid, GrassBenderMasks, true);
         world = grass_deformation.position;
     }
@@ -536,11 +532,16 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     bool previous_instance_basis = previous_static_instance;
     if (grass_history)
     {
-        const float3 previous_stable = previous_dynamic_grass
-            ? InstanceWorldPosition(HsLoadGpuSceneInstance(HsPreviousSceneTables, draw.InstanceIndex), local_position)
-            : stable_world;
-        previous_world = HsDeformGrass(previous_stable, grass_local,
-            float3(0, 0, 0), PreviousGrassState.x, PreviousGrassBenders,
+        float3 previous_stable = stable_world;
+        float previous_scale = instance.Scale.y;
+        if (previous_dynamic_grass)
+        {
+            const InstanceData previous = HsLoadGpuSceneInstance(HsPreviousSceneTables, draw.InstanceIndex);
+            previous_stable = InstanceWorldPosition(previous, local_position);
+            previous_scale = previous.Scale.y;
+        }
+        previous_world = HsDeformGrass(previous_stable, grass_height,
+            previous_scale, PreviousGrassState.x, PreviousGrassBenders,
             (uint)PreviousGrassState.y, PreviousGrassBenderGrid,
             PreviousGrassBenderMasks, false).position;
         previous_instance_basis = true;
@@ -580,6 +581,11 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
             ? PreviousInstanceUnjitteredViewProjection : PreviousUnjitteredViewProjection)
         : 0.0;
     output.Color = UnpackColor(instance.Color);
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // Rigid canopy vertices carry baked sky occlusion in the unused blend weights.
+    if (mesh == 17u && (instance.Mesh & 0x10000u) != 0u)
+        output.Color.a = 1.0 - input.BoneWeights.x;
+#endif
     output.Mesh = mesh;
     output.Uv = input.Uv;
     output.WorldTangent = float4(tangent, tangent_handedness);
@@ -627,8 +633,7 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     output.EnvironmentStableWorld = stable_world;
     output.AnimationClip = (instance.Mesh >> 8) & 0xff;
     output.AnimationProgress = saturate(instance.Padding);
-    output.ShadowClipDistance = HsShadowClipDistance(world,
-        HsShadowIsDraw(PassValue) ? context.rasterRecordId : PassValue);
+    output.ShadowClipDistance = 1.0;
     output.Charge = mesh == 12 && ((instance.Mesh >> 8) & 0xff) == 2
         ? saturate(instance.Padding) : 0.0;
     return output;
@@ -713,19 +718,21 @@ SceneOutput SceneCurrentVS(SceneInput input, uint instance_id : SV_InstanceID, u
                                (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
 }
 
+uint ShadowCascadeIndex()
+{
+    // Record IDs start at 1; legacy procedural draws retain cascades 0..2.
+    return PassValue >= 4u ? (PassValue & 3u) - 1u : PassValue;
+}
+
 SceneOutput ShadowVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
     // Shadows consume current coverage only; previous deformation is for motion vectors.
     SceneOutput output = EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
         (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
-    // Record IDs start at 1; legacy procedural draws retain cascades 0..2.
     if (HsShadowIsDraw(PassValue))
-        output.Position = HsShadowProject(output.WorldPosition, output.RasterDrawRecordId);
+        output.Position = HsShadowProject(output.WorldPosition, output.RasterDrawRecordId, output.ShadowClipDistance);
     else
-    {
-        const uint cascade = PassValue >= 4u ? (PassValue & 3u) - 1u : PassValue;
-        output.Position = mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[cascade]);
-    }
+        output.Position = mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[ShadowCascadeIndex()]);
     return output;
 }
 void EnvironmentShadowPS(SceneOutput input, bool masked, bool front)
@@ -1164,10 +1171,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
 #else
         HsSurfaceClosure surface = HsMaterialEvaluateSurface(material_context);
 #endif
-#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-        if (input.Mesh == 19u)
-            surface.base_color *= MeadowDryGrassGain(input.EnvironmentStableWorld.xz);
-#endif
         {
             m.color = surface.base_color;
             m.roughness = surface.roughness;
@@ -1311,8 +1314,26 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
             const int2 local = texel - int2(page.physical % columns, page.physical / columns) * 132;
             texel = int2(page.x * 128 + local.x - 2, page.y * 128 + 129 - local.y);
         }
+        else
+        {
+            const int4 directory = asint(HsShadowMetadata.Load4(352u));
+            texel = int2(directory.x * 128 + texel.x, (directory.y + directory.w) * 128 - 1 - texel.y);
+        }
     }
-    // Stable light-space noise shares a threshold across both sides of a closed surface.
+    else if (HsLocalShadowIsDraw(input.RasterDrawRecordId))
+    {
+        const HsLocalShadowDrawRecord draw = HsLocalShadowLoadDraw(input.RasterDrawRecordId);
+        texel -= int2(HsLocalShadowFaceTile(draw.page_entry, draw.reserved).xy);
+    }
+    else
+    {
+        const uint cascade = ShadowCascadeIndex();
+        const float4 tile = ShadowAtlasScaleOffset[cascade];
+        const float2 origin_uv = ShadowViewProjection[cascade]._41_42 * float2(0.5, -0.5) + 0.5;
+        const int2 origin = int2(round((origin_uv * tile.xy + tile.zw) * ShadowAtlasTexelSize.z));
+        texel = int2(texel.x - origin.x, origin.y - 1 - texel.y);
+    }
+    // Hash logical texels so camera snaps and physical atlas moves preserve coverage.
     uint hash = asuint(texel.x) * 0x8da6b343u ^ asuint(texel.y) * 0xd8163841u;
     hash ^= hash >> 16u; hash *= 0x7feb352du;
     hash ^= hash >> 15u; hash *= 0x846ca68bu; hash ^= hash >> 16u;
@@ -1533,8 +1554,16 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
         }
         closure.ao *= LightingOptions.x > 0.0 ? SceneAmbientOcclusion.Load(int3(surface.pixel, 0)) : 1.0;
         const float contact = LightingOptions.y > 0.0 ? SceneContactShadow.Load(int3(surface.pixel, 0)) : 1.0;
+        const float3 view = normalize(CameraTime.xyz-world);
+        if (model == HsSurfaceModelEnvironment)
+        {
+            // Fold the visible surface's shading normal toward the camera at grazing angles.
+            const float normal_shift = 0.06 - 2.0 * dot(closure.normal, view);
+            if (normal_shift > 0.0 && HsBsdfThinTransmissionWeight(closure) == 0.0)
+                closure.normal = normalize(closure.normal + normal_shift * view);
+        }
         float3 diffuse,specular,ambient_specular,ambient_diffuse;
-        EnvironmentLightingComponents(true,closure,world,normalize(CameraTime.xyz-world),
+        EnvironmentLightingComponents(true,closure,world,view,
             HsLightAllMask,ShadowVisibility(world,
                 coherent ? world_dx : 0.0.xxx, coherent ? world_dy : 0.0.xxx)*contact,-1.0,
             diffuse,specular,ambient_specular,ambient_diffuse);
@@ -3326,8 +3355,10 @@ TemporalMrtOutput TemporalPS(FullScreenOutput input)
     resolve.material_key = valid ? surface.metadata : uint2(0, 0);
     resolve.motion_uv = GBufferMotion.Load(int3(surface.pixel, 0));
     resolve.history_confidence = valid ? surface_history.y : 1.0;
-    resolve.reactive = saturate(max(difference.r, max(difference.g, difference.b)) /
-        max(1.0, max(composite.r, max(composite.g, composite.b))));
+    const float2 revealage = OitRevealage.Load(int3(surface.pixel, 0));
+    const float color_change = max(difference.r, max(difference.g, difference.b)) /
+        max(1.0, max(composite.r, max(composite.g, composite.b)));
+    resolve.reactive = saturate(max(1.0 - revealage.r, color_change));
     if ((LodClock.w & 8u) != 0u)
         resolve.reactive = max(resolve.reactive, VfxScreenReactive.Load(int3(surface.pixel, 0)));
     if((LodClock.w&4u)!=0u)
@@ -3346,7 +3377,7 @@ TemporalMrtOutput TemporalPS(FullScreenOutput input)
             resolve.material_key=TranslucencyGuideMetadata.Load(guide_pixel);
             resolve.reactive=max(resolve.reactive,hero_class.z*(1.0-saturate(hero_history.y)));
         }
-        if(OitRevealage.Load(guide_pixel).g>0.0) resolve.reactive=1.0;
+        if (revealage.g > 0.0) resolve.reactive = 1.0;
     }
     resolve.current_pre_exposure = current_exposure;
     resolve.previous_pre_exposure = CurrentExposure[1];
@@ -3355,7 +3386,7 @@ TemporalMrtOutput TemporalPS(FullScreenOutput input)
     resolve.current_inverse_unjittered_view_projection = InverseUnjitteredViewProjection;
     resolve.previous_unjittered_view_projection = PreviousUnjitteredViewProjection;
 
-    const HsTemporalResult resolved = HsResolveTemporal(resolve, SceneWork, TemporalInput,
+    const HsTemporalResult resolved = HsResolveTemporal(resolve, CompositeHdr, TemporalInput,
         TemporalNormalInput, TemporalMaterialInput);
     TemporalMrtOutput output;
     output.ColorDepth = resolved.color_depth;

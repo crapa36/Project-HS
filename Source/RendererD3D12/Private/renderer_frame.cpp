@@ -71,7 +71,6 @@ struct D3D12Renderer::Impl::StaticShadowCasterBatch
     std::uint32_t generation{};
     float density{}, wind_radius{};
     std::uint64_t revision{};
-    std::size_t leaf_count{};
     std::array<std::uint64_t, kGeometryCount> geometry{};
     std::array<std::uint32_t, kGeometryCount> passes{};
     std::array<std::array<float, 4>, kGeometryCount> caster_spheres{};
@@ -84,7 +83,6 @@ struct D3D12Renderer::Impl::StaticShadowCasterBatch
     std::vector<VirtualShadowReceiver> receivers;
     std::vector<ShadowSurfaceReceiver> surface_receivers;
     std::optional<ShadowSurfaceReceiver> surface_aggregate;
-    std::size_t receiver_proxy_count{};
     bool settled{}, mesh_shader{};
 };
 
@@ -179,19 +177,24 @@ Result FrameViewFailure(std::string_view message)
 
 Result D3D12Renderer::Render(const RenderPackage &input, RendererFrameResult &result)
 {
-    return RenderFrame(input, {}, nullptr, result);
+    return RenderFrame(input, {}, nullptr, result, nullptr);
 }
 
 #if defined(HS_DEVELOPMENT_TOOLS)
+Result D3D12Renderer::Render(const RenderPackage &input, RendererFrameResult &result, RendererFrameCapture &capture)
+{
+    return RenderFrame(input, {}, nullptr, result, &capture);
+}
+
 Result D3D12Renderer::RenderViews(const RenderPackage &input, std::span<const RenderViewSample> views,
                                  RendererToolFrameResult &result)
 {
-    return RenderFrame(input, views, &result.views, result);
+    return RenderFrame(input, views, &result.views, result, &result.capture);
 }
 #endif
 
 Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<const RenderViewSample> samples,
-    std::vector<RenderViewFrameResult> *tool_results, RendererFrameResult &frame_result)
+    std::vector<RenderViewFrameResult> *tool_results, RendererFrameResult &frame_result, RendererFrameCapture *capture)
 {
     frame_result.render_history_committed = false;
     // Rejected preflight keeps the last frame evidence, with no new submission receipt.
@@ -321,7 +324,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
         failed.previous_instances.reset();
         failed.skin_history.Clear();
     };
-    const auto render_one = [&](const RenderViewSample &view, bool first, RendererFrameResult &rendered) {
+    const auto render_one = [&](const RenderViewSample &view, bool first, RendererFrameResult &rendered, RendererFrameCapture *view_capture) {
         auto &owner = *impl_->owned_views.at(view.id.value);
         const bool active_changed = view.render_active != owner.state.render_active;
         // Configuration is fixed; raw tool samples were admitted before this loop.
@@ -351,7 +354,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
 #else
         const auto delta = elapsed_delta;
 #endif
-        auto result = RenderView(canonical, view, first, delta, rendered);
+        auto result = RenderView(canonical, view, first, delta, rendered, view_capture);
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (capture_cpu) view_render_time += std::chrono::steady_clock::now() - start;
 #endif
@@ -374,7 +377,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     if (main_only)
     {
         RendererFrameResult rendered{};
-        result = render_one(main_view, true, rendered);
+        result = render_one(main_view, true, rendered, capture);
         if (result) { frame_result = std::move(rendered); rendered_any = true; }
         else {
             frame_result.render_history_committed |= rendered.render_history_committed;
@@ -405,7 +408,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
             attempted_view = &view;
             if (view.id == kMainRenderViewId) { impl_->native_input_phase = saved_input_phase; owner.sdk_frame_identity = saved_identity; }
             RendererFrameResult rendered{};
-            result = render_one(view, ordinal == 0, rendered);
+            result = render_one(view, ordinal == 0, rendered, rendered_main ? nullptr : capture);
             if (!result)
             {
                 failed_view_history_committed = rendered.render_history_committed;
@@ -413,8 +416,10 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
                 break;
             }
             rendered_any = true;
-            view_results.push_back({rendered.identity, impl_->rendered_submission_count, rendered.frame,
-                rendered.view_history_generation, rendered.rendered_view, rendered.unjittered_view_projection});
+            auto &stamp = view_results.emplace_back(
+                rendered.identity, impl_->rendered_submission_count, rendered.frame, owner.history_generation, rendered.rendered_view);
+            std::memcpy(stamp.unjittered_view_projection.data(), &owner.previous_unjittered_view_projection,
+                sizeof(owner.previous_unjittered_view_projection));
             if (!rendered_main) frame_result = std::move(rendered);
             if (view.id == kMainRenderViewId) rendered_main = true;
         }
@@ -426,8 +431,8 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     (void)saved_identity; (void)saved_input_phase;
 #endif
 #if defined(HS_DEVELOPMENT_TOOLS)
-    if (capture_cpu)
-        frame_result.cpu_timings.wrapper_us = static_cast<std::uint64_t>(
+    if (capture && capture_cpu)
+        capture->cpu_timings.wrapper_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - wrapper_start - view_render_time).count());
 #endif
@@ -442,7 +447,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
 
 Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const RenderViewSample &view_input, bool consume_scene_inputs, float view_delta_seconds,
-    RendererFrameResult &frame_result)
+    RendererFrameResult &frame_result, RendererFrameCapture *capture)
 {
     const auto &frame_input = canonical_frame.input;
     const auto &snapshots = frame_input.snapshots;
@@ -457,7 +462,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto typed_lights = vfx.lights;
     const auto typed_distortions = vfx.distortions;
     const auto typed_decals = vfx.decals;
-    const auto typed_volumes = vfx.volumes;
+    const auto active_hero_volumes = impl_->config.vfx_quality == VfxQuality::High &&
+        impl_->config.volumetric_quality != GraphicsOptionalQuality::Off ? vfx.volumes : VfxVolumeInputs{};
     const auto typed_screen = vfx.screen;
     const auto typed_entity_surfaces = vfx.entity_surfaces;
     const auto &devtools = frame_input.devtools;
@@ -767,12 +773,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (completed.view_id == view_input.id.value)
         {
             if (completed.completed_frame_id > owned_view.completed_gpu_timings.completed_frame_id)
-                owned_view.completed_gpu_timings = std::move(completed);
+                owned_view.completed_gpu_timings = completed;
         }
         else if (const auto found = impl_->owned_views.find(completed.view_id); found != impl_->owned_views.end())
         {
             if (completed.completed_frame_id > found->second->completed_gpu_timings.completed_frame_id)
-                found->second->completed_gpu_timings = std::move(completed);
+                found->second->completed_gpu_timings = completed;
         }
     }
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -857,7 +863,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
     }
     const auto completed_streaming = impl_->graph_queue_executor.Completed();
-    if (auto result = impl_->UpdateResidencyBudget(); !result) return result;
+    impl_->UpdateResidencyBudget();
     if (auto result = impl_->asset_io.CollectCancelled(impl_->streaming, impl_->residency); !result) return result;
     if (auto result = impl_->texture_feedback.Consume(frame_slot, completed_streaming,
             impl_->active_render_package_id, impl_->texture_streaming); !result) return result;
@@ -1995,10 +2001,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto archer_palette_data_offset =
         (retest_visibility_range_offset + sizeof(retest_visibility_ranges) + 255u) &
         ~std::size_t{255u};
-    const auto archer_instance_count = static_cast<std::size_t>(std::ranges::count_if(
-        render_instances, [](const RenderInstance &instance) {
-            return instance.mesh == RenderMesh::Archer;
-        }));
+    const auto archer_instance_count = archer_range.second;
     if ((archer_instance_count != 0 && impl_->archer_bone_count == 0) ||
         impl_->archer_bone_count > kMaxCharacterBones ||
         impl_->archer_bone_count > std::numeric_limits<std::size_t>::max() /
@@ -2594,7 +2597,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     ImGui::Text("Checksum: %llu",
                 static_cast<unsigned long long>(snapshot.header.checksum));
     ImGui::Text("Instances: %zu", snapshot.instances.size());
-    ImGui::Text("Render entities: %zu", snapshot.instances.size());
     ImGui::Text("UI models: %zu", frame_input.ui_draw_content->models.size());
     ImGui::Text("GPU particles: %u / %u", impl_->last_particle_count,
                 kParticleCount * std::clamp(impl_->config.particle_percentage, 50u, 100u) /
@@ -2606,14 +2608,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 static_cast<double>(local_budget.BudgetBytes) / (1024.0 * 1024.0));
     ImGui::Text("Threads: Main / Simulation / Render + %u workers",
                 devtools.worker_count);
-    ImGui::Text("Queues I/P/V/G/D: %u/%u/%u/%u/%u",
+    ImGui::Text("Input / presentation / resize / debug queues: %u/%u/%u/%u",
                 devtools.input_queue_depth, devtools.presentation_queue_depth,
-                devtools.particle_queue_depth, devtools.resize_queue_depth,
-                devtools.debug_queue_depth);
-    ImGui::Text("Dropped I/P/V: %llu/%llu/%llu",
+                devtools.resize_queue_depth, devtools.debug_queue_depth);
+    ImGui::Text("Dropped input / presentation events: %llu/%llu",
                 static_cast<unsigned long long>(devtools.dropped_input),
-                static_cast<unsigned long long>(devtools.dropped_presentation),
-                static_cast<unsigned long long>(devtools.dropped_particles));
+                static_cast<unsigned long long>(devtools.dropped_presentation));
     if (devtools.test_room)
     {
         ImGui::SeparatorText("Test room controls");
@@ -3166,12 +3166,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     // All views consume the same package-owned sampled palette.
     std::vector<std::size_t> palette_sources;
     palette_sources.reserve(archer_instance_count);
-    std::vector<std::uint32_t> archer_palette_slots(instance_count,
+    const auto archer_end = archer_range.first + archer_instance_count;
+    std::vector<std::uint32_t> archer_palette_slots(archer_end,
                                                      std::numeric_limits<std::uint32_t>::max());
-    for (std::size_t index = 0; index < render_instances.size(); ++index)
+    for (std::size_t index = archer_range.first; index < archer_end; ++index)
     {
         const auto &instance = render_instances[index];
-        if (instance.mesh != RenderMesh::Archer) continue;
         const auto *instance_pose = instance.animation_clip_id.value ? nullptr : &pose_for_archer(instance);
         const auto key = MakeRenderPoseSampleKey(instance, instance_pose);
         const auto found = std::ranges::find_if(palette_sources,
@@ -3182,9 +3182,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             continue;
         }
         const auto slot = palette_sources.size();
-        if (slot >= archer_instance_count)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Archer palette count exceeded prepared frame capacity.");
         auto prepared = std::ranges::find_if(impl_->prepared_archer_palettes,
             [&](const auto &entry) { return entry.key == key; });
         if (prepared == impl_->prepared_archer_palettes.end())
@@ -3221,13 +3218,18 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                    impl_->archer_material_count};
     constants->particle_terrain = {std::max(0.0f, impl_->terrain_frame_meadow_upper[frame_slot]), 0.0f, 0.0f,
         std::bit_cast<float>(impl_->terrain_frame_has_meadow[frame_slot] ? impl_->terrain_frame_section_counts[frame_slot] : 0u)};
-    const auto grass_benders = SelectGrassBenders(render_instances);
+    const auto monster_begin = instance_ranges[kInstanceMonsterBucketBegin].first;
+    const auto monsters = std::span(render_instances).subspan(monster_begin,
+        instance_ranges[kInstanceProjectileBucket].first - monster_begin);
+    const auto grass_benders = SelectGrassBenders(
+        archer_instance_count ? &render_instances[archer_range.first] : nullptr, monsters);
     constants->grass_bender_count = {grass_benders.count, 0, 0, 0};
     for (std::size_t index = 0; index < grass_benders.count; ++index)
     {
-        const auto &position = grass_benders.instances[index]->position;
-        constants->grass_benders[index] = {position.x, position.y, position.z,
-                                          index == 0 ? 1.25f : 1.0f};
+        const auto &actor = *grass_benders.instances[index];
+        const auto radius = 0.5f * std::max(std::abs(actor.scale.x), std::abs(actor.scale.z));
+        constants->grass_benders[index] = {actor.position.x, 0.0f, actor.position.z,
+                                           std::max(radius, 0.1f)};
     }
     constants->previous_grass_benders = owned_view.previous_grass_benders;
     constants->previous_grass_state = owned_view.previous_grass_state;
@@ -3250,15 +3252,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     };
     store_grass_grid(current_grass_grid, constants->grass_bender_grid, constants->grass_bender_masks);
     store_grass_grid(previous_grass_grid, constants->previous_grass_bender_grid, constants->previous_grass_bender_masks);
-    // BendGrass adds wind plus delta * (1 - |delta| / radius) * 0.42.
-    // Each bender's maximum displacement is 0.42 * radius / 4, and its
-    // height weight is at most one. Keep this per-frame allowance separate
-    // from the persistent undeformed scene bound so wind/bending does not
-    // force static scene uploads or lose casters outside the camera frustum.
-    float grass_visibility_radius = 0.035f * std::sqrt(1.0f + 0.7f * 0.7f);
-    for (std::size_t index = 0; index < constants->grass_bender_count.x; ++index)
-        grass_visibility_radius += 0.105f *
-            std::max(constants->grass_benders[index].w, 0.1f);
+    // HsDeformGrass blends contact vectors of length <= 1 and caps reach at 0.5 m.
+    const float grass_visibility_radius = 0.035f * std::sqrt(1.0f + 0.7f * 0.7f) +
+        (grass_benders.count ? 0.5f : 0.0f);
     const auto skin_prepare_start = capture_clock();
     owned_view.skin_history.BeginFrame(motion_history_reset);
     static_assert(sizeof(Vertex) == 76 && SkinVertexRanges::kVertexBytes == 36);
@@ -3302,10 +3298,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (reconcile_packet_scene) dynamic_canonical_inputs.resize(instance_count);
     else dynamic_canonical_inputs.clear();
     dynamic_skin_slots.assign(instance_count, std::numeric_limits<std::uint32_t>::max());
-    const bool hero_volume_receivers_active =
-        impl_->config.volumetric_quality != GraphicsOptionalQuality::Off && !typed_volumes.empty();
     const bool non_view_skin_consumer =
-        hero_volume_receivers_active ||
+        !active_hero_volumes.empty() ||
         !prepared_scene.monster_lod_consumers_valid || prepared_scene.vsm_skin_consumer;
     using SkinCullVec = std::array<double, 3>;
     const auto skin_cull_dot = [](SkinCullVec a, SkinCullVec b) {
@@ -3940,8 +3934,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         casters.reserve(dynamic_draw_refs.size());
         std::uint32_t froxel_receiver_index = UINT32_MAX;
         bool camera_receiver_domain_closed=true;
-        if (hero_volume_receivers_active)
-            for (const auto &hero : typed_volumes)
+        if (!active_hero_volumes.empty())
+            for (const auto &hero : active_hero_volumes)
                 receivers.push_back({{hero.bounds_min.x, hero.bounds_min.y, hero.bounds_min.z, 0},
                     {hero.bounds_max.x, hero.bounds_max.y, hero.bounds_max.z, 0}});
         if (owned_view.volumetrics.AllocatedBytes() != 0)
@@ -3998,14 +3992,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         };
         Impl::StaticShadowCasterBatch signature;
         signature.source=static_scene; signature.generation=static_caster_generation;
-        signature.leaf_count=static_leaf_ref_count;
-        signature.receiver_proxy_count=hlod_static_instances.size();
         if (!hlod_static_instances.empty()) signature.receiver_hlod_scene=impl_->hlod_runtime->scene;
         signature.density=static_draws.foliage_density; signature.wind_radius=grass_visibility_radius;
         signature.mesh_shader=impl_->mesh_shader_enabled;
         for(std::size_t ordinal=0;ordinal<kEnvironmentMaterialNames.size();++ordinal)
         {
-            const auto bucket=ordinal*3+2;
+            const auto bucket=render_data::EnvironmentShadowPage(static_cast<UINT>(ordinal));
             if (static_environment_ranges[bucket].second == 0) continue;
             const auto *page=bucket_pages[bucket];
             signature.geometry[ordinal]=page ? (std::uint64_t(page->generation)<<32)|page->page_slot : 0;
@@ -4024,8 +4016,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         const bool static_same_members=!new_session && previous_static_batch &&
             previous_static_batch->source==signature.source && previous_static_batch->generation==signature.generation &&
-            previous_static_batch->leaf_count==signature.leaf_count && previous_static_batch->density==signature.density &&
-            previous_static_batch->receiver_proxy_count==signature.receiver_proxy_count;
+            previous_static_batch->density==signature.density;
         const bool static_same_receiver_bounds=static_same_members &&
             previous_static_batch->wind_radius==signature.wind_radius &&
             previous_static_batch->receiver_bounds==signature.receiver_bounds &&
@@ -4119,23 +4110,26 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     palette_sources[archer_palette_slots[dynamic_index]]].bones;
                 lo={0,0,0};hi={0,0,0};std::array<double,3> magnitude{};
                 double source_l1{};
+                for(unsigned column=0;column<3;++column)
+                    source_l1+=std::max(std::abs(double(bounds.minimum[column])),std::abs(double(bounds.maximum[column])));
                 for(unsigned bone=0;bone<impl_->archer_bone_count;++bone)
                 {
                     const auto &matrix=palette[bone];
-                    for(unsigned corner=0;corner<8;++corner)
+                    for(unsigned axis=0;axis<3;++axis)
                     {
-                        const std::array<double,4> p{bounds.minimum[0],bounds.minimum[1],bounds.minimum[2],1};
-                        auto q=p;
-                        for(unsigned axis=0;axis<3;++axis) if(corner&(1u<<axis)) q[axis]=bounds.maximum[axis];
-                        source_l1=std::max(source_l1,std::abs(q[0])+std::abs(q[1])+std::abs(q[2]));
-                        for(unsigned axis=0;axis<3;++axis)
+                        double minimum{},maximum{},absolute{};
+                        for(unsigned column=0;column<3;++column)
                         {
-                            double value{},absolute{};
-                            for(unsigned column=0;column<4;++column)
-                            { const double term=double(matrix.m[axis][column])*q[column];value+=term;absolute+=std::abs(term); }
-                            lo[axis]=std::min(lo[axis],value);hi[axis]=std::max(hi[axis],value);
-                            magnitude[axis]=std::max(magnitude[axis],absolute);
+                            const double coefficient=matrix.m[axis][column];
+                            const double a=coefficient*bounds.minimum[column],b=coefficient*bounds.maximum[column];
+                            minimum+=std::min(a,b);
+                            maximum+=std::max(a,b);
+                            absolute+=std::max(std::abs(a),std::abs(b));
                         }
+                        const double translation=matrix.m[axis][3];
+                        lo[axis]=std::min(lo[axis],minimum+translation);
+                        hi[axis]=std::max(hi[axis],maximum+translation);
+                        magnitude[axis]=std::max(magnitude[axis],absolute+std::abs(translation));
                     }
                 }
                 constexpr double gamma64=(64*0x1p-24)/(1-64*0x1p-24);
@@ -4194,6 +4188,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const auto append_caster = [&](const RenderInstance &source, const GpuStaticDrawRef &reference,
                 std::uint32_t ref_index, bool immutable, const GpuInstance *instance,
                 const ShadowSurfaceReceiver *qualified_surface=nullptr) -> Result {
+            if (!render_data::IsShadowCasterMesh(source)) return Result::Success();
             const bool environment = is_environment_mesh(source.mesh);
             const bool terrain = source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch;
             const bool hero = source.mesh == RenderMesh::Archer || is_monster(source.mesh);
@@ -4204,7 +4199,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto monster_lod = !immutable && is_monster(source.mesh)
                 ? ordered_monster_lods[ref_index] : 0u;
             const auto monster_family = static_cast<UINT>(source.mesh) - static_cast<UINT>(RenderMesh::MonsterMelee);
-            const std::uint32_t bucket = environment ? static_cast<UINT>(environment_mesh_index(source) * 3 + 2)
+            const std::uint32_t bucket = environment ? render_data::EnvironmentShadowPage(static_cast<UINT>(environment_mesh_index(source)))
                 : source.mesh == RenderMesh::Archer ? kArcherVisibilityBucket
                 : is_monster(source.mesh) ? kMonsterVisibilityBucketBegin +
                     (monster_lod == 0 ? monster_family : 6u + 2u * monster_family + monster_lod - 1u)
@@ -4244,46 +4239,39 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             else if(const auto found=owned_view.previous_shadow_casters.find(key);found!=owned_view.previous_shadow_casters.end()) previous=&found->second;
             const auto cut_revision = (std::uint64_t(page->generation) << 32) | page->page_slot;
             const auto instance_index = reference.instance_index | (immutable ? 0x80000000u : 0u);
-            const auto &sphere = page->metadata.bounds.sphere;
-            const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y, sz = sphere[2] * source.scale.z;
-            const auto center = instance ? instance->position : DirectX::XMFLOAT4{
-                source.position.x, source.position.y + (environment ? 0.0f : source.scale.y * 0.5f), source.position.z, 0};
-            const float maximum_scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
-            // StaticDrawData owns this leaf's source transform; page changes
-            // invalidate only its unexpanded geometry sphere.
+            caster.skin = hero;
+            caster.wind = HasEnvironmentWind(source.mesh, source.environment_variant);
             auto *base = immutable ? &static_draws.shadow_bases[ref_index] : nullptr;
-            if (base && base->valid && base->geometry_revision == cut_revision)
+            if (hero && qualified_surface)
+            {
+                const auto sphere = ShadowSurfaceCasterSphere(*qualified_surface, caster.packed_half_extents);
+                if (!sphere)
+                    return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Qualified skin shadow radius is unbounded.");
+                caster.current_bounds = {sphere->x, sphere->y, sphere->z, sphere->w};
+            }
+            else if (base && base->valid && base->geometry_revision == cut_revision)
             {
                 caster.current_bounds = base->sphere;
             }
             else
             {
-                const auto caster_yaw = instance ? instance->yaw : source.yaw;
-                const float sine = std::sin(caster_yaw), cosine = std::cos(caster_yaw);
-                caster.current_bounds = {center.x + cosine * sx + sine * sz, center.y + sy,
-                    center.z - sine * sx + cosine * sz, sphere[3] * maximum_scale};
-                if (base) *base = {caster.current_bounds, cut_revision, true};
-            }
-            caster.skin = hero;
-            caster.wind = HasEnvironmentWind(source.mesh, source.environment_variant);
-            caster.animated_alpha = source.mesh == RenderMesh::Grass;
-            if (caster.skin && instance)
-            {
-                // SkinCache's conservative pose radius is centered on the actual
-                // interpolated draw origin, independently of the rest-pose sphere.
-                caster.current_bounds = {center.x, center.y, center.z, std::max(center.w,
-                    std::sqrt(sx*sx + sy*sy + sz*sz) + sphere[3] * maximum_scale)};
+                const auto &sphere = page->metadata.bounds.sphere;
+                const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y, sz = sphere[2] * source.scale.z;
+                const auto center = instance ? instance->position : DirectX::XMFLOAT4{
+                    source.position.x, source.position.y + (environment ? 0.0f : source.scale.y * 0.5f), source.position.z, 0};
+                const float radius = sphere[3] * std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
+                if (hero && instance)
+                    caster.current_bounds = {center.x, center.y, center.z, std::max(center.w, std::sqrt(sx*sx + sy*sy + sz*sz) + radius)};
+                else
+                {
+                    const auto yaw = instance ? instance->yaw : source.yaw;
+                    const float sine = std::sin(yaw), cosine = std::cos(yaw);
+                    caster.current_bounds = {center.x + cosine * sx + sine * sz, center.y + sy,
+                        center.z - sine * sx + cosine * sz, radius};
+                    if (base) *base = {caster.current_bounds, cut_revision, true};
+                }
             }
             if (caster.wind) caster.current_bounds.w += grass_visibility_radius;
-            if(qualified_surface && hero)
-            {
-                // Share the qualified actual-pose enclosure with page overlap,
-                // command admission and invalidation, not only receiver proof.
-                const auto sphere=ShadowSurfaceCasterSphere(*qualified_surface);
-                if(!sphere)
-                    return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Qualified skin shadow radius is unbounded.");
-                caster.current_bounds={sphere->x,sphere->y,sphere->z,sphere->w};
-            }
             caster.current_revisions = immutable ? source.revisions
                 : impl_->dynamic_scene_slots.Revisions(reference.instance_index);
             caster.current_cut_revision = cut_revision;
@@ -4319,7 +4307,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 caster.previous_immutable_source = old.immutable_source;
                 caster.previous_skin = old.skin;
                 caster.previous_wind = old.wind;
-                caster.previous_animated_alpha = old.animated_alpha;
             }
             note_shadow_material(bindings[draw_group], environment, ordinal);
             if (environment)
@@ -4386,7 +4373,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 const auto &source = static_scene->instances[reference.instance_index];
                 const bool environment = is_environment_mesh(source.mesh);
                 const auto bucket = environment
-                    ? static_cast<UINT>(environment_mesh_index(source) * 3 + 2) : UINT32_MAX;
+                    ? render_data::EnvironmentShadowPage(static_cast<UINT>(environment_mesh_index(source))) : UINT32_MAX;
                 const auto *page = environment ? bucket_pages[bucket] : &impl_->procedural_geometry;
                 const auto pass = environment ? static_geometry_passes[bucket][1] : ground_geometry_passes[1];
                 if (!page || pass == 0)
@@ -4461,8 +4448,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if(auto added=append_surface(render_instances[index],&persistent_instances[dynamic_draw_refs[index].instance_index],
                 index,dynamic_surface_receivers,receivers);!added)return added;
             const auto *qualified_surface=dynamic_surface_receivers.size()>surface_begin?&dynamic_surface_receivers.back():nullptr;
-            // Forward-only projectile geometry has no shadow-caster pipeline.
-            if (render_instances[index].mesh == RenderMesh::EnemyProjectile) continue;
             if (auto added = append_caster(render_instances[index], dynamic_draw_refs[index], static_cast<UINT>(index),
                     false, &persistent_instances[dynamic_draw_refs[index].instance_index],qualified_surface); !added) return added;
         }
@@ -4489,7 +4474,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 removed.previous_immutable_source = old.immutable_source;
                 removed.previous_skin = old.skin;
                 removed.previous_wind = old.wind;
-                removed.previous_animated_alpha = old.animated_alpha;
                 casters.push_back(removed);
             }
         }
@@ -4512,7 +4496,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.required_receiver_domains=ShadowReceiverCamera;
         inputs.closed_receiver_domains=camera_receiver_domain_closed?ShadowReceiverCamera:0u;
         // Only actual world/froxel queries add receiver bounds beyond the camera.
-        if(hero_volume_receivers_active||owned_view.volumetrics.AllocatedBytes()!=0)
+        if(!active_hero_volumes.empty()||owned_view.volumetrics.AllocatedBytes()!=0)
         { inputs.required_receiver_domains|=ShadowReceiverWorld;inputs.closed_receiver_domains|=ShadowReceiverWorld; }
         DirectX::XMStoreFloat4x4(&inputs.receiver_view_projection,clip_matrix);
         inputs.surface_receivers={static_shadow_batch->surface_receivers,dynamic_surface_receivers,
@@ -4561,6 +4545,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         for (std::size_t plane = 0; plane < 6; ++plane)
             DirectX::XMStoreFloat4(&demand_planes[index][plane],
                                   DirectX::XMPlaneNormalize(planes[plane]));
+        // Reverse-Z near plane: directional caster demand extends toward the light.
+        if (index != 0) demand_planes[index][5] = {0, 0, 0, 1};
     };
     make_demand_planes(0, view * projection);
     for (std::size_t cascade = 0; cascade + 1 < active_view_count; ++cascade)
@@ -5118,7 +5104,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto post_a_rtv = rtv_at(6);
     const auto post_b_rtv = rtv_at(7);
     const auto display_linear_rtv = rtv_at(kViewRtvOffset + 5);
-    const auto composite_hdr_rtv = rtv_at(kViewRtvOffset + 6);
+    const auto composite_hdr_rtv = rtv_at(kViewRtvOffset + 4);
     const auto gbuffer_material_rtv = rtv_at(8);
     const auto gbuffer_motion_rtv = rtv_at(9);
     const auto gbuffer_surface_history_rtv = rtv_at(kSurfaceHistoryRtvOffset);
@@ -5246,7 +5232,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto curve_table = character_table;
     curve_table.ptr += static_cast<UINT64>(kCharacterDescriptorCount + kMonsterPbrDescriptorCount +
         kEnvironmentDescriptorCount + kVfxGradientDescriptorCount + 3) * impl_->srv_stride;
-    const auto bind_graphics = [&](ID3D12GraphicsCommandList *list) {
+    const auto bind_graphics_roots = [&](ID3D12GraphicsCommandList *list) {
         list->SetGraphicsRootSignature(impl_->root_signature.Get());
         list->SetDescriptorHeaps(static_cast<UINT>(std::size(descriptor_heaps)), descriptor_heaps);
         list->SetGraphicsRootDescriptorTable(0, sampler_table);
@@ -5270,6 +5256,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         list->SetGraphicsRootConstantBufferView(15, frame.upload.resource->GetGPUVirtualAddress());
         list->SetGraphicsRootShaderResourceView(25, frame.upload.resource->GetGPUVirtualAddress() + ground_gap_offset);
         list->SetGraphicsRootShaderResourceView(28, frame.upload.resource->GetGPUVirtualAddress() + decal_data_offset);
+    };
+    const auto bind_graphics = [&](ID3D12GraphicsCommandList *list) {
+        bind_graphics_roots(list);
         list->RSSetViewports(1, &viewport);
         list->RSSetScissorRects(1, &scissor);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -5486,8 +5475,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (auto prepared = impl_->PrepareDecalSurface(impl_->config,
                 owned_view.state.render_capacity, true, candidate); !prepared) return prepared;
 #if defined(HS_DEVELOPMENT_TOOLS)
-        if (impl_->config.capture_timing_stream && impl_->local_budget_observation.valid)
-            impl_->diagnostics.ObserveTransition(impl_->local_budget_observation.last_valid.CurrentUsage);
+        if (const auto &budget = impl_->residency.Budget(); impl_->config.capture_timing_stream && budget.valid)
+            impl_->diagnostics.ObserveTransition(budget.local_usage);
 #endif
         if (auto committed = owned_view.decal_surface.Commit(std::move(candidate),
                 impl_->graph_queue_executor.Completed()); !committed) return committed;
@@ -5505,7 +5494,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     devtools_ui_hook = imgui_draw_data && !impl_->sdk_presentation.IsEnabled();
 #endif
     record_graph_resource_detail(cpu_timings.graph_resource_pre_shadow_us);
-    LocalShadowInputs local_shadow_input;
     LocalShadowFramePlan local_shadow_plan;
     const bool local_shadow_planned = owned_view.local_shadows.AllocatedBytes() != 0;
     const bool output_dependency_interval = presented_view && dynamic_resolution_active && !full_timing_capture;
@@ -5559,10 +5547,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     std::ranges::sort(geometry_page_slots);
     Result local_shadow_prepare_result = Result::Success();
-    std::vector<LocalShadowOpacityBinding> local_shadow_opacity_bindings;
-    std::vector<std::uint8_t> local_shadow_temporal_opacity_groups;
     if (local_shadow_planned)
     {
+        LocalShadowInputs local_shadow_input;
         if (!static_shadow_batch)
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Local shadows have no prepared caster batch.");
@@ -5579,20 +5566,18 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             {
                 if ((texture.materials & shadow_opacity_materials).none()) continue;
                 const auto view = impl_->texture_streaming.View(texture.id);
-                local_shadow_opacity_bindings.push_back({view.resource, view.revision, texture.id.value,
+                local_shadow_input.opacity_bindings.push_back({view.resource, view.revision, texture.id.value,
                     view.first_mip, view.resident_min_mip});
             }
-            local_shadow_temporal_opacity_groups.reserve(bindings.size());
+            local_shadow_input.temporal_opacity_groups.reserve(bindings.size());
             for (const auto &binding : bindings)
             {
                 const auto material = binding.source_material;
-                local_shadow_temporal_opacity_groups.push_back(static_cast<std::uint8_t>(
+                local_shadow_input.temporal_opacity_groups.push_back(static_cast<std::uint8_t>(
                     material >= impl_->environment_material_variants.size() ||
                     impl_->environment_material_variants[material] == render_data::EnvironmentMaterialVariant::MaskedTwoSided));
             }
         }
-        local_shadow_input.opacity_bindings = local_shadow_opacity_bindings;
-        local_shadow_input.temporal_opacity_groups = local_shadow_temporal_opacity_groups;
         local_shadow_input.frame_slot = frame_slot;
         local_shadow_input.completed = impl_->graph_queue_executor.Completed();
         local_shadow_input.reset_cache = new_session;
@@ -5601,7 +5586,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         local_shadow_input.stable_caster_revision = static_shadow_batch->revision;
         local_shadow_input.draw_groups = groups;
         local_shadow_prepare_result = owned_view.local_shadows.PrepareFrameRecordData(
-            local_shadow_input, local_shadow_plan);
+            std::move(local_shadow_input), local_shadow_plan);
     }
     record_graph_resource_detail(cpu_timings.graph_local_shadow_prepare_us);
     if (!local_shadow_prepare_result)
@@ -5834,18 +5819,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         projected_volumetric_shape.frame_slot = frame_slot;
         projected_volumetric_shape.volume_count = volumetric_media.size();
-        if (impl_->config.vfx_quality == VfxQuality::High)
+        if (!active_hero_volumes.empty())
         {
-            projected_volumetric_shape.hero_volumes = typed_volumes;
-            projected_volumetric_shape.prepared_heroes = &canonical_frame.hero_volumes;
+            projected_volumetric_shape.hero_volumes = canonical_frame.hero_volumes;
+            projected_volumetric_shape.hero_blue_noise = impl_->vfx_stbn_scalar.resource.Get();
+            projected_volumetric_shape.hero_gradient = impl_->vfx_gradient.resource.Get();
+            projected_volumetric_shape.hero_noise_volume = impl_->vfx_noise_volume.resource.Get();
         }
         projected_volumetric_shape.reset_history = volumetric_reset_history;
         projected_volumetric_shape.frame_index = owned_view.frame_number;
         projected_volumetric_shape.revisions = retained_volumetric_revisions;
         projected_volumetric_shape.previous_camera = &retained_volumetric_previous_camera;
-        projected_volumetric_shape.hero_blue_noise = impl_->vfx_stbn_scalar.resource.Get();
-        projected_volumetric_shape.hero_gradient = impl_->vfx_gradient.resource.Get();
-        projected_volumetric_shape.hero_noise_volume = impl_->vfx_noise_volume.resource.Get();
         projected_volumetric_shape.compact_shadow = primary_sun && csm_required;
     }
     projected_volumetric_shape.shadows = projected_volumetric_shadows;
@@ -5885,7 +5869,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!matches_direct_shapes(saved.direct_import_shapes) ||
             !impl_->texture_streaming.MatchesLayout(saved.texture_streaming) ||
             !impl_->texture_feedback.MatchesLayout(frame_slot, saved.texture_feedback) ||
-            !owned_view.light_list.MatchesLayout(saved.light_list, light_grid_clustered) ||
+            !owned_view.light_list.MatchesLayout(saved.light_list, frame_slot, frame_lights.size(), light_grid_clustered) ||
             !impl_->lighting_probe.MatchesLayout(saved.probe) ||
             !impl_->cluster_runtime || cluster_record != saved.cluster.record ||
             !matches_target_shapes(saved))
@@ -7926,16 +7910,23 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             bind_surface_compute(list);
             list->SetComputeRootShaderResourceView(34, dynamic_instance_base);
-            for (std::uint32_t variant = 0; variant < kVisibilityVariantCount; ++variant)
-            {
+            const auto dispatch = [&](UINT variant) {
                 list->SetComputeRoot32BitConstant(6, variant, 0);
-                list->SetPipelineState(variant == 0 ? impl_->surface_resolve_pipeline.Get()
-                    : variant <= kAuthoredMaterialNames.size()
-                        ? impl_->environment_material_resolve_pipelines[variant - 1].Get()
-                        : impl_->character_resolve_pipeline.Get());
                 list->ExecuteIndirect(impl_->dispatch_signature.Get(), 1,
-                    owned_view.targets.visibility_dispatch_args.resource.Get(), variant * 12u, nullptr, 0);
+                    owned_view.targets.visibility_dispatch_args.resource.Get(),
+                    variant * sizeof(D3D12_DISPATCH_ARGUMENTS), nullptr, 0);
+            };
+            list->SetPipelineState(impl_->surface_resolve_pipeline.Get());
+            dispatch(0);
+            UINT variant = 1;
+            for (const auto &pipeline : impl_->environment_material_resolve_pipelines)
+            {
+                list->SetPipelineState(pipeline.Get());
+                dispatch(variant++);
             }
+            list->SetPipelineState(impl_->character_resolve_pipeline.Get());
+            for (; variant < kVisibilityVariantCount; ++variant)
+                dispatch(variant);
         });
     }
     // Every successful feature registration needs a completion, including early
@@ -8082,19 +8073,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.declare_material_sampling = [&](PassBuilder &pass) {
             read_material_sampling(pass, has_masked_material_draw, MaterialSampling::Opacity);
         };
-        inputs.depth = depth_version; inputs.normal = gbuffer_normal_version;
-        inputs.depth_resource = owned_view.targets.depth.resource.Get(); inputs.normal_resource = surface_normal_resource;
+        inputs.depth = depth_version;
         inputs.native_reads = reads;
         const auto draw_shadows = [&, bindings](RenderPassContext &context, const auto &outputs,
                 std::span<const VirtualShadowDrawBatch> batches) -> Result {
+            if (batches.empty()) return Result::Success();
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_graphics(list);
-            auto extent=outputs.bank_extent;
-            if constexpr(requires { outputs.root_extent; })
-                if(!batches.empty()&&batches.front().layer==2)extent=outputs.root_extent;
-            const D3D12_VIEWPORT bank_view{0,0,float(extent.width),float(extent.height),0,1};
-            const D3D12_RECT bank_rect{0,0,LONG(extent.width),LONG(extent.height)};
-            list->RSSetViewports(1, &bank_view); list->RSSetScissorRects(1, &bank_rect);
+            bind_graphics_roots(list);
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D12Resource *mesh_counts{};
+            if constexpr (requires { outputs.counts_resource; })
+                mesh_counts = outputs.counts_resource;
             bind_scene_deformation_roots(list, true, false);
             for (const auto &batch : batches)
             {
@@ -8105,21 +8094,23 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     ? static_ref_resource->GetGPUVirtualAddress()
                     : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
                 list->SetGraphicsRoot32BitConstant(6, binding.material, 1);
-                const auto &pipelines = batch.group.frontend == VirtualShadowFrontend::Mesh
+                const bool mesh = batch.group.frontend == VirtualShadowFrontend::Mesh;
+                const auto &pipelines = mesh
                     ? impl_->virtual_shadow_mesh_pipelines : impl_->virtual_shadow_indexed_pipelines;
                 const auto pipeline = pipelines.find(binding.pipeline);
                 if (pipeline == pipelines.end()) return Result::Failure(ErrorCode::InvalidState,
                     "hs_renderer_d3d12", "Virtual draw has no zero-bias native shadow pipeline.");
                 list->SetPipelineState(pipeline->second.Get());
-                list->OMSetRenderTargets(0, nullptr, FALSE, &outputs.depth_views[batch.layer]);
-                list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                list->IASetVertexBuffers(0, 1, &binding.page->vertex_view);
-                list->IASetIndexBuffer(&binding.page->index_view);
-                list->ExecuteIndirect(batch.group.frontend == VirtualShadowFrontend::Mesh
+                if (!mesh)
+                {
+                    list->IASetVertexBuffers(0, 1, &binding.page->vertex_view);
+                    list->IASetIndexBuffer(&binding.page->index_view);
+                }
+                auto *count_buffer = mesh ? mesh_counts : nullptr;
+                list->ExecuteIndirect(mesh
                     ? impl_->cluster_mesh_signature.Get() : impl_->indexed_geometry_signature.Get(), batch.maximum_commands,
-                    batch.group.frontend == VirtualShadowFrontend::Mesh ? outputs.mesh_arguments : outputs.indexed_arguments,
-                    batch.argument_offset, batch.indexed_instanced ? nullptr : outputs.counts_resource,
-                    batch.indexed_instanced ? 0 : batch.count_offset);
+                    mesh ? outputs.mesh_arguments : outputs.indexed_arguments,
+                    batch.argument_offset, count_buffer, count_buffer ? batch.count_offset : 0);
             }
             return Result::Success();
         };
@@ -8145,6 +8136,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         if (owned_view.local_shadows.AllocatedBytes() != 0)
         {
+            LocalShadowGraphInputs local_shadow_input;
             local_shadow_input.declare_material_sampling = inputs.declare_material_sampling;
             local_shadow_input.native_reads = reads;
             local_shadow_input.draw = draw_shadows;
@@ -8347,7 +8339,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         active_features.reflection_mode != GraphicsReflectionMode::Off ? 1.0f : 0.0f};
     auto ambient_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     ambient_descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kViewDescriptorOffset + 11) * impl_->srv_stride;
+        kViewDescriptorOffset + 5) * impl_->srv_stride;
     if (ambient_outputs.ao_srv.ptr)
         impl_->device->CopyDescriptorsSimple(1, ambient_descriptor, ambient_outputs.ao_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -8495,22 +8487,18 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto volumetric_raw_hdr = hdr_version;
     if (impl_->config.volumetric_quality != GraphicsOptionalQuality::Off)
     {
-        VolumetricInputs inputs;
-        inputs.depth = {depth_version, owned_view.targets.depth.resource.Get()}; inputs.hdr = {hdr_version, opaque_hdr_resource};
-        inputs.lights = light_outputs; inputs.shadows = virtual_shadow_outputs; inputs.volumes = volumetric_media;
-        inputs.local_shadows = local_shadow_outputs;
+        VolumetricInputs inputs{.depth={depth_version, owned_view.targets.depth.resource.Get()},
+            .hdr={hdr_version, opaque_hdr_resource}, .lights=light_outputs,
+            .shadows=virtual_shadow_outputs, .local_shadows=local_shadow_outputs};
+        inputs.volumes = volumetric_media;
         inputs.probe_ready = local_probe_outputs.enabled && local_probe_outputs.grid_baked;
         if (inputs.probe_ready)
         {
             inputs.probe_sh = {local_probe_outputs.sh, local_probe_outputs.sh_resource};
             inputs.probe_records = {local_probe_outputs.records, local_probe_outputs.record_resource};
         }
-        if (impl_->config.vfx_quality == VfxQuality::High)
-        {
-            inputs.hero_volumes = typed_volumes;
-            inputs.prepared_heroes = &canonical_frame.hero_volumes;
-        }
-        if (!typed_volumes.empty() && impl_->config.vfx_quality == VfxQuality::High)
+        inputs.hero_volumes = projected_volumetric_shape.hero_volumes;
+        if (!inputs.hero_volumes.empty())
         {
             const auto blue_noise = import_texture(impl_->vfx_stbn_scalar, Access::ShaderRead, "VfxHeroBlueNoise");
             inputs.hero_blue_noise = {impl_->graph.Version(blue_noise), impl_->vfx_stbn_scalar.resource.Get()};
@@ -8536,25 +8524,20 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 inputs.compact_shadow.atlas_scale_offset[cascade] = constants->shadow_atlas_scale_offset[cascade];
             }
         }
-        inputs.make_bindings = [&](D3D12_CPU_DESCRIPTOR_HANDLE suffix, std::uint32_t count, VolumetricShaderBinder &binder) -> Result {
-            if (count != kVolumetricDescriptorCount || !suffix.ptr)
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Invalid volumetric descriptor suffix.");
-            auto destination = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-            destination.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount + kVolumetricFrameTableOffset) * impl_->srv_stride;
-            impl_->device->CopyDescriptorsSimple(count, destination, suffix, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            const auto copy_range = [&](std::uint32_t target_offset, std::uint32_t source_offset, std::uint32_t length) {
-                auto target = destination; target.ptr += SIZE_T(target_offset) * impl_->srv_stride;
-                auto source = frame_descriptor_base; source.ptr += SIZE_T(source_offset) * impl_->srv_stride;
-                impl_->device->CopyDescriptorsSimple(length, target, source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            };
-            for (const auto &copy : kVolumetricFrameInputCopies)
-                copy_range(copy.target, copy.source, copy.count);
-            auto table = texture_table; table.ptr += UINT64(kVolumetricFrameTableOffset) * impl_->srv_stride;
-            binder = [heap = impl_->srv_heap, table](ID3D12GraphicsCommandList *list) -> Result {
-                ID3D12DescriptorHeap *heaps[]{heap.Get()};
-                list->SetDescriptorHeaps(1, heaps);
-                list->SetComputeRootDescriptorTable(0, table); return Result::Success();
-            };
+        // Graphics and compute share the volume prefix in this waited frame slot.
+        auto volume_base = frame_descriptor_base;
+        volume_base.ptr += SIZE_T(kVolumetricDescriptorOffset) * impl_->srv_stride;
+        for (const auto &copy : kVolumetricFrameInputCopies)
+        {
+            auto target = volume_base; target.ptr += SIZE_T(copy.target) * impl_->srv_stride;
+            auto source = frame_descriptor_base; source.ptr += SIZE_T(copy.source) * impl_->srv_stride;
+            impl_->device->CopyDescriptorsSimple(copy.count, target, source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        }
+        auto table = texture_table; table.ptr += UINT64(kVolumetricDescriptorOffset) * impl_->srv_stride;
+        inputs.bind_shaders = [heap = impl_->srv_heap, table](ID3D12GraphicsCommandList *list) -> Result {
+            ID3D12DescriptorHeap *heaps[]{heap.Get()};
+            list->SetDescriptorHeaps(1, heaps);
+            list->SetComputeRootDescriptorTable(0, table);
             return Result::Success();
         };
         pending_effects.volumetrics = true;
@@ -8564,17 +8547,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             : owned_view.volumetrics.Register(impl_->graph, inputs, volumetric_outputs,
                 &pending_graph_layout.volumetrics);
         if (!registered_volumetrics) return registered_volumetrics;
-        auto destination = frame_descriptor_base; destination.ptr += kVolumetricDescriptorOffset * impl_->srv_stride;
-        impl_->device->CopyDescriptorsSimple(kVolumetricDescriptorCount, destination, volumetric_outputs.descriptor_suffix,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         hdr_version = volumetric_outputs.resolved.version; opaque_hdr_resource = volumetric_outputs.resolved.resource;
         opaque_hdr_srv = volumetric_outputs.resolved.srv;
     }
     const auto read_volumetrics = [&](PassBuilder &pass) {
         if (!volumetric_outputs.constant_resource) return;
         for (const auto version : {volumetric_outputs.constants, volumetric_outputs.filtered_scattering.version,
-                volumetric_outputs.column_depth.version, volumetric_outputs.scattering.version,
-                volumetric_outputs.transmittance.version, volumetric_raw_hdr}) pass.Read(version, Access::AllShaderRead);
+                volumetric_outputs.column_depth.version, volumetric_outputs.cumulative_transport.version,
+                volumetric_raw_hdr}) pass.Read(version, Access::AllShaderRead);
     };
     // All later raster consumers use t6/space0 from the same immutable post
     // table as the main texture table; patch both aliases before recording.
@@ -8830,8 +8810,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 if (version.resource) hero_scene_reads.push_back({version, Access::AllShaderRead});
         if (volumetric_outputs.constant_resource)
             for (const auto version : {volumetric_outputs.constants, volumetric_outputs.filtered_scattering.version,
-                    volumetric_outputs.column_depth.version, volumetric_outputs.scattering.version,
-                    volumetric_outputs.transmittance.version, volumetric_raw_hdr}) hero_scene_reads.push_back({version, Access::AllShaderRead});
+                    volumetric_outputs.column_depth.version, volumetric_outputs.cumulative_transport.version,
+                    volumetric_raw_hdr}) hero_scene_reads.push_back({version, Access::AllShaderRead});
         if (virtual_shadow_outputs.resources[0])
             for (const auto version : {virtual_shadow_outputs.metadata, virtual_shadow_outputs.page_table,
                     virtual_shadow_outputs.static_bank, virtual_shadow_outputs.dynamic_bank, virtual_shadow_outputs.draw_records})
@@ -8963,7 +8943,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ? owned_view.translucency.BindRetainedLayers(impl_->graph, hero_inputs,
                 pending_graph_layout.hero, hero_outputs)
             : owned_view.translucency.RegisterLayers(impl_->graph, hero_inputs, hero_outputs,
-                &pending_graph_layout.hero);
+                pending_graph_layout.hero);
         if (!registered_hero) return registered_hero;
         pending_effects.transparency = static_cast<bool>(hero_outputs.depth.resource);
         if (pending_effects.transparency)
@@ -9038,7 +9018,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ? owned_view.translucency.BindRetainedComposition(impl_->graph, background,
                 pending_graph_layout.hero, hero_outputs)
             : owned_view.translucency.RegisterComposition(impl_->graph, background,
-                hero_outputs, &pending_graph_layout.hero);
+                hero_outputs, pending_graph_layout.hero);
         if (!registered_composition) return registered_composition;
     }
     if (hero_outputs.corrected.resource)
@@ -9047,10 +9027,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         composite_hdr_resource = hero_outputs.corrected_resource;
         auto descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
         descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-            kViewDescriptorOffset + 4) * impl_->srv_stride;
-        impl_->device->CopyDescriptorsSimple(1, descriptor, hero_outputs.corrected_srv,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        descriptor.ptr -= 2 * impl_->srv_stride;
+            kViewDescriptorOffset + 2) * impl_->srv_stride;
         impl_->device->CopyDescriptorsSimple(1, descriptor, hero_outputs.corrected_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
@@ -9303,7 +9280,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         temporal_normal_read_version, temporal_material_read_version, exposure_read_version,
         reconstruction_outputs.pre_exposed,
         {hero_outputs.depth, hero_outputs.motion, hero_outputs.history,
-         hero_outputs.classification, hero_outputs.metadata, hero_outputs.revealage, hero_outputs.transport}};
+         hero_outputs.classification, hero_outputs.metadata, oit_revealage_version, hero_outputs.transport}};
     post_inputs.fxaa_identity = fxaa_identity;
     post_inputs.initialize_post_targets = !owned_view.view_targets_initialized;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -9723,7 +9700,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             bloom_cpu.ptr += impl_->srv_stride;
         }
     }
-    impl_->PublishFrameDescriptors(frame_slot, decal_surface_outputs.descriptors, hero_outputs.descriptors);
+    impl_->PublishFrameDescriptors(frame_slot, decal_surface_outputs.descriptors, hero_outputs.descriptors,
+        volumetric_outputs.descriptor_suffix);
     GraphExecutionOptions execution_options;
     NativePassSubmission particle_submission{pending_graph_layout.particle.pass_index};
     if (consume_scene_inputs && world_step_requested)
@@ -10038,10 +10016,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if(static_shadow_batch && !static_shadow_batch->settled)
         {
             for(auto &caster:static_shadow_batch->records)
-            {
                 AdvanceShadowCasterHistory(caster);
-                caster.force_content_invalidation = false;
-            }
             static_shadow_batch->revision=++shadow_owner.static_shadow_caster_revision;
             static_shadow_batch->settled=true;
         }
@@ -10165,7 +10140,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             impl_->static_gpu_scene->submitted = true;
             impl_->static_gpu_scene->upload_completion =
                 impl_->graph.ResourceCompletion(static_instances_buffer);
-            ++impl_->static_scene_upload_count;
         }
     }
     // All graph batches and service receipts are accepted; Present does not own history.
@@ -10243,11 +10217,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #else
     constexpr std::uint64_t present_begin_qpc = 0;
 #endif
+#if defined(HS_DEVELOPMENT_TOOLS)
+    RendererStreamlinePresentCount present_count;
+    auto *present_observation = capture && impl_->config.capture_timing_stream ? &present_count : nullptr;
+#else
+    constexpr RendererStreamlinePresentCount *present_observation = nullptr;
+#endif
     bool native_presented{};
     const auto presented = presented_view ? impl_->sdk_presentation.Present(impl_->swap_chain.Get(), owned_view.sdk_frame_identity,
         impl_->config.vsync ? 1 : 0,
         (!impl_->config.vsync && (impl_->swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING))
-            ? DXGI_PRESENT_ALLOW_TEARING : 0, native_presented) : Result::Success();
+            ? DXGI_PRESENT_ALLOW_TEARING : 0, native_presented, present_observation) : Result::Success();
     if (presented_view) impl_->native_input_phase = 0;
     if (native_presented)
         frame_result.presented_ui_packet_generation = frame_input.ui_packet_generation;
@@ -10273,7 +10253,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (impl_->config.capture_timing_stream)
         impl_->diagnostics.RecordRenderedFrame(frame.submitted_frame_id, submit_qpc, present_begin_qpc,
-            presented_view ? RendererDiagnosticsCounter() : 0, LastQueueStats(), impl_->DiagnosticsMemory(),
+            presented_view ? RendererDiagnosticsCounter() : 0, frame.cpu_qpc_frequency, LastQueueStats(), impl_->DiagnosticsMemory(),
             impl_->config.validation, impl_->config.gpu_validation, presented_view, view_input.id.value);
 #endif
     frame_result.frame = owned_view.frame_number;
@@ -10285,18 +10265,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     frame_result.debug_command = debug_command;
     frame_result.debug_value = debug_value;
     frame_result.debug_secondary = debug_secondary;
-    frame_result.typed_vfx_ground_count = ground_ring_count + ground_add_count;
-    frame_result.typed_vfx_flash_count = flash_count;
-    frame_result.typed_vfx_mesh_count = owner_mesh_count;
-    frame_result.typed_vfx_fresnel_count = static_cast<std::uint32_t>(fresnel_draws.size());
-    frame_result.typed_vfx_ribbon_count = static_cast<std::uint32_t>(ribbon_outputs.size());
-    frame_result.typed_vfx_ribbon_dropped = impl_->ribbon_state.DroppedSources();
-    frame_result.typed_vfx_light_count = static_cast<std::uint32_t>(transient_light_ids.size());
-    frame_result.typed_vfx_distortion_count = distortion_count;
-    frame_result.typed_vfx_decal_count = constants->vfx_decal_count.x;
-    frame_result.static_scene_upload_count = impl_->static_scene_upload_count;
-    frame_result.typed_vfx_volume_count = volumetric_outputs.constant_resource && impl_->config.vfx_quality == VfxQuality::High
-        ? static_cast<UINT>(typed_volumes.size()) : 0u;
 #if defined(HS_DEVELOPMENT_TOOLS)
     frame_result.preview = preview_edit;
 #endif
@@ -10308,9 +10276,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             frame_result.identity.provider_token = *token;
             frame_result.identity.provider_token_known = true;
         }
-    frame_result.view_history_generation = impl_->owned_views.at(view_input.id.value)->history_generation;
-    std::memcpy(frame_result.unjittered_view_projection.data(), &constants->current_unjittered_view_projection,
-        sizeof(constants->current_unjittered_view_projection));
     if (consume_scene_inputs) impl_->previous_ribbon_eye = ribbon_eye;
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (auto collected = impl_->CountValidationErrors(); !collected) return collected;
@@ -10331,8 +10296,26 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         *layout_slot = std::move(pending_graph_layout);
     }
     else if (restored_graph) source_candidate->last_used = ++impl_->graph_layout_use_serial;
-    frame_result.cpu_timings = cpu_timings;
-    frame_result.streamline_present = presented_view ? impl_->sdk_presentation.ActualPresentCount() : RendererStreamlinePresentCount{};
+#if defined(HS_DEVELOPMENT_TOOLS)
+    if (capture)
+    {
+        capture->typed_vfx_ground_count = ground_ring_count + ground_add_count;
+        capture->typed_vfx_flash_count = flash_count;
+        capture->typed_vfx_mesh_count = owner_mesh_count;
+        capture->typed_vfx_fresnel_count = static_cast<std::uint32_t>(fresnel_draws.size());
+        capture->typed_vfx_ribbon_count = static_cast<std::uint32_t>(ribbon_outputs.size());
+        capture->typed_vfx_ribbon_dropped = impl_->ribbon_state.DroppedSources();
+        capture->typed_vfx_light_count = static_cast<std::uint32_t>(transient_light_ids.size());
+        capture->typed_vfx_distortion_count = distortion_count;
+        capture->typed_vfx_decal_count = constants->vfx_decal_count.x;
+        capture->typed_vfx_volume_count = volumetric_outputs.constant_resource
+            ? static_cast<UINT>(active_hero_volumes.size()) : 0u;
+        capture->cpu_timings = cpu_timings;
+        capture->streamline_present = present_count;
+    }
+#else
+    (void)capture;
+#endif
     return Result::Success();
 }
 

@@ -22,7 +22,6 @@ void AdvanceShadowCasterHistory(Caster &caster) noexcept
     caster.previous_immutable_source=caster.immutable_source;
     caster.previous_skin=caster.skin;
     caster.previous_wind=caster.wind;
-    caster.previous_animated_alpha=caster.animated_alpha;
 }
 
 [[nodiscard]] constexpr std::size_t ShadowCasterGroupSelector(std::uint32_t bucket,

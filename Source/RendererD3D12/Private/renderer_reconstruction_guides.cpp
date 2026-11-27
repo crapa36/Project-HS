@@ -17,10 +17,9 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr std::uint32_t kSrvCount = 16, kUavCount = 6, kDescriptorCount = kSrvCount + kUavCount, kConstantStride = 256;
+constexpr std::uint32_t kSrvCount = 15, kUavCount = 5, kConstantStride = 256;
 std::atomic<std::uint64_t> g_reconstruction_guide_generation{};
-constexpr std::array<std::string_view, 1> kShaderProducts{
-    "render/shader/reconstruction_guides_cs.dxil"};
+constexpr std::string_view kShaderProduct = "render/shader/reconstruction_guides_cs.dxil";
 Result GuideFailure(ErrorCode code, std::string message)
 {
     return Result::Failure(code, "hs_renderer_reconstruction_guides", std::move(message));
@@ -76,7 +75,7 @@ Result CreateTexture(ID3D12Device *device, D3D12MA::Allocator *allocator, ViewEx
         &resource.allocation, IID_PPV_ARGS(resource.resource.ReleaseAndGetAddressOf()));
     if (FAILED(native)) return NativeFailure("Create reconstruction guide texture", native);
     resource.graph_access = Access::Common;
-    return Result::Success();
+    return resource.EnsureNativeContract(device);
 }
 } // namespace
 
@@ -85,7 +84,7 @@ struct ReconstructionGuidesTargets
     ComPtr<ID3D12Device> device;
     ComPtr<D3D12MA::Allocator> allocator;
     ComPtr<ID3D12RootSignature> root;
-    std::array<ComPtr<ID3D12PipelineState>, 1> pipelines;
+    ComPtr<ID3D12PipelineState> pipeline;
     ComPtr<ID3D12DescriptorHeap> descriptors, export_descriptors;
     AllocationResource constants, motion, responsive, exposure, raw_output, depth, composition;
     std::byte *mapped{};
@@ -93,38 +92,37 @@ struct ReconstructionGuidesTargets
     std::uint32_t frame_slot_count{}, descriptor_stride{};
     std::vector<CompletionSet> slot_completion;
     CompletionSet completion;
-    std::uint64_t bytes{};
     std::uint64_t generation{};
     bool usable{true};
     ~ReconstructionGuidesTargets()
     {
         if (mapped && constants.resource) constants.resource->Unmap(0, nullptr);
     }
-    D3D12_CPU_DESCRIPTOR_HANDLE Cpu(std::uint32_t slot, std::uint32_t offset) const
+    D3D12_CPU_DESCRIPTOR_HANDLE Cpu(std::uint32_t offset) const
     {
         auto handle = descriptors->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += SIZE_T(slot * kDescriptorCount + offset) * descriptor_stride;
+        handle.ptr += SIZE_T(offset) * descriptor_stride;
         return handle;
     }
-    D3D12_GPU_DESCRIPTOR_HANDLE Gpu(std::uint32_t slot, std::uint32_t offset) const
+    D3D12_GPU_DESCRIPTOR_HANDLE Gpu(std::uint32_t offset) const
     {
         auto handle = descriptors->GetGPUDescriptorHandleForHeapStart();
-        handle.ptr += UINT64(slot * kDescriptorCount + offset) * descriptor_stride;
+        handle.ptr += UINT64(offset) * descriptor_stride;
         return handle;
     }
-    void Srv(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
+    void Srv(std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Format = format; view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         view.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(resource, &view, Cpu(slot, offset));
+        device->CreateShaderResourceView(resource, &view, Cpu(offset));
     }
-    void Uav(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
+    void Uav(std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
         view.Format = format; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-        device->CreateUnorderedAccessView(resource, nullptr, &view, Cpu(slot, kSrvCount + offset));
+        device->CreateUnorderedAccessView(resource, nullptr, &view, Cpu(offset));
     }
 };
 struct ReconstructionGuidesSystem::Impl
@@ -141,8 +139,6 @@ struct ReconstructionGuidesSystem::Impl
 };
 ReconstructionGuidesSystem::ReconstructionGuidesSystem() : impl_(std::make_unique<Impl>()) {}
 ReconstructionGuidesSystem::~ReconstructionGuidesSystem() = default;
-std::uint64_t ReconstructionGuidesCandidate::AllocatedBytes() const noexcept { return targets_ ? targets_->bytes : 0; }
-std::uint64_t ReconstructionGuidesSystem::AllocatedBytes() const noexcept { return impl_->targets ? impl_->targets->bytes : 0; }
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 AllocationResource ReconstructionGuidesSystem::RetainPreExposedOutput() const
@@ -166,7 +162,7 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
     ReconstructionGuidesCandidate &candidate, bool compositionGuide) const
 {
     if (!device || !allocator || !ValidExtent(capacity) || !ValidExtent(output) || !readShader ||
-        frameSlots == 0 || frameSlots > D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 / kDescriptorCount)
+        frameSlots == 0 || frameSlots > (D3D12_MAX_SHADER_VISIBLE_DESCRIPTOR_HEAP_SIZE_TIER_1 - kUavCount) / kSrvCount)
         return GuideFailure(ErrorCode::InvalidArgument, "Invalid reconstruction guide device, extents, frame slots or shader reader.");
     auto next = std::make_shared<ReconstructionGuidesTargets>();
     next->device = device; next->allocator = allocator;
@@ -180,12 +176,10 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
         std::tuple{&next->raw_output, output, DXGI_FORMAT_R16G16B16A16_FLOAT}})
     {
         if (auto created = CreateTexture(device, allocator, extent, format, *target); !created) return created;
-        next->bytes += target->allocation->GetSize();
     }
     if (compositionGuide)
     {
         if (auto created = CreateTexture(device, allocator, capacity, DXGI_FORMAT_R8_UNORM, next->composition); !created) return created;
-        next->bytes += next->composition.allocation->GetSize();
     }
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
     ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, 13, 0};
@@ -208,22 +202,24 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
     }
     native = device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&next->root));
     if (FAILED(native)) return NativeFailure("Create reconstruction guide root", native);
-    for (std::uint32_t index = 0; index < kShaderProducts.size(); ++index)
-    {
-        std::vector<std::byte> bytecode;
-        if (auto read = readShader(kShaderProducts[index], bytecode); !read) return read;
-        if (bytecode.empty()) return GuideFailure(ErrorCode::TaskFailed, "Selected reconstruction guide shader is empty: " + std::string(kShaderProducts[index]));
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
-        pipeline.pRootSignature = next->root.Get(); pipeline.CS = {bytecode.data(), bytecode.size()};
-        native = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&next->pipelines[index]));
-        if (FAILED(native)) return NativeFailure("Create reconstruction guide pipeline " + std::string(kShaderProducts[index]), native);
-    }
+    std::vector<std::byte> bytecode;
+    if (auto read = readShader(kShaderProduct, bytecode); !read) return read;
+    if (bytecode.empty()) return GuideFailure(ErrorCode::TaskFailed, "Selected reconstruction guide shader is empty: " + std::string(kShaderProduct));
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+    pipeline.pRootSignature = next->root.Get(); pipeline.CS = {bytecode.data(), bytecode.size()};
+    native = device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&next->pipeline));
+    if (FAILED(native)) return NativeFailure("Create reconstruction guide pipeline " + std::string(kShaderProduct), native);
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = frameSlots * kDescriptorCount; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    heap.NumDescriptors = kUavCount + frameSlots * kSrvCount; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->descriptors));
     if (FAILED(native)) return NativeFailure("Create reconstruction guide descriptors", native);
     next->descriptor_stride = device->GetDescriptorHandleIncrementSize(heap.Type);
+    next->Uav(0, next->motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT);
+    next->Uav(1, next->responsive.resource.Get(), DXGI_FORMAT_R8_UNORM);
+    next->Uav(2, next->exposure.resource.Get(), DXGI_FORMAT_R32_FLOAT);
+    next->Uav(3, next->composition.resource.Get(), DXGI_FORMAT_R8_UNORM);
+    next->Uav(4, next->depth.resource.Get(), DXGI_FORMAT_R32_FLOAT);
     heap.NumDescriptors = 1; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->export_descriptors));
     if (FAILED(native)) return NativeFailure("Create reconstructed output SRV", native);
@@ -244,7 +240,6 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
     native = next->constants.resource->Map(0, &noRead, &mapped);
     if (FAILED(native)) return NativeFailure("Map reconstruction guide constants", native);
     next->mapped = static_cast<std::byte *>(mapped);
-    next->bytes += next->constants.allocation->GetSize();
     candidate.targets_ = std::move(next);
     return Result::Success();
 }
@@ -271,22 +266,6 @@ bool ReconstructionGuidesSystem::MatchesShape(const ReconstructionGuidesLayout &
         layout.composition!=bool(storage->composition.resource))return false;
     return true;
 }
-bool ReconstructionGuidesSystem::MatchesLayout(const ReconstructionGuidesInputs &in,bool external,
-    std::string_view provider,const ReconstructionGuidesLayout &layout) const noexcept
-{
-    if(!MatchesShape(layout,external,provider,in.transparent_guides_enabled,
-            bool(in.screen_overlay_alpha.version.resource)))return false;
-    const std::array<ResourceVersion,15> current{in.depth.version,in.motion.version,in.metadata.version,
-        in.surface_history.version,in.composite_hdr.version,in.opaque_hdr.version,
-        in.exposure.version,in.transparency_revealage.version,in.transparent_depth.version,
-        in.transparent_motion.version,in.transparent_history.version,in.transparent_classification.version,
-        in.transparent_metadata.version,in.transparent_transport.version,
-        in.screen_overlay_alpha.version};
-    for(std::size_t i=0;i<current.size();++i)
-        if((i<8||(i<14&&layout.transparent_guides)||(i==14&&layout.screen_overlay))&&
-            layout.inputs[i]!=current[i])return false;
-    return true;
-}
 Result ReconstructionGuidesSystem::Register(RenderGraphBuilder &graph, const ReconstructionGuidesInputs &inputs,
     ReconstructionGuidesConstants constants, SdkReconstructionFrame frame,
     ExecuteReconstruction executeReconstruction, std::string_view providerName, ReconstructionGuidesOutputs &outputs,
@@ -307,6 +286,12 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     ReconstructionGuidesLayout *layout,const ReconstructionGuidesLayout *retained)
 {
     outputs = {};
+    const std::array activeInputs{
+        inputs.depth.version, inputs.motion.version, inputs.metadata.version, inputs.surface_history.version,
+        inputs.composite_hdr.version, inputs.opaque_hdr.version, inputs.exposure.version, inputs.transparency_revealage.version,
+        inputs.screen_overlay_alpha.version, inputs.transparent_depth.version, inputs.transparent_motion.version,
+        inputs.transparent_history.version, inputs.transparent_classification.version, inputs.transparent_metadata.version,
+        inputs.transparent_transport.version};
     auto storage = impl_->targets;
     if (!storage || !storage->usable || impl_->pending.graph || (!executeReconstruction && !external))
         return GuideFailure(ErrorCode::InvalidState, "Reconstruction guides require reusable targets and a configured native execution callback.");
@@ -315,16 +300,11 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         layout->transparent_guides=inputs.transparent_guides_enabled;
         layout->screen_overlay=bool(inputs.screen_overlay_alpha.version.resource);
         layout->composition=bool(storage->composition.resource);
-        layout->inputs={inputs.depth.version,inputs.motion.version,inputs.metadata.version,
-            inputs.surface_history.version,inputs.composite_hdr.version,inputs.opaque_hdr.version,
-            inputs.exposure.version,inputs.transparency_revealage.version,inputs.transparent_depth.version,
-            inputs.transparent_motion.version,inputs.transparent_history.version,
-            inputs.transparent_classification.version,inputs.transparent_metadata.version,
-            inputs.transparent_transport.version,
-            inputs.screen_overlay_alpha.version};}
+        layout->inputs=activeInputs;}
     if(retained)
     {
-        if(!MatchesLayout(inputs,bool(external),providerName,*retained))
+        if(!MatchesShape(*retained,bool(external),providerName,inputs.transparent_guides_enabled,
+                bool(inputs.screen_overlay_alpha.version.resource)) || retained->inputs!=activeInputs)
             return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction topology changed.");
         for(UINT i=0;i<retained->imports.size();++i)
             if((i<5||retained->composition)&&
@@ -368,39 +348,28 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         !FitsTexture(inputs.screen_overlay_alpha, inputs.render_active, DXGI_FORMAT_R8_UNORM))
         return GuideFailure(ErrorCode::InvalidArgument, "Screen overlay alpha guide has an invalid extent or format.");
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
-    storage->Srv(inputs.frame_slot, 0, inputs.depth.resource, DXGI_FORMAT_R32_FLOAT);
-    storage->Srv(inputs.frame_slot, 1, inputs.motion.resource, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(inputs.frame_slot, 2, inputs.metadata.resource, DXGI_FORMAT_R32_UINT);
-    storage->Srv(inputs.frame_slot, 3, inputs.surface_history.resource, DXGI_FORMAT_R32G32_FLOAT);
-    storage->Srv(inputs.frame_slot, 4, inputs.composite_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Srv(inputs.frame_slot, 5, inputs.opaque_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const auto srvBase = kUavCount + inputs.frame_slot * kSrvCount;
+    storage->Srv(srvBase, inputs.depth.resource, DXGI_FORMAT_R32_FLOAT);
+    storage->Srv(srvBase + 1, inputs.motion.resource, DXGI_FORMAT_R16G16_FLOAT);
+    storage->Srv(srvBase + 2, inputs.metadata.resource, DXGI_FORMAT_R32_UINT);
+    storage->Srv(srvBase + 3, inputs.surface_history.resource, DXGI_FORMAT_R32G32_FLOAT);
+    storage->Srv(srvBase + 4, inputs.composite_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    storage->Srv(srvBase + 5, inputs.opaque_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
     D3D12_SHADER_RESOURCE_VIEW_DESC exposureView{};
     exposureView.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
     exposureView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     exposureView.Buffer.NumElements = 2; exposureView.Buffer.StructureByteStride = sizeof(float);
-    storage->device->CreateShaderResourceView(inputs.exposure.resource, &exposureView, storage->Cpu(inputs.frame_slot, 6));
-    storage->Srv(inputs.frame_slot, 7, inputs.transparency_revealage.resource, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(inputs.frame_slot, 8, storage->raw_output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Srv(inputs.frame_slot, 9, inputs.transparent_guides_enabled ? inputs.transparent_depth.resource : nullptr, DXGI_FORMAT_R32_FLOAT);
-    storage->Srv(inputs.frame_slot, 10, inputs.transparent_guides_enabled ? inputs.transparent_motion.resource : nullptr, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(inputs.frame_slot, 11, inputs.transparent_guides_enabled ? inputs.transparent_history.resource : nullptr, DXGI_FORMAT_R32G32_FLOAT);
-    storage->Srv(inputs.frame_slot, 12, inputs.transparent_guides_enabled ? inputs.transparent_classification.resource : nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Srv(inputs.frame_slot, 13, inputs.transparent_guides_enabled ? inputs.transparent_metadata.resource : nullptr, DXGI_FORMAT_R32G32_UINT);
-    storage->Srv(inputs.frame_slot, 14, inputs.transparent_guides_enabled ? inputs.transparent_transport.resource : nullptr, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(inputs.frame_slot, 15, inputs.screen_overlay_alpha.resource, DXGI_FORMAT_R8_UNORM);
-    storage->Uav(inputs.frame_slot, 0, storage->motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT);
-    storage->Uav(inputs.frame_slot, 1, storage->responsive.resource.Get(), DXGI_FORMAT_R8_UNORM);
-    storage->Uav(inputs.frame_slot, 2, storage->exposure.resource.Get(), DXGI_FORMAT_R32_FLOAT);
-    storage->Uav(inputs.frame_slot, 3, storage->raw_output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Uav(inputs.frame_slot, 4, storage->depth.resource.Get(), DXGI_FORMAT_R32_FLOAT);
-    storage->Uav(inputs.frame_slot, 5, storage->composition.resource.Get(), DXGI_FORMAT_R8_UNORM);
+    storage->device->CreateShaderResourceView(inputs.exposure.resource, &exposureView, storage->Cpu(srvBase + 6));
+    storage->Srv(srvBase + 7, inputs.transparency_revealage.resource, DXGI_FORMAT_R16G16_FLOAT);
+    storage->Srv(srvBase + 8, inputs.screen_overlay_alpha.resource, DXGI_FORMAT_R8_UNORM);
+    storage->Srv(srvBase + 9, inputs.transparent_depth.resource, DXGI_FORMAT_R32_FLOAT);
+    storage->Srv(srvBase + 10, inputs.transparent_motion.resource, DXGI_FORMAT_R16G16_FLOAT);
+    storage->Srv(srvBase + 11, inputs.transparent_history.resource, DXGI_FORMAT_R32G32_FLOAT);
+    storage->Srv(srvBase + 12, inputs.transparent_classification.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    storage->Srv(srvBase + 13, inputs.transparent_metadata.resource, DXGI_FORMAT_R32G32_UINT);
+    storage->Srv(srvBase + 14, inputs.transparent_transport.resource, DXGI_FORMAT_R16G16_FLOAT);
     Impl::Pending pending;
     pending.graph = &graph; pending.targets = storage; pending.slot = inputs.frame_slot;
-    for(auto *allocation:{&storage->motion,&storage->depth,&storage->responsive,
-            &storage->exposure,&storage->raw_output,&storage->composition})
-        if(allocation->resource)
-            if(auto certified=allocation->EnsureNativeContract(storage->device.Get());!certified)
-                return certified;
     UINT import_index{};
     bool imports_valid=true;
     auto import = [&](AllocationResource &allocation, std::string_view name) {
@@ -422,40 +391,30 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     ResourceVersion composition;
     if (storage->composition.resource) composition = import(storage->composition, "Reconstruction.CompositionCoverage");
     if(!imports_valid)return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction binding changed.");
-    auto execute = [storage, slot = inputs.frame_slot](std::uint32_t pipeline, ViewExtent extent) {
-        return [storage, slot, pipeline, extent](RenderPassContext &context) -> Result {
-            auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()};
-            commands->SetDescriptorHeaps(1, heaps);
-            commands->SetComputeRootSignature(storage->root.Get());
-            commands->SetPipelineState(storage->pipelines[pipeline].Get());
-            commands->SetComputeRootConstantBufferView(0, storage->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
-            commands->SetComputeRootDescriptorTable(1, storage->Gpu(slot, 0));
-            commands->SetComputeRootDescriptorTable(2, storage->Gpu(slot, kSrvCount));
-            commands->Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
-            return Result::Success();
-        };
-    };
     if (layout) layout->first_pass = graph.PassCount();
     auto guide_pass = retained ? graph.BindPass(retained->first_pass, 49) :
         graph.AddPass(49, "Reconstruction Guides", QueueHint::Direct);
     if (!guide_pass) return GuideFailure(ErrorCode::InvalidState, "Retained reconstruction guides pass changed.");
     auto &guides = *guide_pass;
-    if (!retained&&inputs.screen_overlay_alpha.version.resource)
-        guides.Read(inputs.screen_overlay_alpha.version, Access::ComputeRead);
-    if(!retained)for (const auto &guide : {inputs.depth, inputs.motion, inputs.metadata, inputs.surface_history,
-         inputs.composite_hdr, inputs.opaque_hdr, inputs.exposure, inputs.transparency_revealage})
-        guides.Read(guide.version, Access::ComputeRead);
-    if (!retained&&inputs.transparent_guides_enabled)
-        for (const auto &guide : {inputs.transparent_depth, inputs.transparent_motion, inputs.transparent_history,
-             inputs.transparent_classification, inputs.transparent_metadata, inputs.transparent_transport})
-            guides.Read(guide.version, Access::ComputeRead);
-    motion=retained?retained->outputs[2]:guides.Write(motion,Access::UnorderedWrite);
-    depth=retained?retained->outputs[5]:guides.Write(depth,Access::UnorderedWrite);
-    responsive=retained?retained->outputs[3]:guides.Write(responsive,Access::UnorderedWrite);
-    exposure=retained?retained->outputs[4]:guides.Write(exposure,Access::UnorderedWrite);
-    if(composition.resource)composition=retained?retained->outputs[6]:guides.Write(composition,Access::UnorderedWrite);
-    guides.SetExecuteChecked(execute(0, active));
+    if(!retained)for(const auto version:activeInputs)
+        if(version.resource)guides.Read(version,Access::ComputeRead);
+    motion=retained?retained->outputs[1]:guides.Write(motion,Access::UnorderedWrite);
+    depth=retained?retained->outputs[4]:guides.Write(depth,Access::UnorderedWrite);
+    responsive=retained?retained->outputs[2]:guides.Write(responsive,Access::UnorderedWrite);
+    exposure=retained?retained->outputs[3]:guides.Write(exposure,Access::UnorderedWrite);
+    if(composition.resource)composition=retained?retained->outputs[5]:guides.Write(composition,Access::UnorderedWrite);
+    guides.SetExecuteChecked([storage, slot=inputs.frame_slot, srvBase, active](RenderPassContext &context) -> Result {
+        auto *commands=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()};
+        commands->SetDescriptorHeaps(1,heaps);
+        commands->SetComputeRootSignature(storage->root.Get());
+        commands->SetPipelineState(storage->pipeline.Get());
+        commands->SetComputeRootConstantBufferView(0,storage->constants.resource->GetGPUVirtualAddress()+UINT64(slot)*kConstantStride);
+        commands->SetComputeRootDescriptorTable(1,storage->Gpu(srvBase));
+        commands->SetComputeRootDescriptorTable(2,storage->Gpu(0));
+        commands->Dispatch((active.width+7)/8,(active.height+7)/8,1);
+        return Result::Success();
+    });
     auto reconstruction_pass = retained ? graph.BindPass(retained->first_pass + 1, 9) :
         graph.AddPass(9, std::string(providerName) + " Reconstruction", external ? QueueHint::Compute : QueueHint::Direct);
     if (!reconstruction_pass) return GuideFailure(ErrorCode::InvalidState, "Retained reconstruction pass changed.");
@@ -463,7 +422,7 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     if(!retained)for (const auto version : {inputs.composite_hdr.version, depth, motion, responsive, exposure})
         reconstruct.Read(version, Access::ComputeRead);
     if(!retained&&composition.resource)reconstruct.Read(composition,Access::ComputeRead);
-    raw=retained?retained->outputs[1]:reconstruct.Write(raw,Access::UnorderedWrite);
+    raw=retained?retained->outputs[0]:reconstruct.Write(raw,Access::UnorderedWrite);
     // The adapter is owned by the central renderer. It remains initialized and
     // alive until all graph uses drain; the callback itself retains native targets.
     const auto fillFrame = [storage, inputs, constants](SdkReconstructionFrame frame) {
@@ -509,10 +468,10 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
                 });
         });
     }
-    outputs = {raw, raw, motion, responsive, exposure, depth, composition, storage->raw_output.resource.Get(),
+    outputs = {raw, depth, motion, storage->raw_output.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart(), storage->depth.resource.Get(),
                storage->motion.resource.Get(), storage};
-    if(layout)layout->outputs={raw,raw,motion,responsive,exposure,depth,composition};
+    if(layout)layout->outputs={raw,motion,responsive,exposure,depth,composition};
     impl_->pending = std::move(pending);
     return Result::Success();
 }

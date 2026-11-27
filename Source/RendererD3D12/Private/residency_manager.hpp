@@ -12,20 +12,6 @@ namespace hs
 {
 inline constexpr std::uint64_t kMaximumHostStagingBudgetBytes = 512ull * 1024u * 1024u;
 
-enum class ResidencyCategory : std::uint8_t
-{
-    Texture,
-    Geometry,
-    Skin,
-    Shadow,
-    Gi,
-    History,
-    Transient,
-    Sdk,
-    Staging,
-    Count,
-};
-
 struct ResidencyBudgetSnapshot
 {
     bool valid{};
@@ -86,20 +72,7 @@ struct ResidencyAllocatorStatistics
 
 struct ResidencyAccounting
 {
-    ResidencyBudgetSnapshot budget;
-    ResidencyAllocatorStatistics allocator_stats;
-    bool allocator_stats_available{};
-    std::array<std::uint64_t, static_cast<std::size_t>(ResidencyCategory::Count)> live_bytes{};
-    std::array<std::uint64_t, static_cast<std::size_t>(ResidencyCategory::Count)> retiring_bytes{};
-    // These totals contain native GPU allocations. Host payloads and both
-    // reservation domains are reported independently below.
-    std::uint64_t live_total{};
-    std::uint64_t retiring_total{};
-    std::uint64_t reclaimed_total{};
-    std::uint64_t host_staging_total{}, host_reserved_total{}, gpu_reserved_total{}, gpu_growth_since_snapshot{};
-    std::uint64_t local_growth_since_snapshot{}, nonlocal_growth_since_snapshot{};
-    std::array<std::uint64_t, 2> gpu_reserved_by_segment{};
-    std::array<std::uint64_t, static_cast<std::size_t>(ResidencyCategory::Count)> local_live_bytes{}, local_retiring_bytes{}, nonlocal_live_bytes{}, nonlocal_retiring_bytes{};
+    std::uint64_t live_total{}, retiring_total{}, reclaimed_total{}, host_staging_total{};
 };
 
 struct ResidencyHostAdmissionFacts
@@ -122,7 +95,7 @@ class ResidencyManager
     void Reset() noexcept;
     void UpdateBudget(ResidencyBudgetSnapshot snapshot) noexcept;
     void RecordNativeGrowth(ResidencySegment segment, std::uint64_t bytes) noexcept;
-    [[nodiscard]] ResidencyAllocatorStatistics SampleAllocatorStats(D3D12MA::Allocator *,
+    void SampleAllocatorStats(D3D12MA::Allocator *,
         bool local_absorbed = false, bool nonlocal_absorbed = false) noexcept;
 
     // Leave caller-selected headroom. Unknown or stale segment capacity defers
@@ -135,8 +108,7 @@ class ResidencyManager
     [[nodiscard]] ResidencyTicket ReserveHost(std::uint64_t bytes);
     [[nodiscard]] bool CommitHost(ResidencyTicket, std::uint64_t bytes) noexcept;
 
-    [[nodiscard]] ResidencyTicket Register(ResidencyCategory category,
-                                           std::uint64_t bytes, bool pinned,
+    [[nodiscard]] ResidencyTicket Register(std::uint64_t bytes, bool pinned,
                                            ResidencyStorage storage = ResidencyStorage::GpuAllocation,
                                            ResidencySegment segment = ResidencySegment::Local);
     [[nodiscard]] bool Retire(ResidencyTicket ticket,
@@ -155,12 +127,12 @@ class ResidencyManager
         return {budget_, gpu_growth_since_snapshot_, segment_growth_since_snapshot_[0],
             segment_growth_since_snapshot_[1]};
     }
+    [[nodiscard]] const ResidencyBudgetSnapshot &Budget() const noexcept { return budget_; }
     [[nodiscard]] ResidencyAccounting Accounting() const noexcept;
 
   private:
     struct Allocation
     {
-        ResidencyCategory category{};
         std::uint64_t bytes{};
         bool pinned{};
         bool retiring{};

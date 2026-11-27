@@ -75,14 +75,14 @@ struct RendererTextureFeedback::FeedbackFrame
 };
 
 void RendererTextureFeedback::SampleAllocatorStats(ResidencyManager &residency)
-{ static_cast<void>(residency.SampleAllocatorStats(allocator_)); }
+{ residency.SampleAllocatorStats(allocator_); }
 ResidencyTicket RendererTextureFeedback::RegisterNativeAllocation(ResidencyManager &residency,
-    ResidencyCategory category, std::uint64_t bytes, bool pinned, D3D12_HEAP_TYPE heap)
+    std::uint64_t bytes, bool pinned, D3D12_HEAP_TYPE heap)
 {
     SampleAllocatorStats(residency);
     const auto segment = unified_memory_ || heap == D3D12_HEAP_TYPE_DEFAULT ||
         heap == D3D12_HEAP_TYPE_GPU_UPLOAD ? ResidencySegment::Local : ResidencySegment::NonLocal;
-    return residency.Register(category, bytes, pinned, ResidencyStorage::GpuAllocation, segment);
+    return residency.Register(bytes, pinned, ResidencyStorage::GpuAllocation, segment);
 }
 Result RendererTextureFeedback::Allocate(AllocationResource &resource, const D3D12_RESOURCE_DESC &description,
                 D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state)
@@ -148,7 +148,6 @@ Result RendererTextureFeedback::MakeOwner(FeedbackOwner &owner, const TextureStr
     for (const auto *resource : {&owner.feedback, &owner.decoded, &owner.readback})
     {
         const auto ticket = RegisterNativeAllocation(residency,
-            resource == &owner.readback ? ResidencyCategory::Staging : ResidencyCategory::Texture,
             resource->allocation->GetSize(), false,
             resource == &owner.readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT);
         if (!ticket) return FeedbackFailure("Could not account native sampler feedback storage.");
@@ -298,8 +297,7 @@ Result RendererTextureFeedback::PrepareFrame(std::uint32_t slot, const Completio
             for (const auto *resource : {&candidate->terrain_requests, &candidate->terrain_readback})
             {
                 const bool readback = resource == &candidate->terrain_readback;
-                const auto ticket = RegisterNativeAllocation(residency, readback ? ResidencyCategory::Staging : ResidencyCategory::Texture,
-                    resource->allocation->GetSize(), false, readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT);
+                const auto ticket = RegisterNativeAllocation(residency, resource->allocation->GetSize(), false, readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT);
                 if (!ticket) { ReleaseAccounting(*candidate, residency); return FeedbackFailure("Could not account terrain feedback storage."); }
                 candidate->terrain_tickets.push_back(ticket);
             }
@@ -313,8 +311,7 @@ Result RendererTextureFeedback::PrepareFrame(std::uint32_t slot, const Completio
         if (!admission) { ReleaseAccounting(*candidate, residency); return FeedbackFailure("Texture metadata exceeds the shared budget."); }
         if (auto result = Allocate(candidate->metadata, description, D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ); !result) { ReleaseAccounting(*candidate, residency); return result; }
-        candidate->metadata_ticket = RegisterNativeAllocation(residency, ResidencyCategory::Staging,
-            candidate->metadata.allocation->GetSize(), true, D3D12_HEAP_TYPE_UPLOAD);
+        candidate->metadata_ticket = RegisterNativeAllocation(residency, candidate->metadata.allocation->GetSize(), true, D3D12_HEAP_TYPE_UPLOAD);
         if (!candidate->metadata_ticket) { ReleaseAccounting(*candidate, residency); return FeedbackFailure("Could not account texture mip metadata."); }
         void *mapped{}; D3D12_RANGE no_read{};
         const auto hr = candidate->metadata.resource->Map(0, &no_read, &mapped);

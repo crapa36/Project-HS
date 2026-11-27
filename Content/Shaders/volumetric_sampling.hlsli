@@ -1,8 +1,7 @@
 #ifndef HS_VOLUMETRIC_SAMPLING_HLSLI
 #define HS_VOLUMETRIC_SAMPLING_HLSLI
 
-// Shared suffix: b0,t0..13,u0..8; hero t14 and actual STBN t15 in space24. Camera matrices
-// are camera-relative row-vector matrices, not the transposed FrameCB ABI.
+// Camera matrices use camera-relative row vectors.
 #include "volumetrics_abi.hlsli"
 
 struct HsVolumetricTransport { float3 radiance; float transmittance; };
@@ -65,8 +64,9 @@ HsVolumetricTransport VmColumnTransport(int2 column,float depth)
     const float coordinate=clamp(log2(min(depth,VmDepthRange.x)/VmOriginNear.w)*float(VmCounts.y)/VmDepthRange.y,
         0.0,float(VmCounts.y));
     const uint lower=min((uint)floor(coordinate),VmCounts.y);
-    result.radiance=VmCumulativeL.Load(int4(column,lower,0)).xyz;
-    result.transmittance=VmCumulativeT.Load(int4(column,lower,0));
+    const float4 cumulative=VmCumulativeTransport.Load(int4(column,lower,0));
+    result.radiance=cumulative.rgb;
+    result.transmittance=cumulative.a;
     if(lower<VmCounts.y && coordinate>float(lower))
     {
         // Integrate the actual partial physical interval; interpolating L/T

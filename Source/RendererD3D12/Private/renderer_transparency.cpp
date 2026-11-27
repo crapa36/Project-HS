@@ -36,9 +36,9 @@ bool FitsDepth(const LayeredTranslucencyGuide &guide, ViewExtent active)
 
 Result TranslucencySystem::RegisterLayers(RenderGraphBuilder &graph,
     const LayeredTranslucencyInputs &inputs, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout *layout)
+    LayeredTranslucencyLayout &layout)
 {
-    return RegisterLayersImpl(graph, inputs, outputs, layout, nullptr);
+    return RegisterLayersImpl(graph, inputs, outputs, &layout, nullptr);
 }
 Result TranslucencySystem::BindRetainedLayers(RenderGraphBuilder &graph,
     const LayeredTranslucencyInputs &inputs, const LayeredTranslucencyLayout &layout,
@@ -115,16 +115,14 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
         layout->scene_reads.assign(inputs.scene_reads.begin(), inputs.scene_reads.end());
         layout->previous_instances = inputs.previous_instances;
         layout->previous_skin = inputs.previous_skin;
+        layout->occupancy = use_occupancy;
     }
-    if (layout) layout->occupancy = use_occupancy;
-    if (!retained) pending.scene_reads.assign(inputs.scene_reads.begin(), inputs.scene_reads.end());
     const auto certify = [&](AllocationResource &resource) {
         return resource.EnsureNativeContract(storage->device.Get());
     };
     for (std::uint32_t layer = 0; layer < storage->layer_count; ++layer)
         for (auto *resource : {&storage->front[layer], &storage->identity[layer], &storage->optical_component[layer]})
             if (auto certified = certify(*resource); !certified) return certified;
-    if (auto certified = certify(storage->exit); !certified) return certified;
     for (std::uint32_t index = 0; index < storage->guides.size(); ++index)
     {
         if (index == 0 || index == 4) continue;
@@ -170,8 +168,6 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
             layout->optical_component[layer] = pending.optical_component[layer].resource;
         }
     }
-    pending.exit = import(storage->exit, "Translucency.ExitDepth", retained ? retained->exit : TextureHandle{});
-    if (layout) layout->exit = pending.exit.resource;
     for (std::uint32_t index = 0; index < storage->color.size(); ++index)
     {
         pending.color[index] = import(storage->color[index], "Translucency.CompositeHDR",
@@ -206,7 +202,7 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
         return Failure(ErrorCode::InvalidState, "Translucency retained import bindings changed.");
     auto readScene = [&](PassBuilder &pass, bool shading, Access depthAccess = Access::ShaderRead) {
         pass.Read(inputs.opaque_depth.version, depthAccess);
-        for (const auto &read : shading ? std::span<const LayeredTranslucencySceneRead>(pending.scene_reads) : inputs.peel_reads)
+        for (const auto &read : shading ? inputs.scene_reads : inputs.peel_reads)
             pass.Read(read.version, read.access);
     };
     {
@@ -282,51 +278,6 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
                 }
             });
         }
-        if (layout) layout->exit_pass = graph.PassCount();
-        auto exit_pass = retained ? graph.BindPass(retained->exit_pass, 97)
-            : graph.AddPass(97, "Translucency.GatherExitDepth", QueueHint::Direct);
-        if (!exit_pass) return Failure(ErrorCode::InvalidState, "Translucency retained exit pass changed.");
-        auto &exit = *exit_pass;
-        if (!retained)
-        {
-            readScene(exit, false);
-            for (std::uint32_t layer = 0; layer < storage->layer_count; ++layer)
-            {
-                exit.Read(pending.front[layer], Access::ShaderRead);
-                exit.Read(pending.identity[layer], Access::ShaderRead);
-                exit.Read(pending.optical_component[layer], Access::ShaderRead);
-            }
-            if (use_occupancy) exit.Read(occupancy[0], Access::IndirectArgs);
-        }
-        pending.exit = retained ? ResourceVersion{pending.exit.resource, 1}
-            : exit.Write(pending.exit, Access::RenderTarget);
-    #if defined(HS_DEVELOPMENT_TOOLS)
-        if (storage->work)
-        {
-            const auto bound = retained
-                ? storage->work->BindRetainedPhase(graph, inputs.frame_slot, 4, retained->work)
-                : Result::Success();
-            if (!bound) return bound;
-            if (!retained) storage->work->DeclarePhase(graph, exit, inputs.frame_slot, 4,
-                layout ? &layout->work : nullptr);
-        }
-    #endif
-        exit.SetExecute([storage, inputs, use_occupancy](RenderPassContext &context) {
-            auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            constexpr float zero[]{0, 0, 0, 0};
-            const auto target = storage->Rtv(8);
-            commands->ClearRenderTargetView(target, zero, 0, nullptr);
-            commands->OMSetRenderTargets(1, &target, FALSE, nullptr);
-            if (use_occupancy)
-                commands->SetPredication(storage->occupancy_results[inputs.frame_slot][0].resource.Get(),
-                    0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-    #if defined(HS_DEVELOPMENT_TOOLS)
-            if (storage->work) storage->work->Record(commands, storage->pipelines[1].Get(), inputs, LayeredTranslucencyPhase::Exit, 0, 4, storage->Gpu(inputs, 4));
-            else
-    #endif
-                inputs.draw(commands, storage->pipelines[1].Get(), LayeredTranslucencyPhase::Exit, 0, storage->Gpu(inputs, 4));
-            if (use_occupancy) commands->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
-        });
     }
     outputs.accumulation = inputs.accumulation.version;
     outputs.revealage = inputs.revealage.version;
@@ -375,10 +326,10 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
                 commands->SetPredication(storage->occupancy_results[inputs.frame_slot][0].resource.Get(),
                     0, D3D12_PREDICATION_OP_EQUAL_ZERO);
     #if defined(HS_DEVELOPMENT_TOOLS)
-            if (storage->work) storage->work->Record(commands, storage->pipelines[2].Get(), inputs, LayeredTranslucencyPhase::Tail, 0, kTailPhase, storage->Gpu(inputs, kTailPhase));
+            if (storage->work) storage->work->Record(commands, storage->pipelines[1].Get(), inputs, LayeredTranslucencyPhase::Tail, 0, kTailPhase, storage->Gpu(inputs, kTailPhase));
             else
     #endif
-                inputs.draw(commands, storage->pipelines[2].Get(), LayeredTranslucencyPhase::Tail, 0, storage->Gpu(inputs, kTailPhase));
+                inputs.draw(commands, storage->pipelines[1].Get(), LayeredTranslucencyPhase::Tail, 0, storage->Gpu(inputs, kTailPhase));
             if (use_occupancy)
                 commands->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
         });
@@ -399,9 +350,9 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
 
 Result TranslucencySystem::RegisterComposition(RenderGraphBuilder &graph,
     LayeredTranslucencyGuide background, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout *layout)
+    LayeredTranslucencyLayout &layout)
 {
-    return RegisterCompositionImpl(graph, background, outputs, layout, nullptr);
+    return RegisterCompositionImpl(graph, background, outputs, &layout, nullptr);
 }
 Result TranslucencySystem::BindRetainedComposition(RenderGraphBuilder &graph,
     LayeredTranslucencyGuide background, const LayeredTranslucencyLayout &layout,
@@ -485,11 +436,19 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
             : graph.AddPass(101 + step * 2, "Translucency.CopyBackground", QueueHint::Direct);
         if (!copy_pass) return Failure(ErrorCode::InvalidState, "Translucency retained copy pass changed.");
         auto &copy = *copy_pass;
-        if (!retained) copy.Read(source, Access::CopySource);
+        // Both targets are initialized by the first two copies. Only the previous
+        // composite could have changed the source since these targets last matched.
+        auto *predicate = use_occupancy && step >= 2
+            ? storage->occupancy_results[inputs.frame_slot][layer + 1].resource.Get() : nullptr;
+        if (!retained)
+        {
+            copy.Read(source, Access::CopySource);
+            if (predicate) copy.Read(pending.occupancy[layer + 1], Access::IndirectArgs);
+        }
         pending.color[target] = retained
             ? ResourceVersion{pending.color[target].resource, (step / 2) * 2 + 1}
             : copy.Write(pending.color[target], Access::CopyDest);
-        copy.SetExecute([storage, sourceResource, target, step, active = inputs.render_active,
+        copy.SetExecute([storage, sourceResource, target, step, predicate, active = inputs.render_active,
                             rect = inputs.composition_rect](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             D3D12_TEXTURE_COPY_LOCATION destination{}, sourceLocation{};
@@ -503,7 +462,9 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
                 partial ? static_cast<UINT>(rect.top) : 0u, 0u,
                 partial ? static_cast<UINT>(rect.right) : active.width,
                 partial ? static_cast<UINT>(rect.bottom) : active.height, 1u};
+            if (predicate) commands->SetPredication(predicate, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
             commands->CopyTextureRegion(&destination, box.left, box.top, 0, &sourceLocation, &box);
+            if (predicate) commands->SetPredication(nullptr, 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
         });
         if (layout) layout->composite_pass[step] = graph.PassCount();
         auto compose_pass = retained ? graph.BindPass(retained->composite_pass[step], 102 + step * 2)
@@ -517,11 +478,10 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
             compose.Read(pending.front[layer], Access::DepthShaderRead);
             compose.Read(pending.identity[layer], Access::ShaderRead);
             compose.Read(pending.optical_component[layer], Access::ShaderRead);
-            compose.Read(pending.exit, Access::ShaderRead);
             if (use_occupancy) compose.Read(pending.occupancy[layer], Access::IndirectArgs);
             if (layer + 1 < storage->layer_count)
                 compose.Read(pending.front[layer + 1], Access::ShaderRead);
-            for (const auto &read : pending.scene_reads) compose.Read(read.version, read.access);
+            for (const auto &read : layout->scene_reads) compose.Read(read.version, read.access);
             if (layer == 0) ReadMotion(compose, inputs);
         }
         pending.color[target] = retained
@@ -549,8 +509,8 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
 #endif
         compose.SetExecute([storage, inputs, layer, phase, target, use_occupancy](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        const auto rtv = storage->Rtv(13 + target);
-            const auto depth = storage->Dsv(8 + layer);
+        const auto rtv = storage->Rtv(12 + target);
+            const auto depth = storage->Dsv(4 + layer);
             if (layer == 0)
             {
                 std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 1 + kCompositeGuideIndices.size()> targets{rtv};
@@ -564,7 +524,7 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
                 commands->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), FALSE, &depth);
             }
             else commands->OMSetRenderTargets(1, &rtv, FALSE, &depth);
-            auto *pipeline = storage->pipelines[layer == 0 ? 3 : 4].Get();
+            auto *pipeline = storage->pipelines[layer == 0 ? 2 : 3].Get();
             if (use_occupancy)
                 commands->SetPredication(storage->occupancy_results[inputs.frame_slot][layer].resource.Get(),
                     0, D3D12_PREDICATION_OP_EQUAL_ZERO);

@@ -75,6 +75,7 @@ void Geometry(R &r, GeometryDescriptorStorage &v)
         Numbers(in,x.bone_weights); Numbers(in,x.uv); Numbers(in,x.tangent); in.Fields(x.material_index,x.optical_component_id);
     });
     r.Fields(v.payload_ready);
+    Rows(r,v.optical_axis_ratios,12,[](R &in,std::array<float,3> &axes){ Numbers(in,axes); });
 }
 void Material(R &r, MaterialDescriptorStorage &s)
 {

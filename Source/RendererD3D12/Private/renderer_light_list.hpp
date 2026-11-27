@@ -100,6 +100,7 @@ struct LightListLayout
     std::uint32_t max_lights{};
     std::array<BufferHandle, kLightListResourceCount> resources{};
     BufferHandle upload{};
+    BufferRange upload_range{};
     std::array<ResourceVersion, kLightListResourceCount> uploaded{};
     std::array<ResourceVersion, kLightListResourceCount> outputs{};
     std::array<std::uint32_t,2> passes{};
@@ -140,7 +141,8 @@ class LightListSystem
     [[nodiscard]] Result Commit(LightListCandidate &&candidate, const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const LightListInputs &inputs,
         LightListOutputs &outputs, LightListLayout *layout = nullptr);
-    [[nodiscard]] bool MatchesLayout(const LightListLayout &, bool clustered)const noexcept;
+    [[nodiscard]] bool MatchesLayout(const LightListLayout &, std::uint32_t frame_slot,
+        std::size_t light_count, bool clustered)const noexcept;
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LightListInputs &,
         const LightListLayout &,LightListOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,

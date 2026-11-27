@@ -1,4 +1,5 @@
 #include <hs/render_data/static_shadow.hpp>
+#include <hs/render_data/material_schema.hpp>
 #include <hs/core/sha256.hpp>
 
 #include <bit>
@@ -8,6 +9,12 @@
 
 namespace hs::render_data
 {
+bool IsShadowCasterMesh(const RenderInstance &source) noexcept
+{
+    return source.mesh != RenderMesh::EnemyProjectile && (source.mesh != RenderMesh::MeadowSurface ||
+        EnvironmentGeometryOrdinal(source.mesh, source.environment_variant) != kMeadowWaterGeometry);
+}
+
 bool IsStaticShadowCaster(const RenderInstance &source) noexcept
 {
     if (source.vfx_owner_id || source.status_visual_mask || source.animation_clip_id.value ||
@@ -19,8 +26,8 @@ bool IsStaticShadowCaster(const RenderInstance &source) noexcept
     case RenderMesh::TreeTrunk:
     case RenderMesh::TreeCanopy:
     case RenderMesh::Rock:
-    case RenderMesh::GroundDetail:
-    case RenderMesh::MeadowSurface: return true;
+    case RenderMesh::GroundDetail: return true;
+    case RenderMesh::MeadowSurface: return IsShadowCasterMesh(source);
     default: return false;
     }
 }

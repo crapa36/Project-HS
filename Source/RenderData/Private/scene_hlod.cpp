@@ -151,7 +151,7 @@ std::array<std::byte, 32> ComputeSceneHlodLayoutDigest(
     return digest.Finish();
 }
 
-void ValidateSceneHlod(const SceneHlod &s)
+static void ValidateSceneHlod(const SceneHlod &s)
 {
     Require(s.abi == kSceneHlodAbi && s.layout_abi != 0 && s.error_method_abi == kGeometryErrorMethodAbi &&
             s.scene_asset_id.value != 0, "ABI/scene identity");
@@ -300,17 +300,17 @@ void ValidateProxyPagePayload(const SceneHlodProxy &p, const GeometryData &page)
 }
 } // namespace
 
-void ValidateSceneHlodPage(const SceneHlod &s, std::uint32_t id, const GeometryData &page)
+std::vector<std::byte> EncodeSceneHlodPage(const SceneHlod &s, std::uint32_t id,
+    const GeometryData &page)
 {
-    Require(id < s.pages.size(), "page ID range"); ValidateGeometryData(page);
-    ValidatePageDirectory(s.pages[id], page);
+    Require(id < s.pages.size(), "page ID range");
+    const auto &directory = s.pages[id];
+    ValidatePageDirectory(directory, page);
+    // The geometry codec checks topology before proxy ranges dereference it.
+    auto bytes = BuildGeometryPage(MakeAssetId(directory.logical_id), s.dependencies, page);
     for (const auto &proxy : s.proxies)
         if (proxy.page_index == id) ValidateProxyPagePayload(proxy, page);
-}
-void ValidateSceneHlodPages(const SceneHlod &s, std::span<const GeometryData> pages)
-{
-    ValidateSceneHlod(s); Require(pages.size() == s.pages.size(), "page component count");
-    for (std::size_t page = 0; page < pages.size(); ++page) ValidateSceneHlodPage(s, Count(page), pages[page]);
+    return bytes;
 }
 
 AdmittedSceneHlod::AdmittedSceneHlod(std::span<const std::byte> bytes)

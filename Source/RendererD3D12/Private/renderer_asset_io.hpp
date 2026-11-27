@@ -83,7 +83,6 @@ class RendererAssetIo
     [[nodiscard]] Result DrainSubmitted(StreamingManager &, ResidencyManager &);
     void SwapState(RendererAssetIo &) noexcept;
     void SetWaitForReads(bool) noexcept;
-    [[nodiscard]] bool NativeEnabled() const noexcept;
     [[nodiscard]] bool HasPendingReads() const noexcept;
   private:
     struct Impl;

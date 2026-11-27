@@ -853,7 +853,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             constexpr std::array names{"translucency_depth", "translucency_motion", "translucency_history",
                 "translucency_classification", "translucency_metadata", "translucency_transport", "translucency_color",
                 "translucency_depth_layer1", "translucency_optical_component_0", "translucency_optical_component_1",
-                "translucency_optical_component_2", "translucency_optical_component_3", "translucency_exit_depth",
+                "translucency_optical_component_2", "translucency_optical_component_3",
                 "translucency_metadata_layer1"};
             const auto resources = owner.translucency.DiagnosticResources();
             for (std::size_t index = 0; index < resources.size(); ++index)

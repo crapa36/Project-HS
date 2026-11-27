@@ -11,11 +11,6 @@ namespace hs
 
 namespace
 {
-constexpr auto CategoryIndex(ResidencyCategory category) noexcept
-{
-    return static_cast<std::size_t>(category);
-}
-
 constexpr auto SegmentIndex(ResidencySegment segment) noexcept
 {
     return static_cast<std::size_t>(segment);
@@ -131,10 +126,10 @@ void ResidencyManager::RecordNativeGrowth(ResidencySegment segment, std::uint64_
         ? UINT64_MAX : growth + segment_growth_since_snapshot_[1u - static_cast<std::size_t>(segment)];
 }
 
-ResidencyAllocatorStatistics ResidencyManager::SampleAllocatorStats(D3D12MA::Allocator *allocator,
+void ResidencyManager::SampleAllocatorStats(D3D12MA::Allocator *allocator,
     bool local_absorbed, bool nonlocal_absorbed) noexcept
 {
-    if (!allocator) return allocator_stats_;
+    if (!allocator) return;
     D3D12MA::Budget local{}, nonlocal{};
     allocator->GetBudget(&local, &nonlocal);
     const ResidencyAllocatorStatistics current{local.Stats.BlockBytes, nonlocal.Stats.BlockBytes,
@@ -157,7 +152,6 @@ ResidencyAllocatorStatistics ResidencyManager::SampleAllocatorStats(D3D12MA::All
     }
     allocator_stats_ = current;
     has_allocator_stats_ = true;
-    return current;
 }
 
 bool ResidencyManager::CanAdmit(std::uint64_t bytes, std::uint32_t reserve_percent,
@@ -219,13 +213,13 @@ ResidencyTicket ResidencyManager::ReserveGpu(std::uint64_t bytes, ResidencySegme
 {
     if (unified_memory_) segment = ResidencySegment::Local;
     if (!CanAdmit(bytes, 10, segment)) return {};
-    return Register(ResidencyCategory::Staging, bytes, false, ResidencyStorage::GpuReservation, segment);
+    return Register(bytes, false, ResidencyStorage::GpuReservation, segment);
 }
 
 ResidencyTicket ResidencyManager::ReserveHost(std::uint64_t bytes)
 {
     if (!CanStage(bytes)) return {};
-    return Register(ResidencyCategory::Staging, bytes, false, ResidencyStorage::HostReservation);
+    return Register(bytes, false, ResidencyStorage::HostReservation);
 }
 
 bool ResidencyManager::CommitHost(ResidencyTicket ticket, std::uint64_t bytes) noexcept
@@ -246,14 +240,13 @@ bool ResidencyManager::CommitHost(ResidencyTicket ticket, std::uint64_t bytes) n
     return true;
 }
 
-ResidencyTicket ResidencyManager::Register(ResidencyCategory category,
-                                           std::uint64_t bytes, bool pinned, ResidencyStorage storage,
+ResidencyTicket ResidencyManager::Register(std::uint64_t bytes, bool pinned, ResidencyStorage storage,
                                            ResidencySegment segment)
 {
-    if (category == ResidencyCategory::Count || bytes == 0 ||
+    if (bytes == 0 ||
         next_ticket_ == std::numeric_limits<std::uint64_t>::max()) return {};
     const auto ticket = ResidencyTicket{next_ticket_++};
-    [[maybe_unused]] const auto inserted = allocations_.emplace(ticket.value, Allocation{category, bytes, pinned, false, {}, storage, segment}).first;
+    [[maybe_unused]] const auto inserted = allocations_.emplace(ticket.value, Allocation{bytes, pinned, false, {}, storage, segment}).first;
 #if defined(HS_DEVELOPMENT_TOOLS)
     AdjustAllocationTotals(allocation_totals_, inserted->second, true);
 #endif
@@ -346,22 +339,10 @@ void ResidencyManager::AdjustAllocationTotals(ResidencyAccounting &totals, const
         if (add) total += allocation.bytes;
         else total -= allocation.bytes;
     };
-    if (allocation.storage == ResidencyStorage::GpuReservation)
-        adjust(totals.gpu_reserved_total);
-    else if (allocation.storage == ResidencyStorage::HostReservation)
-        adjust(totals.host_reserved_total);
-    else if (allocation.storage == ResidencyStorage::HostStaging)
+    if (allocation.storage == ResidencyStorage::HostStaging)
         adjust(totals.host_staging_total);
-    else
-    {
-        auto &bucket = allocation.retiring ? totals.retiring_bytes : totals.live_bytes;
-        adjust(bucket[CategoryIndex(allocation.category)]);
-        auto &segment_bucket = allocation.segment == ResidencySegment::Local
-            ? (allocation.retiring ? totals.local_retiring_bytes : totals.local_live_bytes)
-            : (allocation.retiring ? totals.nonlocal_retiring_bytes : totals.nonlocal_live_bytes);
-        adjust(segment_bucket[CategoryIndex(allocation.category)]);
+    else if (allocation.storage == ResidencyStorage::GpuAllocation)
         adjust(allocation.retiring ? totals.retiring_total : totals.live_total);
-    }
 }
 
 ResidencyAccounting ResidencyManager::Accounting() const noexcept
@@ -376,14 +357,7 @@ ResidencyAccounting ResidencyManager::Accounting() const noexcept
         AdjustAllocationTotals(accounting, allocation, true);
     }
 #endif
-    accounting.budget = budget_;
-    accounting.allocator_stats = allocator_stats_;
-    accounting.allocator_stats_available = has_allocator_stats_;
     accounting.reclaimed_total = reclaimed_total_;
-    accounting.gpu_growth_since_snapshot = gpu_growth_since_snapshot_;
-    accounting.local_growth_since_snapshot = segment_growth_since_snapshot_[0];
-    accounting.nonlocal_growth_since_snapshot = segment_growth_since_snapshot_[1];
-    accounting.gpu_reserved_by_segment = gpu_reserved_;
     return accounting;
 }
 

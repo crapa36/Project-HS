@@ -55,6 +55,7 @@ inline void Geometry(CanonicalBytes &b, const render_data::GeometryDescriptor &v
         out.Fields(r.material_index, r.optical_component_id);
     });
     b.Scalar(v.payload_ready);
+    b.Sequence(v.optical_axis_ratios, [](CanonicalBytes &out, const auto &axes) { Numbers(out, axes); });
 }
 inline void Material(CanonicalBytes &b, const render_data::MaterialDescriptor &v)
 {

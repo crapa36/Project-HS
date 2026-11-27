@@ -323,7 +323,7 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
     // the ray's thin-surface orientation changes its lighting normal.
     SsrCurrentValidation[dispatch.xy] = g.valid
         ? uint4(asuint(g.view_depth), SsrPackNormalRoughness(g.normal, g.roughness),
-            HsPackSurfaceMetadata(g.metadata), 0u) : uint4(0, 0, 0, 0);
+            HsPackSurfaceMetadata(g.metadata), uint(g.pixel.x) | (uint(g.pixel.y) << 16u)) : uint4(0, 0, 0, 0);
     float4 accumulated = 0.0;
     if (g.valid && g.roughness < SsrTraceParameters.w)
     {
@@ -366,16 +366,31 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
 {
     if (any(dispatch.xy >= uint2(SsrTraceSize.xy))) return;
     uint2 pixel = dispatch.xy;
-    SsrGuide g = SsrGuideForTrace(pixel);
     float4 current = SsrRawOutput[pixel], result = current;
+    const uint4 selected = SsrCurrentValidation[pixel];
+    if (SsrFrameInfo.x == 0u || selected.x == 0u)
+    {
+        SsrCurrentRadiance[pixel] = current;
+        return;
+    }
+    // Trace owns the nearest-surface choice, including jitter, edge clamping and depth ties.
+    SsrGuide g = (SsrGuide)0;
+    g.valid = true;
+    g.pixel = int2(selected.w & 0xffffu, selected.w >> 16u);
+    g.metadata = HsUnpackSurfaceMetadata(selected.z);
+    g.view_depth = asfloat(selected.x);
     float2 motion = SsrMotion.Load(int3(g.pixel, 0));
     float2 surfaceHistory = SsrSurfaceHistory.Load(int3(g.pixel, 0));
     // MV is previous-current unjittered UV. Histories are sampled on their
     // logical unjittered grid; each stored guide came from its jittered raster.
     float2 previousUv = (float2(g.pixel) + 0.5) * SsrRenderSize.zw - SsrJitterUv.xy + motion;
-    if (SsrFrameInfo.x != 0u && g.valid && surfaceHistory.y > 0.0 && all(isfinite(motion)) &&
+    if (surfaceHistory.y > 0.0 && all(isfinite(motion)) &&
         all(previousUv >= 0.0) && all(previousUv < 1.0))
     {
+        // Keep full precision on the current side of the compatibility thresholds.
+        const HsSurfaceClosure closure = SsrLoadClosure(g);
+        g.normal = normalize(closure.normal);
+        g.roughness = SsrReflectionRoughness(closure);
         float expectedDepth = SsrViewDepth(surfaceHistory.x, SsrPreviousDepthParameters);
         float2 previousPixel = previousUv * SsrPreviousTraceSize.xy - 0.5;
         int2 first = int2(floor(previousPixel));

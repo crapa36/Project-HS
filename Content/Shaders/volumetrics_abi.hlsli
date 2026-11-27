@@ -8,13 +8,13 @@
 #define HS_VM_GRADIENT_SPACE 3
 // External owners retain their own shader declarations; these are this pass's table ranges.
 #define HS_VM_EXTERNAL_RANGES(X) \
- X(ProbeSh,9,1,2,23,27) \
- X(ProbeRecords,10,1,4,23,28) \
- X(Gradient,4,1,HS_VM_GRADIENT_REGISTER,HS_VM_GRADIENT_SPACE,29) \
- X(Light,5,2,0,19,30) \
- X(Shadow,6,4,0,21,32) \
- X(ShadowRoot,7,2,5,21,36) \
- X(LocalShadow,8,4,0,27,38)
+ X(ProbeSh,9,1,2,23,25) \
+ X(ProbeRecords,10,1,4,23,26) \
+ X(Gradient,4,1,HS_VM_GRADIENT_REGISTER,HS_VM_GRADIENT_SPACE,27) \
+ X(Light,5,2,0,19,28) \
+ X(Shadow,6,4,0,21,30) \
+ X(ShadowRoot,7,2,5,21,34) \
+ X(LocalShadow,8,4,0,27,36)
 #define HS_VM_EXTERNAL_LIGHTING_READS(X) X(Lights) X(Probes) X(Shadows) X(LocalShadows) X(CompactShadow)
 #define HS_VM_EXTERNAL_HERO_READS(X) X(Gradient)
 
@@ -44,26 +44,24 @@
  X(Texture3D,Previous,6,7,float4,VmPreviousScattering,p.previous,p.history?s->history[s->read_index].resource.Get():nullptr,kSignal) \
  X(Texture2D,PreviousDepth,7,8,float,VmPreviousDepth,p.previous_depth,p.history?s->depth_history[s->read_index].resource.Get():nullptr,kScalar) \
  X(Texture3D,Current,8,9,float4,VmTemporalScattering,p.current,s->history[p.write].resource.Get(),kSignal) \
- X(Texture2D,CompactShadow,12,13,float,VmCompactShadow,in.compact_shadow.atlas.version,in.compact_shadow.identity.w?in.compact_shadow.atlas.resource:nullptr,kScalar) \
- X(Buffer,Heroes,14,24,VmHeroVolume,VmHeroes,p.heroes,s->heroes.resource.Get(),DXGI_FORMAT_UNKNOWN) \
- X(Texture2DArray,BlueNoise,15,25,float,VmHeroBlueNoise,in.hero_blue_noise.version,p.heroes_state.empty()?nullptr:in.hero_blue_noise.resource,DXGI_FORMAT_R8_UNORM) \
- X(Texture3DSpecial,NoiseVolume,16,26,float4,VmHeroNoiseVolume,in.hero_noise_volume.version,p.heroes_state.empty()?nullptr:in.hero_noise_volume.resource,DXGI_FORMAT_R8G8B8A8_UNORM)
+ X(Texture2D,CompactShadow,11,12,float,VmCompactShadow,in.compact_shadow.atlas.version,in.compact_shadow.identity.w?in.compact_shadow.atlas.resource:nullptr,kScalar) \
+ X(Buffer,Heroes,13,22,VmHeroVolume,VmHeroes,p.heroes,s->heroes.resource.Get(),DXGI_FORMAT_UNKNOWN) \
+ X(Texture2DArray,BlueNoise,14,23,float,VmHeroBlueNoise,in.hero_blue_noise.version,p.heroes_state.empty()?nullptr:in.hero_blue_noise.resource,DXGI_FORMAT_R8_UNORM) \
+ X(Texture3DSpecial,NoiseVolume,15,24,float4,VmHeroNoiseVolume,in.hero_noise_volume.version,p.heroes_state.empty()?nullptr:in.hero_noise_volume.resource,DXGI_FORMAT_R8G8B8A8_UNORM)
 #define HS_VM_SAMPLING_SRVS(X) \
  X(Texture3D,Filtered,9,10,float4,VmFilteredScattering,p.filtered,s->filtered.resource.Get(),kSignal) \
- X(Texture3D,Luminance,10,11,float4,VmCumulativeL,p.luminance,s->luminance.resource.Get(),kSignal) \
- X(Texture3D,Transmittance,11,12,float,VmCumulativeT,p.transmittance,s->transmittance.resource.Get(),kScalar) \
- X(Texture2D,ColumnDepth,13,14,float,VmColumnDepth,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar)
+ X(Texture3D,CumulativeTransport,10,11,float4,VmCumulativeTransport,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
+ X(Texture2D,ColumnDepth,12,13,float,VmColumnDepth,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar)
 #define HS_VM_SRVS(X) HS_VM_LOCAL_SRVS(X) HS_VM_SAMPLING_SRVS(X)
 #define HS_VM_UAVS(X) \
- X(Texture3D,Medium,0,15,float4,VmMediumOutput,p.medium,s->medium.resource.Get(),kSignal) \
- X(Texture3D,Phase,1,16,float,VmPhaseOutput,p.phase,s->phase.resource.Get(),kScalar) \
- X(Texture3D,Raw,2,17,float4,VmRawOutput,p.raw,s->raw.resource.Get(),kSignal) \
- X(Texture3D,Current,3,18,float4,VmTemporalOutput,p.current,s->history[p.write].resource.Get(),kSignal) \
- X(Texture2D,ColumnDepth,4,19,float,VmDepthOutput,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar) \
- X(Texture3D,Filtered,5,20,float4,VmFilteredOutput,p.filtered,s->filtered.resource.Get(),kSignal) \
- X(Texture3D,Luminance,6,21,float4,VmLuminanceOutput,p.luminance,s->luminance.resource.Get(),kSignal) \
- X(Texture3D,Transmittance,7,22,float,VmTransmittanceOutput,p.transmittance,s->transmittance.resource.Get(),kScalar) \
- X(Texture2D,Resolved,8,23,float4,VmResolvedOutput,p.resolved,s->resolved.resource.Get(),kHdr)
+ X(Texture3D,Medium,0,14,float4,VmMediumOutput,p.medium,s->medium.resource.Get(),kSignal) \
+ X(Texture3D,Phase,1,15,float,VmPhaseOutput,p.phase,s->phase.resource.Get(),kScalar) \
+ X(Texture3D,Raw,2,16,float4,VmRawOutput,p.raw,s->raw.resource.Get(),kSignal) \
+ X(Texture3D,Current,3,17,float4,VmTemporalOutput,p.current,s->history[p.write].resource.Get(),kSignal) \
+ X(Texture2D,ColumnDepth,4,18,float,VmDepthOutput,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar) \
+ X(Texture3D,Filtered,5,19,float4,VmFilteredOutput,p.filtered,s->filtered.resource.Get(),kSignal) \
+ X(Texture3D,CumulativeTransport,6,20,float4,VmCumulativeTransportOutput,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
+ X(Texture2D,Resolved,7,21,float4,VmResolvedOutput,p.resolved,s->resolved.resource.Get(),kHdr)
 
 #define HS_VM_DENSITY_READS(R) R(Depth) R(Volumes)
 #define HS_VM_DENSITY_WRITES(W) W(Medium) W(Phase) W(ColumnDepth)
@@ -74,8 +72,8 @@
 #define HS_VM_HISTORY_READS(R) R(Previous) R(PreviousDepth)
 #define HS_VM_SPATIAL_READS(R) R(Current) R(ColumnDepth)
 #define HS_VM_INTEGRATE_READS(R) R(Filtered)
-#define HS_VM_INTEGRATE_WRITES(W) W(Luminance) W(Transmittance)
-#define HS_VM_RESOLVE_READS(R) R(Depth) R(Hdr) R(Filtered) R(ColumnDepth) R(Luminance) R(Transmittance)
+#define HS_VM_INTEGRATE_WRITES(W) W(CumulativeTransport)
+#define HS_VM_RESOLVE_READS(R) R(Depth) R(Hdr) R(Filtered) R(ColumnDepth) R(CumulativeTransport)
 
 #ifdef HS_VM_NATIVE
 #define HS_VM_DEFAULT_Zero {}
@@ -94,13 +92,13 @@ enum VolumetricSrvSlot : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmSrv##n=s,
  HS_VM_SRVS(HS_VM_SLOT)
 #undef HS_VM_SLOT
- VmSrvCount=17
+ VmSrvCount=16
 };
 enum VolumetricUavSlot : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmUav##n=s,
  HS_VM_UAVS(HS_VM_SLOT)
 #undef HS_VM_SLOT
- VmUavCount=9
+ VmUavCount=8
 };
 enum VolumetricDescriptorOffset : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmSrvDescriptor##n=o,

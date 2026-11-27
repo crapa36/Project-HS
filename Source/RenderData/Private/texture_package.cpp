@@ -17,7 +17,6 @@ constexpr std::uint32_t kMetadataMagic = 0x314d5854; // TXM1
 constexpr std::uint32_t kMetadataVersion = 2;
 constexpr std::size_t kMetadataHeader = kTextureMetadataHeaderBytes;
 constexpr std::size_t kRecordStride = kTextureMetadataRecordBytes;
-constexpr std::uint64_t kMaxPayload = 32ull * 1024 * 1024;
 constexpr std::uint32_t kMaxSubresources = static_cast<std::uint32_t>(kMaxTextureSubresources);
 
 void Require(bool ok, std::string_view message)
@@ -90,7 +89,8 @@ std::vector<LayoutRecord> Layout(TextureDescription description)
                 std::uint64_t((width + 3) / 4) * (bc4 ? 8 : 16);
             const auto size = row * (bytes_per_pixel ? height : (height + 3) / 4);
             Require(row <= UINT32_MAX && size <= UINT32_MAX &&
-                    offset <= kMaxPayload && size <= kMaxPayload - offset,
+                    offset <= kMaxTextureSubresourceBytes &&
+                    size <= kMaxTextureSubresourceBytes - offset,
                     "texture payload exceeds package bounds");
             records.push_back({offset, static_cast<std::uint32_t>(row),
                                static_cast<std::uint32_t>(size), width, height, slice, mip});

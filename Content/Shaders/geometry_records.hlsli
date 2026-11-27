@@ -40,9 +40,8 @@ GeometryDrawRecord LoadGeometryDrawRecord(uint id)
 
 uint GeometryShadowPass(uint local_instance)
 {
-    // Indexed VSM commands store a tagged record base and use StartInstanceLocation 0.
-    // Mesh/local shadow draws remain one record per command and keep their original pass.
-    return HsVirtualShadowIsDraw(PassValue) ? PassValue + local_instance : PassValue;
+    // Indexed shadow commands use a tagged record base and StartInstanceLocation 0.
+    return HsShadowIsDraw(PassValue) ? PassValue + local_instance : PassValue;
 }
 
 uint GeometryVisibleInstance(uint local_instance)

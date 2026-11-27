@@ -1,11 +1,12 @@
+#include <bit>
 #include "renderer_impl.hpp"
 
 namespace hs
 {
 Result D3D12Renderer::Impl::PrepareMeshMaterialBindings(ID3D12GraphicsCommandList *list,
-    std::vector<AllocationResource> &uploads)
+    std::vector<AllocationResource> &uploads, std::span<const std::vector<std::array<float, 3>>> optical_ratios)
 {
-    std::vector<DirectX::XMUINT2> slots{{0, 0}};
+    std::vector<DirectX::XMUINT2> slots(1 + optical_ratios.size());
     for (std::size_t asset = 0; asset < monster_assets.size() + 1; ++asset)
     {
         const auto count = asset == 0 ? archer_material_count : monster_assets[asset - 1].material_count;
@@ -51,6 +52,42 @@ Result D3D12Renderer::Impl::PrepareMeshMaterialBindings(ID3D12GraphicsCommandLis
     slots.push_back({UINT32_MAX, HS_MATERIAL_PROGRAM_WATER});
     if (slots.size() > (UINT32_MAX >> HS_GEOMETRY_MATERIAL_SET_SHIFT))
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Native mesh material binding set index capacity exceeded.");
+    // Page headers precede the material sets in the same immutable SRV. Each xyz row occupies two uint2s.
+    const auto append_axes = [&](const std::array<float, 3> &axes) {
+        slots.emplace_back(std::bit_cast<std::uint32_t>(axes[0]), std::bit_cast<std::uint32_t>(axes[1]));
+        slots.emplace_back(std::bit_cast<std::uint32_t>(axes[2]), 0u);
+    };
+    const auto append_page = [&](std::uint32_t slot, const render_data::GeometryBounds &rest,
+                                 std::span<const render_data::CharacterIntervalBound> intervals) {
+        if (optical_ratios[slot].empty()) return;
+        slots[1 + slot].x = static_cast<std::uint32_t>(slots.size());
+        for (auto axes : optical_ratios[slot])
+        {
+            if (intervals.empty())
+                for (std::size_t k = 0; k < axes.size(); ++k) axes[k] *= rest.maximum[k] - rest.minimum[k];
+            append_axes(axes);
+        }
+        if (intervals.empty()) return;
+        slots[1 + slot].y = static_cast<std::uint32_t>(slots.size());
+        for (const auto &bound : intervals)
+            append_axes({bound.maximum[0] - bound.minimum[0], bound.maximum[1] - bound.minimum[1],
+                bound.maximum[2] - bound.minimum[2]});
+    };
+    for (std::uint32_t family = 0; family < monster_assets.size(); ++family)
+    {
+        const auto &monster = monster_assets[family];
+        for (std::uint32_t lod = 0; lod < monster.geometry_lods.size(); ++lod)
+        {
+            const auto slot = lod ? kMonsterReducedGeometryPage + family * 2 + lod - 1 : kMonsterGeometryPage + family;
+            if (optical_ratios[slot].empty()) continue;
+            if (!monster.interval_lookup_valid)
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Missing optical animation intervals.");
+            append_page(slot, monster.geometry_lods[lod].bounds,
+                monster.interval_bounds.subspan(lod * monster.interval_rows_per_lod, monster.interval_rows_per_lod));
+        }
+    }
+    append_page(kArcherGeometryPage, archer_geometry.metadata.bounds, {});
+    append_page(kProjectileGeometryPage, gel_projectile_geometry.metadata.bounds, {});
     const auto bytes = slots.size() * sizeof(DirectX::XMUINT2);
     D3D12MA::ALLOCATION_DESC allocation{};
     allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;

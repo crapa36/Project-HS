@@ -99,7 +99,7 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
         "render/shader/virtual_shadow_feedback_cs.dxil", "render/shader/virtual_shadow_resident_cs.dxil",
         "render/shader/virtual_shadow_cull_cs.dxil", "render/shader/virtual_shadow_publish_cs.dxil",
         "render/shader/virtual_shadow_clear_vs.dxil", "render/shader/virtual_shadow_clear_ps.dxil",
-        "render/shader/virtual_shadow_seed_ps.dxil",
+        "render/shader/virtual_shadow_admit_cs.dxil", "render/shader/virtual_shadow_seed_ps.dxil",
         "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
     VirtualShadowProfile profile;
     profile.enabled = candidate_config.shadow_mode == GraphicsShadowMode::Raster &&
@@ -134,10 +134,13 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
     profile.max_casters = 65536;
     // Keep the volume/probe reserve in addition to one receiver per monster caster.
     profile.max_receivers = profile.max_casters + 256;
-    profile.max_draw_groups = 128;
     profile.command_capacity = 65536;
     profile.frame_slots = kFrameCount;
-    profile.virtual_sides = {32, 8, 8};
+    // Fit all three clipmaps in the native pool so a camera pan cannot displace
+    // one visible fine page with another. Eight-page steps keep request words aligned.
+    auto &fine_side = profile.virtual_sides.front();
+    while (fine_side > 8 && fine_side * fine_side + 2 * 8 * 8 > profile.physical_pages)
+        fine_side -= 8;
     profile.render_capacity = capacity;
     profile.fixed_root_depth_span = candidate_config.shadow_distance_m * 2.0f;
     if(auto loaded=VirtualShadowSystem::LoadBake(candidate_config,profile,baked_shadow_source);!loaded) return loaded;

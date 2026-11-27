@@ -1,8 +1,5 @@
-#include "renderer_local_shadow.hpp"
-#include "d3d12_resources.hpp"
+#include "renderer_local_shadow_storage.hpp"
 
-#include <D3D12MemAlloc.h>
-#include <wrl/client.h>
 #include <algorithm>
 #include <cassert>
 #include <cmath>
@@ -16,27 +13,21 @@ namespace hs
 {
 namespace
 {
-using Microsoft::WRL::ComPtr;
-Result Failure(ErrorCode code,std::string message)
-{return Result::Failure(code,"hs_renderer_local_shadow",std::move(message));}
-Result Native(std::string_view operation,HRESULT hr)
-{return Failure(ErrorCode::TaskFailed,std::string(operation)+" failed (HRESULT "+std::to_string(std::int32_t(hr))+").");}
-D3D12_RESOURCE_DESC Buffer(std::uint64_t bytes)
-{
-    D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;d.Width=bytes;d.Height=1;
-    d.DepthOrArraySize=1;d.MipLevels=1;d.SampleDesc.Count=1;d.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;return d;
-}
+using local_shadow_detail::Failure;
+using local_shadow_detail::IndexedCommand;
+using local_shadow_detail::MeshCommand;
+
 bool Sphere(DirectX::XMFLOAT4 p)
 {return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.w)&&p.w>=0.0f;}
 bool StaticCaster(const VirtualShadowCaster &c,bool previous=false)
-{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin&&!c.previous_wind&&!c.previous_animated_alpha:
-    c.present&&c.immutable_source&&!c.skin&&!c.wind&&!c.animated_alpha;}
-bool SameLight(const LightView &a,const LightView &b)
+{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin&&!c.previous_wind:
+    c.present&&c.immutable_source&&!c.skin&&!c.wind;}
+bool SameShadowProjection(const LightView &a,const LightView &b)
 {
-    return a.stable_id==b.stable_id&&a.generation==b.generation&&a.revision==b.revision&&a.type==b.type&&
+    return a.type==b.type&&
         a.position.x==b.position.x&&a.position.y==b.position.y&&a.position.z==b.position.z&&a.range==b.range&&
-        a.direction.x==b.direction.x&&a.direction.y==b.direction.y&&a.direction.z==b.direction.z&&
-        a.inner_cone_radians==b.inner_cone_radians&&a.outer_cone_radians==b.outer_cone_radians&&a.emitter_radius==b.emitter_radius;
+        (a.type!=LightType::Spot||(a.direction.x==b.direction.x&&a.direction.y==b.direction.y&&
+            a.direction.z==b.direction.z&&a.outer_cone_radians==b.outer_cone_radians));
 }
 UINT FaceCount(const LightView &light)
 {return light.type==LightType::Spot?1u:6u;}
@@ -59,7 +50,7 @@ bool Supported(const LightView &light)
     const double influence=double(light.range);
     return std::isfinite(influence)&&influence*influence<=std::numeric_limits<float>::max();
 }
-double Priority(const LightView &light,DirectX::XMFLOAT3 camera,bool moved)
+double Priority(const LightView &light,DirectX::XMFLOAT3 camera)
 {
     const double x=double(light.position.x)-camera.x,y=double(light.position.y)-camera.y,z=double(light.position.z)-camera.z;
     const double distance2=x*x+y*y+z*z;
@@ -67,142 +58,50 @@ double Priority(const LightView &light,DirectX::XMFLOAT3 camera,bool moved)
     const double flux=light.unit==LightUnit::RadiantIntensity?double(light.quantity)*kRgbReferenceLumensPerWatt*4.0*std::numbers::pi_v<double>:
         double(light.quantity);
     const double importance=flux*luminance,bound=light.emitter_radius,influence=double(light.range);
-    // Projected influence area and the emitter's photometric importance are
-    // evaluated separately; revision/movement modestly prioritizes stale caches.
     const double contribution=std::min(1.0,influence*influence/std::max(distance2,0.0001));
-    return importance*contribution*(moved?1.125:1.0)/std::max(distance2,bound*bound+0.01);
+    return importance*contribution/std::max(distance2,bound*bound+0.01);
 }
-bool Overlap(const DirectX::XMFLOAT4 &sphere,const DirectX::XMFLOAT4X4 &matrix,float guard)
+struct ClipPlane
 {
-    // DirectX row-vector clip planes are matrix columns. Expanded XY includes
-    // the actual guard rendered by the projection; Z remains the native [0,W].
-    const float *m=&matrix._11;const float center[4]{sphere.x,sphere.y,sphere.z,1.0f};
-    const auto outside=[&](int axis,float sign,float w)
+    float x,y,z,w,normal_length;
+};
+using FacePlanes=std::array<ClipPlane,6>;
+
+FacePlanes ShadowFacePlanes(const DirectX::XMFLOAT4X4 &matrix,float guard)
+{
+    // Row-vector clip planes are matrix columns. Only XY expands into the atlas guard.
+    const auto plane=[&](int axis,float sign,float w)
     {
-        float p[4]{};for(int row=0;row<4;++row)p[row]=sign*m[row*4+axis]+w*m[row*4+3];
-        float distance{};for(int row=0;row<4;++row)distance+=center[row]*p[row];
-        return distance < -sphere.w*std::sqrt(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]);
+        const auto coefficient=[&](int row){return sign*matrix.m[row][axis]+w*matrix.m[row][3];};
+        const float x=coefficient(0),y=coefficient(1),z=coefficient(2);
+        return ClipPlane{x,y,z,coefficient(3),std::sqrt(x*x+y*y+z*z)};
     };
-    return !outside(0,1,guard)&&!outside(0,-1,guard)&&!outside(1,1,guard)&&!outside(1,-1,guard)&&
-        !outside(2,1,0)&&!outside(2,-1,1);
+    return {plane(0,1,guard),plane(0,-1,guard),plane(1,1,guard),plane(1,-1,guard),
+        plane(2,1,0),plane(2,-1,1)};
 }
-struct IndexedCommand{std::uint32_t pass;D3D12_DRAW_INDEXED_ARGUMENTS draw;};
-struct MeshCommand{std::uint32_t pass;D3D12_DISPATCH_MESH_ARGUMENTS draw;};
-static_assert(sizeof(IndexedCommand)==24);static_assert(sizeof(MeshCommand)==16);
+bool Overlap(const DirectX::XMFLOAT4 &sphere,const FacePlanes &planes)
+{
+    for(const auto &p:planes)
+        if(sphere.x*p.x+sphere.y*p.y+sphere.z*p.z+p.w < -sphere.w*p.normal_length)return false;
+    return true;
+}
 } // namespace
 
-struct LocalShadowStorage
-{
-    struct CachedLight
-    {
-        LightView light;std::uint32_t valid_faces{},face_count{};bool occupied{},selected{};
-        std::array<UINT,kLocalShadowMaximumFaces> face_tiles{};
-    };
-    struct Frame
-    {
-        AllocationResource upload,metadata,records,draws,indexed,mesh,counts;
-        std::byte *mapped{};CompletionSet completion;
-        std::vector<std::byte> prepared_upload;
-        std::uint64_t record_generation{};
-        std::array<std::vector<VirtualShadowDrawBatch>,2> batches;
-        std::array<std::vector<D3D12_RECT>,2> clears;
-        std::vector<std::shared_ptr<const void>> owners;
-        ~Frame(){if(mapped&&upload.resource)upload.resource->Unmap(0,nullptr);}
-        Frame()=default;Frame(const Frame &)=delete;Frame &operator=(const Frame &)=delete;
-        Frame(Frame &&other)noexcept:upload(std::move(other.upload)),metadata(std::move(other.metadata)),records(std::move(other.records)),
-            draws(std::move(other.draws)),indexed(std::move(other.indexed)),mesh(std::move(other.mesh)),counts(std::move(other.counts)),
-            mapped(std::exchange(other.mapped,nullptr)),completion(other.completion),
-            prepared_upload(std::move(other.prepared_upload)),record_generation(other.record_generation),
-            batches(std::move(other.batches)),
-            clears(std::move(other.clears)),owners(std::move(other.owners)){}
-    };
-    ComPtr<ID3D12Device> device;ComPtr<D3D12MA::Allocator> allocator;
-    LocalShadowProfile profile;ViewExtent extent;UINT columns{},stride{},dsv_stride{};
-    std::uint64_t allocated{},record_offset{64},draw_offset{},indexed_offset{},mesh_offset{},count_offset{},upload_bytes{};
-    AllocationResource static_bank,dynamic_bank;
-    ComPtr<ID3D12DescriptorHeap> srvs,dsvs;
-    std::vector<Frame> frames;std::vector<CachedLight> cache;
-    std::shared_ptr<const void> opacity_owner;
-    std::vector<LocalShadowOpacityBinding> opacity_bindings;
-    CompletionSet completion;std::uint64_t generation{};bool initialized{},usable{true};
-    D3D12_CPU_DESCRIPTOR_HANDLE Srv(UINT frame,UINT offset)const
-    {auto h=srvs->GetCPUDescriptorHandleForHeapStart();h.ptr+=SIZE_T(frame*kLocalShadowDescriptorCount+offset)*stride;return h;}
-    D3D12_CPU_DESCRIPTOR_HANDLE Dsv(UINT index)const
-    {auto h=dsvs->GetCPUDescriptorHandleForHeapStart();h.ptr+=SIZE_T(index)*dsv_stride;return h;}
-};
 struct LocalShadowFramePlanData
 {
-    struct Scratch
-    {
-        std::byte *mapped{};
-        std::array<std::vector<VirtualShadowDrawBatch>,2> batches;
-        std::array<std::vector<D3D12_RECT>,2> clears;
-    } frame;
-    const LocalShadowInputs *source{};
     std::shared_ptr<LocalShadowStorage> storage;
-    const LightView *lights{};
-    const VirtualShadowCaster *stable_casters{}, *dynamic_casters{};
-    std::shared_ptr<const void> stable_caster_owner;
     std::shared_ptr<const void> opacity_owner;
     std::vector<LocalShadowOpacityBinding> opacity_bindings;
-    std::vector<std::uint8_t> temporal_opacity_groups;
-    const VirtualShadowDrawGroup *groups{};
-    std::size_t light_count{}, stable_count{}, dynamic_count{}, group_count{};
-    DirectX::XMFLOAT3 camera_position{};
-    std::uint64_t rendered_frame_id{}, stable_caster_revision{};
     std::uint32_t frame_slot{};
     std::uint64_t record_generation{};
-    bool reset_cache{};
     std::vector<LocalShadowStorage::CachedLight> cache;
     LocalShadowStatus status;
     std::vector<LocalShadowLightReference> light_records;
-    std::uint32_t draw_count{},batch_count{};
+    std::uint32_t record_count{},draw_count{},indexed_count{},mesh_count{};
     bool consumed{};
 };
 namespace
 {
-bool PreparedInputsMatch(const LocalShadowFramePlanData &data,
-    const LocalShadowInputs &in) noexcept
-{
-    return data.source==&in&&data.lights==in.lights.data()&&
-        data.light_count==in.lights.size()&&
-        data.stable_casters==in.casters.stable.data()&&
-        data.stable_count==in.casters.stable.size()&&
-        data.stable_caster_owner==in.stable_caster_owner&&
-        data.stable_caster_revision==in.stable_caster_revision&&
-        data.opacity_owner==in.opacity_owner&&std::ranges::equal(data.opacity_bindings,in.opacity_bindings)&&
-        std::ranges::equal(data.temporal_opacity_groups,in.temporal_opacity_groups)&&
-        data.dynamic_casters==in.casters.dynamic.data()&&
-        data.dynamic_count==in.casters.dynamic.size()&&
-        data.groups==in.draw_groups.data()&&data.group_count==in.draw_groups.size()&&
-        data.rendered_frame_id==in.rendered_frame_id&&data.frame_slot==in.frame_slot&&
-        data.reset_cache==in.reset_cache&&
-        std::memcmp(&data.camera_position,&in.camera_position,sizeof(in.camera_position))==0;
-}
-Result Allocate(LocalShadowStorage &s,AllocationResource &resource,D3D12_RESOURCE_DESC desc,bool upload=false)
-{
-    D3D12MA::ALLOCATION_DESC ad{};ad.HeapType=upload?D3D12_HEAP_TYPE_UPLOAD:D3D12_HEAP_TYPE_DEFAULT;
-    D3D12_CLEAR_VALUE clear{};clear.Format=DXGI_FORMAT_D32_FLOAT;clear.DepthStencil.Depth=0;
-    const auto hr=s.allocator->CreateResource(&ad,&desc,upload?D3D12_RESOURCE_STATE_GENERIC_READ:D3D12_RESOURCE_STATE_COMMON,
-        desc.Flags&D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL?&clear:nullptr,&resource.allocation,
-        IID_PPV_ARGS(resource.resource.ReleaseAndGetAddressOf()));
-    if(FAILED(hr))return Native("Create local shadow resource",hr);
-    resource.graph_access=upload?Access::CopySource:Access::Common;
-    s.allocated+=resource.allocation->GetSize();
-    if(s.allocated>s.profile.byte_budget)return Failure(ErrorCode::InvalidArgument,"Local shadow native allocations exceed byte_budget.");
-    return Result::Success();
-}
-void RawSrv(LocalShadowStorage &s,ID3D12Resource *resource,D3D12_CPU_DESCRIPTOR_HANDLE h)
-{
-    D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.Format=DXGI_FORMAT_R32_TYPELESS;d.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
-    d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;d.Buffer.NumElements=UINT(resource->GetDesc().Width/4);
-    d.Buffer.Flags=D3D12_BUFFER_SRV_FLAG_RAW;s.device->CreateShaderResourceView(resource,&d,h);
-}
-void StructuredSrv(LocalShadowStorage &s,ID3D12Resource *resource,UINT stride,D3D12_CPU_DESCRIPTOR_HANDLE h)
-{
-    D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    d.Buffer.NumElements=UINT(resource->GetDesc().Width/stride);d.Buffer.StructureByteStride=stride;s.device->CreateShaderResourceView(resource,&d,h);
-}
 GpuLocalShadowRecord Record(const LocalShadowStorage &s,const LightView &light)
 {
     using namespace DirectX;GpuLocalShadowRecord record;
@@ -237,155 +136,69 @@ struct ChangedCaster
     const VirtualShadowCaster *source{};
     bool current_static{},previous_static{};
 };
-std::array<UINT,2> DirtyFaces(const LocalShadowStorage &s,const LocalShadowInputs &in,const GpuLocalShadowRecord &record,
+std::array<UINT,2> DirtyFaces(const LocalShadowStorage &s,bool reset_cache,const GpuLocalShadowRecord &record,
     const LocalShadowStorage::CachedLight *cached,const LightView &light,float expanded,
     std::span<const ChangedCaster> changed_static,std::span<const ChangedCaster> changed_dynamic,
     bool opacity_changed)
 {
     const UINT all=(1u<<record.revision.w)-1;
-    const UINT initial=in.reset_cache||!cached||!SameLight(cached->light,light)||cached->face_count!=record.revision.w||!s.initialized?
+    const UINT initial=reset_cache||!cached||!SameShadowProjection(cached->light,light)||cached->face_count!=record.revision.w||!s.initialized?
         all:all&~cached->valid_faces;
     std::array<UINT,2> dirty{initial, initial};
     if(opacity_changed) dirty={all,all};
-    if(!cached) dirty[1]=all;
     for(UINT layer=0;layer<2;++layer)
-      for(UINT face=0;face<record.revision.w;++face)
-        if((dirty[layer]&(1u<<face))==0)for(const auto &entry:layer?changed_dynamic:changed_static)
-        {
-            const auto &c=*entry.source;
-            const bool current=layer ? c.present&&!entry.current_static : entry.current_static;
-            const bool previous=layer ? c.previous_present&&!entry.previous_static : entry.previous_static;
-            if((current&&Overlap(c.current_bounds,record.world_to_clip[face],expanded))||
-               (previous&&Overlap(c.previous_bounds,record.world_to_clip[face],expanded)))
-            {dirty[layer]|=1u<<face;break;}
-        }
-    return dirty;
-}
-bool CommandsFit(const GpuLocalShadowRecord &record,const std::array<UINT,2> &dirty,float expanded,UINT remaining,
-    std::span<const VirtualShadowCaster *const> casters,std::span<const std::size_t> bucket_offsets,
-    std::size_t group_count,UINT &commands)
-{
-    commands=0;
-    // Every present caster belongs to exactly one validated draw group and
-    // one bank. Count its exact face commands before reserving any tile/slot.
-    for(UINT face=0;face<record.revision.w;++face)
     {
-        for(UINT layer=0;layer<2;++layer)
+        const auto changes=layer?changed_dynamic:changed_static;
+        if(changes.empty()||dirty[layer]==all)continue;
+        for(UINT face=0;face<record.revision.w;++face)
         {
-            if((dirty[layer]&(1u<<face))==0)continue;
-            for(std::size_t group=0;group<group_count;++group)
+            if(dirty[layer]&(1u<<face))continue;
+            const auto planes=ShadowFacePlanes(record.world_to_clip[face],expanded);
+            for(const auto &entry:changes)
             {
-                const auto bucket=std::size_t(layer)*group_count+group;
-                for(auto index=bucket_offsets[bucket];index<bucket_offsets[bucket+1];++index)
-                    if(Overlap(casters[index]->current_bounds,record.world_to_clip[face],expanded))
-                    {if(commands==remaining)return false;++commands;}
+                const auto &c=*entry.source;
+                const bool current=layer ? c.present&&!entry.current_static : entry.current_static;
+                const bool previous=layer ? c.previous_present&&!entry.previous_static : entry.previous_static;
+                if((current&&Overlap(c.current_bounds,planes))||(previous&&Overlap(c.previous_bounds,planes)))
+                {dirty[layer]|=1u<<face;break;}
             }
         }
     }
+    return dirty;
+}
+bool AppendLightDraws(const GpuLocalShadowRecord &record,const std::array<UINT,2> &dirty,
+    float expanded,UINT capacity,std::span<const VirtualShadowCaster *const> casters,
+    std::span<const std::size_t> bucket_offsets,UINT group_count,std::vector<GpuShadowDrawRecord> &draws)
+{
+    const auto begin=draws.size();
+    for(UINT layer=0;layer<2;++layer)
+        for(UINT face=0;face<record.revision.w;++face)
+        {
+            if((dirty[layer]&(1u<<face))==0)continue;
+            const auto planes=ShadowFacePlanes(record.world_to_clip[face],expanded);
+            for(UINT group=0;group<group_count;++group)
+            {
+                const auto bucket=std::size_t(layer)*group_count+group;
+                for(auto index=bucket_offsets[bucket];index<bucket_offsets[bucket+1];++index)
+                {
+                    const auto &caster=*casters[index];
+                    if(!Overlap(caster.current_bounds,planes))continue;
+                    if(draws.size()==capacity)
+                    {
+                        draws.resize(begin);
+                        return false;
+                    }
+                    // The slot is assigned after all surviving cached owners are known.
+                    draws.push_back({caster.geometry_record,caster.source_ref,caster.instance_index,
+                        caster.instance_generation,0,layer,group,face});
+                }
+            }
+        }
     return true;
 }
 } // namespace
 
-struct LocalShadowSystem::Impl
-{
-    struct Import{AllocationResource *resource;ResourceHandle handle;};
-    std::shared_ptr<LocalShadowStorage> storage;
-    std::uint64_t next_generation{};
-    struct Pending{const RenderGraphBuilder *graph{};UINT slot{};std::vector<Import> imports;
-        std::vector<LocalShadowStorage::CachedLight> cache;LocalShadowStatus status;
-        std::shared_ptr<const void> opacity_owner;std::vector<LocalShadowOpacityBinding> opacity_bindings;
-        std::vector<LocalShadowLightReference> light_records;}pending;
-    LocalShadowStatus status;
-    struct StableClassification
-    {
-        std::shared_ptr<const void> owner;
-        std::uint64_t revision{};
-        std::size_t count{}, groups{};
-        std::vector<std::vector<std::size_t>> buckets;
-        std::vector<std::size_t> changed, dynamic_changed;
-        std::vector<std::uint8_t> temporal_opacity_groups;
-    } stable;
-};
-LocalShadowSystem::LocalShadowSystem():impl_(std::make_unique<Impl>()){}
-LocalShadowSystem::~LocalShadowSystem()=default;
-std::uint64_t LocalShadowCandidate::AllocatedBytes()const noexcept{return storage_?storage_->allocated:0;}
-std::uint64_t LocalShadowSystem::AllocatedBytes()const noexcept{return impl_->storage?impl_->storage->allocated:0;}
-LocalShadowStatus LocalShadowSystem::Status()const{return impl_->status;}
-Result LocalShadowSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *allocator,const LocalShadowProfile &profile,
-    LocalShadowCandidate &candidate)const
-{
-    candidate={};
-    if(!device||!allocator||!profile.byte_budget||!profile.maximum_lights||profile.maximum_lights>64||
-        profile.face_resolution<16||profile.face_resolution>4096||!profile.max_casters||!profile.max_draw_groups||
-        !profile.command_capacity||profile.command_capacity>=kLocalShadowPassBit||!profile.frame_slots||profile.frame_slots>16||
-        !std::isfinite(profile.normal_bias_m)||profile.normal_bias_m<0||!std::isfinite(profile.depth_bias)||profile.depth_bias<0)
-        return Failure(ErrorCode::InvalidArgument,"Invalid local shadow capacities/budget/bias.");
-    auto s=std::make_shared<LocalShadowStorage>();s->device=device;s->allocator=allocator;s->profile=profile;
-    // Raw HLSL loads use UINT byte addresses. Include the last Load4 range in
-    // the proof instead of relying on the native structured-stride limit.
-    const UINT64 record_bytes=UINT64(profile.maximum_lights)*sizeof(GpuLocalShadowRecord);
-    if(record_bytes>UINT_MAX||record_bytes%4!=0)
-        return Failure(ErrorCode::InvalidArgument,"Local shadow raw record addresses exceed the shader ABI.");
-    const UINT tiles=profile.maximum_lights*6,tile_extent=profile.face_resolution+2*kLocalShadowGuard;
-    s->columns=UINT(std::ceil(std::sqrt(double(tiles))));const UINT rows=(tiles+s->columns-1)/s->columns;
-    if(UINT64(s->columns)*tile_extent>D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION||UINT64(rows)*tile_extent>D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-        return Failure(ErrorCode::InvalidArgument,"Local shadow banks exceed the native texture limit.");
-    s->extent={s->columns*tile_extent,rows*tile_extent};s->frames.resize(profile.frame_slots);s->cache.resize(profile.maximum_lights);
-    s->draw_offset=s->record_offset+UINT64(profile.maximum_lights)*sizeof(GpuLocalShadowRecord);
-    s->indexed_offset=s->draw_offset+UINT64(profile.command_capacity)*sizeof(GpuShadowDrawRecord);
-    s->mesh_offset=s->indexed_offset+UINT64(profile.command_capacity)*sizeof(IndexedCommand);
-    s->count_offset=s->mesh_offset+UINT64(profile.command_capacity)*sizeof(MeshCommand);
-    s->upload_bytes=s->count_offset+UINT64(profile.command_capacity)*sizeof(UINT);
-    D3D12_RESOURCE_DESC bank{};bank.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;bank.Width=s->extent.width;bank.Height=s->extent.height;
-    bank.DepthOrArraySize=1;bank.MipLevels=1;bank.Format=DXGI_FORMAT_R32_TYPELESS;bank.SampleDesc.Count=1;bank.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-    if(auto r=Allocate(*s,s->static_bank,bank);!r)return r;if(auto r=Allocate(*s,s->dynamic_bank,bank);!r)return r;
-    HS_RENDERER_SET_DEBUG_NAME(s->static_bank.resource.Get(), L"LocalShadow.StaticBank"); HS_RENDERER_SET_DEBUG_NAME(s->dynamic_bank.resource.Get(), L"LocalShadow.DynamicBank");
-    for(auto &f:s->frames)
-    {
-        if(auto r=Allocate(*s,f.upload,Buffer(s->upload_bytes),true);!r)return r;
-        const std::pair<AllocationResource *,UINT64> buffers[]{{&f.metadata,sizeof(LocalShadowMetadata)},
-            {&f.records,UINT64(profile.maximum_lights)*sizeof(GpuLocalShadowRecord)},
-            {&f.draws,UINT64(profile.command_capacity)*sizeof(GpuShadowDrawRecord)},
-            {&f.indexed,UINT64(profile.command_capacity)*sizeof(IndexedCommand)},
-            {&f.mesh,UINT64(profile.command_capacity)*sizeof(MeshCommand)},
-            {&f.counts,UINT64(profile.command_capacity)*sizeof(UINT)}};
-        for(auto [r,bytes]:buffers)if(auto result=Allocate(*s,*r,Buffer(bytes));!result)return result;
-        void *mapped{};D3D12_RANGE empty{};auto hr=f.upload.resource->Map(0,&empty,&mapped);
-        if(FAILED(hr))return Native("Map local shadow upload",hr);f.mapped=static_cast<std::byte *>(mapped);
-        f.prepared_upload.resize(static_cast<std::size_t>(s->upload_bytes));
-    }
-    s->stride=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    s->dsv_stride=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    s->allocated+=UINT64(profile.frame_slots)*kLocalShadowDescriptorCount*s->stride+2*s->dsv_stride;
-    if(s->allocated>profile.byte_budget)return Failure(ErrorCode::InvalidArgument,"Local shadow descriptor backing exceeds byte_budget.");
-    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=profile.frame_slots*kLocalShadowDescriptorCount;
-    auto hr=device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&s->srvs));if(FAILED(hr))return Native("Create local shadow SRVs",hr);
-    hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;hd.NumDescriptors=2;hr=device->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&s->dsvs));
-    if(FAILED(hr))return Native("Create local shadow DSVs",hr);
-    D3D12_DEPTH_STENCIL_VIEW_DESC dsv{};dsv.Format=DXGI_FORMAT_D32_FLOAT;dsv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-    device->CreateDepthStencilView(s->static_bank.resource.Get(),&dsv,s->Dsv(0));device->CreateDepthStencilView(s->dynamic_bank.resource.Get(),&dsv,s->Dsv(1));
-    D3D12_SHADER_RESOURCE_VIEW_DESC texture{};texture.Format=DXGI_FORMAT_R32_FLOAT;texture.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
-    texture.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;texture.Texture2D.MipLevels=1;
-    for(UINT slot=0;slot<profile.frame_slots;++slot)
-    {
-        auto &f=s->frames[slot];RawSrv(*s,f.metadata.resource.Get(),s->Srv(slot,LocalShadowSrvMetadata));RawSrv(*s,f.records.resource.Get(),s->Srv(slot,LocalShadowSrvRecords));
-        device->CreateShaderResourceView(s->static_bank.resource.Get(),&texture,s->Srv(slot,LocalShadowSrvStaticBank));
-        device->CreateShaderResourceView(s->dynamic_bank.resource.Get(),&texture,s->Srv(slot,LocalShadowSrvDynamicBank));
-        StructuredSrv(*s,f.draws.resource.Get(),HS_LOCAL_SHADOW_DRAW_BYTES,s->Srv(slot,LocalShadowSrvDrawRecords));
-    }
-    candidate.storage_=std::move(s);return Result::Success();
-}
-Result LocalShadowSystem::Commit(LocalShadowCandidate &&candidate,const CompletionSet &completed)
-{
-    if(!candidate.storage_||impl_->pending.graph||(impl_->storage&&!impl_->storage->completion.IsSatisfiedBy(completed)))
-        return Failure(ErrorCode::InvalidState,"Local shadow replacement requires a prepared candidate and all queue readers completed.");
-    if(impl_->next_generation==UINT64_MAX)
-        return Failure(ErrorCode::InvalidState,"Local shadow storage generation is exhausted.");
-    candidate.storage_->generation=++impl_->next_generation;
-    impl_->storage=std::move(candidate.storage_);impl_->status={};impl_->status.enabled=true;
-    impl_->status.allocated_bytes=AllocatedBytes();return Result::Success();
-}
-Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
+Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     LocalShadowFramePlan &plan)
 {
     plan={};auto s=impl_->storage;if(!s)return Result::Success();
@@ -400,8 +213,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
         ++status.requested_lights;if(!Supported(light)){++status.unsupported_lights;continue;}
         if(std::ranges::any_of(ranked,[&](const auto &r){return r.light->stable_id==light.stable_id&&r.light->generation==light.generation;}))
             return Failure(ErrorCode::InvalidArgument,"Duplicate full local light identity.");
-        const auto old=std::ranges::find_if(s->cache,[&](const auto &cached){return cached.occupied&&cached.light.stable_id==light.stable_id&&cached.light.generation==light.generation;});
-        ranked.push_back({&light,Priority(light,in.camera_position,old==s->cache.end()||!SameLight(old->light,light))});
+        ranked.push_back({&light,Priority(light,in.camera_position)});
     }
     std::ranges::sort(ranked,[](const auto &a,const auto &b){return a.priority!=b.priority?a.priority>b.priority:
         std::tie(a.light->stable_id,a.light->generation)<std::tie(b.light->stable_id,b.light->generation);});
@@ -483,29 +295,23 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
             assert(bucket_cursors[bucket]==bucket_offsets[bucket+1]);
     }
     auto data=std::make_shared<LocalShadowFramePlanData>();
-    data->source=&in;data->storage=s;
-    auto &native_frame=s->frames[in.frame_slot];
-    if(native_frame.record_generation==UINT64_MAX)
+    data->frame_slot=in.frame_slot;data->storage=s;
+    auto &frame=s->frames[in.frame_slot];
+    if(frame.record_generation==UINT64_MAX)
         return Failure(ErrorCode::InvalidState,"Local shadow frame record generation is exhausted.");
-    data->record_generation=++native_frame.record_generation;
-    data->lights=in.lights.data();data->light_count=in.lights.size();
-    data->stable_casters=in.casters.stable.data();data->stable_count=in.casters.stable.size();
-    data->stable_caster_owner=in.stable_caster_owner;
-    data->stable_caster_revision=in.stable_caster_revision;
-    data->opacity_owner=in.opacity_owner;
-    data->opacity_bindings.assign(in.opacity_bindings.begin(),in.opacity_bindings.end());
-    data->temporal_opacity_groups.assign(in.temporal_opacity_groups.begin(),in.temporal_opacity_groups.end());
-    data->dynamic_casters=in.casters.dynamic.data();data->dynamic_count=in.casters.dynamic.size();
-    data->groups=in.draw_groups.data();data->group_count=in.draw_groups.size();
-    data->camera_position=in.camera_position;data->rendered_frame_id=in.rendered_frame_id;
-    data->frame_slot=in.frame_slot;data->reset_cache=in.reset_cache;
-    data->frame.mapped=native_frame.prepared_upload.data();
+    data->record_generation=++frame.record_generation;
+    for(UINT layer=0;layer<2;++layer)
+    {
+        frame.batches[layer].clear();
+        frame.clears[layer].clear();
+    }
     const float expanded=1.0f+2.0f*kLocalShadowGuard/s->profile.face_resolution;
     const bool opacity_changed=!in.opacity_owner||in.opacity_owner!=s->opacity_owner||
         !std::ranges::equal(in.opacity_bindings,s->opacity_bindings);
     const UINT physical_tiles=s->profile.maximum_lights*6;
-    struct Selected{const LightView *light;GpuLocalShadowRecord record;UINT old_slot,slot;std::array<UINT,2> dirty;UINT commands;};
-    std::vector<Selected> selected;UINT reserved_tiles{},reserved_commands{};
+    struct Selected{const LightView *light;GpuLocalShadowRecord record;UINT old_slot,slot;std::array<UINT,2> dirty;std::size_t draw_end;};
+    std::vector<Selected> selected;UINT reserved_tiles{};
+    std::vector<GpuShadowDrawRecord> draws;
     for(const auto &rank:ranked)
     {
         const auto &light=*rank.light;const UINT faces=FaceCount(light);
@@ -513,13 +319,13 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
         const auto old=std::ranges::find_if(s->cache,[&](const auto &c){return c.occupied&&
             c.light.stable_id==light.stable_id&&c.light.generation==light.generation;});
         const UINT old_slot=old==s->cache.end()?UINT_MAX:UINT(old-s->cache.begin());
-        auto record=Record(*s,light);const auto dirty=DirtyFaces(*s,in,record,old==s->cache.end()?nullptr:&*old,
+        auto record=Record(*s,light);const auto dirty=DirtyFaces(*s,in.reset_cache,record,old==s->cache.end()?nullptr:&*old,
             light,expanded,changed_static,changed_dynamic,opacity_changed);
-        UINT commands{};
-        if(!CommandsFit(record,dirty,expanded,s->profile.command_capacity-reserved_commands,
-                ordered_casters,bucket_offsets,group_count,commands))
+        if(!AppendLightDraws(record,dirty,expanded,s->profile.command_capacity,
+                ordered_casters,bucket_offsets,static_cast<UINT>(group_count),draws))
         {++status.overflow_lights;continue;}
-        selected.push_back({&light,record,old_slot,UINT_MAX,dirty,commands});reserved_tiles+=faces;reserved_commands+=commands;
+        selected.push_back({&light,record,old_slot,UINT_MAX,dirty,draws.size()});
+        reserved_tiles+=faces;
     }
     // First reserve stable record slots and the exact tiles of every surviving
     // owner. New higher-priority lights can evict unselected owners, but cannot
@@ -533,6 +339,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
     std::vector<bool> used_tiles(physical_tiles);
     for(auto &choice:selected)
     {
+        data->record_count=std::max(data->record_count,choice.slot+1);
         auto &c=cache[choice.slot];
         if(choice.old_slot==UINT_MAX||c.face_count!=choice.record.revision.w)
         {c.face_count=0;c.face_tiles.fill(UINT_MAX);continue;}
@@ -566,45 +373,45 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
                 float(s->profile.face_resolution),float(kLocalShadowGuard)};
         }
     }
-    std::vector<GpuLocalShadowRecord> records(cache.size());std::vector<GpuShadowDrawRecord> draws;
-    std::vector<IndexedCommand> indexed;std::vector<MeshCommand> mesh;std::vector<UINT> counts;
-    auto &frame=data->frame;for(auto &batches:frame.batches)batches.clear();for(auto &clears:frame.clears)clears.clear();
+    std::vector<GpuLocalShadowRecord> records(data->record_count);
+    UINT indexed_count{},mesh_count{};
+    data->light_records.reserve(selected.size());
+    std::size_t next_draw{};
     for(const auto &choice:selected)
     {
         const auto slot=choice.slot;const auto &light=*choice.light;auto &cached=cache[slot];
+        data->light_records.push_back({light.stable_id,light.revision,light.generation,slot,light.type});
         auto record=choice.record;const auto dirty=choice.dirty;
         const UINT all=(1u<<record.revision.w)-1;
-        const auto first_draw=draws.size();
-        for(UINT layer=0;layer<2;++layer)for(UINT face=0;face<record.revision.w;++face)
+        while(next_draw<choice.draw_end)
         {
-            if((dirty[layer]&(1u<<face))==0)continue;
-            for(UINT group=0;group<in.draw_groups.size();++group)
+            const auto begin=next_draw;
+            const auto &first=draws[begin];
+            const auto &group=in.draw_groups[first.draw_group];
+            const bool mesh_group=group.frontend==VirtualShadowFrontend::Mesh;
+            const auto argument_offset=mesh_group?UINT64(mesh_count)*sizeof(MeshCommand):UINT64(indexed_count)*sizeof(IndexedCommand);
+            do
             {
-                const auto begin=draws.size();
-                const auto bucket=std::size_t(layer)*group_count+group;
-                for(auto caster_index=bucket_offsets[bucket];caster_index<bucket_offsets[bucket+1];++caster_index)
+                draws[next_draw].page_entry=slot;
+                if(mesh_group)
                 {
-                    const auto &c=*ordered_casters[caster_index];
-                    if(!Overlap(c.current_bounds,record.world_to_clip[face],expanded))continue;
-                    if(draws.size()>=s->profile.command_capacity)
-                        return Failure(ErrorCode::InvalidState,"Local shadow emitted commands exceed their transactional preflight.");
-                    const auto index=UINT(draws.size());
-                    draws.push_back({c.geometry_record,c.source_ref,c.instance_index,c.instance_generation,slot,layer,group,face});
-                    const auto &group_data=in.draw_groups[group];
-                    indexed.push_back({kLocalShadowPassBit|index,{group_data.index_count,1,
-                        group_data.first_index,group_data.base_vertex,0}});
-                    mesh.push_back({kLocalShadowPassBit|index,{group_data.meshlet_count,1,1}});
+                    const MeshCommand command{kLocalShadowPassBit|static_cast<UINT>(next_draw),{group.meshlet_count,1,1}};
+                    std::memcpy(frame.mapped+s->mesh_offset+mesh_count*sizeof(command),&command,sizeof(command));
+                    ++mesh_count;
                 }
-                if(draws.size()!=begin)
-                {
-                    const auto command_count=UINT(draws.size()-begin);const bool mesh_group=in.draw_groups[group].frontend==VirtualShadowFrontend::Mesh;
-                    frame.batches[layer].push_back({in.draw_groups[group],group,layer,command_count,
-                        UINT64(begin)*(mesh_group?sizeof(MeshCommand):sizeof(IndexedCommand)),UINT64(counts.size())*4});counts.push_back(command_count);
-                }
+                ++next_draw;
+            } while(next_draw<choice.draw_end && draws[next_draw].draw_group==first.draw_group &&
+                draws[next_draw].layer==first.layer && draws[next_draw].reserved==first.reserved);
+            const auto count=static_cast<UINT>(next_draw-begin);
+            if(!mesh_group)
+            {
+                const IndexedCommand command{kLocalShadowPassBit|static_cast<UINT>(begin),
+                    {group.index_count,count,group.first_index,group.base_vertex,0}};
+                std::memcpy(frame.mapped+s->indexed_offset+argument_offset,&command,sizeof(command));
+                ++indexed_count;
             }
+            frame.batches[first.layer].push_back({group,first.draw_group,mesh_group?count:1u,argument_offset});
         }
-        if(draws.size()-first_draw!=choice.commands)
-            return Failure(ErrorCode::InvalidState,"Local shadow command emission differs from its admitted face bundle.");
         cached.light=light;cached.occupied=true;
         for(UINT face=0;face<record.revision.w;++face)
         {
@@ -623,37 +430,26 @@ Result LocalShadowSystem::PrepareFrameRecordData(const LocalShadowInputs &in,
     metadata.bank={float(s->extent.width),float(s->extent.height),float(s->columns),float(s->profile.face_resolution+2*kLocalShadowGuard)};
     metadata.options={float(s->profile.face_resolution),float(kLocalShadowGuard),s->profile.depth_bias,s->profile.normal_bias_m};
     metadata.frame={UINT(in.rendered_frame_id),UINT(in.rendered_frame_id>>32),status.overflow_lights,status.unsupported_lights};
-    std::memcpy(frame.mapped,&metadata,sizeof(metadata));std::memcpy(frame.mapped+s->record_offset,records.data(),records.size()*sizeof(records[0]));
-    if(!draws.empty()){std::memcpy(frame.mapped+s->draw_offset,draws.data(),draws.size()*sizeof(draws[0]));
-        std::memcpy(frame.mapped+s->indexed_offset,indexed.data(),indexed.size()*sizeof(indexed[0]));
-        std::memcpy(frame.mapped+s->mesh_offset,mesh.data(),mesh.size()*sizeof(mesh[0]));}
-    if(!counts.empty())std::memcpy(frame.mapped+s->count_offset,counts.data(),counts.size()*sizeof(counts[0]));
-    data->cache=std::move(cache);data->status=status;
-    data->light_records.reserve(selected.size());
-    for(const auto &choice:selected)
-        data->light_records.push_back({choice.light->stable_id,choice.light->revision,
-            choice.light->generation,choice.slot,choice.light->type});
+    std::memcpy(frame.mapped,&metadata,sizeof(metadata));
+    if(!records.empty())std::memcpy(frame.mapped+s->record_offset,records.data(),records.size()*sizeof(records[0]));
+    if(!draws.empty())std::memcpy(frame.mapped+s->draw_offset,draws.data(),draws.size()*sizeof(draws[0]));
+    data->opacity_owner=std::move(in.opacity_owner);data->opacity_bindings=std::move(in.opacity_bindings);
+    data->cache=std::move(cache);data->status=std::move(status);
     // Only batch-reachable prefixes are published; unused capacity has no reader.
     data->draw_count=static_cast<std::uint32_t>(draws.size());
-    data->batch_count=static_cast<std::uint32_t>(counts.size());
+    data->mesh_count=mesh_count;
+    data->indexed_count=indexed_count;
     for(UINT layer=0;layer<2;++layer)plan.has_batches[layer]=!frame.batches[layer].empty();
     plan.data=std::move(data);
     return Result::Success();
 }
-Result LocalShadowSystem::Register(RenderGraphBuilder &graph,const LocalShadowInputs &in,
-    LocalShadowOutputs &out,LocalShadowLayout *layout)
-{
-    LocalShadowFramePlan plan;
-    if(auto prepared=PrepareFrameRecordData(in,plan);!prepared)return prepared;
-    return RegisterImpl(graph,in,plan,out,layout,nullptr);
-}
-Result LocalShadowSystem::Register(RenderGraphBuilder &graph,const LocalShadowInputs &in,
+Result LocalShadowSystem::Register(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
     LocalShadowFramePlan &plan,LocalShadowOutputs &out,LocalShadowLayout *layout)
 {return RegisterImpl(graph,in,plan,out,layout,nullptr);}
-Result LocalShadowSystem::BindRetained(RenderGraphBuilder &graph,const LocalShadowInputs &in,
+Result LocalShadowSystem::BindRetained(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
     LocalShadowFramePlan &plan,const LocalShadowLayout &layout,LocalShadowOutputs &out)
 {return RegisterImpl(graph,in,plan,out,nullptr,&layout);}
-bool LocalShadowSystem::MatchesLayout(const LocalShadowInputs &in,
+bool LocalShadowSystem::MatchesLayout(const LocalShadowGraphInputs &in,
     const LocalShadowFramePlan &plan,const LocalShadowLayout &layout) const noexcept
 {
     if(!MatchesShape(plan,bool(in.declare_material_sampling),layout)||
@@ -676,19 +472,20 @@ bool LocalShadowSystem::MatchesShape(const LocalShadowFramePlan &plan,bool mater
         if(layout.sampled_layers[layer]!=(plan.has_batches[layer]&&material_sampling))return false;
     return true;
 }
-Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShadowInputs &in,
+Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
     LocalShadowFramePlan &plan,LocalShadowOutputs &out,LocalShadowLayout *layout,
     const LocalShadowLayout *retained)
 {
     out={};auto s=impl_->storage;if(!s)return Result::Success();
     if(!in.draw)
         return Failure(ErrorCode::InvalidArgument,"Local shadow draw callback is required.");
-    auto data=plan.data;
-    if(!data||!PreparedInputsMatch(*data,in)||data->storage!=s||data->consumed||
-        in.frame_slot>=s->frames.size()||!s->frames[in.frame_slot].completion.IsSatisfiedBy(in.completed)||
-        data->record_generation!=s->frames[in.frame_slot].record_generation||
+    const auto &data=plan.data;
+    if(!data||data->storage!=s||data->consumed||
+        data->record_generation!=s->frames[data->frame_slot].record_generation||
         !s->usable||impl_->pending.graph)
         return Failure(ErrorCode::InvalidState,"Local shadow frame record plan changed or is already used.");
+    const UINT slot=data->frame_slot;
+    auto &frame=s->frames[slot];
     if(retained)
     {
         if(!MatchesLayout(in,plan,*retained))
@@ -696,15 +493,15 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
         for(UINT index=0;index<retained->imports.size();++index)
             if(!retained->imports[index]||
                 retained->imports[index].value>graph.ResourceCount()||
-                retained->imports[index].kind!=(index<7?ResourceKind::Buffer:ResourceKind::Texture))
+                retained->imports[index].kind!=(index<6?ResourceKind::Buffer:ResourceKind::Texture))
                 return Failure(ErrorCode::InvalidState,"Local shadow retained import slot changed.");
     }
     for(const auto &read:in.native_reads)if(!read.version.resource||!graph.Resolve(read.version.resource))
         return Failure(ErrorCode::InvalidArgument,"Local shadow canonical geometry/material graph read is missing.");
-    for(auto *resource:{&s->frames[in.frame_slot].upload,&s->frames[in.frame_slot].metadata,
-            &s->frames[in.frame_slot].records,&s->frames[in.frame_slot].draws,
-            &s->frames[in.frame_slot].indexed,&s->frames[in.frame_slot].mesh,
-            &s->frames[in.frame_slot].counts,&s->static_bank,&s->dynamic_bank})
+    for(auto *resource:{&frame.upload,&frame.metadata,
+            &frame.records,&frame.draws,
+            &frame.indexed,&frame.mesh,
+            &s->static_bank,&s->dynamic_bank})
         if(auto certified=resource->EnsureNativeContract(s->device.Get());!certified)return certified;
     if(layout)
     {
@@ -713,8 +510,7 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
         layout->material_sampling=bool(in.declare_material_sampling);
         layout->native_reads.assign(in.native_reads.begin(),in.native_reads.end());
         for(UINT layer=0;layer<2;++layer)
-            layout->sampled_layers[layer]=plan.has_batches[layer]&&bool(in.draw)&&
-                bool(in.declare_material_sampling);
+            layout->sampled_layers[layer]=plan.has_batches[layer]&&layout->material_sampling;
     }
     std::optional<std::uint32_t> next_pass;
     if (retained) next_pass = retained->first_pass;
@@ -726,23 +522,10 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     auto ready_pass = graph.AddOrBindNextPass(next_pass, 223, "LocalShadow.ShadowDataReady");
     if (!copy_pass || !layer_passes[0] || !layer_passes[1] || !ready_pass)
         return Failure(ErrorCode::InvalidState, "Local shadow retained pass changed.");
-    auto &frame=s->frames[in.frame_slot];
     const auto draw_bytes=std::size_t(data->draw_count)*sizeof(GpuShadowDrawRecord);
-    const auto indexed_bytes=std::size_t(data->draw_count)*sizeof(IndexedCommand);
-    const auto mesh_bytes=std::size_t(data->draw_count)*sizeof(MeshCommand);
-    const auto count_bytes=std::size_t(data->batch_count)*sizeof(UINT);
-    std::memcpy(frame.mapped,data->frame.mapped,sizeof(LocalShadowMetadata));
-    std::memcpy(frame.mapped+s->record_offset,data->frame.mapped+s->record_offset,
-        std::size_t(s->profile.maximum_lights)*sizeof(GpuLocalShadowRecord));
-    if(draw_bytes)
-    {
-        std::memcpy(frame.mapped+s->draw_offset,data->frame.mapped+s->draw_offset,draw_bytes);
-        std::memcpy(frame.mapped+s->indexed_offset,data->frame.mapped+s->indexed_offset,indexed_bytes);
-        std::memcpy(frame.mapped+s->mesh_offset,data->frame.mapped+s->mesh_offset,mesh_bytes);
-    }
-    if(count_bytes)std::memcpy(frame.mapped+s->count_offset,data->frame.mapped+s->count_offset,count_bytes);
-    frame.batches=std::move(data->frame.batches);frame.clears=std::move(data->frame.clears);
-    auto &pending=impl_->pending;pending={};pending.graph=&graph;pending.slot=in.frame_slot;
+    const auto indexed_bytes=std::size_t(data->indexed_count)*sizeof(IndexedCommand);
+    const auto mesh_bytes=std::size_t(data->mesh_count)*sizeof(MeshCommand);
+    auto &pending=impl_->pending;pending={};pending.graph=&graph;pending.slot=slot;
     pending.cache=std::move(data->cache);pending.status=std::move(data->status);
     pending.opacity_owner=std::move(data->opacity_owner);
     pending.opacity_bindings=std::move(data->opacity_bindings);
@@ -763,7 +546,7 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     };
     auto upload=import(frame.upload,"LocalShadow.Upload"),meta=import(frame.metadata,"LocalShadow.Metadata"),record=import(frame.records,"LocalShadow.Records"),
         draw=import(frame.draws,"LocalShadow.DrawRecords"),index=import(frame.indexed,"LocalShadow.Indexed"),mesh_args=import(frame.mesh,"LocalShadow.Mesh"),
-        count=import(frame.counts,"LocalShadow.Counts"),statics=import(s->static_bank,"LocalShadow.StaticBank",true),dynamics=import(s->dynamic_bank,"LocalShadow.DynamicBank",true);
+        statics=import(s->static_bank,"LocalShadow.StaticBank",true),dynamics=import(s->dynamic_bank,"LocalShadow.DynamicBank",true);
     if(!imports_valid)return Failure(ErrorCode::InvalidState,"Local shadow retained resource binding changed.");
     auto &copy = *copy_pass;
     if(!retained)
@@ -771,49 +554,45 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
         copy.Read(upload,Access::CopySource);
         meta=copy.Write(meta,Access::CopyDest);record=copy.Write(record,Access::CopyDest);
         draw=copy.Write(draw,Access::CopyDest);index=copy.Write(index,Access::CopyDest);
-        mesh_args=copy.Write(mesh_args,Access::CopyDest);count=copy.Write(count,Access::CopyDest);
+        mesh_args=copy.Write(mesh_args,Access::CopyDest);
     }
     else
     {
         meta=retained->outputs[0];record=retained->outputs[1];draw=retained->outputs[2];
-        index=retained->outputs[3];mesh_args=retained->outputs[4];count=retained->outputs[5];
+        index=retained->outputs[3];mesh_args=retained->outputs[4];
     }
-    const auto record_bytes=std::size_t(s->profile.maximum_lights)*sizeof(GpuLocalShadowRecord);
-    copy.SetExecute([s,slot=in.frame_slot,draw_bytes,indexed_bytes,mesh_bytes,count_bytes,record_bytes](RenderPassContext &context)
+    const auto record_bytes=std::size_t(data->record_count)*sizeof(GpuLocalShadowRecord);
+    copy.SetExecute([s,slot,draw_bytes,indexed_bytes,mesh_bytes,record_bytes](RenderPassContext &context)
     {auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());auto &f=s->frames[slot];
         cmd->CopyBufferRegion(f.metadata.resource.Get(),0,f.upload.resource.Get(),0,sizeof(LocalShadowMetadata));
-        cmd->CopyBufferRegion(f.records.resource.Get(),0,f.upload.resource.Get(),s->record_offset,record_bytes);
-        if(draw_bytes)
-        {
-            cmd->CopyBufferRegion(f.draws.resource.Get(),0,f.upload.resource.Get(),s->draw_offset,draw_bytes);
-            cmd->CopyBufferRegion(f.indexed.resource.Get(),0,f.upload.resource.Get(),s->indexed_offset,indexed_bytes);
-            cmd->CopyBufferRegion(f.mesh.resource.Get(),0,f.upload.resource.Get(),s->mesh_offset,mesh_bytes);
-        }
-        if(count_bytes)cmd->CopyBufferRegion(f.counts.resource.Get(),0,f.upload.resource.Get(),s->count_offset,count_bytes);});
-    out.metadata=meta;out.records=record;out.draw_records=draw;out.indexed_commands=index;out.mesh_commands=mesh_args;out.command_counts=count;
+        if(record_bytes)cmd->CopyBufferRegion(f.records.resource.Get(),0,f.upload.resource.Get(),s->record_offset,record_bytes);
+        if(draw_bytes)cmd->CopyBufferRegion(f.draws.resource.Get(),0,f.upload.resource.Get(),s->draw_offset,draw_bytes);
+        if(indexed_bytes)cmd->CopyBufferRegion(f.indexed.resource.Get(),0,f.upload.resource.Get(),s->indexed_offset,indexed_bytes);
+        if(mesh_bytes)cmd->CopyBufferRegion(f.mesh.resource.Get(),0,f.upload.resource.Get(),s->mesh_offset,mesh_bytes);
+    });
+    out.metadata=meta;out.records=record;out.draw_records=draw;out.indexed_commands=index;out.mesh_commands=mesh_args;
     out.resources[LocalShadowSrvMetadata]=frame.metadata.resource.Get();
     out.resources[LocalShadowSrvRecords]=frame.records.resource.Get();
     out.resources[LocalShadowSrvStaticBank]=s->static_bank.resource.Get();
     out.resources[LocalShadowSrvDynamicBank]=s->dynamic_bank.resource.Get();
     out.resources[LocalShadowSrvDrawRecords]=frame.draws.resource.Get();
-    for(UINT i=0;i<kLocalShadowDescriptorCount;++i)out.srvs[i]=s->Srv(in.frame_slot,i);out.depth_views={s->Dsv(0),s->Dsv(1)};
-    out.indexed_arguments=frame.indexed.resource.Get();out.mesh_arguments=frame.mesh.resource.Get();out.counts_resource=frame.counts.resource.Get();
-    out.bank_extent=s->extent;out.descriptor_count=kLocalShadowDescriptorCount;
+    for(UINT i=0;i<kLocalShadowDescriptorCount;++i)out.srvs[i]=s->Srv(slot,i);out.depth_views={s->Dsv(0),s->Dsv(1)};
+    out.indexed_arguments=frame.indexed.resource.Get();out.mesh_arguments=frame.mesh.resource.Get();
     for(UINT layer=0;layer<2;++layer)
     {
         auto &pass = *layer_passes[layer];
         if(!retained)
         {
             for(auto version:{meta,record,draw})pass.Read(version,Access::ShaderRead);
-            for(auto version:{index,mesh_args,count})pass.Read(version,Access::IndirectArgs);
+            for(auto version:{index,mesh_args})pass.Read(version,Access::IndirectArgs);
             for(const auto &r:in.native_reads)pass.Read(r.version,r.access);
             if(plan.has_batches[layer]&&in.declare_material_sampling)
                 in.declare_material_sampling(pass);
         }
         auto &bank=layer?dynamics:statics;
-        bank=retained?retained->outputs[6+layer]:
+        bank=retained?retained->outputs[5+layer]:
             (s->initialized?pass.ReadWrite(bank,Access::DepthWrite):pass.Write(bank,Access::DepthWrite));
-        pass.SetExecuteChecked([s,slot=in.frame_slot,layer,callback=in.draw,outputs=out,initialize=!s->initialized](RenderPassContext &context)->Result
+        pass.SetExecuteChecked([s,slot,layer,callback=in.draw,outputs=out,initialize=!s->initialized](RenderPassContext &context)->Result
         {
             auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());const auto &f=s->frames[slot];
             // Rectangle clears cannot initialize a new placed depth subresource.
@@ -831,7 +610,7 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     if(!retained)for(auto version:{meta,record,statics,dynamics,draw})
         ready.Read(version,Access::AllShaderRead);
     ready.SetExecute([](RenderPassContext &){});out.static_bank=statics;out.dynamic_bank=dynamics;
-    if(layout)layout->outputs={meta,record,draw,index,mesh_args,count,statics,dynamics};
+    if(layout)layout->outputs={meta,record,draw,index,mesh_args,statics,dynamics};
     frame.owners=in.owners;return Result::Success();
 }
 Result LocalShadowSystem::CompleteSubmission(const RenderGraphBuilder &graph,const CompletionSet &completion,bool success)
@@ -849,11 +628,5 @@ Result LocalShadowSystem::CompleteSubmission(const RenderGraphBuilder &graph,con
         s->opacity_bindings=std::move(p.opacity_bindings);s->initialized=true;impl_->status=std::move(p.status);}
     else{s->usable=false;impl_->status.reason="Local shadow partial submission requires drain and fresh preparation.";}
     p={};return Result::Success();
-}
-Result LocalShadowSystem::ResetAfterCompletion(const CompletionSet &completed)
-{
-    if(impl_->pending.graph||(impl_->storage&&!impl_->storage->completion.IsSatisfiedBy(completed)))
-        return Failure(ErrorCode::InvalidState,"Local shadow reset requires every Direct/Compute/Copy reader completed.");
-    impl_->storage.reset();impl_->status={};return Result::Success();
 }
 } // namespace hs

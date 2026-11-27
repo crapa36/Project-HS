@@ -66,8 +66,12 @@ void EmitGeometryMesh(uint3 group_id, uint thread_id, bool shadow, bool evaluate
         SceneOutput output = EvaluateSceneVertex(input, visible, unique_vertex,
             (record.Flags & 1u) != 0u, evaluate_history && !shadow, PassValue);
         if (shadow)
-            output.Position = cached_shadow ? HsShadowProject(output.WorldPosition, PassValue)
-                : mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
+        {
+            if (cached_shadow)
+                output.Position = HsShadowProject(output.WorldPosition, PassValue, output.ShadowClipDistance);
+            else
+                output.Position = mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
+        }
         vertices[thread_id] = output;
     }
     for (uint primitive_index = thread_id; primitive_index < triangle_count; primitive_index += 64u)

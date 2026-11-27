@@ -138,8 +138,8 @@ constexpr std::uint32_t kUiHeight = 1'080;
 constexpr std::uint32_t kPostTextureDescriptorCount = 10;
 constexpr std::uint32_t kCharacterDescriptorCount = 3;
 constexpr std::uint32_t kMonsterPbrDescriptorCount = 5;
-constexpr std::uint32_t kEnvironmentTextureCount = 20;
-constexpr std::uint32_t kEnvironmentDescriptorCount = 22;
+constexpr std::uint32_t kEnvironmentTextureCount = 21;
+constexpr std::uint32_t kEnvironmentDescriptorCount = 23;
 constexpr std::array<DXGI_FORMAT, kPostTextureDescriptorCount> kPostTextureSrvFormats{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R32_UINT,
     DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -170,7 +170,7 @@ constexpr std::array<D3D12_SRV_DIMENSION, kEnvironmentDescriptorCount> kEnvironm
     D3D12_SRV_DIMENSION_TEXTURE2DARRAY, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
     D3D12_SRV_DIMENSION_TEXTURE2DARRAY, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
     D3D12_SRV_DIMENSION_TEXTURE2DARRAY, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-    D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+    D3D12_SRV_DIMENSION_TEXTURE2DARRAY, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
     D3D12_SRV_DIMENSION_TEXTURE2D, D3D12_SRV_DIMENSION_TEXTURE2D};
 constexpr std::array<DXGI_FORMAT, kEnvironmentDescriptorCount> kEnvironmentSrvFormats{
     DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC5_UNORM,
@@ -180,7 +180,7 @@ constexpr std::array<DXGI_FORMAT, kEnvironmentDescriptorCount> kEnvironmentSrvFo
     DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB,
     DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB,
     DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT};
+    DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT};
 constexpr std::uint32_t kVfxGradientDescriptorCount = 1;
 constexpr std::uint32_t kCharacterTextureSize = 2'048;
 constexpr std::uint32_t kBaseTextureDescriptorCount =
@@ -217,23 +217,21 @@ constexpr std::uint32_t kVisibilityUavDescriptorCount = 14;
 constexpr std::uint32_t kMaterialParameterDescriptorOffset =
     kVisibilityUavDescriptorOffset + kVisibilityUavDescriptorCount;
 constexpr std::uint32_t kViewDescriptorOffset = kMaterialParameterDescriptorOffset + 1;
-constexpr std::uint32_t kViewDescriptorCount = 13;
+constexpr std::uint32_t kViewDescriptorCount = 7;
 constexpr std::uint32_t kCharacterBindingDescriptorOffset = kViewDescriptorOffset + kViewDescriptorCount;
 constexpr std::uint32_t kProbeDescriptorOffset = kCharacterBindingDescriptorOffset + 1;
 constexpr std::uint32_t kLightListDescriptorOffset = kProbeDescriptorOffset + 3;
 constexpr std::uint32_t kVirtualShadowDescriptorOffset = kLightListDescriptorOffset + kLightListResourceCount;
 constexpr std::uint32_t kLocalProbeDescriptorOffset = kVirtualShadowDescriptorOffset + kVirtualShadowDescriptorCount;
 constexpr std::uint32_t kVolumetricDescriptorOffset = kLocalProbeDescriptorOffset + kLocalProbeSrvCount;
-constexpr std::uint32_t kHlodDescriptorOffset = kVolumetricDescriptorOffset + kVolumetricDescriptorCount;
+constexpr std::uint32_t kHlodDescriptorOffset = kVolumetricDescriptorOffset + kVolumetricFrameDescriptorCount;
 constexpr std::uint32_t kLocalShadowDescriptorOffset = kHlodDescriptorOffset + 2;
 constexpr std::uint32_t kTextureFeedbackDescriptorOffset = kLocalShadowDescriptorOffset + kLocalShadowDescriptorCount;
 constexpr std::uint32_t kVfxScreenReadDescriptorOffset = kTextureFeedbackDescriptorOffset + kTextureFeedbackDescriptorCount;
 constexpr std::uint32_t kEntitySurfaceNoiseDescriptorOffset = kVfxScreenReadDescriptorOffset + 1;
 constexpr std::uint32_t kDecalSurfaceDescriptorOffset = kEntitySurfaceNoiseDescriptorOffset + 1;
 constexpr std::uint32_t kLayeredTranslucencyDescriptorOffset = kDecalSurfaceDescriptorOffset + kDecalSurfaceDescriptorCount;
-constexpr std::uint32_t kSceneFrameTableCount = kLayeredTranslucencyDescriptorOffset - kTemporalTextureDescriptorOffset;
-constexpr std::uint32_t kVolumetricFrameTableOffset = kLayeredTranslucencyDescriptorOffset + kLayeredTranslucencyDescriptorsPerFrame;
-constexpr std::uint32_t kViewSkinDescriptorOffset = kVolumetricFrameTableOffset + kVolumetricFrameDescriptorCount;
+constexpr std::uint32_t kViewSkinDescriptorOffset = kLayeredTranslucencyDescriptorOffset + kLayeredTranslucencyDescriptorsPerFrame;
 constexpr std::uint32_t kTextureDescriptorCount = kViewSkinDescriptorOffset + 4;
 struct VolumetricFrameInputCopy { std::uint32_t target, source, count; };
 constexpr std::array kVolumetricFrameInputCopies{
@@ -264,7 +262,7 @@ constexpr std::uint32_t kSurfaceHistoryRtvOffset = kTemporalRtvOffset + 2;
 constexpr std::uint32_t kVisibilityRtvOffset = kSurfaceHistoryRtvOffset + 1;
 constexpr std::uint32_t kMaterialSidecarRtvOffset = kVisibilityRtvOffset + 2;
 constexpr std::uint32_t kViewRtvOffset = kMaterialSidecarRtvOffset + 2;
-constexpr std::uint32_t kViewRtvCount = 7;
+constexpr std::uint32_t kViewRtvCount = 6;
 constexpr std::uint32_t kLightingAuxRtvOffset = kViewRtvOffset + kViewRtvCount;
 constexpr std::uint32_t kLightingAuxRtvCount = 2;
 constexpr std::uint32_t kOutputRtvOffset = kLightingAuxRtvOffset + kLightingAuxRtvCount;
@@ -946,24 +944,6 @@ struct NativeGraphicsCapabilitySnapshot
 
 struct D3D12Renderer::Impl
 {
-    struct NativeBudgetObservation
-    {
-        DXGI_QUERY_VIDEO_MEMORY_INFO last_valid{};
-        std::chrono::steady_clock::time_point observed_at{};
-        std::chrono::steady_clock::time_point attempted_at{};
-        std::uint64_t success_sequence{};
-        HRESULT last_result{E_PENDING};
-        bool valid{}, supported{true};
-    };
-    struct HostBudgetObservation
-    {
-        MEMORYSTATUSEX last_valid{};
-        std::chrono::steady_clock::time_point observed_at{};
-        std::chrono::steady_clock::time_point attempted_at{};
-        std::uint64_t success_sequence{};
-        DWORD last_error{};
-        bool valid{}, last_attempt_succeeded{};
-    };
 #if defined(HS_DEVELOPMENT_TOOLS)
     RendererStartupTimings startup_timings;
 #endif
@@ -1111,7 +1091,7 @@ struct D3D12Renderer::Impl
         ViewState state;
         DisplayState display_state;
         DynamicResolutionController dynamic_resolution_controller;
-        GpuPassTimings completed_gpu_timings;
+        GpuFrameTiming completed_gpu_timings;
         std::uint64_t dynamic_resolution_sample_id{};
         std::uint64_t timing_source_sequence{};
         CompletionSet timing_source_output_completion;
@@ -1172,13 +1152,11 @@ struct D3D12Renderer::Impl
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] RendererDiagnosticsMemory DiagnosticsMemory() const;
 #endif
-    [[nodiscard]] Result RefreshBudgetObservations();
     [[nodiscard]] ResidencySegment ResidencySegmentForHeap(D3D12_HEAP_TYPE type) const noexcept;
     [[nodiscard]] bool ResidencySegmentForAllocation(
         const D3D12MA::ALLOCATION_DESC &, ResidencySegment &) const noexcept;
     void SampleAllocatorBudgetStats(bool local_absorbed, bool nonlocal_absorbed) noexcept;
-    [[nodiscard]] ResidencyTicket RegisterNativeAllocation(ResidencyCategory category,
-        std::uint64_t bytes, bool pinned, ResidencySegment segment = ResidencySegment::Local);
+    [[nodiscard]] ResidencyTicket RegisterNativeAllocation(std::uint64_t bytes, bool pinned, ResidencySegment segment = ResidencySegment::Local);
     struct StaticDrawData
     {
         struct ShadowBase
@@ -1356,7 +1334,7 @@ struct D3D12Renderer::Impl
     [[nodiscard]] Result CreateSharedDescriptorHeaps();
     void InitializeFrameSamplerDescriptors(std::uint32_t frame) noexcept;
     void PublishFrameDescriptors(std::uint32_t frame_slot, D3D12_CPU_DESCRIPTOR_HANDLE decals = {},
-        D3D12_CPU_DESCRIPTOR_HANDLE translucency = {}) const noexcept;
+        D3D12_CPU_DESCRIPTOR_HANDLE translucency = {}, D3D12_CPU_DESCRIPTOR_HANDLE volumetrics = {}) const noexcept;
     [[nodiscard]] Result CreateClusterPipelines(const RendererConfig &pipeline_config);
     [[nodiscard]] Result PrepareReconstructionProvider(const RendererReconstructionRequest *,
         bool dynamic_resolution, float minimum_percent, float maximum_percent, ViewExtent output,
@@ -1484,7 +1462,7 @@ struct D3D12Renderer::Impl
     [[nodiscard]] RendererFeaturePlan ResolveFeatures(const RendererConfig &) const noexcept;
     [[nodiscard]] Result PrepareLightList(const OwnedView &, const RendererConfig &, ViewExtent, LightListCandidate &) const;
     [[nodiscard]] Result PrepareMeshMaterialBindings(ID3D12GraphicsCommandList *,
-        std::vector<AllocationResource> &uploads);
+        std::vector<AllocationResource> &uploads, std::span<const std::vector<std::array<float, 3>>> optical_ratios);
     [[nodiscard]] ClusterFrameRecordData PrepareClusterFrameRecordData(std::uint32_t frame_slot,
         bool visibility) const;
     [[nodiscard]] Result AddClusterFramePasses(std::uint32_t frame_slot,
@@ -1572,7 +1550,7 @@ struct D3D12Renderer::Impl
                                           const D3D12_RESOURCE_DESC &resource,
                                           D3D12_RESOURCE_STATES initial_state,
                                           const D3D12_CLEAR_VALUE *clear = nullptr);
-    [[nodiscard]] Result UpdateResidencyBudget();
+    void UpdateResidencyBudget(std::chrono::milliseconds interval = std::chrono::seconds(1));
     [[nodiscard]] Result TryRelieveStreamingPressure(std::uint64_t bytes,
         std::uint32_t priority, bool need_cluster_slot = false,
         bool for_hlod_admission = false);
@@ -1608,7 +1586,7 @@ struct D3D12Renderer::Impl
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] Result PrepareTextureUploadTimestamps(FrameContext &frame);
 #endif
-    [[nodiscard]] GpuPassTimings ReadFrameGpuTimings(const FrameContext &frame) const;
+    [[nodiscard]] GpuFrameTiming ReadFrameGpuTimings(const FrameContext &frame) const;
     [[nodiscard]] Result WaitForGpu();
     [[nodiscard]] Result CheckDevice(HRESULT result, std::string_view operation);
     void TransitionTexture(ID3D12Resource *resource, D3D12_RESOURCE_STATES before,
@@ -1658,8 +1636,7 @@ struct D3D12Renderer::Impl
     ResidencyManager residency;
     EssentialBootstrapAdmission essential_bootstrap_admission;
     bool essential_bootstrap_active{};
-    NativeBudgetObservation local_budget_observation, nonlocal_budget_observation;
-    HostBudgetObservation host_budget_observation;
+    std::chrono::steady_clock::time_point last_budget_poll{};
     bool adapter_unified_memory{};
     bool adapter_architecture_observed{};
     StreamingManager streaming;
@@ -1690,7 +1667,6 @@ struct D3D12Renderer::Impl
     std::uint32_t next_static_instance_generation{1};
     std::vector<std::shared_ptr<StaticGpuScene>> retired_static_gpu_scenes;
     bool static_scene_fence_unreliable{};
-    std::uint64_t static_scene_upload_count{};
     std::array<float, kEnvironmentMaterialNames.size()> environment_variant_radii{};
     PersistentGpuSceneSlots dynamic_scene_slots;
     std::array<ComPtr<ID3D12Resource>, kFrameCount> back_buffers;
@@ -1803,14 +1779,14 @@ struct D3D12Renderer::Impl
 #undef HS_TERRAIN_U1
         bool operator==(const GpuTerrainPlaneMip &) const = default;
     };
-    static_assert(sizeof(GpuTerrainPlaneMip)==16);
+    static_assert(sizeof(GpuTerrainPlaneMip)==12);
     static std::optional<TerrainSection> TerrainSectionFrom(const RenderInstance &);
     [[nodiscard]] Result TerrainPageSourceIdentity(std::array<std::byte,32> &) const;
     UINT TerrainSectionIndex(bool immutable, std::size_t source_ordinal, const RenderInstance &) const;
     struct TerrainPagePreparation;
     std::shared_ptr<TerrainPagePreparation> pending_terrain_pages;
 #if defined(HS_OFFLINE_PROBE_BAKER)
-    [[nodiscard]] Result BakeTerrainPages(const std::shared_ptr<const StaticRenderScene> &,
+    [[nodiscard]] Result BakeTerrainPages(const RenderInstance &terrain,
         std::shared_ptr<TerrainPagePreparation> &);
 #endif
     std::vector<TerrainSection> static_terrain_sections;
@@ -2012,7 +1988,6 @@ struct D3D12Renderer::Impl
 #if defined(HS_DEVELOPMENT_TOOLS)
     RendererDiagnosticsRecorder diagnostics;
 #endif
-    GpuPassTimings completed_gpu_timings;
     struct SourceTimingHistory
     {
         SourceTimingEndpoint latest;

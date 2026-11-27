@@ -144,14 +144,6 @@ RendererAssetIo::RendererAssetIo() : impl_(std::make_unique<Impl>()) {}
 RendererAssetIo::~RendererAssetIo() = default;
 bool RendererAssetIo::HasPendingReads() const noexcept { return !impl_->reads.empty(); }
 void RendererAssetIo::SetWaitForReads(bool wait) noexcept { wait_for_reads_ = wait; }
-bool RendererAssetIo::NativeEnabled() const noexcept
-{
-#if HS_WITH_DIRECTSTORAGE
-    return static_cast<bool>(impl_->transport);
-#else
-    return false;
-#endif
-}
 Result RendererAssetIo::Initialize(bool native_enabled, std::uint32_t staging_bytes,
                                    ResidencyManager &residency)
 {

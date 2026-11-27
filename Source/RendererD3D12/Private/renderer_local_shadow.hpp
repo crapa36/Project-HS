@@ -21,7 +21,7 @@ inline constexpr std::uint32_t kLocalShadowMaximumFaces = 6;
 inline bool LocalShadowCasterChanged(const VirtualShadowCaster &c, bool current_static, bool previous_static) noexcept
 {
     const auto &a=c.current_bounds;const auto &b=c.previous_bounds;
-    return c.force_content_invalidation||c.present!=c.previous_present||c.instance_generation!=c.previous_generation||
+    return c.present!=c.previous_present||c.instance_generation!=c.previous_generation||
         c.current_revisions!=c.previous_revisions||c.current_cut_revision!=c.previous_cut_revision||
         a.x!=b.x||a.y!=b.y||a.z!=b.z||a.w!=b.w||current_static!=previous_static;
 }
@@ -29,9 +29,9 @@ inline bool LocalShadowDynamicCasterChanged(const VirtualShadowCaster &c, bool c
 {
     const bool current=c.present&&!current_static, previous=c.previous_present&&!previous_static;
     if(!current&&!previous)return false;
-    return (current&&(c.skin||c.wind||c.animated_alpha))||
+    return (current&&(c.skin||c.wind))||
         LocalShadowCasterChanged(c,current_static,previous_static)||c.skin!=c.previous_skin||
-        c.wind!=c.previous_wind||c.animated_alpha!=c.previous_animated_alpha;
+        c.wind!=c.previous_wind;
 }
 
 struct LocalShadowProfile
@@ -44,7 +44,7 @@ struct LocalShadowProfile
 };
 struct alignas(16) LocalShadowMetadata
 {
-    DirectX::XMUINT4 counts{}; // Fixed record count, selected count, tile count, enabled.
+    DirectX::XMUINT4 counts{}; // Published record extent, selected count, tile count, enabled.
     DirectX::XMFLOAT4 bank{}; // Width, height, columns, tile extent including guard.
     DirectX::XMFLOAT4 options{}; // Inner resolution, guard, depth bias, normal bias metres.
     DirectX::XMUINT4 frame{}; // Render ID lo/hi, overflow light count, unsupported light count.
@@ -92,13 +92,11 @@ struct LocalShadowLightReference
 struct LocalShadowOutputs
 {
     ResourceVersion metadata, records, static_bank, dynamic_bank, draw_records;
-    ResourceVersion indexed_commands, mesh_commands, command_counts;
+    ResourceVersion indexed_commands, mesh_commands;
     std::array<ID3D12Resource *,kLocalShadowDescriptorCount> resources{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,kLocalShadowDescriptorCount> srvs{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,2> depth_views{};
-    ID3D12Resource *indexed_arguments{}, *mesh_arguments{}, *counts_resource{};
-    ViewExtent bank_extent;
-    std::uint32_t descriptor_count{};
+    ID3D12Resource *indexed_arguments{}, *mesh_arguments{};
     // Same pending graph/cache snapshot as records; valid until CompleteSubmission.
     std::span<const LocalShadowLightReference> light_records;
 };
@@ -116,7 +114,7 @@ struct LocalShadowInputs
     std::uint64_t rendered_frame_id{};
     // Snapshot of actual shadow opacity bindings from the resident Generation.
     std::shared_ptr<const void> opacity_owner;
-    std::span<const LocalShadowOpacityBinding> opacity_bindings;
+    std::vector<LocalShadowOpacityBinding> opacity_bindings;
     std::uint32_t frame_slot{};
     CompletionSet completed;
     bool reset_cache{};
@@ -130,7 +128,10 @@ struct LocalShadowInputs
     std::uint64_t stable_caster_revision{};
     std::span<const VirtualShadowDrawGroup> draw_groups;
     // A masked/unknown material may animate without changing caster revisions.
-    std::span<const std::uint8_t> temporal_opacity_groups;
+    std::vector<std::uint8_t> temporal_opacity_groups;
+};
+struct LocalShadowGraphInputs
+{
     std::span<const VirtualShadowNativeRead> native_reads;
     std::vector<std::shared_ptr<const void>> owners; // Placed geometry/material backing, if not renderer-owned.
     // Same 24B indexed / 16B mesh signatures and root6 DWORD0 as VirtualShadow.
@@ -142,8 +143,8 @@ struct LocalShadowInputs
 struct LocalShadowLayout
 {
     std::uint64_t storage_generation{};
-    std::array<ResourceHandle,9> imports{}; // upload, six frame buffers, two banks
-    std::array<ResourceVersion,8> outputs{}; // six buffers, static and dynamic banks
+    std::array<ResourceHandle,8> imports{}; // upload, five frame buffers, two banks
+    std::array<ResourceVersion,7> outputs{}; // five buffers, static and dynamic banks
     std::uint32_t first_pass{};
     std::vector<VirtualShadowNativeRead> native_reads;
     bool initialized{}, material_sampling{};
@@ -182,12 +183,10 @@ class LocalShadowSystem
     [[nodiscard]] Result Prepare(ID3D12Device *,D3D12MA::Allocator *,const LocalShadowProfile &,
         LocalShadowCandidate &) const;
     [[nodiscard]] Result Commit(LocalShadowCandidate &&,const CompletionSet &completed);
-    [[nodiscard]] Result PrepareFrameRecordData(const LocalShadowInputs &,LocalShadowFramePlan &);
-    [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalShadowInputs &,
-        LocalShadowOutputs &,LocalShadowLayout *layout=nullptr);
-    [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalShadowInputs &,
+    [[nodiscard]] Result PrepareFrameRecordData(LocalShadowInputs &&,LocalShadowFramePlan &);
+    [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalShadowGraphInputs &,
         LocalShadowFramePlan &,LocalShadowOutputs &,LocalShadowLayout *layout=nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalShadowInputs &,
+    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalShadowGraphInputs &,
         LocalShadowFramePlan &,const LocalShadowLayout &,LocalShadowOutputs &);
     [[nodiscard]] bool MatchesShape(const LocalShadowFramePlan &,bool material_sampling,
         const LocalShadowLayout &) const noexcept;
@@ -197,9 +196,9 @@ class LocalShadowSystem
     [[nodiscard]] LocalShadowStatus Status() const;
     // Called only after all old submissions have reliably completed.
   private:
-    [[nodiscard]] bool MatchesLayout(const LocalShadowInputs &,
+    [[nodiscard]] bool MatchesLayout(const LocalShadowGraphInputs &,
         const LocalShadowFramePlan &,const LocalShadowLayout &) const noexcept;
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const LocalShadowInputs &,
+    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const LocalShadowGraphInputs &,
         LocalShadowFramePlan &,LocalShadowOutputs &,LocalShadowLayout *,
         const LocalShadowLayout *);
     struct Impl;

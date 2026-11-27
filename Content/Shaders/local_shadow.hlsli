@@ -46,21 +46,14 @@ float4 HsLocalShadowFaceTile(uint index,uint face)
 bool HsLocalShadowIsDraw(uint pass) {return (pass&0xc0000000u)==0x40000000u;}
 HsLocalShadowDrawRecord HsLocalShadowLoadDraw(uint pass)
 {return HsLocalShadowDrawRecords[pass&0x3fffffffu];}
-float4 HsLocalShadowClipDistance(float3 world,uint pass)
-{
-    if(!HsLocalShadowIsDraw(pass))return 1.0;
-    const HsLocalShadowDrawRecord draw=HsLocalShadowLoadDraw(pass);
-    const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.reserved);
-    const float4 projected=mul(float4(world,1.0),HsLocalShadowFaceMatrix(draw.page_entry,draw.reserved));
-    const float enlarged=1.0+2.0*tile.w/tile.z;
-    return float4(projected.xy+enlarged*projected.w,enlarged*projected.w-projected.xy);
-}
-float4 HsLocalShadowProject(float3 world,uint pass)
+float4 HsLocalShadowProject(float3 world,uint pass,out float4 clip_distance)
 {
     const HsLocalShadowDrawRecord draw=HsLocalShadowLoadDraw(pass);
     const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.reserved);
     const float4 bank=asfloat(HsLocalShadowMetadata.Load4(HS_LOCAL_SHADOW_METADATA_BANK));
     const float4 h=mul(float4(world,1.0),HsLocalShadowFaceMatrix(draw.page_entry,draw.reserved));
+    const float enlarged=1.0+2.0*tile.w/tile.z;
+    clip_distance=float4(h.xy+enlarged*h.w,enlarged*h.w-h.xy);
     // Retain homogeneous Z/W (perspective depth) while embedding the face in
     // the full-bank viewport. The custom clip distance admits its guard region.
     const float2 pixel_w=(tile.xy+tile.w+0.5*tile.z)*h.w+h.xy*float2(0.5,-0.5)*tile.z;

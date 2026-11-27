@@ -19,8 +19,6 @@ bool HsClassifiedVariant(uint2 visibility, HsRasterRecord record,
                          GeometryDrawRecord geometry, out uint variant)
 {
     variant = HsRasterVariant(record);
-    if ((geometry.Flags & 16u) != 0u || geometry.MaterialBindingSet == 0u)
-        return variant < HsCharacterVisibilityVariantBegin;
     // Multiple material slots share one draw. Classify each canonical primitive by
     // its provoking vertex instead of a draw-wide material/variant guess.
     if (geometry.PageSlot >= HsGeometryPageCapacity || geometry.IndexCount == 0u ||
@@ -31,8 +29,10 @@ bool HsClassifiedVariant(uint2 visibility, HsRasterRecord record,
     const uint descriptors = 1u + geometry.PageSlot * 4u;
     const uint vertex = GeometryBuffers[NonUniformResourceIndex(descriptors + 1u)].Load(visibility.y * 12u);
     const uint slot = LoadGeometryVertex(descriptors, vertex).Material;
-    uint2 material_bindings;
-    return HsClassifiedMaterialVariant(record, geometry, slot, variant, material_bindings);
+    const uint ordinal = HsMeshMaterialOrdinals(geometry.MaterialBindingSet, slot).x;
+    if (!HsCharacterOpaqueOrdinalValid(ordinal)) return false;
+    variant = HsCharacterVisibilityVariantBegin + ordinal;
+    return true;
 }
 
 #endif

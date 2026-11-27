@@ -298,7 +298,7 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     return (1u << current) | (1u << target);
 }
 
-bool SphereInFrustum(float3 center, float radius, float4x4 view_projection)
+bool SphereInFrustum(float3 center, float radius, float4x4 view_projection, uint view)
 {
     // Row-vector clip coordinates: planes are c3 +/- c0, c3 +/- c1, c2, c3 - c2.
     const float4 c0 = float4(view_projection._11, view_projection._21,
@@ -309,7 +309,8 @@ bool SphereInFrustum(float3 center, float radius, float4x4 view_projection)
                              view_projection._33, view_projection._43);
     const float4 c3 = float4(view_projection._14, view_projection._24,
                              view_projection._34, view_projection._44);
-    const float4 planes[6] = {c3 + c0, c3 - c0, c3 + c1, c3 - c1, c2, c3 - c2};
+    const float4 planes[6] = {c3 + c0, c3 - c0, c3 + c1, c3 - c1, c2,
+                              view == 0u ? c3 - c2 : float4(0, 0, 0, 1)};
     [unroll]
     for (uint index = 0; index < 6; ++index)
         if (dot(float4(center, 1.0), planes[index]) <
@@ -459,7 +460,7 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
             ResolveVisibilitySphere(instance, draw, center, radius);
             selected_mask = ResolveFamilyLod(input_range, view, pages,
                 instance, center, radius, draw, selected);
-            visible = SphereInFrustum(center, radius, view_projection) &&
+            visible = SphereInFrustum(center, radius, view_projection, view) &&
                 ((GeometryDrawRecords.Load(input_range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) != 0u);
             if (visible && view == 0u && GrassDeformationRadius >= 0.0)
@@ -594,7 +595,7 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
                 float3 center;
                 float radius;
                 ResolveVisibilitySphere(instance, draw, center, radius);
-                visible = SphereInFrustum(center, radius, view_projection) &&
+                visible = SphereInFrustum(center, radius, view_projection, group_id.y) &&
                     ((GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
                     (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << group_id.y)) != 0u);
                 if (visible && group_id.y == 0 && GrassDeformationRadius >= 0.0)
@@ -683,7 +684,7 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
             ResolveVisibilitySphere(instance, draw, center, radius);
             visible = ((GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & 1u) != 0u) &&
-                SphereInFrustum(center, radius, ViewProjection) &&
+                SphereInFrustum(center, radius, ViewProjection, 0u) &&
                 !SphereOccludedByHzb(center, radius, ViewProjection);
         }
         visible_flags[thread_id] = visible ? 1u : 0u;

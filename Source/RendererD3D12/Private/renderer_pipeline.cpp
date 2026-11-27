@@ -197,18 +197,10 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     material_parameter_range.OffsetInDescriptorsFromTableStart =
         kMaterialParameterDescriptorOffset - kTemporalTextureDescriptorOffset;
     D3D12_DESCRIPTOR_RANGE1 view_range = geometry_range;
-    view_range.NumDescriptors = 5;
+    view_range.NumDescriptors = kViewDescriptorCount;
     view_range.BaseShaderRegister = 0;
     view_range.RegisterSpace = 9;
     view_range.OffsetInDescriptorsFromTableStart = kViewDescriptorOffset - kTemporalTextureDescriptorOffset;
-    D3D12_DESCRIPTOR_RANGE1 exposure_srv_range = view_range;
-    exposure_srv_range.NumDescriptors = 2;
-    exposure_srv_range.RegisterSpace = 10;
-    exposure_srv_range.OffsetInDescriptorsFromTableStart += 5;
-    D3D12_DESCRIPTOR_RANGE1 ambient_range = view_range;
-    ambient_range.NumDescriptors = 2;
-    ambient_range.BaseShaderRegister = 5;
-    ambient_range.OffsetInDescriptorsFromTableStart += 11;
     D3D12_DESCRIPTOR_RANGE1 character_binding_range = material_parameter_range;
     character_binding_range.BaseShaderRegister = 1;
     character_binding_range.OffsetInDescriptorsFromTableStart = kCharacterBindingDescriptorOffset - kTemporalTextureDescriptorOffset;
@@ -224,25 +216,25 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     const std::array history_geometry_ranges{
         temporal_input_range, geometry_range, surface_range,
         visibility_srv_range, visibility_uav_range, material_parameter_range,
-        view_range, exposure_srv_range, ambient_range, character_binding_range, probe_range, light_range,
+        view_range, character_binding_range, probe_range, light_range,
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kVirtualShadowDescriptorCount, 0, 21,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kVirtualShadowDescriptorOffset - kTemporalTextureDescriptorOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLocalProbeSrvCount, 0, 23,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kLocalProbeDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 24,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_VM_CONSTANT_REGISTER, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
             kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 14, 0, 24,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvHeroes - VmSrvDepth, VmSrvDepth, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + 1},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 9, 0, 24,
+            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmSrvDescriptorDepth},
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, VmUavCount, VmUavMedium, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + 15},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 14, 24,
+            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmUavDescriptorMedium},
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvCount - VmSrvHeroes, VmSrvHeroes, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + 24},
+            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmSrvDescriptorHeroes},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 25,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kHlodDescriptorOffset - kTemporalTextureDescriptorOffset},
@@ -261,9 +253,6 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 35,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kEntitySurfaceNoiseDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_DECAL_CONSTANT_REGISTER, HS_DECAL_SPACE,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
-            kDecalSurfaceDescriptorOffset - kTemporalTextureDescriptorOffset + kDecalSurfaceCbvOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kDecalSurfaceSrvCount, DecalSurfaceSrvDepth, HS_DECAL_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kDecalSurfaceDescriptorOffset - kTemporalTextureDescriptorOffset + kDecalSurfaceSrvOffset},
@@ -723,21 +712,12 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         result = device.As(&mesh_device);
         if (FAILED(result)) return HResultFailure("Query mesh pipeline device", result);
     }
-    const auto is_conventional_shadow = [](const D3D12_GRAPHICS_PIPELINE_STATE_DESC &graphics) {
-        return graphics.NumRenderTargets == 0 && graphics.DSVFormat == kDepthFormat &&
-               graphics.DepthStencilState.DepthEnable &&
-               graphics.DepthStencilState.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL &&
-               graphics.DepthStencilState.DepthFunc == D3D12_COMPARISON_FUNC_GREATER_EQUAL &&
-               graphics.RasterizerState.FillMode == D3D12_FILL_MODE_SOLID &&
-               graphics.RasterizerState.DepthClipEnable &&
-               graphics.RasterizerState.DepthBias == -800 &&
-               graphics.RasterizerState.SlopeScaledDepthBias == -1.5f;
-    };
     const auto create_shadow_graphics = [&](const D3D12_GRAPHICS_PIPELINE_STATE_DESC *graphics,
                                             REFIID iid, void **output) -> HRESULT {
         const auto created = pipeline_cache.CreateGraphics(graphics, iid, output);
-        if (FAILED(created) || !is_conventional_shadow(*graphics)) return created;
+        if (FAILED(created)) return created;
         auto virtual_graphics = *graphics;
+        virtual_graphics.RasterizerState.DepthClipEnable = TRUE;
         virtual_graphics.RasterizerState.DepthBias = 0;
         ComPtr<ID3D12PipelineState> virtual_pipeline;
         const auto virtual_created = pipeline_cache.CreateGraphics(
@@ -756,9 +736,10 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         const auto created = pipeline_cache.CreateMesh(mesh_device.Get(), graphics,
             {shader.data(), shader.size()}, pair.mesh.ReleaseAndGetAddressOf());
         if (FAILED(created)) return HResultFailure("Create mesh frontend PSO", created);
-        if (is_conventional_shadow(graphics))
+        if (virtual_shadow_indexed_pipelines.contains(indexed))
         {
             auto virtual_graphics = graphics;
+            virtual_graphics.RasterizerState.DepthClipEnable = TRUE;
             virtual_graphics.RasterizerState.DepthBias = 0;
             ComPtr<ID3D12PipelineState> virtual_pipeline;
             const auto virtual_created = pipeline_cache.CreateMesh(mesh_device.Get(), virtual_graphics,
@@ -840,6 +821,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     // Reversed-Z stores larger depths toward the light. Bias casters away
     // from the light, matching the GREATER_EQUAL comparison and reversed projection.
     shadow_state.RasterizerState.DepthBias = -800;
+    // Casters beyond the directional near plane can still shadow receivers inside it.
+    shadow_state.RasterizerState.DepthClipEnable = FALSE;
     shadow_state.RasterizerState.SlopeScaledDepthBias = -1.5f;
     result = create_shadow_graphics(&shadow_state, IID_PPV_ARGS(&shadow_pipeline));
     if (FAILED(result))

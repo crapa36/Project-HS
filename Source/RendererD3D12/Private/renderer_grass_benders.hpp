@@ -67,21 +67,21 @@ template<class Bender, std::size_t Extent>
     }
     return result;
 }
-[[nodiscard]] inline GrassBenderSelection SelectGrassBenders(std::span<const RenderInstance> instances)
+[[nodiscard]] inline GrassBenderSelection SelectGrassBenders(const RenderInstance *player,
+    std::span<const RenderInstance> monsters)
 {
     GrassBenderSelection result;
-    const auto player = std::ranges::find(instances, RenderMesh::Archer, &RenderInstance::mesh);
-    if (player == instances.end()) return result;
-    result.instances[result.count++] = &*player;
+    if (!player) return result;
+    result.instances[result.count++] = player;
     struct Candidate { float distance; const RenderInstance *instance; };
     std::vector<Candidate> candidates;
-    for (const auto &source : instances)
-        if (source.mesh >= RenderMesh::MonsterMelee && source.mesh <= RenderMesh::BossFinal)
-        {
-            const auto dx = source.position.x - player->position.x;
-            const auto dz = source.position.z - player->position.z;
-            candidates.push_back({dx * dx + dz * dz, &source});
-        }
+    candidates.reserve(monsters.size());
+    for (const auto &source : monsters)
+    {
+        const auto dx = source.position.x - player->position.x;
+        const auto dz = source.position.z - player->position.z;
+        candidates.push_back({dx * dx + dz * dz, &source});
+    }
     const auto count = std::min(candidates.size(), result.instances.size() - 1);
     std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(),
         [](const auto &a, const auto &b) {

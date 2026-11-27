@@ -335,7 +335,7 @@ Result D3D12Renderer::Impl::PrepareHlodStaticScene(
             kFrameCount, reader, candidate); !result) return result;
         if (candidate.DefaultBytes() > default_bytes || candidate.UploadBytes() > upload_bytes)
             return HlodFailure("HLOD allocations exceed their admitted native requirements.");
-        const auto ticket = RegisterNativeAllocation(ResidencyCategory::Geometry, candidate.DefaultBytes(), true,
+        const auto ticket = RegisterNativeAllocation(candidate.DefaultBytes(), true,
             ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
         if (!ticket) return HlodFailure("Could not account HLOD selection allocations.");
         struct PendingTickets
@@ -345,7 +345,7 @@ Result D3D12Renderer::Impl::PrepareHlodStaticScene(
             ~PendingTickets() { if (resource) static_cast<void>(residency.ReleaseNow(resource));
                                 if (upload) static_cast<void>(residency.ReleaseNow(upload)); }
         } pending{residency, ticket, {}};
-        const auto upload_ticket = RegisterNativeAllocation(ResidencyCategory::Staging, candidate.UploadBytes(), true,
+        const auto upload_ticket = RegisterNativeAllocation(candidate.UploadBytes(), true,
             upload_segment);
         if (!upload_ticket) return HlodFailure("Could not account HLOD upload allocation.");
         pending.upload = upload_ticket;
@@ -477,8 +477,7 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
         AllocationResource next;
         D3D12MA::ALLOCATION_DESC allocation{}; allocation.HeapType = heap;
         if (auto result = CreateAllocation(next, allocation, description, state); !result) return result;
-        const auto next_ticket = RegisterNativeAllocation(ResidencyCategory::Staging,
-            next.allocation->GetSize(), false, ResidencySegmentForHeap(heap));
+        const auto next_ticket = RegisterNativeAllocation(next.allocation->GetSize(), false, ResidencySegmentForHeap(heap));
         if (!next_ticket) return HlodFailure("Could not account HLOD frame staging.");
         static_cast<void>(residency.ReleaseNow(ticket));
         next.graph_access = heap == D3D12_HEAP_TYPE_UPLOAD ? Access::ShaderRead : Access::CopyDest;

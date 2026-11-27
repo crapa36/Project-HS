@@ -2,9 +2,11 @@
 #include <hs/render_data/geometry_descriptor.hpp>
 #include <hs/render_data/material_descriptor.hpp>
 #include <hs/core/cooked_format.hpp>
+#include "render_asset_format_internal.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -82,9 +84,17 @@ void Dependencies(const GeometryMetadata& m,std::span<const std::string>d,std::s
         Require(index==kNoGeometryDependency || (index<d.size() && index!=m.page_dependency_index && d[index].starts_with("render/") && d[index].ends_with(".rpkg")),"invalid fallback dependency");
 }
 std::vector<std::byte> Words(std::span<const std::uint32_t> values)
-{std::vector<std::byte>b(values.size()*4);for(std::size_t i=0;i<values.size();++i)Put(b,i*4,values[i]);return b;}
+{
+    static_assert(std::endian::native == std::endian::little && sizeof(std::uint32_t) == 4);
+    const auto bytes = std::as_bytes(values);
+    return {bytes.begin(), bytes.end()};
+}
 std::vector<std::uint32_t> ReadWords(std::span<const std::byte>b)
-{std::vector<std::uint32_t>v(b.size()/4);for(std::size_t i=0;i<v.size();++i)v[i]=Get(b,i*4);return v;}
+{
+    std::vector<std::uint32_t> words(b.size() / sizeof(std::uint32_t));
+    if (!words.empty()) std::memcpy(words.data(), b.data(), words.size() * sizeof(std::uint32_t));
+    return words;
+}
 }
 std::vector<std::byte> EncodeGeometryMetadata(const GeometryMetadata&m,std::span<const std::string>d,std::string_view id)
 {
@@ -189,12 +199,13 @@ std::vector<std::byte> BuildGeometryPage(AssetId id,std::span<const std::string>
 {
     Require(g.vertex_wire_version==kExpandedVertexWireVersion,
         "new geometry pages require optical component vertex ABI");
-    const auto vertices=EncodeExpandedVertices(g.vertices);ValidateGeometryTopology(g);
+    ValidateGeometryTopology(g);
     const auto indices=Words(g.indices),refs=Words(g.meshlet_vertex_refs),triangles=Words(g.meshlet_triangles),remap=Words(g.canonical_primitive_remap);
     std::vector<std::byte>submeshes(g.submeshes.size()*20),meshlets(g.meshlets.size()*64);
     for(std::size_t i=0;i<g.submeshes.size();++i){const auto&s=g.submeshes[i];const std::array w{s.first_index,s.index_count,s.first_meshlet,s.meshlet_count,s.material_index};for(std::size_t k=0;k<5;++k)Put(submeshes,i*20+k*4,w[k]);}
     for(std::size_t i=0;i<g.meshlets.size();++i){const auto&m=g.meshlets[i];const std::array w{m.first_vertex_ref,m.vertex_ref_count,m.first_triangle,m.triangle_count,m.submesh_index};for(std::size_t k=0;k<5;++k)Put(meshlets,i*64+k*4,w[k]);for(std::size_t k=0;k<4;++k){PF(meshlets,i*64+20+k*4,m.sphere[k]);PF(meshlets,i*64+36+k*4,m.cone[k]);}Put(meshlets,i*64+52,m.flags);}
-    const std::array chunks{ChunkSource{14,kExpandedVertexWireVersion,true,vertices,g.vertices.size(),76},ChunkSource{15,1,true,indices,g.indices.size(),4},ChunkSource{16,1,true,submeshes,g.submeshes.size(),20},ChunkSource{17,1,true,meshlets,g.meshlets.size(),64},ChunkSource{18,1,true,refs,g.meshlet_vertex_refs.size(),4},ChunkSource{19,1,true,triangles,g.meshlet_triangles.size(),4},ChunkSource{20,1,true,remap,g.canonical_primitive_remap.size(),4}};return BuildPackage(id,d,chunks);
+    const std::array chunks{ChunkSource{15,1,true,indices,g.indices.size(),4},ChunkSource{16,1,true,submeshes,g.submeshes.size(),20},ChunkSource{17,1,true,meshlets,g.meshlets.size(),64},ChunkSource{18,1,true,refs,g.meshlet_vertex_refs.size(),4},ChunkSource{19,1,true,triangles,g.meshlet_triangles.size(),4},ChunkSource{20,1,true,remap,g.canonical_primitive_remap.size(),4}};
+    return BuildPackageWithTypedGeometryVertices(id,d,chunks,g.vertices);
 }
 namespace
 {
@@ -243,6 +254,48 @@ PreparedGeometryPage PrepareGeometryPage(std::span<const std::byte>b,AssetId id,
 GeometryData DecodeGeometryPage(std::span<const std::byte>b,AssetId id,const GeometryMetadata&m)
 { return PrepareGeometryPage(b,id,m).geometry; }
 
+namespace
+{
+struct OpticalComponentExtents
+{
+    struct Extent { std::array<float, 3> minimum, maximum; };
+    std::vector<Extent> components;
+
+    void Include(const ExpandedVertex &vertex, const GeometryBounds &page)
+    {
+        const auto id = vertex.optical_component_id;
+        if (!id) return;
+        if (id > components.size()) components.resize(id, {page.maximum, page.minimum});
+        auto &box = components[id - 1];
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            box.minimum[axis] = std::min(box.minimum[axis], vertex.position[axis]);
+            box.maximum[axis] = std::max(box.maximum[axis], vertex.position[axis]);
+        }
+    }
+
+    std::vector<std::array<float, 3>> Ratios(const GeometryBounds &page) const
+    {
+        std::vector<std::array<float, 3>> ratios(components.size());
+        for (std::size_t i = 0; i < components.size(); ++i)
+            for (std::size_t axis = 0; axis < 3; ++axis)
+            {
+                const double span = double(page.maximum[axis]) - page.minimum[axis];
+                const double width = double(components[i].maximum[axis]) - components[i].minimum[axis];
+                if (span > 0 && width > 0) ratios[i][axis] = static_cast<float>(0.5 * width / span);
+            }
+        return ratios;
+    }
+};
+}
+
+std::vector<std::array<float, 3>> OpticalAxisRatios(const GeometryData &geometry)
+{
+    OpticalComponentExtents extents;
+    for (const auto &vertex : geometry.vertices) extents.Include(vertex, geometry.bounds);
+    return extents.Ratios(geometry.bounds);
+}
+
 GeometryDescriptorStorage CompileGeometryDescriptor(std::span<const std::byte> bytes,
     const PreparedGeometryPage &prepared, std::uint32_t bulk_index)
 { return CompileGeometryDescriptor(bytes, prepared.package, prepared.geometry, bulk_index); }
@@ -273,8 +326,10 @@ GeometryDescriptorStorage CompileGeometryDescriptor(std::span<const std::byte> b
                 "prepared geometry does not borrow supplied bytes");
         descriptor.chunks[type - 14] = {address - begin, chunk.bytes.size()};
     }
+    OpticalComponentExtents optical;
     for (const auto &vertex : geometry.vertices)
     {
+        optical.Include(vertex, geometry.bounds);
         descriptor.max_material_index = std::max(descriptor.max_material_index, std::uint32_t(vertex.material_index));
         float sum = 0.0f;
         for (std::size_t lane = 0; lane < 4; ++lane)
@@ -291,11 +346,16 @@ GeometryDescriptorStorage CompileGeometryDescriptor(std::span<const std::byte> b
             Require(std::isfinite(sum) && std::abs(sum - 1.0f) <= 0.001f,
                     "invalid descriptor skin normalization");
     }
+    descriptor.optical_axis_ratios = optical.Ratios(geometry.bounds);
     return descriptor;
 }
 
 void ValidateGeometryDescriptor(const GeometryDescriptor &descriptor, std::uint64_t product_bytes)
 {
+    Require(descriptor.optical_axis_ratios.size() <= UINT16_MAX, "invalid optical component count");
+    for (const auto &axes : descriptor.optical_axis_ratios)
+        for (const auto ratio : axes)
+            Require(ratio >= 0 && ratio <= 0.5f, "invalid optical component semiaxis");
     Require(descriptor.payload_ready && descriptor.asset_id.value != 0 && product_bytes <= std::numeric_limits<std::size_t>::max() &&
             descriptor.max_bone_index <= UINT16_MAX && descriptor.submeshes.size() <= kMaxGeometryIndices / 3,
             "invalid geometry descriptor identity or addressability");

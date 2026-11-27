@@ -15,6 +15,10 @@
 
 namespace hs
 {
+[[nodiscard]] constexpr bool SupportsBakedShadowLayout(const std::array<std::uint32_t,3> &sides) noexcept
+{
+    return sides[0] >= 8 && sides[0] <= 32 && sides[0] % 8 == 0 && sides[1] == 8 && sides[2] == 8;
+}
 enum class VirtualShadowCsmReason : std::uint8_t
 {
     Guaranteed, NoCache, NoCompatibleBake, SeedUnavailable, ReceiverDomainIncomplete,
@@ -96,92 +100,91 @@ struct ShadowSurfaceReceiverRange
 };
 struct ShadowCommandSegment { std::uint32_t first{},capacity{}; };
 static_assert(sizeof(ShadowCommandSegment)==8);
-[[nodiscard]] constexpr bool IsCompleteBakedStaticCaster(bool present,bool immutable_source,
-    bool baked_source,bool skin,bool wind,bool animated_alpha) noexcept
-{
-    return present&&immutable_source&&baked_source&&!skin&&!wind&&!animated_alpha;
-}
+// AdmitCS assigns one lane to each static/dynamic segment.
+inline constexpr std::uint32_t kVirtualShadowMaxDrawGroups=128;
 struct ShadowCommandDemand
 {
-    std::array<std::uint64_t,256> coarse{},weights{};
+    std::array<std::uint64_t,kVirtualShadowMaxDrawGroups*2> coarse{},weights{};
     std::uint32_t maximum{};
     VirtualShadowCsmReason reason{VirtualShadowCsmReason::Guaranteed};
     bool uses_spatial_facts{};
 };
 // Fixed native command storage, partitioned without overlap. Coarse commands
-// reserve first; remaining capacity follows actual segment populations. Empty
+// reserve first; remaining capacity follows segment demand. Empty
 // opposite-layer segments do not consume another group's fine-page budget.
-[[nodiscard]] inline bool PlanShadowCommandSegments(std::uint32_t capacity,
-    std::span<const std::uint64_t> coarse,std::span<const std::uint64_t> weights,
-    std::span<ShadowCommandSegment> segments)
+// With a fallback, coarse draws compete for the same space as fine ones.
+inline void PlanShadowCommandSegments(std::uint32_t capacity, const ShadowCommandDemand &demand,
+    std::uint32_t reserved, std::span<ShadowCommandSegment> segments)
 {
-    const bool sized=coarse.size()==segments.size()&&weights.size()==segments.size();
-    std::uint64_t required{},weight_sum{};bool weights_valid=sized,reserve=sized;
-    for(std::size_t i=0;i<segments.size()&&sized;++i)
+    const auto weight_for=[&](std::size_t i) { return demand.weights[i]+(reserved?0:demand.coarse[i]); };
+    std::uint64_t weight_sum{};
+    for (std::size_t i=0; i<segments.size(); ++i) weight_sum+=weight_for(i);
+    const bool equal=weight_sum==0;
+    if (equal) weight_sum=segments.size();
+    const auto remaining=capacity-reserved;
+    std::uint32_t allocated{};
+    for (std::size_t i=0; i<segments.size(); ++i)
     {
-        if(coarse[i]>capacity||required>capacity-coarse[i])reserve=false;
-        else required+=coarse[i];
-        if(weights[i]>UINT32_MAX||weight_sum>UINT32_MAX-weights[i])weights_valid=false;
-        else weight_sum+=weights[i];
-    }
-    if(!reserve)required=0;
-    const bool equal=!weights_valid||!weight_sum;
-    if(equal)weight_sum=segments.size();
-    const auto remaining=capacity-static_cast<std::uint32_t>(required);
-    std::uint64_t allocated{};
-    for(std::size_t i=0;i<segments.size();++i)
-    {
-        const auto weight=equal?1u:weights[i];
-        const auto extra=weight_sum?std::uint64_t(remaining)*weight/weight_sum:0;
-        segments[i]={0,static_cast<std::uint32_t>((reserve?coarse[i]:0)+extra)};
+        const auto weight=equal?1u:weight_for(i);
+        const auto extra=std::uint64_t(remaining)*weight/weight_sum;
+        segments[i].capacity=static_cast<std::uint32_t>((reserved?demand.coarse[i]:0)+extra);
         allocated+=segments[i].capacity;
     }
-    auto left=capacity-static_cast<std::uint32_t>(allocated);
-    for(std::size_t i=0;i<segments.size()&&left;++i)
-        if(equal||weights[i]) { ++segments[i].capacity;--left; }
+    auto left=capacity-allocated;
     std::uint32_t first{};
-    for(auto &segment:segments) { segment.first=first;first+=segment.capacity; }
-    return reserve;
-}
-[[nodiscard]] inline bool ValidateShadowCommandSegments(std::span<const ShadowCommandSegment> segments,std::uint32_t capacity)
-{
-    std::uint32_t end{};
-    for(const auto segment:segments)
+    for (std::size_t i=0; i<segments.size(); ++i)
     {
-        if(segment.first!=end||segment.capacity>capacity-end)return false;
-        end+=segment.capacity;
+        if (left && (equal || weight_for(i))) { ++segments[i].capacity; --left; }
+        segments[i].first=first;
+        first+=segments[i].capacity;
     }
-    return true;
 }
 // Same qualified position enclosure feeds receiver coverage and caster overlap.
 // Radius includes the rounded float center and is rounded outward once more.
-[[nodiscard]] inline std::optional<Float4> ShadowSurfaceCasterSphere(const ShadowSurfaceReceiver &surface)
+[[nodiscard]] inline std::optional<Float4> ShadowSurfaceCasterSphere(
+    const ShadowSurfaceReceiver &surface, std::uint32_t &packed_half_extents)
 {
     const std::array<double,3> lo{surface.minimum.x,surface.minimum.y,surface.minimum.z};
     const std::array<double,3> hi{surface.maximum.x,surface.maximum.y,surface.maximum.z};
-    std::array<float,3> center{};double squared{};
+    std::array<float,3> center{};
+    std::array<double,3> extent{};
+    double squared{};
     for(unsigned axis=0;axis<3;++axis)
     {
         if(!std::isfinite(lo[axis])||!std::isfinite(hi[axis])||lo[axis]>hi[axis])return {};
         center[axis]=float((lo[axis]+hi[axis])*.5);
-        const double extent=std::max(std::abs(lo[axis]-center[axis]),std::abs(hi[axis]-center[axis]));
-        squared+=extent*extent;
+        extent[axis]=std::max(std::abs(lo[axis]-center[axis]),std::abs(hi[axis]-center[axis]));
+        squared+=extent[axis]*extent[axis];
     }
     const double radius=std::sqrt(squared);
     if(!std::isfinite(radius)||radius>=std::numeric_limits<float>::max())return {};
-    return Float4{center[0],center[1],center[2],std::nextafter(float(radius),std::numeric_limits<float>::max())};
+    const float outward_radius = std::nextafter(float(radius), std::numeric_limits<float>::max());
+    // Round the certified world-box half extents outward relative to the enclosing sphere.
+    packed_half_extents = 0;
+    for (unsigned axis = 0; axis < 3; ++axis)
+    {
+        const auto quantized = static_cast<std::uint32_t>(std::ceil(1023.0 * extent[axis] / outward_radius));
+        packed_half_extents |= quantized << (10u * axis);
+    }
+    return Float4{center[0],center[1],center[2],outward_radius};
 }
 
 // Fixed CPU preparation facts, not a second caster/receiver owner. The two
 // ranges below borrow the existing concrete records; there is no native API.
+struct ShadowDemandWindow
+{
+    std::int32_t x{},y{},side{};
+    double page_size{},guard{};
+    bool operator==(const ShadowDemandWindow &) const = default;
+};
 struct ShadowGuaranteeFacts
 {
     Float4 right{}, up{}, forward{}, depth{};
+    std::array<ShadowDemandWindow,3> live_windows{};
     std::array<std::uint32_t,3> window_sides{};
     std::int32_t minimum_x{}, minimum_y{};
     float page_world_size{}, world_texel{};
-    std::uint32_t physical_pages{}, filter_samples{}, segment_capacity{}, draw_group_count{},command_capacity{};
-    std::span<const ShadowCommandSegment> command_segments;
+    std::uint32_t physical_pages{}, filter_samples{}, draw_group_count{};
     // Exact current raster clip halfspaces, in the same scene basis as receivers.
     std::array<std::array<double,4>,6> receiver_frustum{};
     std::uint32_t required_receiver_domains{}, closed_receiver_domains{};
@@ -271,26 +274,39 @@ template<typename Casters>
     // Preserve the original first-failure result before visiting the suffix.
     if(result.reason!=VirtualShadowCsmReason::Guaranteed)return result;
     const auto groups=f.draw_group_count;
-    if(groups>result.coarse.size()/2) { result.reason=VirtualShadowCsmReason::CommandGroupLimit;return result; }
     const double side=f.page_world_size,guard=double(f.world_texel)*2;
+    const bool coarse_seed=f.compatible_bake && f.live_windows.back().side!=0;
     for(const auto &caster:casters)
     {
         if(!caster.present)continue;
         const auto &bounds=caster.current_bounds;
         if(!std::isfinite(bounds.x)||!std::isfinite(bounds.y)||!std::isfinite(bounds.z)||!std::isfinite(bounds.w)||bounds.w<0)
         { result.reason=VirtualShadowCsmReason::InvalidLightSpace;return result; }
-        const bool is_static=caster.immutable_source&&!caster.skin&&!caster.wind&&!caster.animated_alpha;
+        const bool is_static=caster.immutable_source&&!caster.skin&&!caster.wind;
         const bool seeded=is_static&&caster.baked_source&&f.compatible_bake;
         if(caster.draw_group>=groups)
         { if(seeded)continue;result.reason=VirtualShadowCsmReason::CommandGroupLimit;return result; }
         const auto segment=(is_static?0:groups)+caster.draw_group;
-        ++result.weights[segment]; // Seeded static geometry still renders requested fine pages.
-        if(seeded)continue;
         result.uses_spatial_facts=true;
         const auto [x,ex]=ShadowProjectCoordinate(bounds,f.right);
         const auto [y,ey]=ShadowProjectCoordinate(bounds,f.up);
-        const auto [z,ez]=ShadowProjectCoordinate(bounds,f.forward);
         const double radius=double(bounds.w)*(1.0+0x1p-20)+1.e-5;
+        for(std::size_t level=0;level<(coarse_seed ? 2u : f.live_windows.size());++level)
+        {
+            // Each overlapping live page can need a draw from this caster's segment.
+            const auto &window=f.live_windows[level];
+            if(!window.side) break;
+            const auto cells=[&](double center,double error,std::int32_t origin)
+            {
+                const double reach=radius+error+window.guard;
+                const double first=std::max(double(origin),std::ceil((center-reach)/window.page_size)-1);
+                const double end=std::min(double(origin)+window.side,std::floor((center+reach)/window.page_size)+1);
+                return static_cast<std::uint64_t>(std::max(0.0,end-first));
+            };
+            result.weights[segment]+=cells(x,ex,window.x)*cells(y,ey,window.y);
+        }
+        if(!coarse_seed || seeded) continue;
+        const auto [z,ez]=ShadowProjectCoordinate(bounds,f.forward);
         if(z-ez-radius<f.depth.x||z+ez+radius>double(f.depth.x)+f.depth.w)
         { result.reason=VirtualShadowCsmReason::CasterOutsideDepth;return result; }
         // The guarded tile predicate is separable in XY. This is the same
@@ -423,13 +439,12 @@ template<typename Receiver,typename Covered>
     return found_vertex?1:2;
 }
 
-template <typename Casters, typename Receivers>
-[[nodiscard]] VirtualShadowGuarantee CheckVirtualShadowGuaranteeFacts(
-    const ShadowGuaranteeFacts &f, const Casters &casters, const Receivers &receivers,ShadowSurfaceReceiverRange surfaces,
-    const ShadowCommandDemand *prepared_commands=nullptr)
+template <typename Receivers>
+[[nodiscard]] VirtualShadowGuarantee CheckVirtualShadowGuaranteeFacts(const ShadowGuaranteeFacts &f,
+    const Receivers &receivers, ShadowSurfaceReceiverRange surfaces,
+    VirtualShadowCsmReason demand_reason, bool coarse_fits)
 {
     VirtualShadowGuarantee result;
-    if(prepared_commands)result.maximum_coarse_commands=prepared_commands->maximum;
     const auto deny = [&](VirtualShadowCsmReason reason) { result.reason = reason; return result; };
     if (!f.compatible_bake) return deny(VirtualShadowCsmReason::NoCompatibleBake);
     if (!f.seed_available) return deny(VirtualShadowCsmReason::SeedUnavailable);
@@ -437,7 +452,7 @@ template <typename Casters, typename Receivers>
     if(!(f.required_receiver_domains&ShadowReceiverCamera) || (f.required_receiver_domains&~known) ||
        (f.closed_receiver_domains&f.required_receiver_domains)!=f.required_receiver_domains)
         return deny(VirtualShadowCsmReason::ReceiverDomainIncomplete);
-    if (f.window_sides != std::array<std::uint32_t,3>{32,8,8})
+    if (!SupportsBakedShadowLayout(f.window_sides))
         return deny(VirtualShadowCsmReason::UnsupportedLayout);
     result.required_coarse_pages = 64;
     if (f.physical_pages < result.required_coarse_pages) return deny(VirtualShadowCsmReason::CoarseSlotBudget);
@@ -541,29 +556,10 @@ template <typename Casters, typename Receivers>
     { const auto status=receiver_check(receiver,true);if(status<0)return deny(VirtualShadowCsmReason::InvalidLightSpace);if(status==2)return deny(VirtualShadowCsmReason::ReceiverOutsideCoverage); }
     for(const auto &receiver:surfaces.dynamic)
     { const auto status=receiver_check(receiver,true);if(status<0)return deny(VirtualShadowCsmReason::InvalidLightSpace);if(status==2)return deny(VirtualShadowCsmReason::ReceiverOutsideCoverage); }
-    const auto groups = f.draw_group_count;
-    const auto calculated=prepared_commands?ShadowCommandDemand{}:ComputeShadowCommandDemand(f,casters);
-    const auto &commands=prepared_commands?*prepared_commands:calculated;
-    result.maximum_coarse_commands=commands.maximum;
-    result.command_capacity=f.command_capacity;
-    for(const auto count:commands.coarse)result.coarse_command_total+=count;
-    if(commands.reason!=VirtualShadowCsmReason::Guaranteed)return deny(commands.reason);
-    if(groups>commands.coarse.size()/2)return deny(VirtualShadowCsmReason::CommandGroupLimit);
-    if((f.command_capacity||!f.command_segments.empty())&&f.command_segments.size()!=std::size_t(groups)*2)
-        return deny(VirtualShadowCsmReason::CommandGroupLimit);
-    if(!f.command_segments.empty()&&!ValidateShadowCommandSegments(f.command_segments,f.command_capacity))
-        return deny(VirtualShadowCsmReason::CoarseCommandBudget);
-    for(std::size_t segment=0;segment<std::size_t(groups)*2;++segment)
-        if(commands.coarse[segment]>(f.command_segments.empty()?f.segment_capacity:f.command_segments[segment].capacity))
-            return deny(VirtualShadowCsmReason::CoarseCommandBudget);
+    if(demand_reason!=VirtualShadowCsmReason::Guaranteed)return deny(demand_reason);
+    if(!coarse_fits)return deny(VirtualShadowCsmReason::CoarseCommandBudget);
     result.csm_required = false;
     result.reason = VirtualShadowCsmReason::Guaranteed;
     return result;
-}
-template<typename Casters,typename Receivers>
-[[nodiscard]] VirtualShadowGuarantee CheckVirtualShadowGuaranteeFacts(const ShadowGuaranteeFacts &f,
-    const Casters &casters,const Receivers &receivers)
-{
-    return CheckVirtualShadowGuaranteeFacts(f,casters,receivers,ShadowSurfaceReceiverRange{});
 }
 } // namespace hs

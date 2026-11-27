@@ -525,9 +525,9 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             return Result::Success();
         };
     };
-    auto readSurface = [&](PassBuilder &pass) {
+    auto readMaterial = [&](PassBuilder &pass) {
 #define HS_SSR_READ(name) pass.Read(guides[SsrSrv##name], Access::ComputeRead);
-        HS_SSR_SURFACE_READS(HS_SSR_READ)
+        HS_SSR_MATERIAL_READS(HS_SSR_READ)
 #undef HS_SSR_READ
         for (std::uint32_t index = 0; index < inputs.sidecar_plane_count; ++index)
             pass.Read(guides[SsrSrvSidecar0 + index], Access::ComputeRead);
@@ -545,7 +545,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     {
 #define HS_SSR_READ(name) trace.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = trace.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readSurface(trace); HS_SSR_TRACE_READS(HS_SSR_READ)
+        readMaterial(trace); HS_SSR_TRACE_READS(HS_SSR_READ)
         if (inputs.ambient_visibility_enabled) { HS_SSR_READ(Ambient) }
         HS_SSR_TRACE_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
@@ -561,7 +561,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #define HS_SSR_READ(name) temporal.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) temporal.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = temporal.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readSurface(temporal); HS_SSR_TEMPORAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
+        readMaterial(temporal); HS_SSR_TEMPORAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
         if (historyValid) { HS_SSR_HISTORY_READS(HS_SSR_UAV_READ) }
         HS_SSR_TEMPORAL_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
@@ -578,7 +578,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #define HS_SSR_READ(name) spatial.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) spatial.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = spatial.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readSurface(spatial); HS_SSR_SPATIAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
+        readMaterial(spatial); HS_SSR_SPATIAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
         HS_SSR_SPATIAL_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
 #undef HS_SSR_UAV_READ
