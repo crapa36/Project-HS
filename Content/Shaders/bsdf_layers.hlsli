@@ -483,22 +483,17 @@ float3 HsBsdfEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
 
 // Point/spot lights share prepared view and normal; each light is normalized once.
 void HsBsdfEvaluateComponentsOpticalView(HsSurfaceClosure surface, float3 view, float3 normal,
-    bool flip_thin_normal, float3 wi, float base_fresnel_override, HsBsdfDirectView prepared,
+    float3 wi, float base_fresnel_override, HsBsdfDirectView prepared,
     out float3 diffuse, out float3 specular)
 {
     diffuse = 0.0;
     specular = 0.0;
-    HsSurfaceClosure oriented_surface = surface;
-    if (flip_thin_normal)
-    {
-        oriented_surface.normal = -oriented_surface.normal;
-    }
     if (!surface.unlit)
     {
         float3 light = normalize(wi);
         if (HsBsdfHasLayers(surface))
         {
-            HsBsdfEvaluateLayeredComponentsView(oriented_surface, view, normal, light,
+            HsBsdfEvaluateLayeredComponentsView(surface, view, normal, light,
                 base_fresnel_override, prepared, diffuse, specular);
         }
         else
@@ -516,7 +511,7 @@ void HsBsdfEvaluateComponentsOpticalPrepared(HsSurfaceClosure surface, float3 vi
 {
     HsSurfaceClosure oriented = surface;
     if (flip_thin_normal) oriented.normal = -oriented.normal;
-    HsBsdfEvaluateComponentsOpticalView(surface, view, normal, flip_thin_normal, wi, base_fresnel_override,
+    HsBsdfEvaluateComponentsOpticalView(oriented, view, normal, wi, base_fresnel_override,
         HsBsdfPrepareDirectView(oriented, view, normal), diffuse, specular);
 }
 

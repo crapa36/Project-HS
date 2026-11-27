@@ -69,16 +69,14 @@ struct SceneHlod
     std::vector<std::uint32_t> roots, children;
 };
 
-void ValidateSceneHlod(const SceneHlod &scene);
 [[nodiscard]] std::array<std::byte, 32> ComputeSceneHlodLayoutDigest(
     std::uint32_t layout_abi, std::span<const SceneHlodMember> members);
-void ValidateSceneHlodPage(const SceneHlod &scene, std::uint32_t page_index,
-                          const GeometryData &page);
-void ValidateSceneHlodPages(const SceneHlod &scene, std::span<const GeometryData> pages);
 // SHL1: explicit little-endian fields, strides and checked component sizes.
 // No object bytes, GPU ABI, or Presentation dependency are serialized.
 [[nodiscard]] std::vector<std::byte> EncodeSceneHlod(const SceneHlod &scene);
 [[nodiscard]] SceneHlod DecodeSceneHlod(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> EncodeSceneHlodPage(const SceneHlod &scene,
+    std::uint32_t page_index, const GeometryData &page);
 
 // Owns decoded, validated metadata shared by offline admission and native views.
 class AdmittedSceneHlod

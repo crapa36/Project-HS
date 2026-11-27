@@ -1,5 +1,6 @@
 #include "renderer_impl.hpp"
 #include <hs/render_data/render_package.hpp>
+#include <tuple>
 #include "renderer_reconstruction.hpp"
 #include "renderer_named_animation.hpp"
 #include "renderer_entity_surface.hpp"
@@ -13,6 +14,74 @@ Result ViewFailure(std::string_view message)
     return Result::Failure(ErrorCode::InvalidArgument, "hs_render_view", std::string(message));
 }
 
+auto HeroKey(const VfxVolumeIdentity &i)
+{return std::tie(i.effect_id,i.source_id,i.source_index,i.output_index,i.effect_handle,i.event_sequence,i.owner_id,i.episode_generation);}
+bool Affine(const DirectX::XMFLOAT4X4 &m)
+{
+    const auto matrix = DirectX::XMLoadFloat4x4(&m);
+    const float determinant=DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(matrix));
+    return !DirectX::XMMatrixIsNaN(matrix)&&!DirectX::XMMatrixIsInfinite(matrix)&&std::isfinite(determinant)&&determinant!=0&&m._14==0&&m._24==0&&m._34==0&&m._44==1;
+}
+
+Result PrepareVfxHeroVolumes(VfxVolumeInputs inputs, std::uint32_t gradient_rows, PreparedVfxHeroVolumes &states)
+{
+    states.clear();
+    states.reserve(inputs.size());
+    for(const auto &input:inputs)
+    {
+        if (input.gradient_row >= gradient_rows)
+            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume output references a row outside the actual resident authored gradient LUT.");
+        const auto &id=input.identity;VolumetricHeroState state{};state.identity=id;
+        std::memcpy(&state.gpu.world_to_local,input.world_to_local.data(),sizeof(state.gpu.world_to_local));
+        DirectX::XMFLOAT4X4 localToWorld;std::memcpy(&localToWorld,input.local_to_world.data(),sizeof(localToWorld));
+        const auto &albedo=input.scattering_albedo;const auto &emission=input.emission;
+        const bool crown=input.shape==VfxVolumeShape::BoundedCrown;
+        if(!id.effect_id||!id.effect_handle||!id.source_id||bool(id.owner_id)==bool(id.event_sequence)||
+           !Affine(state.gpu.world_to_local)||!Affine(localToWorld)||input.minimum_quality!=2||
+           input.steps!=(crown?18u:12u)||std::uint32_t(input.shape)>std::uint32_t(VfxVolumeShape::BoundedCrown)||
+           input.noise!=(crown?VfxVolumeNoise::None:VfxVolumeNoise::Fbm3D)||input.half_resolution>1||
+           !std::isfinite(input.elapsed_seconds)||input.elapsed_seconds<0||!std::isfinite(input.source_age)||input.source_age<0||input.source_age>1||
+           !std::isfinite(input.source_envelope)||input.source_envelope<0||input.source_envelope>1||
+           !std::isfinite(input.density)||input.density<0||!std::isfinite(input.alpha)||input.alpha<0||input.alpha>1||
+           !std::isfinite(input.extinction)||input.extinction<0||!std::isfinite(input.anisotropy)||std::abs(input.anisotropy)>=1||
+           !std::isfinite(albedo.x)||!std::isfinite(albedo.y)||!std::isfinite(albedo.z)||albedo.x<0||albedo.y<0||albedo.z<0||albedo.x>1||albedo.y>1||albedo.z>1||
+           !std::isfinite(emission.x)||!std::isfinite(emission.y)||!std::isfinite(emission.z)||emission.x<0||emission.y<0||emission.z<0)
+            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume requires its exact event/owner identity, authored shape/sample budget, finite affine bounds and valid optical/appearance coefficients.");
+        const float density=input.density*input.alpha*input.source_envelope;
+        if(!std::isfinite(density)||!std::isfinite(density*input.extinction)||
+           !std::isfinite(density*emission.x)||!std::isfinite(density*emission.y)||!std::isfinite(density*emission.z))
+            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume density or raw HDR source overflowed.");
+        DirectX::XMFLOAT4X4 product;
+        DirectX::XMStoreFloat4x4(&product,DirectX::XMLoadFloat4x4(&localToWorld)*DirectX::XMLoadFloat4x4(&state.gpu.world_to_local));
+        for(UINT row=0;row<4;++row)for(UINT col=0;col<4;++col)
+            if(!std::isfinite(product.m[row][col])||std::abs(product.m[row][col]-(row==col?1.0f:0.0f))>0.001f)
+                return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume local/world matrices are not actual mutual inverses.");
+        state.bounds={input.bounds_min.x,input.bounds_min.y,input.bounds_min.z,input.bounds_max.x,input.bounds_max.y,input.bounds_max.z};
+        for(UINT axis=0;axis<3;++axis)
+        {
+            const float extent=std::abs(localToWorld.m[0][axis])+std::abs(localToWorld.m[1][axis])+std::abs(localToWorld.m[2][axis]);
+            const float minimum=localToWorld.m[3][axis]-extent,maximum=localToWorld.m[3][axis]+extent;
+            if(!std::isfinite(state.bounds[axis])||!std::isfinite(state.bounds[axis+3])||state.bounds[axis]>=state.bounds[axis+3]||
+               std::abs(state.bounds[axis]-minimum)>0.001f*std::max(1.0f,extent)||
+               std::abs(state.bounds[axis+3]-maximum)>0.001f*std::max(1.0f,extent))
+                return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero shadow receiver bounds do not match the actual transformed canonical shape.");
+        }
+        state.gpu.optical={density,input.extinction,input.anisotropy,input.elapsed_seconds};
+        state.gpu.albedo={albedo.x,albedo.y,albedo.z,input.source_age};
+        state.gpu.emission={emission.x,emission.y,emission.z,float(input.gradient_row)};
+        state.gpu.sampling={input.steps,UINT(input.noise),input.stable_seed,UINT(input.shape)};
+        state.gpu.effect_source={UINT(id.effect_id),UINT(id.effect_id>>32),id.source_id,id.source_index};
+        state.gpu.owner_event={UINT(id.owner_id),UINT(id.owner_id>>32),UINT(id.event_sequence),UINT(id.event_sequence>>32)};
+        state.gpu.episode_output={UINT(id.episode_generation),UINT(id.episode_generation>>32),id.output_index,id.effect_handle};
+        state.local_to_world=input.local_to_world;
+        states.push_back(state);
+    }
+    std::sort(states.begin(),states.end(),[](const auto &a,const auto &b){return HeroKey(a.identity)<HeroKey(b.identity);});
+    for(std::size_t i=1;i<states.size();++i)if(states[i-1].identity==states[i].identity)
+        return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","A hero volume output was submitted twice with the same exact identity.");
+    return Result::Success();
+}
+
 }
 
 Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &frame_input, PreparedVfxHeroVolumes &hero_volumes)
@@ -23,7 +92,7 @@ Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &frame_input
         (batch.sequence == 0 && (batch.reset_particle_state ||
             !input.vfx.particle_spawns.empty() || !input.vfx.effect_lines.empty())))
         return ViewFailure("Native VFX batch must match the session and identify its emission/reset submission.");
-#if defined(HS_DEVELOPMENT_TOOLS) || defined(HS_OFFLINE_PROBE_BAKER)
+#if defined(HS_DEVELOPMENT_TOOLS)
     if (input.devtools.delta_seconds &&
         (!std::isfinite(*input.devtools.delta_seconds) || *input.devtools.delta_seconds < 0))
         return ViewFailure("Frame delta must be finite and nonnegative.");
@@ -162,90 +231,6 @@ Result D3D12Renderer::Impl::ActivateView(ViewId id)
     active_view_id = id;
     active_view_role = next->second->role;
     active_native_viewport_id = next->second->native_viewport_id;
-    return Result::Success();
-}
-Result D3D12Renderer::Impl::PrepareDecalSurface(const RendererConfig &candidate_config,
-    ViewExtent capacity, bool admitted_work, DecalSurfaceCandidate &candidate) const
-{
-    // Prepare produces a candidate independently; the selected OwnedView takes
-    // ownership when it commits the candidate after its own completion checks.
-    return DecalSurfaceSystem{}.Prepare(device.Get(), allocator, root_signature.Get(), pipeline_cache, capacity, kFrameCount,
-        admitted_work, [&](std::string_view name, std::vector<std::byte> &bytes) {
-            if (candidate_config.packed_content && name == "decal_surface_cs.dxil")
-            {
-                for (const auto &material : candidate_config.packed_materials)
-                {
-                    if (material.kind != render_data::MaterialKind::Decal) continue;
-                    const auto program = std::ranges::find(material.programs, render_data::MaterialProgramKind::DecalSurfaceCS,
-                        &render_data::MaterialProgramDescriptor::kind);
-                    if (program != material.programs.end() && program->product_id == "render/shader/decal_surface_cs.dxil")
-                    {
-                        StartupOperationScope timing(RendererStartupOperation::CheckedBinaryRead);
-                        return ReadRendererMaterialProgram(candidate_config, *program, bytes);
-                    }
-                }
-                return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Missing declared decal Surface program.");
-            }
-            RendererAssetSource path;
-            if (auto r = ResolveRendererAsset(candidate_config, "render/shader/" + std::string(name), path); !r) return r;
-            return ReadBinary(path, bytes);
-        }, candidate);
-}
-
-
-void D3D12Renderer::Impl::InvalidateCanonicalDeformationAfterCompletion() noexcept
-{
-#if defined(HS_DEVELOPMENT_TOOLS)
-    for (auto &[id, view] : owned_views)
-    {
-        view->hdr_capture_source.Reset();
-        view->hdr_capture_valid = false;
-    }
-#endif
-    for (auto &[id, view] : owned_views)
-    {
-        if (id == active_view_id.value) continue;
-        view->previous_skin_deformation.reset();
-        view->previous_instances.reset();
-        view->skin_history.Clear();
-    }
-    canonical_skin_current.reset();
-    canonical_instance_current.reset();
-    canonical_skin_frames.clear();
-    for (auto &frame : frames) frame.skin_cache_valid = false;
-}
-
-Result D3D12Renderer::Impl::ResetOwnedViewAfterCompletion(OwnedView &view)
-{
-    view.last_history_frame_slot = UINT32_MAX;
-    ResetClusterViewResources(view.cluster_view);
-    if (view.reconstruction_provider)
-        if (auto r = view.reconstruction_provider->ResetAfterCompletion(); !r) return r;
-    if (auto r = view.ambient_occlusion.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.adaptive_shading.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.subsurface.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.screen_reflections.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = RetireLayeredTranslucency(view.translucency); !r) return r;
-    if (auto r = view.hdr_post.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.screen_overlay.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.virtual_shadows.Commit(VirtualShadowCandidate{}, graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.local_shadows.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.volumetrics.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.light_list.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.decal_surface.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.reconstruction_guides.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    return Result::Success();
-}
-
-Result D3D12Renderer::Impl::ResetOwnedViewsAfterCompletion()
-{
-    for (auto &[id, view] : owned_views)
-        if (auto r = ResetOwnedViewAfterCompletion(*view); !r) return r;
-    for (auto &candidate : unresolved_view_candidates)
-        if (auto r = ResetOwnedViewAfterCompletion(*candidate); !r) return r;
-    unresolved_view_candidates.clear();
-    owned_views.clear();
-    timing_previous_source_endpoints.clear();
     return Result::Success();
 }
 

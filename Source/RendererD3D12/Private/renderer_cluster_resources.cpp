@@ -134,10 +134,9 @@ Result D3D12Renderer::Impl::PrepareClusterPageUpload(std::uint32_t logical_slot,
         copied += chunks[i].size();
     }
     upload.resource->Unmap(0, nullptr);
-    const auto page_ticket = RegisterNativeAllocation(ResidencyCategory::Geometry, resident_size, stream.pinned,
+    const auto page_ticket = RegisterNativeAllocation(resident_size, stream.pinned,
         ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
-    const auto upload_ticket = RegisterNativeAllocation(ResidencyCategory::Staging,
-        upload.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
+    const auto upload_ticket = RegisterNativeAllocation(upload.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
     if (!page_ticket || !upload_ticket)
     {
         if (page_ticket) static_cast<void>(residency.ReleaseNow(page_ticket));
@@ -189,6 +188,7 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
         for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
         {
             const auto &catalog = environment_cluster_catalogs[ordinal];
+            if (catalog.Generation().empty()) continue;
             if (catalog.Generation() != resource_generation_id)
                 throw std::runtime_error("cluster catalog belongs to a different selected Generation");
             auto &range = next->catalogs[ordinal];
@@ -265,7 +265,7 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
             " reserved slots; descriptor capacity is " + std::to_string(kGeometryPageCapacity) + ".");
     cluster_runtime = std::move(next);
     auto &runtime = *cluster_runtime;
-    if (auto result = UpdateResidencyBudget(); !result) return result;
+    UpdateResidencyBudget();
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     auto hr = device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator));
@@ -285,7 +285,7 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
         if (auto result = stream.source.ReadInto(stream.read_storage.Bytes()); !result) return result;
         if (stream.read_storage.size() != file_bytes) return ClusterFailure("Pinned hierarchy root changed during read.");
         stream.read_bytes = stream.read_storage.size();
-        stream.read_residency = residency.Register(ResidencyCategory::Staging, stream.read_bytes, false, ResidencyStorage::HostStaging);
+        stream.read_residency = residency.Register(stream.read_bytes, false, ResidencyStorage::HostStaging);
         if (!stream.read_residency) return ClusterFailure("Could not account pinned root read storage.");
         if (!stream.compiled)
         {
@@ -296,7 +296,7 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
                 data.meshlets.capacity() * sizeof(render_data::GeometryMeshlet) +
                 (data.meshlet_vertex_refs.capacity() + data.meshlet_triangles.capacity() + data.canonical_primitive_remap.capacity()) * 4u;
             if (decoded_bytes > file_bytes * 2u) return ClusterFailure("Pinned root decode exceeds its host reservation.");
-            stream.decoded_residency = residency.Register(ResidencyCategory::Staging, decoded_bytes, false, ResidencyStorage::HostStaging);
+            stream.decoded_residency = residency.Register(decoded_bytes, false, ResidencyStorage::HostStaging);
             if (!stream.decoded_residency) return ClusterFailure("Could not account pinned root decoded storage.");
         }
         const auto sizes = stream.UploadSizes();
@@ -363,9 +363,9 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
         list->ResourceBarrier(1, &barrier);
         target.graph_access = Access::ComputeRead;
-        target_ticket = RegisterNativeAllocation(ResidencyCategory::Geometry, target.allocation->GetSize(), true,
+        target_ticket = RegisterNativeAllocation(target.allocation->GetSize(), true,
             ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
-        const auto ticket = RegisterNativeAllocation(ResidencyCategory::Staging, upload.allocation->GetSize(), false,
+        const auto ticket = RegisterNativeAllocation(upload.allocation->GetSize(), false,
             ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
         if (!ticket || !target_ticket) return ClusterFailure("Could not account cluster table allocations.");
         admission.Complete();
@@ -425,14 +425,12 @@ Result D3D12Renderer::Impl::CreateClusterViewResources(ClusterViewRuntime &targe
             if (auto result = CreateAllocation(frame.pages, allocation, description,
                     D3D12_RESOURCE_STATE_COPY_DEST); !result) return result;
             frame.pages.graph_access = Access::CopyDest;
-            frame.pages_residency = RegisterNativeAllocation(ResidencyCategory::Geometry,
-                frame.pages.allocation->GetSize(), true, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
+            frame.pages_residency = RegisterNativeAllocation(frame.pages.allocation->GetSize(), true, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
             if (!frame.pages_residency) return ClusterFailure("Could not account cluster view page snapshot.");
             allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
             if (auto result = CreateAllocation(frame.page_upload, allocation, description,
                     D3D12_RESOURCE_STATE_GENERIC_READ); !result) return result;
-            frame.page_upload_residency = RegisterNativeAllocation(ResidencyCategory::Staging,
-                frame.page_upload.allocation->GetSize(), true, ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
+            frame.page_upload_residency = RegisterNativeAllocation(frame.page_upload.allocation->GetSize(), true, ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
             if (!frame.page_upload_residency) return ClusterFailure("Could not account cluster view page upload.");
             admission.Complete();
             frame.snapshot = pages;
@@ -597,8 +595,7 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
     {
         AllocationResource refs;
         if (auto result = create(refs, output_bytes(total * 16u), D3D12_HEAP_TYPE_DEFAULT, true); !result) return result;
-        const auto ticket = RegisterNativeAllocation(ResidencyCategory::Geometry,
-            refs.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
+        const auto ticket = RegisterNativeAllocation(refs.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
         if (!ticket) return ClusterFailure("Could not account shared cluster references.");
         if (native.refs_residency) static_cast<void>(residency.ReleaseNow(native.refs_residency));
         native.refs = std::move(refs); native.refs_residency = ticket;
@@ -613,8 +610,7 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
         const auto capacity = std::min<UINT64>((geometry_bytes + 65535u) & ~UINT64(65535u),
             (UINT64(UINT32_MAX) / sizeof(GpuGeometryDrawRecord)) * sizeof(GpuGeometryDrawRecord));
         if (auto result = create(records, capacity, D3D12_HEAP_TYPE_DEFAULT, true); !result) return result;
-        const auto ticket = RegisterNativeAllocation(ResidencyCategory::Geometry,
-            records.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
+        const auto ticket = RegisterNativeAllocation(records.allocation->GetSize(), false, ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
         if (!ticket) return ClusterFailure("Could not account shared cluster geometry records.");
         if (runtime.geometry_records_residency[frame_slot])
             static_cast<void>(residency.ReleaseNow(runtime.geometry_records_residency[frame_slot]));
@@ -711,9 +707,9 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
                 &next.retest_draw_commands, &next.retest_mesh_commands}) if (buffer->allocation) gpu_bytes += buffer->allocation->GetSize();
             for (const auto *buffer : {&next.candidates, &next.constants, &next.occlusion_constants,
                 &next.readback}) staging_bytes += buffer->allocation->GetSize();
-            next.residency = RegisterNativeAllocation(ResidencyCategory::Geometry, gpu_bytes, false,
+            next.residency = RegisterNativeAllocation(gpu_bytes, false,
                 ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
-            next.staging_residency = RegisterNativeAllocation(ResidencyCategory::Staging, staging_bytes, false,
+            next.staging_residency = RegisterNativeAllocation(staging_bytes, false,
                 ResidencySegmentForHeap(D3D12_HEAP_TYPE_READBACK));
             if (!next.residency || !next.staging_residency)
             {

@@ -13,6 +13,7 @@ namespace hs::render_data
 {
 inline constexpr std::uint16_t kRenderPackageVersion = 1;
 inline constexpr std::size_t kRenderPackageMetadataPrefixBytes = 32u * 1024u;
+inline constexpr std::uint64_t kMaxTextureSubresourceBytes = 96ull * 1024 * 1024;
 inline constexpr std::uint32_t kExpandedVertexStride = 76;
 inline constexpr std::uint16_t kExpandedVertexWireVersion = 2;
 inline constexpr std::uint16_t kLegacyExpandedVertexWireVersion = 1;
@@ -44,8 +45,6 @@ struct ExpandedVertex
 };
 
 void ValidateExpandedVertices(std::span<const ExpandedVertex> vertices);
-[[nodiscard]] std::vector<std::byte> EncodeExpandedVertices(
-    std::span<const ExpandedVertex> vertices);
 [[nodiscard]] std::vector<ExpandedVertex> DecodeExpandedVertices(
     std::span<const std::byte> bytes,
     std::uint16_t wire_version = kExpandedVertexWireVersion);

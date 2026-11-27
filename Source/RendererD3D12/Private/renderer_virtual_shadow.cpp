@@ -25,7 +25,7 @@ namespace hs
 using Microsoft::WRL::ComPtr;
 namespace
 {
-constexpr std::uint32_t kStaticDepthSrv = 5, kComputeSrvs = kStaticDepthSrv+1;
+constexpr std::uint32_t kStaticDepthSrv = 4, kComputeSrvs = kStaticDepthSrv+1;
 constexpr std::uint32_t kResidentPageStride = 4 * sizeof(std::uint32_t);
 constexpr std::uint32_t kComputeUavs = 9, kComputeDescriptors = kComputeSrvs+kComputeUavs;
 constexpr std::uint32_t kIndexedStride = 24, kMeshStride = 16, kClearStride = 20;
@@ -116,18 +116,20 @@ void Uav(ID3D12Device *device, ID3D12Resource *resource, std::uint32_t stride, D
     if (!stride) { d.Format = DXGI_FORMAT_R32_TYPELESS; d.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW; }
     device->CreateUnorderedAccessView(resource, nullptr, &d, handle);
 }
-ShadowGuaranteeFacts ShadowDemandFacts(const VirtualShadowInputs &in,const VirtualShadowConstants &c)
+ShadowGuaranteeFacts ShadowDemandFacts(const VirtualShadowInputs &in,const VirtualShadowConstants &c,bool fixed_root=false)
 {
     ShadowGuaranteeFacts facts;
     const auto copy=[](DirectX::XMFLOAT4 v) { return Float4{v.x,v.y,v.z,v.w}; };
     facts.right=copy(c.light_right); facts.up=copy(c.light_up); facts.forward=copy(c.light_forward);
     facts.depth=copy(c.depth);
+    const auto live_levels=fixed_root ? 2u : 3u;
+    for(std::size_t i=0;i<live_levels;++i)
+        facts.live_windows[i]={c.windows[i].x,c.windows[i].y,c.windows[i].z,c.clipmaps[i].x,2.0*c.clipmaps[i].y};
     facts.minimum_x=c.windows[2].x; facts.minimum_y=c.windows[2].y;
     facts.page_world_size=c.clipmaps[2].x; facts.world_texel=c.clipmaps[2].y;
     facts.draw_group_count=static_cast<std::uint32_t>(in.draw_groups.size());
     facts.compatible_bake=in.baked_static && c.baked_depth.z!=0 && c.options.y!=0;
     return facts;
-}
 }
 
 VirtualShadowGuarantee CheckVirtualShadowGuarantee(const VirtualShadowInputs &in,
@@ -135,10 +137,19 @@ VirtualShadowGuarantee CheckVirtualShadowGuarantee(const VirtualShadowInputs &in
     std::span<ShadowCommandSegment> command_segments,std::uint32_t command_capacity,bool fixed_root_eligible,
     const ShadowCommandDemand &commands)
 {
+    const auto count=command_segments.size();
+    if(fixed_root_eligible || (!in.baked_static && commands.reason==VirtualShadowCsmReason::Guaranteed))
+    {
+        PlanShadowCommandSegments(command_capacity,commands,0,command_segments);
+        VirtualShadowGuarantee result;
+        result.csm_required=!fixed_root_eligible;
+        result.reason=fixed_root_eligible ? VirtualShadowCsmReason::Guaranteed : VirtualShadowCsmReason::NoCompatibleBake;
+        result.command_capacity=command_capacity;
+        return result;
+    }
     auto facts=ShadowDemandFacts(in,c);
     for (unsigned i=0;i<3;++i) facts.window_sides[i] = static_cast<std::uint32_t>(c.windows[i].z);
     facts.physical_pages = physical_pages; facts.filter_samples = c.options.w;
-    facts.segment_capacity = c.options.z; facts.command_capacity=command_capacity;
     facts.seed_available = seed_available;
     facts.required_receiver_domains=in.required_receiver_domains;facts.closed_receiver_domains=in.closed_receiver_domains;
     facts.frustum_receiver_index=in.frustum_receiver_index;
@@ -157,44 +168,24 @@ VirtualShadowGuarantee CheckVirtualShadowGuarantee(const VirtualShadowInputs &in
         const float w = DirectX::XMVectorGetW(homogeneous);
         if (!std::isfinite(w) || !(w > 0)) { facts.camera_valid = false; break; }
     }
-    // The retained stable prefix plus current dynamic suffix supplies both
-    // the partition and proof, including normal fallback page admission.
-    const auto count=std::size_t(facts.draw_group_count)*2;
-    if(command_segments.size()!=count)return {true,VirtualShadowCsmReason::CommandGroupLimit};
-    if(count<=commands.coarse.size())
-        static_cast<void>(PlanShadowCommandSegments(command_capacity,std::span(commands.coarse).first(count),
-            std::span(commands.weights).first(count),command_segments));
-    else static_cast<void>(PlanShadowCommandSegments(command_capacity,{},{},command_segments));
-    facts.command_segments=command_segments;
-    if(fixed_root_eligible)
-    {
-        VirtualShadowGuarantee result;
-        result.csm_required=false; result.reason=VirtualShadowCsmReason::Guaranteed;
-        result.maximum_coarse_commands=commands.maximum;
-        result.command_capacity=command_capacity;
-        for(const auto value:commands.coarse)result.coarse_command_total+=value;
-        return result;
-    }
     auto csm_matrices = in.main_csm_view_projection;
     const bool csm_matrices_valid = in.prepare_main_csm
         ? in.prepare_main_csm(csm_matrices) : in.main_csm_view_projection_valid;
     facts.csm_query_frusta_valid = csm_matrices_valid &&
         BuildShadowCsmQueryFrusta(csm_matrices, facts.csm_query_frusta);
-    auto result=CheckVirtualShadowGuaranteeFacts(facts,in.casters,in.receivers,in.surface_receivers,&commands);
+    std::uint64_t coarse_total{};
+    for(const auto value:std::span(commands.coarse).first(count))coarse_total+=value;
+    auto result=CheckVirtualShadowGuaranteeFacts(facts,in.receivers,in.surface_receivers,
+        commands.reason,coarse_total<=command_capacity);
     result.command_capacity=command_capacity;
-    result.coarse_command_total=0;
-    for(const auto value:commands.coarse)result.coarse_command_total+=value;
-    if(result.csm_required)
-    {
-        // A rejected no-CSM plan must not broaden the fallback frame's VSM
-        // publication set. Preserve its exact prior equal floor partition,
-        // including the unused remainder; retain the completed demand above.
-        const auto per_segment=count?command_capacity/static_cast<std::uint32_t>(count):0u;
-        for(std::size_t segment=0;segment<count;++segment)
-            command_segments[segment]={static_cast<std::uint32_t>(segment)*per_segment,per_segment};
-    }
+    result.maximum_coarse_commands=commands.maximum;
+    result.coarse_command_total=coarse_total;
+    PlanShadowCommandSegments(command_capacity,commands,
+        result.csm_required ? 0u : static_cast<std::uint32_t>(coarse_total),command_segments);
     return result;
 }
+
+} // namespace
 
 struct VirtualShadowBakeData
 {
@@ -238,7 +229,7 @@ struct VirtualShadowTargets
     std::vector<FrameSlot> frames;
     ComPtr<ID3D12DescriptorHeap> compute_heap, srv_heap, dsv_heap;
     ComPtr<ID3D12RootSignature> root;
-    std::array<ComPtr<ID3D12PipelineState>, 5> compute;
+    std::array<ComPtr<ID3D12PipelineState>, 6> compute;
     ComPtr<ID3D12PipelineState> clear_pso, seed_pso, dynamic_seed_pso;
     ComPtr<ID3D12CommandSignature> clear_signature;
     CompletionSet lease;
@@ -294,16 +285,15 @@ Result Heap(VirtualShadowTargets &t, D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint3
 }
 Result Pipelines(VirtualShadowTargets &t)
 {
-    D3D12_DESCRIPTOR_RANGE ranges[3]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kStaticDepthSrv, 0, 21, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 21, kStaticDepthSrv};
-    ranges[2] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kComputeUavs, 0, 21, 0};
+    D3D12_DESCRIPTOR_RANGE ranges[2]{};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kComputeSrvs, 0, 21, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kComputeUavs, 0, 21, 0};
     std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, 21};
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[1].DescriptorTable = {2, &ranges[0]};
+    parameters[1].DescriptorTable = {1, &ranges[0]};
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[2].DescriptorTable = {1, &ranges[2]};
+    parameters[2].DescriptorTable = {1, &ranges[1]};
     parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[3].Constants = {1, 21, 1};
     parameters[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[4].Descriptor={5,21};
@@ -319,10 +309,10 @@ Result Pipelines(VirtualShadowTargets &t)
     if (t.cache)
         if (auto result = t.cache->RegisterRootSignature(t.root.Get(),
             {static_cast<const std::byte *>(serialized->GetBufferPointer()), serialized->GetBufferSize()}); !result) return result;
-    constexpr std::array<std::string_view, 5> ids{
+    constexpr std::array<std::string_view, 6> ids{
         "render/shader/virtual_shadow_init_cs.dxil", "render/shader/virtual_shadow_feedback_cs.dxil",
         "render/shader/virtual_shadow_resident_cs.dxil", "render/shader/virtual_shadow_cull_cs.dxil",
-        "render/shader/virtual_shadow_publish_cs.dxil"};
+        "render/shader/virtual_shadow_publish_cs.dxil", "render/shader/virtual_shadow_admit_cs.dxil"};
     for (std::size_t i = 0; i < ids.size(); ++i)
     {
         std::vector<std::byte> code;
@@ -391,7 +381,6 @@ void BindCompute(ID3D12GraphicsCommandList *list, const VirtualShadowTargets &t,
     list->SetComputeRootDescriptorTable(1, Gpu(t.compute_heap.Get(), slot*kComputeDescriptors, t.descriptor_stride));
     list->SetComputeRootDescriptorTable(2, Gpu(t.compute_heap.Get(), slot*kComputeDescriptors+kComputeSrvs, t.descriptor_stride));
     list->SetComputeRoot32BitConstant(3, 0, 0);
-    list->SetComputeRootShaderResourceView(4,t.baked_staging.resource ? t.baked_staging.resource->GetGPUVirtualAddress() : 0);
     list->SetComputeRootShaderResourceView(5,f.metadata.resource->GetGPUVirtualAddress()+kSegmentMetadataOffset);
 }
 ResourceVersion Import(RenderGraphBuilder &graph, AllocationResource &r,
@@ -435,7 +424,6 @@ struct VirtualShadowSystem::Impl
     struct Tracked { AllocationResource *resource; ResourceHandle handle; };
     std::shared_ptr<VirtualShadowTargets> active;
     std::uint64_t next_generation{};
-    std::vector<std::shared_ptr<VirtualShadowTargets>> retired;
     std::vector<Tracked> tracked;
     const RenderGraphBuilder *pending_graph{};
     std::uint32_t pending_slot{};
@@ -451,14 +439,15 @@ struct VirtualShadowSystem::Impl
     std::uint64_t stable_demand_revision{};
     std::size_t stable_demand_size{};
     std::array<double,15> stable_demand_spatial{};
+    std::array<ShadowDemandWindow,3> stable_live_windows{};
     std::uint32_t stable_demand_groups{};
     bool stable_demand_bake{},stable_demand_valid{};
     ShadowCommandDemand stable_demand;
     std::uint64_t stable_root_revision{};
     std::size_t stable_root_size{};
     std::array<double,18> stable_root_domain{};
-    std::uint32_t stable_root_capacity{},stable_root_group_capacity{},stable_root_required_groups{};
-    std::vector<std::uint32_t> stable_root_counts;
+    std::uint32_t stable_root_capacity{},stable_root_required_groups{};
+    std::array<std::uint32_t,kVirtualShadowMaxDrawGroups> stable_root_counts{};
     std::uint32_t stable_root_count{};
     bool stable_root_valid{},stable_root_eligible{};
     std::uint32_t stable_head{UINT32_MAX};
@@ -472,20 +461,20 @@ struct VirtualShadowSystem::Impl
             facts.page_world_size,facts.world_texel};
         if(!stable_demand_valid || !in.stable_caster_revision || stable_demand_revision!=in.stable_caster_revision ||
             stable_demand_size!=in.casters.stable.size() || stable_demand_groups!=facts.draw_group_count ||
-            stable_demand_bake!=facts.compatible_bake ||
+            stable_demand_bake!=facts.compatible_bake || stable_live_windows!=facts.live_windows ||
             (stable_demand.uses_spatial_facts && stable_demand_spatial!=spatial))
         {
             stable_demand=ComputeShadowCommandDemand(facts,in.casters.stable);
             stable_demand_revision=in.stable_caster_revision; stable_demand_size=in.casters.stable.size();
             stable_demand_groups=facts.draw_group_count; stable_demand_bake=facts.compatible_bake;
-            stable_demand_spatial=spatial; stable_demand_valid=true;
+            stable_demand_spatial=spatial; stable_live_windows=facts.live_windows; stable_demand_valid=true;
         }
         // Seeded static geometry contributes fine-page weights even when it needs
         // no coarse commands. Dynamic/wind/alpha contributions retain exact order.
         return ComputeShadowCommandDemand(facts,in.casters.dynamic,stable_demand);
     }
     bool PrepareStableRoot(const VirtualShadowInputs &in,const ShadowRootCoverageDomain &domain,
-                           std::uint32_t capacity,std::uint32_t group_capacity)
+                           std::uint32_t capacity)
     {
         const std::array<double,18> key{domain.right.x,domain.right.y,domain.right.z,domain.right.w,
             domain.up.x,domain.up.y,domain.up.z,domain.up.w,
@@ -493,18 +482,17 @@ struct VirtualShadowSystem::Impl
             domain.minimum_x,domain.minimum_y,domain.maximum_x,domain.maximum_y,domain.minimum_z,domain.maximum_z};
         if(!stable_root_valid || !in.stable_caster_revision || stable_root_revision!=in.stable_caster_revision ||
             stable_root_size!=in.casters.stable.size() || stable_root_domain!=key ||
-            stable_root_capacity!=capacity || stable_root_group_capacity!=group_capacity)
+            stable_root_capacity!=capacity)
         {
-            stable_root_count=0; stable_root_counts.assign(group_capacity,0);
+            stable_root_count=0; stable_root_counts.fill(0);
             stable_root_required_groups=0; stable_root_eligible=true;
             // The same immutable revision already owns stable_words and bounds.
-            // Wind/animated-alpha entries stay fresh; only their conservative classification is retained.
+            // Deforming casters still draw each frame when their classification is reused.
             for(std::size_t index=0;index<in.casters.stable.size();++index)
             {
                 const auto &caster=in.casters.stable[index];
-                if(!caster.present || IsCompleteBakedStaticCaster(caster.present,caster.immutable_source,
-                    caster.baked_source,caster.skin,caster.wind,caster.animated_alpha))continue;
-                if(caster.draw_group>=group_capacity || stable_root_count>=capacity ||
+                if(!caster.present || caster.baked_source)continue;
+                if(caster.draw_group>=kVirtualShadowMaxDrawGroups || stable_root_count>=capacity ||
                     !ShadowRootContainsCaster({caster.current_bounds.x,caster.current_bounds.y,
                         caster.current_bounds.z,caster.current_bounds.w},domain))
                 { stable_root_eligible=false;break; }
@@ -513,14 +501,10 @@ struct VirtualShadowSystem::Impl
                 stable_root_required_groups=std::max(stable_root_required_groups,caster.draw_group+1);
             }
             stable_root_revision=in.stable_caster_revision; stable_root_size=in.casters.stable.size();
-            stable_root_domain=key; stable_root_capacity=capacity; stable_root_group_capacity=group_capacity;
+            stable_root_domain=key; stable_root_capacity=capacity;
             stable_root_valid=true;
         }
         return stable_root_eligible && stable_root_required_groups<=in.draw_groups.size();
-    }
-    void Collect(const CompletionSet &completed)
-    {
-        std::erase_if(retired, [&](const auto &t) { return t->lease.IsSatisfiedBy(completed); });
     }
 };
 VirtualShadowSystem::VirtualShadowSystem() : impl_(std::make_unique<Impl>()) {}
@@ -531,7 +515,7 @@ Result VirtualShadowSystem::LoadBake(const RendererConfig &config,VirtualShadowP
 {
     constexpr std::string_view index_id="render/lighting/arena_static_shadow.index";
     constexpr std::string_view pages_id="render/lighting/arena_static_shadow.pages";
-    if(!profile.enabled || profile.virtual_sides!=std::array<std::uint32_t,3>{32,8,8} ||
+    if(!profile.enabled || !SupportsBakedShadowLayout(profile.virtual_sides) ||
         (config.packed_content ? (!FindRendererBulk(config,index_id) || !FindRendererBulk(config,pages_id)) :
         (!config.product_paths.contains(std::string(index_id)) ||
         !config.product_paths.contains(std::string(pages_id))))) return Result::Success();
@@ -564,6 +548,9 @@ Result VirtualShadowSystem::LoadBake(const RendererConfig &config,VirtualShadowP
             return Invalid("Static shadow index does not match the selected Generation.");
         const auto index=render_data::ReadStaticShadowArchiveIndex(bytes);
         if(index.payload_bytes!=pages_bytes) return Invalid("Static shadow archive payload size differs from index.");
+        // The coarse clipmap spans the configured shadow distance. A different grid uses live shadows.
+        if(index.description.levels.back().page_world_size!=config.shadow_distance_m/profile.virtual_sides.back())
+            return Result::Success();
         ShippedContentOwner loose_pages;
         if(!pages_source.IsPacked())
             if(auto r=ShippedContentOwner::Open(pages_source.Loose().path,loose_pages);!r) return r;
@@ -597,10 +584,8 @@ Result VirtualShadowSystem::LoadBake(const RendererConfig &config,VirtualShadowP
             const auto &entry=index.pages[page_base+page];
             if(entry.bytes==UINT32_MAX) return Invalid("Static shadow coarse coverage contains an unbaked page.");
             std::uint32_t offset{};
-            if(entry.bytes && entry.bytes!=UINT32_MAX)
+            if(entry.bytes)
             {
-                if(entry.offset>pages_bytes || entry.bytes>pages_bytes-entry.offset)
-                    return Invalid("Static shadow page exceeds its selected bulk range.");
                 bytes.resize(entry.bytes);
                 if(auto r=pages_file.ReadExact(pages_offset+entry.offset,bytes);!r) return r;
                 if(Sha256(bytes)!=entry.digest) return Invalid("Static shadow encoded page digest mismatch.");
@@ -645,8 +630,8 @@ bool VirtualShadowSystem::MatchesBake(const std::shared_ptr<const StaticRenderSc
     if(!impl_->active || !impl_->active->profile.baked || !scene) return false;
     const auto &data=*impl_->active->profile.baked;
     const auto &description=data.description;
-    for(unsigned level=0;level<3;++level)
-        if(extents[level]*2.0f/impl_->active->profile.virtual_sides[level]!=description.levels[level].page_world_size) return false;
+    // Only the coarse level reads archived depth. The two finer grids render live.
+    if(extents.back()*2.0f/impl_->active->profile.virtual_sides.back()!=description.levels.back().page_world_size) return false;
     const float length=std::hypot(light.direction.x,light.direction.y,light.direction.z);
     if(!(length>0) || !std::isfinite(length)) return false;
     const auto f=description.light_forward;
@@ -682,9 +667,9 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     candidate.targets_.reset();
     if (!profile.enabled) return Result::Success();
     if (!device || !allocator || !reader || !profile.gpu_budget_bytes || !profile.physical_pages || !profile.filter_samples || profile.filter_samples > 16 ||
-        !profile.max_casters || !profile.max_receivers || !profile.max_draw_groups || !profile.frame_slots ||
-        profile.frame_slots > 16 || profile.max_draw_groups > 32767 ||
-        profile.command_capacity < UINT64(profile.max_draw_groups)*2 || profile.command_capacity >= kVirtualShadowPassBit ||
+        !profile.max_casters || !profile.max_receivers || !profile.frame_slots ||
+        profile.frame_slots > 16 ||
+        profile.command_capacity < UINT64(kVirtualShadowMaxDrawGroups)*2 || profile.command_capacity >= kVirtualShadowPassBit ||
         !profile.render_capacity.width || !profile.render_capacity.height)
         return Invalid("Virtual shadow profile has an invalid native capacity.");
     auto t = std::make_shared<VirtualShadowTargets>();
@@ -698,8 +683,7 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     if (profile.max_casters > 65535u*64u || UINT64(profile.max_casters)*t->entries > UINT32_MAX ||
         UINT64(profile.max_casters)*sizeof(GpuCaster) > UINT32_MAX ||
         UINT64(profile.max_receivers)*sizeof(VirtualShadowReceiver) > UINT32_MAX ||
-        UINT64(profile.command_capacity)*sizeof(GpuShadowDrawRecord) > UINT32_MAX ||
-        UINT64(t->entries)*profile.max_draw_groups*2*sizeof(std::uint32_t) > UINT32_MAX)
+        UINT64(profile.command_capacity)*sizeof(GpuShadowDrawRecord) > UINT32_MAX)
         return Invalid("Virtual shadow raw-buffer/dispatch capacity exceeds the shader ABI.");
     t->columns = static_cast<std::uint32_t>(std::ceil(std::sqrt(double(profile.physical_pages))));
     const auto rows = (profile.physical_pages+t->columns-1)/t->columns;
@@ -711,7 +695,7 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     t->receiver_offset = t->caster_offset+UINT64(profile.max_casters)*sizeof(GpuCaster);
     t->segment_offset=t->receiver_offset+UINT64(profile.max_receivers)*sizeof(VirtualShadowReceiver);
     const bool has_fixed_root=profile.baked && !profile.baked->root_static_pixels.empty();
-    const auto segment_bytes=UINT64(profile.max_draw_groups)*(has_fixed_root?3u:2u)*kGpuSegmentStride;
+    const auto segment_bytes=UINT64(kVirtualShadowMaxDrawGroups)*(has_fixed_root?3u:2u)*kGpuSegmentStride;
     t->upload_bytes=t->segment_offset+segment_bytes;
     // Root draw-record slots use caster IDs, including absent/baked holes.
     // Check the combined allocation, not only the number of emitted commands.
@@ -773,19 +757,19 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
         if (auto result = Allocate(*t, f.receivers, Buffer(UINT64(profile.max_receivers)*sizeof(VirtualShadowReceiver))); !result) return result;
         const auto root_casters=has_fixed_root ? UINT64(profile.max_casters):0u;
         const auto root_pages=has_fixed_root ? 1u:0u;
-        const auto root_groups=has_fixed_root ? UINT64(profile.max_draw_groups):0u;
+        const auto root_groups=has_fixed_root ? UINT64(kVirtualShadowMaxDrawGroups):0u;
         const std::array<std::pair<AllocationResource *, std::uint64_t>, 8> buffers{{
             {&f.pages, UINT64(t->entries+root_pages)*32}, {&f.requests, UINT64(t->words)*4},
             {&f.draws, (UINT64(profile.command_capacity)+root_casters)*32},
             {&f.indexed, (UINT64(profile.command_capacity)+root_casters)*kIndexedStride},
             {&f.mesh, (UINT64(profile.command_capacity)+root_casters)*kMeshStride},
-            {&f.counts, (UINT64(profile.max_draw_groups)*2+2+root_groups)*4},
+            {&f.counts, (UINT64(kVirtualShadowMaxDrawGroups)*2+2+root_groups)*4},
             {&f.clear, UINT64(profile.physical_pages)*2*kClearStride},
-            {&f.page_draw_counts, UINT64(t->entries)*profile.max_draw_groups*2*sizeof(std::uint32_t)}}};
+            {&f.page_draw_counts, UINT64(t->entries)*kVirtualShadowMaxDrawGroups*2*sizeof(std::uint32_t)}}};
         for (auto [resource, bytes] : buffers)
             if (auto result = Allocate(*t, *resource, Buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)); !result) return result;
-        f.batches.reserve(profile.max_draw_groups*2);
-        f.root_batches.reserve(profile.max_draw_groups);
+        f.batches.reserve(kVirtualShadowMaxDrawGroups*2);
+        f.root_batches.reserve(kVirtualShadowMaxDrawGroups);
     }
     if (auto result = Heap(*t, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, profile.frame_slots*kComputeDescriptors, true, t->compute_heap); !result) return result;
     if (auto result = Heap(*t, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -799,9 +783,9 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     for (std::uint32_t slot = 0; slot < profile.frame_slots; ++slot)
     {
         auto &f = t->frames[slot]; const auto compute_base = slot*kComputeDescriptors, main_base = slot*kVirtualShadowDescriptorCount;
-        StructuredSrv(device, f.casters.resource.Get(), sizeof(GpuCaster), Cpu(t->compute_heap.Get(), compute_base+2, t->descriptor_stride));
-        StructuredSrv(device, f.receivers.resource.Get(), sizeof(VirtualShadowReceiver), Cpu(t->compute_heap.Get(), compute_base+3, t->descriptor_stride));
-        StructuredSrv(device, f.pages.resource.Get(), sizeof(GpuShadowPageEntry), Cpu(t->compute_heap.Get(), compute_base+4, t->descriptor_stride));
+        StructuredSrv(device, f.casters.resource.Get(), sizeof(GpuCaster), Cpu(t->compute_heap.Get(), compute_base+1, t->descriptor_stride));
+        StructuredSrv(device, f.receivers.resource.Get(), sizeof(VirtualShadowReceiver), Cpu(t->compute_heap.Get(), compute_base+2, t->descriptor_stride));
+        StructuredSrv(device, f.pages.resource.Get(), sizeof(GpuShadowPageEntry), Cpu(t->compute_heap.Get(), compute_base+3, t->descriptor_stride));
         TextureSrv(device, t->static_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->compute_heap.Get(), compute_base+kStaticDepthSrv, t->descriptor_stride));
         const std::array<AllocationResource *, kComputeUavs> uavs{&f.pages, &t->residents, &f.requests, &f.draws, &f.indexed, &f.mesh, &f.counts, &f.clear, &f.page_draw_counts};
         constexpr std::array<std::uint32_t, kComputeUavs> strides{sizeof(GpuShadowPageEntry),kResidentPageStride,0,32,0,0,0,0,0};
@@ -819,14 +803,13 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
 }
 Result VirtualShadowSystem::Commit(VirtualShadowCandidate &&candidate, const CompletionSet &completed)
 {
-    if (impl_->pending_graph) return Invalid("Cannot replace virtual shadows while a graph is awaiting submission.");
+    if (impl_->pending_graph || (impl_->active && !impl_->active->lease.IsSatisfiedBy(completed)))
+        return Invalid("Virtual shadow replacement requires all submitted readers to complete.");
     if(candidate.targets_)
     {
         if(impl_->next_generation==UINT64_MAX)return Invalid("Virtual shadow target generation is exhausted.");
         candidate.targets_->generation=++impl_->next_generation;
     }
-    impl_->Collect(completed);
-    if (impl_->active && !impl_->active->lease.IsSatisfiedBy(completed)) impl_->retired.push_back(impl_->active);
     impl_->active = std::move(candidate.targets_);
     impl_->stable_root_valid=false; impl_->stable_demand_valid=false;
     BeginFramePolicy();
@@ -843,7 +826,6 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
 {
     plan = {};
     BeginFramePolicy();
-    impl_->Collect(in.completed);
     if (!impl_->active) return Result::Success();
     if (impl_->pending_graph || impl_->faulted)
         return Invalid("Virtual shadows require completion/reset of the preceding graph before registration.");
@@ -858,7 +840,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     if (in.frame_slot >= t->frames.size() || !in.render_active.width || !in.render_active.height ||
         in.render_active.width > t->profile.render_capacity.width || in.render_active.height > t->profile.render_capacity.height ||
         in.casters.size() > t->profile.max_casters ||
-        in.draw_groups.size() > t->profile.max_draw_groups || !std::isfinite(in.depth_span) || in.depth_span <= 0)
+        in.draw_groups.size() > kVirtualShadowMaxDrawGroups || !std::isfinite(in.depth_span) || in.depth_span <= 0)
         return Invalid("Virtual shadow frame exceeds its capacity or lacks required native bindings.");
     for(const auto &group:in.draw_groups)
     {
@@ -934,6 +916,15 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     }
     minimum=std::min(minimum,impl_->stable_minimum); maximum=std::max(maximum,impl_->stable_maximum);
     if(auto result=qualify(in.casters.dynamic,minimum,maximum);!result) return result;
+    const auto include_receiver_depth = [&](const auto &lo, const auto &hi) {
+        const auto axis = constants.light_forward;
+        const double nearest = Dot({axis.x < 0 ? hi.x : lo.x, axis.y < 0 ? hi.y : lo.y,
+                                    axis.z < 0 ? hi.z : lo.z}, axis);
+        const double farthest = Dot({axis.x < 0 ? lo.x : hi.x, axis.y < 0 ? lo.y : hi.y,
+                                     axis.z < 0 ? lo.z : hi.z}, axis);
+        minimum = std::min(minimum, nearest);
+        maximum = std::max(maximum, farthest);
+    };
     bool root_receivers_valid=true;
     for (const auto &receiver : in.receivers)
     {
@@ -944,13 +935,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         // XYZ/finite/minimum.w are already validated above. maximum.w is a
         // root-only qualification; failure must preserve the ordinary fallback.
         root_receivers_valid &= receiver.maximum.w==0.0f || receiver.maximum.w==1.0f;
-        for (std::uint32_t corner = 0; corner < 8; ++corner)
-        {
-            const double z = Dot({corner&1u ? receiver.maximum.x : receiver.minimum.x,
-                corner&2u ? receiver.maximum.y : receiver.minimum.y,
-                corner&4u ? receiver.maximum.z : receiver.minimum.z}, constants.light_forward);
-            minimum = std::min(minimum, z); maximum = std::max(maximum, z);
-        }
+        include_receiver_depth(receiver.minimum, receiver.maximum);
     }
     const auto surface_depth=[&](std::span<const ShadowSurfaceReceiver> bounds) -> Result {
         for(const auto &r:bounds)
@@ -960,12 +945,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
                r.minimum.x>r.maximum.x||r.minimum.y>r.maximum.y||r.minimum.z>r.maximum.z)
                 return Invalid("Camera shadow surface has invalid conservative bounds.");
             root_receivers_valid &= r.minimum.w==0.0f && r.maximum.w==1.0f;
-            for(unsigned corner=0;corner<8;++corner)
-            {
-                const double z=Dot({corner&1?r.maximum.x:r.minimum.x,corner&2?r.maximum.y:r.minimum.y,
-                    corner&4?r.maximum.z:r.minimum.z},constants.light_forward);
-                minimum=std::min(minimum,z);maximum=std::max(maximum,z);
-            }
+            include_receiver_depth(r.minimum,r.maximum);
         }
         return Result::Success();
     };
@@ -1007,7 +987,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     constants.identity = {std::uint32_t(in.light.stable_id), std::uint32_t(in.light.stable_id>>32u), in.light.generation,
         reset ? previous_epoch+1u : previous_epoch};
     constants.counts = {std::uint32_t(in.casters.size()), std::uint32_t(in.receivers.size()), t->entries, t->profile.physical_pages};
-    constants.limits = {UINT32_MAX, std::uint32_t(in.draw_groups.size()), in.render_active.width, in.render_active.height};
+    constants.limits = {UINT32_MAX, UINT32_MAX, in.render_active.width, in.render_active.height};
     const auto group_count = static_cast<std::uint32_t>(in.draw_groups.size());
     const auto segment_count = group_count*2;
     plan.command_segments.resize(segment_count);
@@ -1037,18 +1017,16 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
             !(in.required_receiver_domains&ShadowReceiverCamera) ||
             (in.required_receiver_domains&~known_domains) ||
             (in.required_receiver_domains&~in.closed_receiver_domains) ||
-            in.draw_groups.size()>t->profile.max_draw_groups ||
             t->profile.max_casters>kVirtualShadowPassBit-t->profile.command_capacity ||
             t->profile.fixed_root_depth_span<in.depth_span)
             return false;
         const auto domain=RootCoverageDomain(t->profile,constants);
-        if(!impl_->PrepareStableRoot(in,domain,t->profile.max_casters,t->profile.max_draw_groups))return false;
+        if(!impl_->PrepareStableRoot(in,domain,t->profile.max_casters))return false;
         auto root_caster_count=impl_->stable_root_count;
         const auto caster_range=[&](std::span<const VirtualShadowCaster> casters) {
             for(const auto &caster:casters)
             {
-                if(!caster.present || IsCompleteBakedStaticCaster(caster.present,caster.immutable_source,
-                    caster.baked_source,caster.skin,caster.wind,caster.animated_alpha))continue;
+                if(!caster.present || caster.baked_source)continue;
                 if(caster.draw_group>=in.draw_groups.size() || root_caster_count>=t->profile.max_casters)return false;
                 ++root_caster_count;
                 if(!ShadowRootContainsCaster({caster.current_bounds.x,caster.current_bounds.y,
@@ -1060,11 +1038,12 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         return root_receivers_valid;
     };
     plan.fixed_root=root_coverage();
-    const auto commands=impl_->PrepareCommandDemand(in,ShadowDemandFacts(in,constants));
+    if(plan.fixed_root)constants.limits.y=in.frustum_receiver_index;
+    const auto commands=impl_->PrepareCommandDemand(in,ShadowDemandFacts(in,constants,plan.fixed_root));
     plan.guarantee = CheckVirtualShadowGuarantee(in, constants, t->profile.physical_pages,
         t->profile.baked && t->baked_staging.resource && t->seed_pso.Get() &&
         (t->baked_initialized || t->baked_upload.resource),plan.command_segments,t->profile.command_capacity,plan.fixed_root,commands);
-    constants.root_options.w=plan.fixed_root?t->profile.max_draw_groups*2+2:0u;
+    constants.root_options.w=plan.fixed_root?kVirtualShadowMaxDrawGroups*2+2:0u;
     constants.baked_depth.w = plan.guarantee.csm_required ? 1.0f : 0.0f;
     plan.constants = constants;
     plan.targets = t;
@@ -1108,7 +1087,7 @@ bool VirtualShadowSystem::MatchesLayout(const VirtualShadowInputs &in,
     const VirtualShadowFramePlan &plan,const VirtualShadowLayout &layout) const noexcept
 {
     if(!MatchesShape(plan,bool(in.declare_material_sampling),layout)||
-        layout.depth!=in.depth||layout.normal!=in.normal||
+        layout.depth!=in.depth||
         layout.native_reads.size()!=in.native_reads.size())return false;
     for(std::size_t index=0;index<in.native_reads.size();++index)
         if(layout.native_reads[index].version!=in.native_reads[index].version||
@@ -1126,7 +1105,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     VirtualShadowLayout *layout,const VirtualShadowLayout *retained)
 {
     out = {};
-    if (!impl_->active && !plan.targets) { out.descriptor_count = 0; return Result::Success(); }
+    if (!impl_->active && !plan.targets) return Result::Success();
     const auto same_span = [](auto left, auto right) {
         return left.data() == right.data() && left.size() == right.size();
     };
@@ -1150,7 +1129,8 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         !same_span(plan.casters.stable, in.casters.stable) || !same_span(plan.casters.dynamic, in.casters.dynamic) ||
         !same_span(plan.receivers, in.receivers) || !same_span(plan.groups, in.draw_groups))
         return Invalid("Virtual shadow registration does not match its prepared view/frame/slot snapshot.");
-    if (!in.depth.resource || !in.normal.resource || !in.depth_resource || !in.normal_resource || !in.draw)
+    auto *depth = static_cast<ID3D12Resource *>(graph.Resolve(in.depth.resource));
+    if (!depth || !in.draw)
         return Invalid("Virtual shadow registration lacks current graph/native bindings.");
     const auto t = plan.targets;
     if(retained)
@@ -1184,7 +1164,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     if(layout)
     {
         *layout={};layout->target_generation=t->generation;
-        layout->depth=in.depth;layout->normal=in.normal;
+        layout->depth=in.depth;
         layout->native_reads.assign(in.native_reads.begin(),in.native_reads.end());
         layout->fixed_root=plan.fixed_root;
         layout->baked_present=bool(t->baked_staging.resource);
@@ -1202,7 +1182,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     auto constants = plan.constants;
     const auto group_count = static_cast<std::uint32_t>(in.draw_groups.size());
     if(plan.fixed_root && !impl_->PrepareStableRoot(in,RootCoverageDomain(t->profile,constants),
-            t->profile.max_casters,t->profile.max_draw_groups))
+            t->profile.max_casters))
         return Invalid("Fixed-root stable casters no longer satisfy the prepared root domain.");
     const auto segment_count = group_count*2;
     // PrepareFrame owns this private partition. Its bounded planner (or equal
@@ -1216,14 +1196,14 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     if (FAILED(mapped_hr)) return HResultFailure("Map immutable virtual shadow frame snapshot", mapped_hr);
     auto *bytes = static_cast<std::byte *>(mapped);
     const auto pack = [](const VirtualShadowCaster &c,std::size_t i,std::uint32_t &head) {
-        const bool is_static = c.immutable_source && !c.skin && !c.wind && !c.animated_alpha;
-        const bool was_static = c.previous_immutable_source && !c.previous_skin && !c.previous_wind && !c.previous_animated_alpha;
+        const bool is_static = c.immutable_source && !c.skin && !c.wind;
+        const bool was_static = c.previous_immutable_source && !c.previous_skin && !c.previous_wind;
         const std::uint32_t flags = (c.present ? 1u : 0u) | (c.previous_present ? 2u : 0u) |
             (is_static ? 4u : 0u) | (c.baked_source ? 64u : 0u);
         GpuCaster gpu{c.current_bounds, c.previous_bounds,
             {c.instance_index, c.instance_generation, c.source_ref, c.geometry_record},
-            {flags, c.draw_group, 0u, head}};
-        if ((is_static || was_static) && (c.force_content_invalidation || c.present != c.previous_present ||
+            {flags, c.draw_group, c.packed_half_extents, head}};
+        if ((is_static || was_static) && (c.present != c.previous_present ||
             is_static != was_static || c.instance_generation != c.previous_generation ||
             c.current_revisions != c.previous_revisions || c.current_cut_revision != c.previous_cut_revision ||
             !Same(c.current_bounds, c.previous_bounds)))
@@ -1269,8 +1249,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         auto *root_segments=gpu_segments+segment_count;
         f.root_groups.assign(in.draw_groups.size(),{});
         const auto fresh=[](const VirtualShadowCaster &caster) {
-            return caster.present && !IsCompleteBakedStaticCaster(caster.present,caster.immutable_source,
-                caster.baked_source,caster.skin,caster.wind,caster.animated_alpha);
+            return caster.present && !caster.baked_source;
         };
         // Stable counts are revision-owned; only the dynamic suffix is counted here.
         // Current GPU caster records supply IDs and native command payloads.
@@ -1296,9 +1275,9 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             if(!layout.count)continue;
             const auto stride=frontend==VirtualShadowFrontend::Indexed?kIndexedStride:kMeshStride;
             const bool indexed_instanced=frontend==VirtualShadowFrontend::Indexed;
-            f.root_batches.push_back({in.draw_groups[group],group,2u,indexed_instanced?1u:layout.count,
+            f.root_batches.push_back({in.draw_groups[group],group,indexed_instanced?1u:layout.count,
                 (UINT64(t->profile.command_capacity)+layout.command_first)*stride,
-                (UINT64(t->profile.max_draw_groups)*2+2+group)*sizeof(std::uint32_t),indexed_instanced});
+                (UINT64(kVirtualShadowMaxDrawGroups)*2+2+group)*sizeof(std::uint32_t)});
         }
         assert(draw_cursor==draw_count);
     }
@@ -1314,15 +1293,13 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             if(!layout.capacity)continue;
             const bool indexed_instanced=in.draw_groups[group].frontend==VirtualShadowFrontend::Indexed;
             const auto stride = indexed_instanced ? kIndexedStride : kMeshStride;
-            f.batches.push_back({in.draw_groups[group], group, layer, indexed_instanced?1u:layout.capacity,
-                UINT64(layout.first)*stride, UINT64(segment)*4,indexed_instanced});
+            f.batches.push_back({in.draw_groups[group], group, indexed_instanced?1u:layout.capacity,
+                UINT64(layout.first)*stride, UINT64(segment)*4});
         }
         f.batch_counts[layer]=f.batches.size()-f.batch_begins[layer];
     }
-    TextureSrv(t->device.Get(), in.depth_resource, DXGI_FORMAT_R32_FLOAT,
+    TextureSrv(t->device.Get(), depth, DXGI_FORMAT_R32_FLOAT,
         Cpu(t->compute_heap.Get(), in.frame_slot*kComputeDescriptors, t->descriptor_stride));
-    TextureSrv(t->device.Get(), in.normal_resource, in.normal_resource->GetDesc().Format,
-        Cpu(t->compute_heap.Get(), in.frame_slot*kComputeDescriptors+1, t->descriptor_stride));
     for(auto *resource:{&f.metadata,&f.casters,&f.receivers,&f.pages,&f.requests,
             &t->residents,&f.draws,&f.indexed,&f.mesh,&f.counts,&f.clear,
             &f.page_draw_counts,&t->baked_staging,&t->root_static,
@@ -1415,13 +1392,13 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             BindCompute(list, *t, t->frames[slot], slot, 0);
-            const auto work = std::max({t->entries, t->profile.physical_pages, t->words, t->profile.max_draw_groups*2+2});
+            const auto work = std::max({t->entries, t->profile.physical_pages, t->words, kVirtualShadowMaxDrawGroups*2+2});
             list->Dispatch((work+63)/64, 1, 1);
         });
     }
     {
         auto pass = make_pass(149, "VirtualShadow.ReceiverFeedback", QueueHint::Compute);
-        pass.Read(in.depth, Access::ComputeRead); pass.Read(in.normal, Access::ComputeRead); pass.Read(receivers, Access::ComputeRead);
+        pass.Read(in.depth, Access::ComputeRead); pass.Read(receivers, Access::ComputeRead);
         requests = pass.ReadWrite(requests, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot, width=in.render_active.width, rows=std::uint32_t(feedback_rows)](RenderPassContext &ctx)
         {
@@ -1444,7 +1421,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     {
         auto pass = make_pass(224, "VirtualShadow.CountPageDraws", QueueHint::Compute);
         pass.Read(metadata,Access::ComputeRead);
-        if(baked_staging.resource) pass.Read(baked_staging,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pass.Read(pages, Access::UnorderedRead);
         page_draw_counts = pass.ReadWrite(page_draw_counts, Access::UnorderedWrite);
@@ -1464,15 +1440,13 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         pass.SetExecute([t, slot=in.frame_slot, segment_count](RenderPassContext &ctx)
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
-            BindCompute(list, *t, t->frames[slot], slot, 3);
-            list->SetComputeRoot32BitConstant(3, 1, 0);
-            if (segment_count) list->Dispatch(segment_count, 1, 1);
+            BindCompute(list, *t, t->frames[slot], slot, 5);
+            if (segment_count) list->Dispatch(1, 1, 1);
         });
     }
     {
         auto pass = make_pass(151, "VirtualShadow.CullAndCommands", QueueHint::Compute);
         pass.Read(metadata,Access::ComputeRead);
-        if(baked_staging.resource) pass.Read(baked_staging,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
         counts = pass.ReadWrite(counts, Access::UnorderedWrite); clear = pass.Write(clear, Access::UnorderedWrite);
@@ -1496,12 +1470,12 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         mesh=pass.ReadWrite(mesh,Access::UnorderedWrite); counts=pass.ReadWrite(counts,Access::UnorderedWrite);
         pages=pass.ReadWrite(pages,Access::UnorderedWrite);
         pass.SetExecute([t,slot=in.frame_slot,group_count,caster_count=std::uint32_t(in.casters.size()),
-            count_handle=counts.resource,page_handle=pages.resource,indexed_handle=indexed.resource](RenderPassContext &ctx) {
+            count_handle=counts.resource,page_handle=pages.resource](RenderPassContext &ctx) {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             BindCompute(list,*t,t->frames[slot],slot,3);
             list->SetComputeRoot32BitConstant(3,3,0);
             list->Dispatch((std::max(group_count,1u)+63)/64,1,1);
-            ctx.UavBarrier(count_handle); ctx.UavBarrier(page_handle); ctx.UavBarrier(indexed_handle);
+            ctx.UavBarrier(count_handle); ctx.UavBarrier(page_handle);
             list->SetComputeRoot32BitConstant(3,4,0);
             if(caster_count)list->Dispatch((caster_count+63)/64,1,1);
         });
@@ -1516,7 +1490,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     out.depth_views = {Cpu(t->dsv_heap.Get(), 0, t->dsv_stride), Cpu(t->dsv_heap.Get(), 1, t->dsv_stride)};
     if(t->root_dynamic.resource)out.depth_views[2]=Cpu(t->dsv_heap.Get(),2,t->dsv_stride);
     out.indexed_arguments = f.indexed.resource.Get(); out.mesh_arguments = f.mesh.resource.Get(); out.counts_resource = f.counts.resource.Get();
-    out.bank_extent = t->extent;
     if(t->root_static.resource)out.root_extent=t->profile.baked->root_static_extent;
     for (std::uint32_t layer=0; layer<2; ++layer)
     {
@@ -1653,7 +1626,6 @@ Result VirtualShadowSystem::ResetAfterCompletion(const CompletionSet &completed)
 {
     if (impl_->pending_graph) return Invalid("Virtual shadow reset requires submission accounting first.");
     BeginFramePolicy();
-    impl_->Collect(completed);
     if (!impl_->active) { impl_->faulted=false; impl_->has_success=false; return Result::Success(); }
     if (!impl_->active->lease.IsSatisfiedBy(completed)) return Invalid("Virtual shadow reset requires all bank/page-table readers to complete.");
     if (impl_->faulted)
@@ -1682,9 +1654,7 @@ VirtualShadowCacheStatus VirtualShadowSystem::CacheStatus() const noexcept
 }
 std::uint64_t VirtualShadowSystem::AllocatedBytes() const noexcept
 {
-    std::uint64_t bytes=impl_->active ? impl_->active->allocated : 0;
-    for (const auto &t : impl_->retired) bytes += t->allocated;
-    return bytes;
+    return impl_->active ? impl_->active->allocated : 0;
 }
 std::array<std::uint32_t,3> VirtualShadowSystem::ActiveVirtualSides() const noexcept
 {

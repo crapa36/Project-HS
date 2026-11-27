@@ -22,7 +22,7 @@
 
 // qualityMipPlusOne is zero until the plane is available to this frame.
 #define HS_TERRAIN_GPU_PLANE_MIP_FIELDS(U1) \
-    U1(firstMip) U1(residentMinMip) U1(mipCount) U1(qualityMipPlusOne)
+    U1(firstMip) U1(residentMinMip) U1(qualityMipPlusOne)
 
 #if !defined(__cplusplus) && !defined(HS_TERRAIN_PAGE_BAKE)
 struct HsTerrainPageSection

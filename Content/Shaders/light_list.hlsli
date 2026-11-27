@@ -213,7 +213,7 @@ bool HsPrimaryDirectional(out float3 toward_light, out float3 incident)
 }
 
 #ifdef HS_BSDF_METALLIC_ROUGHNESS_HLSLI
-void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world, float3 view,
+void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world,
     float primary_directional_visibility, uint type_mask, bool world_query,
     float base_fresnel_override, HsBsdfDirectView bsdf_prepared,
     out float3 diffuse, out float3 specular)
@@ -222,17 +222,14 @@ void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world
     HsLightQuery query = HsBeginLightQuery(world, type_mask, world_query);
     uint index;
     if (!HsNextLight(query, index)) return;
-    closure = HsBsdfOrientThinSurface(closure, view);
     const float3 bsdf_view = bsdf_prepared.view;
-    const bool flip_bsdf_normal = HsBsdfThinTransmissionWeight(closure) > 0.0 &&
-        dot(closure.normal, bsdf_view) < 0.0;
     const float3 bsdf_normal = bsdf_prepared.normal;
     [loop] do
     {
         float3 light, radiance;
         if (!HsLightIncident(index, world, light, radiance)) continue;
         float3 light_diffuse, light_specular;
-        HsBsdfEvaluateComponentsOpticalView(closure, bsdf_view, bsdf_normal, flip_bsdf_normal,
+        HsBsdfEvaluateComponentsOpticalView(closure, bsdf_view, bsdf_normal,
             light, base_fresnel_override, bsdf_prepared, light_diffuse, light_specular);
         const float visibility = (HsLightRecords[index].metadata.w & 2u) != 0u ? primary_directional_visibility :
             HsLightShadowVisibility(HsLightRecords[index],world,closure.normal,world_query);
@@ -248,7 +245,7 @@ void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world
     const float3 normalized_view = normalize(view);
     const HsSurfaceClosure oriented = HsBsdfOrientThinSurface(closure, normalized_view);
     const HsBsdfDirectView prepared = HsBsdfPrepareDirectView(oriented, normalized_view, normalize(oriented.normal));
-    HsLightListEvaluateComponentsForView(oriented, world, normalized_view, primary_directional_visibility,
+    HsLightListEvaluateComponentsForView(oriented, world, primary_directional_visibility,
         type_mask, world_query, base_fresnel_override, prepared, diffuse, specular);
 }
 void HsLightListEvaluateComponentsOptical(HsSurfaceClosure closure, float3 world, float3 camera_world,

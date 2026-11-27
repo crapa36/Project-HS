@@ -51,7 +51,7 @@ class SdkPresentation
     // This is the sole actual Present call. It adds Present markers once, calls
     // native proxy Present, and records SDK completion/status even if DXGI fails.
     [[nodiscard]] Result Present(IDXGISwapChain4 *, const SdkFrameIdentity &, UINT sync_interval, UINT flags,
-                                 bool &native_presented);
+                                 bool &native_presented, RendererStreamlinePresentCount *observation);
     // Abandoning a prepared frame requires actual completion of all graph
     // queues first; native drain still retires SDK asynchronous work.
     [[nodiscard]] Result DrainBeforeSwapChainMutation(bool abandon_completed_prepare = false);
@@ -65,7 +65,6 @@ class SdkPresentation
     [[nodiscard]] Result Marker(const SdkFrameIdentity &, SdkLatencyMarker);
     [[nodiscard]] const RendererPresentationStatus &Status() const noexcept;
     void ReportFrameGenerationPolicy(const RendererPresentationRequest &requested, bool cadence_suppressed, bool allowed);
-    [[nodiscard]] const RendererStreamlinePresentCount &ActualPresentCount() const noexcept;
     [[nodiscard]] SdkPresentationOwner PresentationOwner() const noexcept;
     [[nodiscard]] SdkLatencyOwner LatencyOwner() const noexcept;
     [[nodiscard]] bool IsEnabled() const noexcept;
@@ -74,6 +73,5 @@ class SdkPresentation
     struct Impl;
     std::unique_ptr<Impl> impl_;
     RendererPresentationStatus status_;
-    RendererStreamlinePresentCount actual_present_count_;
 };
 } // namespace hs

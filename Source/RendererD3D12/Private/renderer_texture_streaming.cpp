@@ -2,8 +2,6 @@
 #include "view_state.hpp"
 
 #include <algorithm>
-#include <chrono>
-#include <cstdio>
 #include <array>
 #include <cassert>
 #include <bit>
@@ -68,6 +66,12 @@ struct MipBacking
     AllocationResource memory; // allocation owns a heap range; resource is absent.
     ResidencyTicket ticket;
     std::vector<TileMapping> mappings;
+
+    UINT64 SizeInBytes() const noexcept
+    {
+        const auto &last = mappings.back();
+        return (UINT64(last.heap_tile) + last.tiles) * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+    }
 };
 struct UploadBatch
 {
@@ -76,7 +80,6 @@ struct UploadBatch
     AllocationResource candidate_owner, upload;
     ResidencyTicket upload_ticket;
     std::vector<MipBacking> maps;
-    std::vector<std::uint32_t> unmap_mips;
     std::vector<TileMapping> unmaps;
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints;
     std::vector<UINT> destinations;
@@ -312,21 +315,19 @@ struct RendererTextureStreaming::Impl
     std::uint64_t settled_planned{}, settled_physical{}, settled_host_budget{};
     bool settled_unified_memory{};
     std::uint64_t minimum_budget_bytes{};
-    std::vector<std::uint32_t> budget_candidate_indices;
-    std::vector<std::uint32_t> budget_priority_scratch;
-    std::vector<std::uint32_t> budget_desired_scratch, budget_tail_scratch;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> budget_candidates;
     std::vector<RetiredTexture> retired;
     void SampleAllocatorStats(ResidencyManager &residency)
     {
-        static_cast<void>(residency.SampleAllocatorStats(allocator));
+        residency.SampleAllocatorStats(allocator);
     }
     [[nodiscard]] ResidencyTicket RegisterNativeAllocation(ResidencyManager &residency,
-        ResidencyCategory category, std::uint64_t bytes, bool pinned, D3D12_HEAP_TYPE heap)
+        std::uint64_t bytes, bool pinned, D3D12_HEAP_TYPE heap)
     {
         SampleAllocatorStats(residency);
         const auto segment = capabilities.unified_memory || heap == D3D12_HEAP_TYPE_DEFAULT ||
             heap == D3D12_HEAP_TYPE_GPU_UPLOAD ? ResidencySegment::Local : ResidencySegment::NonLocal;
-        return residency.Register(category, bytes, pinned, ResidencyStorage::GpuAllocation, segment);
+        return residency.Register(bytes, pinned, ResidencyStorage::GpuAllocation, segment);
     }
     Result Create(AllocationResource &target, D3D12_RESOURCE_DESC description,
                   D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state)
@@ -421,10 +422,6 @@ struct RendererTextureStreaming::Impl
     {
         return mip < texture.mip_costs.size() ? texture.mip_costs[mip] : UINT64_MAX;
     }
-    std::uint64_t MinimumBudget() const
-    {
-        return minimum_budget_bytes;
-    }
     Result Prepare(TextureOwner &, std::uint32_t, ResidencyManager &, StreamingManager &);
     Result PrepareSoftwareCopy(TextureOwner &, ResidencyManager &, StreamingManager &);
     Result EnsureSoftwareUploadWindow(TextureOwner &, ResidencyManager &, bool &ready);
@@ -447,7 +444,7 @@ Result RendererTextureStreaming::ValidateConfiguration(GraphicsQuality quality, 
     if (quality > GraphicsQuality::Ultra)
         return Failure("Invalid texture quality or budget.");
     const auto budget = static_cast<std::uint64_t>(budget_mib) * 1024u * 1024u;
-    const auto minimum = impl_->MinimumBudget();
+    const auto minimum = impl_->minimum_budget_bytes;
     if (minimum == UINT64_MAX || (budget && budget < minimum))
         return Failure("Texture budget cannot contain the actual pinned selected texture tails.");
     return Result::Success();
@@ -497,6 +494,7 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
     if (registrations.size() != ids.size()) return Failure("Texture registration batch output size mismatch.");
     if (registrations.empty()) { admitted = true; return Result::Success(); }
     std::vector<TextureOwner> prepared;
+    ComPtr<IUnknown> device_identity;
     std::vector<TextureStreamId> pending_ids(registrations.size());
     prepared.reserve(registrations.size());
     auto next_minimum_budget = impl_->minimum_budget_bytes;
@@ -603,7 +601,7 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
     const bool typed_supported = SUCCEEDED(impl_->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,
         &format, sizeof(format)));
     auto native_format = format;
-    native_format.Format = Description(texture.registration, 0).Format;
+    native_format.Format = expected.Format;
     const bool native_supported = native_format.Format == format.Format ? typed_supported :
         SUCCEEDED(impl_->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &native_format, sizeof(native_format)));
     bool tiled_format = typed_supported && native_supported &&
@@ -632,11 +630,14 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
         const auto hr = impl_->device->CreateReservedResource(&description, D3D12_RESOURCE_STATE_COMMON,
             nullptr, IID_PPV_ARGS(&texture.reserved));
         if (FAILED(hr)) return NativeFailure("Create reserved selected texture", hr);
-        ComPtr<IUnknown> resource_identity, device_identity;
+        ComPtr<IUnknown> resource_identity;
         if (auto identity = texture.reserved.As(&resource_identity); FAILED(identity))
             return NativeFailure("Identify reserved selected texture", identity);
-        if (auto identity = impl_->device.As(&device_identity); FAILED(identity))
-            return NativeFailure("Identify reserved texture device", identity);
+        if (!device_identity)
+        {
+            if (auto identity = impl_->device.As(&device_identity); FAILED(identity))
+                return NativeFailure("Identify reserved texture device", identity);
+        }
         auto &contract = texture.reserved_contract;
         contract.native_resource = texture.reserved.Get();
         contract.resource_identity = resource_identity.Get();
@@ -687,7 +688,7 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
         {
             if (texture.fallback_ticket || !texture.registration.fallback_allocation_bytes) continue;
             texture.fallback_ticket = impl_->RegisterNativeAllocation(residency,
-                ResidencyCategory::Texture, texture.registration.fallback_allocation_bytes, true, D3D12_HEAP_TYPE_DEFAULT);
+                texture.registration.fallback_allocation_bytes, true, D3D12_HEAP_TYPE_DEFAULT);
             if (!texture.fallback_ticket)
             {
                 for (const auto ticket : owned_tickets) static_cast<void>(residency.ReleaseNow(ticket));
@@ -787,8 +788,7 @@ Result RendererTextureStreaming::Impl::EnsureSoftwareUploadWindow(TextureOwner &
         rollback();
         return Failure("Software texture candidate exceeded its admitted native size.");
     }
-    texture.software_candidate_ticket = RegisterNativeAllocation(residency, ResidencyCategory::Texture,
-        texture.software_candidate.allocation->GetSize(), false, D3D12_HEAP_TYPE_DEFAULT);
+    texture.software_candidate_ticket = RegisterNativeAllocation(residency, texture.software_candidate.allocation->GetSize(), false, D3D12_HEAP_TYPE_DEFAULT);
     if (!texture.software_candidate_ticket)
     {
         rollback();
@@ -807,7 +807,7 @@ Result RendererTextureStreaming::Impl::EnsureSoftwareUploadWindow(TextureOwner &
         return Failure("Software texture upload window exceeded its admitted native size.");
     }
     texture.software_upload_window_ticket = RegisterNativeAllocation(residency,
-        ResidencyCategory::Staging, texture.software_upload_window.allocation->GetSize(), false,
+        texture.software_upload_window.allocation->GetSize(), false,
         D3D12_HEAP_TYPE_UPLOAD);
     if (!texture.software_upload_window_ticket)
     {
@@ -887,21 +887,22 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
     std::uint64_t backing_bytes{};
     if (batch->reserved)
     {
-        const auto end = texture.packed.NumPackedMips ? texture.packed.NumStandardMips + 1u : package.description.mip_count;
+        // Published tile backing covers the entire suffix starting at resident_mip.
+        // Before first publication the packed tail needs a single mapping per slice.
+        const auto end = texture.reserved_published ? texture.resident_mip :
+            (texture.packed.NumPackedMips ? texture.packed.NumStandardMips + 1u : package.description.mip_count);
         for (UINT mip = target; mip < end; ++mip)
-            if (std::ranges::find(texture.backing, mip, &MipBacking::mip) == texture.backing.end())
-            {
-                MipBacking backing; backing.mip = mip; backing.mappings = Mappings(texture, mip);
-                UINT64 tiles{}; for (const auto &mapping : backing.mappings) tiles += mapping.tiles;
-                backing_bytes += tiles * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
-                batch->maps.push_back(std::move(backing));
-            }
-        for (const auto &backing : texture.backing)
-            if (backing.mip < target)
-            {
-                batch->unmap_mips.push_back(backing.mip);
-                batch->unmaps.insert(batch->unmaps.end(), backing.mappings.begin(), backing.mappings.end());
-            }
+        {
+            MipBacking backing;
+            backing.mip = mip;
+            backing.mappings = Mappings(texture, mip);
+            backing_bytes += backing.SizeInBytes();
+            batch->maps.push_back(std::move(backing));
+        }
+        if (mapping_only_shrink)
+            for (const auto &backing : texture.backing)
+                if (backing.mip < target)
+                    batch->unmaps.insert(batch->unmaps.end(), backing.mappings.begin(), backing.mappings.end());
     }
     if (mapping_only_shrink && (!batch->reserved || target <= texture.resident_mip ||
         !batch->maps.empty() || batch->unmaps.empty()))
@@ -1028,8 +1029,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         {
             for (auto &backing : batch->maps)
             {
-                UINT64 tiles{}; for (const auto &mapping : backing.mappings) tiles += mapping.tiles;
-                D3D12_RESOURCE_ALLOCATION_INFO info{tiles * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES,
+                D3D12_RESOURCE_ALLOCATION_INFO info{backing.SizeInBytes(),
                     D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT};
                 D3D12MA::ALLOCATION_DESC allocation{}; allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
                 allocation.ExtraHeapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
@@ -1039,8 +1039,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
                     backing.memory.allocation->GetOffset() % D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES ||
                     backing.memory.allocation->GetOffset() / D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES > UINT32_MAX)
                 { rollback(); return Failure("Native streamed tile heap range is invalid."); }
-                backing.ticket = RegisterNativeAllocation(residency, ResidencyCategory::Texture,
-                    backing.memory.allocation->GetSize(), backing.mip >= texture.tail_mip, D3D12_HEAP_TYPE_DEFAULT);
+                backing.ticket = RegisterNativeAllocation(residency, backing.memory.allocation->GetSize(), backing.mip >= texture.tail_mip, D3D12_HEAP_TYPE_DEFAULT);
                 if (!backing.ticket) { rollback(); return Failure("Could not account streamed tile backing."); }
             }
         }
@@ -1050,8 +1049,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
             {
                 if (auto result = Create(texture.software_candidate, description, D3D12_HEAP_TYPE_DEFAULT,
                     D3D12_RESOURCE_STATE_COMMON); !result) { rollback(); return result; }
-                texture.software_candidate_ticket = RegisterNativeAllocation(residency, ResidencyCategory::Texture,
-                    texture.software_candidate.allocation->GetSize(), false, D3D12_HEAP_TYPE_DEFAULT);
+                texture.software_candidate_ticket = RegisterNativeAllocation(residency, texture.software_candidate.allocation->GetSize(), false, D3D12_HEAP_TYPE_DEFAULT);
                 if (!texture.software_candidate_ticket) { rollback(); return Failure("Could not account streamed replacement texture."); }
             }
             batch->resource = texture.software_candidate.resource;
@@ -1068,8 +1066,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
             {
                 if (auto result = Create(batch->upload, upload_description, D3D12_HEAP_TYPE_UPLOAD,
                     D3D12_RESOURCE_STATE_GENERIC_READ); !result) { rollback(); return result; }
-                batch->upload_ticket = RegisterNativeAllocation(residency, ResidencyCategory::Staging,
-                    batch->upload.allocation->GetSize(), false, D3D12_HEAP_TYPE_UPLOAD);
+                batch->upload_ticket = RegisterNativeAllocation(residency, batch->upload.allocation->GetSize(), false, D3D12_HEAP_TYPE_UPLOAD);
                 if (!batch->upload_ticket) { rollback(); return Failure("Could not account streamed texture upload."); }
             }
             std::byte *mapped{}; D3D12_RANGE no_read{};
@@ -1202,7 +1199,7 @@ Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture
                 return Failure("Software coarsening candidate exceeded its admitted native size.");
             }
             texture.software_candidate_ticket = RegisterNativeAllocation(residency,
-                ResidencyCategory::Texture, texture.software_candidate.allocation->GetSize(), false,
+                texture.software_candidate.allocation->GetSize(), false,
                 D3D12_HEAP_TYPE_DEFAULT);
             if (!texture.software_candidate_ticket)
             {
@@ -1335,13 +1332,13 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         {
             ++texture.publications;
             const bool already_published = texture.reserved_published;
-            for (auto iterator = texture.backing.begin(); iterator != texture.backing.end();)
-                if (std::ranges::find(batch->unmap_mips, iterator->mip) != batch->unmap_mips.end())
+            if (!batch->unmaps.empty())
+                std::erase_if(texture.backing, [&](const MipBacking &backing)
                 {
-                    if (residency.ReleaseNow(iterator->ticket)) ++texture.reclaims;
-                    iterator = texture.backing.erase(iterator);
-                }
-                else ++iterator;
+                    if (backing.mip >= batch->target_mip) return false;
+                    if (residency.ReleaseNow(backing.ticket)) ++texture.reclaims;
+                    return true;
+                });
             for (auto &backing : batch->maps) texture.backing.push_back(std::move(backing));
             texture.first_mip = 0; texture.reserved_published = true;
             if (!already_published)
@@ -1461,28 +1458,23 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         // Required tails keep their authored fallback even when pressure leaves
         // no discretionary allowance for new backing.
         budget = budget ? std::min(budget, allowance) : allowance;
-        budget = std::max(budget, impl_->MinimumBudget());
+        budget = std::max(budget, impl_->minimum_budget_bytes);
     }
     else if (!budget) budget = UINT64_MAX; // The same unreported-budget contract as ResidencyManager.
     if (planned > budget)
     {
-        const auto count = impl_->textures.size();
-        impl_->budget_priority_scratch.resize(count);
-        impl_->budget_desired_scratch.resize(count);
-        impl_->budget_tail_scratch.resize(count);
-        for (std::size_t index = 0; index < count; ++index)
+        auto &candidates = impl_->budget_candidates;
+        candidates.clear();
+        for (std::uint32_t index = 0; index < impl_->textures.size(); ++index)
         {
             const auto &texture = impl_->textures[index];
-            impl_->budget_priority_scratch[index] = texture.priority;
-            impl_->budget_desired_scratch[index] = texture.desired_mip;
-            impl_->budget_tail_scratch[index] = texture.registration.pinned ? texture.desired_mip : texture.tail_mip;
+            if (!texture.registration.pinned && texture.desired_mip < texture.tail_mip)
+                candidates.emplace_back(texture.priority, index);
         }
-        if (!TextureBuildBudgetVictimOrder(impl_->budget_priority_scratch,
-                impl_->budget_desired_scratch, impl_->budget_tail_scratch,
-                impl_->budget_candidate_indices))
-            return Failure("Texture budget victim candidate state is invalid.");
-        for (const auto index : impl_->budget_candidate_indices)
+        std::ranges::sort(candidates);
+        for (const auto &candidate : candidates)
         {
+            const auto index = candidate.second;
             auto &victim = impl_->textures[index];
             while (planned > budget && victim.desired_mip < victim.tail_mip)
             {
@@ -1754,15 +1746,10 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 if (!continuing_software)
                 {
                     std::uint64_t payload_bytes{};
+                    const auto end = texture.reserved_published ? texture.resident_mip : descriptor.description.mip_count;
                     for (std::uint32_t slice = 0; slice < descriptor.description.array_size; ++slice)
-                        for (std::uint32_t mip = texture.request_target_mip; mip < descriptor.description.mip_count; ++mip)
+                        for (std::uint32_t mip = texture.request_target_mip; mip < end; ++mip)
                         {
-                            if (texture.reserved_published)
-                            {
-                                const auto packed = texture.packed.NumPackedMips && mip >= texture.packed.NumStandardMips;
-                                const auto mapping_mip = packed ? static_cast<std::uint32_t>(texture.packed.NumStandardMips) : mip;
-                                if (std::ranges::find(texture.backing, mapping_mip, &MipBacking::mip) != texture.backing.end()) continue;
-                            }
                             const auto index = slice * descriptor.description.mip_count + mip;
                             const auto &layout = descriptor.subresources[index];
                             if (!layout.byte_count || payload_bytes > UINT64_MAX - layout.byte_count)
@@ -2259,7 +2246,6 @@ std::uint64_t RendererTextureStreaming::Impl::PhysicalBytes(bool include_uploads
     for (const auto &entry : retired) if (entry.texture.allocation) bytes += entry.texture.allocation->GetSize();
     return bytes;
 }
-std::uint32_t RendererTextureStreaming::Count() const noexcept { return static_cast<std::uint32_t>(impl_->textures.size()); }
 TextureStreamingStatistics RendererTextureStreaming::Statistics(const StreamingManager &streaming,
     const CompletionSet &) const noexcept
 {
@@ -2314,86 +2300,5 @@ TextureStreamingProductStatus RendererTextureStreaming::ProductStatus(std::strin
         return result;
     }
     return {};
-}
-std::optional<bool> RendererTextureStreaming::RequiredSourceMipFitsMaximumHostBudget(
-    TextureStreamId id, std::uint32_t required_mip) const noexcept
-{
-    if (!id || id.value > impl_->textures.size()) return std::nullopt;
-    const auto &texture = impl_->textures[id.value - 1];
-    const auto view = View(id);
-    if (view.resource && view.resident_min_mip <= required_mip) return true;
-    if (texture.pending || texture.request || texture.registration.descriptor.subresources.empty() ||
-        required_mip > texture.tail_mip) return std::nullopt;
-    std::uint64_t metadata_bytes{};
-    if (!MetadataReservationBytes(texture, metadata_bytes)) return std::nullopt;
-    if (metadata_bytes > kMaximumHostStagingBudgetBytes) return false;
-    const auto payload_limit = kMaximumHostStagingBudgetBytes - metadata_bytes;
-    if (!texture.reserved)
-    {
-        for (std::uint32_t slice = 0; slice < texture.registration.description.array_size; ++slice)
-            for (std::uint32_t mip = required_mip; mip < texture.registration.description.mip_count; ++mip)
-            {
-                const auto &source = texture.registration.descriptor.subresources[
-                    static_cast<std::size_t>(slice) * texture.registration.description.mip_count + mip];
-                if (!source.has_digest || !source.byte_count) return std::nullopt;
-                if (source.byte_count > payload_limit) return false;
-            }
-        return true;
-    }
-    const auto transaction_target = texture.reserved_published
-        ? NextTextureTransactionTarget(texture.resident_mip, required_mip, true, true, texture.tail_mip)
-        : texture.tail_mip;
-    std::uint64_t payload_bytes{};
-    for (std::uint32_t slice = 0; slice < texture.registration.description.array_size; ++slice)
-        for (std::uint32_t mip = transaction_target; mip < texture.registration.description.mip_count; ++mip)
-        {
-            if (texture.reserved_published)
-            {
-                const auto mapping_mip = texture.packed.NumPackedMips && mip >= texture.packed.NumStandardMips
-                    ? static_cast<std::uint32_t>(texture.packed.NumStandardMips) : mip;
-                if (std::ranges::find(texture.backing, mapping_mip, &MipBacking::mip) != texture.backing.end()) continue;
-            }
-            const auto &source = texture.registration.descriptor.subresources[
-                static_cast<std::size_t>(slice) * texture.registration.description.mip_count + mip];
-            if (!source.has_digest || !source.byte_count) return std::nullopt;
-            if (payload_bytes > payload_limit || source.byte_count > payload_limit - payload_bytes) return false;
-            payload_bytes += source.byte_count;
-        }
-    return TextureHostFootprintFitsBudget(metadata_bytes, payload_bytes,
-        kMaximumHostStagingBudgetBytes);
-}
-std::optional<bool> RendererTextureStreaming::RequiredMipSetFitsConfiguredBudget(
-    std::span<const TextureStreamMipRequirement> requirements) const noexcept
-{
-    if (requirements.empty()) return true;
-    bool ready = true;
-    for (const auto requirement : requirements)
-    {
-        if (!requirement.texture || requirement.texture.value > impl_->textures.size()) return std::nullopt;
-        const auto &texture = impl_->textures[requirement.texture.value - 1];
-        if (requirement.mip > texture.tail_mip) return std::nullopt;
-        const auto view = View(requirement.texture);
-        ready = ready && !texture.pending && texture.desired_mip <= requirement.mip &&
-            view.resource && view.resident_min_mip <= requirement.mip;
-    }
-    if (ready || !impl_->budget) return true;
-
-    // The registered minimum includes every pinned fallback and every
-    // unpinned fallback plus its coarse streamed tail. Add only the detail
-    // above each required capture tail; no transient adapter-pressure facts
-    // participate in this intrinsic configured-cap check.
-    auto required_bytes = impl_->MinimumBudget();
-    if (required_bytes == UINT64_MAX) return std::nullopt;
-    for (const auto requirement : requirements)
-    {
-        const auto &texture = impl_->textures[requirement.texture.value - 1];
-        if (texture.registration.pinned) continue;
-        const auto target_cost = impl_->Cost(texture, requirement.mip);
-        const auto tail_cost = impl_->Cost(texture, texture.tail_mip);
-        if (target_cost == UINT64_MAX || tail_cost == UINT64_MAX || target_cost < tail_cost ||
-            !TextureAccumulateBudgetBytes(required_bytes, target_cost - tail_cost))
-            return std::nullopt;
-    }
-    return required_bytes <= impl_->budget;
 }
 } // namespace hs

@@ -47,11 +47,7 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
     if (!need_cluster_slot && local_admitted && nonlocal_admitted) return Result::Success();
     if (!local_admitted || !nonlocal_admitted)
     {
-        const auto attempted = std::max(local_budget_observation.attempted_at,
-            std::max(nonlocal_budget_observation.attempted_at, host_budget_observation.attempted_at));
-        if (attempted == std::chrono::steady_clock::time_point{} ||
-            std::chrono::steady_clock::now() - attempted >= std::chrono::milliseconds(250))
-            if (auto refreshed = RefreshBudgetObservations(); !refreshed) return refreshed;
+        UpdateResidencyBudget(std::chrono::milliseconds(250));
         local_admitted = !local_bytes || residency.CanAdmit(local_bytes, 10, ResidencySegment::Local);
         nonlocal_admitted = !nonlocal_bytes || residency.CanAdmit(nonlocal_bytes, 10, ResidencySegment::NonLocal);
         if (!need_cluster_slot && local_admitted && nonlocal_admitted) return Result::Success();
@@ -145,7 +141,7 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
     if (destroyed)
     {
         static_cast<void>(streaming.Collect(completed));
-        return UpdateResidencyBudget();
+        UpdateResidencyBudget();
     }
     return Result::Success();
 }
@@ -276,7 +272,7 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
     auto &runtime = *cluster_runtime;
     if (runtime.content_generation != resource_generation_id)
         return StreamFailure("Cluster runtime belongs to a stale selected Generation.");
-    if (auto result = UpdateResidencyBudget(); !result) return result;
+    UpdateResidencyBudget();
     const auto completed = graph_queue_executor.Completed();
     // Demand and capacity are the only GPU readbacks; draw/ref visibility stays
     // GPU owned. A pending readback retains its generation and native buffers.

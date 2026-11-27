@@ -4,6 +4,7 @@
 #include <hs/core/cooked_format.hpp>
 #include <hs/core/sha256.hpp>
 #include <hs/render_data/texture_package.hpp>
+#include <hs/render_data/terrain_source_constants.hpp>
 
 #include <algorithm>
 #include <stdexcept>
@@ -80,7 +81,7 @@ auto D3D12Renderer::Impl::TerrainSectionFrom(const RenderInstance &r) -> std::op
 {
     const bool meadow=render_data::EnvironmentGeometryOrdinal(r.mesh,r.environment_variant)==render_data::kMeadowGeometryBegin;
     if(!meadow && r.mesh!=RenderMesh::Ground && r.mesh!=RenderMesh::DirtPatch) return {};
-    const float span=meadow?24.f:1.f;
+    const float span=meadow?2.f*render_data::kMeadowLandscapeHalfExtent:1.f;
     return TerrainSection{r.position.x,r.position.z,r.scale.x*span,r.scale.z*span,
         std::cos(r.yaw),std::sin(r.yaw),static_cast<UINT>(r.mesh),r.environment_seed};
 }
@@ -233,12 +234,15 @@ void D3D12Renderer::Impl::CommitMaterialParameters() noexcept
 Result D3D12Renderer::Impl::CreateEnvironmentTextures()
 {
     struct TextureSpec { const char *name; DXGI_FORMAT format; UINT slices; UINT mips; UINT width{2048}; UINT height{2048}; };
+    constexpr UINT terrain_edge = HS_TERRAIN_SOURCE_TEXTURE_EDGE;
+    constexpr UINT terrain_mips = HS_TERRAIN_HISTOGRAM_MIPS;
+    constexpr UINT terrain_layers = HS_TERRAIN_HISTOGRAM_LAYERS;
     constexpr TextureSpec specs[] = {
-        {"terrain_gaussian", DXGI_FORMAT_BC7_UNORM,4,12},
-        {"terrain_surface", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"terrain_normal", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"terrain_detail", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"terrain_height", DXGI_FORMAT_BC4_UNORM,4,12},
+        {"terrain_gaussian", DXGI_FORMAT_BC7_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
+        {"terrain_surface", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
+        {"terrain_normal", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
+        {"terrain_detail", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
+        {"terrain_height", DXGI_FORMAT_BC4_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
         {"rock_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,12},
         {"rock_surface", DXGI_FORMAT_BC5_UNORM,4,12},
         {"rock_normal", DXGI_FORMAT_BC5_UNORM,4,12},
@@ -255,6 +259,7 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
         {"leaf_roughness", DXGI_FORMAT_BC4_UNORM,3,6},
         {"terrain_histogram", DXGI_FORMAT_R32G32B32A32_FLOAT,HS_TERRAIN_HISTOGRAM_LAYERS,1,
             HS_TERRAIN_HISTOGRAM_WIDTH,HS_TERRAIN_HISTOGRAM_HEIGHT},
+        {"water_normal", DXGI_FORMAT_BC5_UNORM,1,12},
     };
     static_assert(std::size(specs) == kEnvironmentTextureCount);
     constexpr UINT kStreamTextureIndex = 0;
@@ -412,12 +417,11 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
     }
     if (environment_textures[kStreamTextureIndex].allocation)
         environment_fallback_residency = RegisterNativeAllocation(
-            ResidencyCategory::Texture,
             environment_textures[kStreamTextureIndex].allocation->GetSize(), true,
             ResidencySegmentForHeap(D3D12_HEAP_TYPE_DEFAULT));
     if (!environment_fallback_residency)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Could not account the pinned coarse texture.");
-    if (auto budget = UpdateResidencyBudget(); !budget) return budget;
+    UpdateResidencyBudget();
     return PrepareEnvironmentStreaming();
 }
 
@@ -649,18 +653,6 @@ void D3D12Renderer::Impl::PublishEnvironmentMaterialTextures(std::uint32_t frame
         }
 }
 
-Result D3D12Renderer::Impl::UpdateResidencyBudget()
-{
-    const auto now = std::chrono::steady_clock::now();
-    const auto recent = [&](auto attempted) {
-        return attempted != std::chrono::steady_clock::time_point{} && now - attempted < std::chrono::seconds(1);
-    };
-    if (recent(local_budget_observation.attempted_at) &&
-        (adapter_unified_memory || recent(nonlocal_budget_observation.attempted_at)) &&
-        recent(host_budget_observation.attempted_at)) return Result::Success();
-    return RefreshBudgetObservations();
-}
-
 Result D3D12Renderer::Impl::PrepareEnvironmentStreaming()
 {
     if (resource_generation_id.empty())
@@ -689,5 +681,6 @@ void D3D12Renderer::Impl::ResetEnvironmentStreaming() noexcept
     retired_streaming_textures.clear();
     streaming.Reset();
     residency.Reset();
+    last_budget_poll = {};
 }
 } // namespace hs

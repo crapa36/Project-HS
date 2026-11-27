@@ -13,7 +13,7 @@ namespace hs
 {
 namespace translucency_detail
 {
-inline constexpr std::uint32_t kTailPhase = 5, kCompositePhase = 6;
+inline constexpr std::uint32_t kTailPhase = 4, kCompositePhase = 5;
 inline constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R16G16B16A16_FLOAT;
 inline constexpr std::array<std::uint32_t, 4> kCompositeGuideIndices{1, 2, 3, 5};
 static_assert(1 + kCompositeGuideIndices.size() <= D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT);
@@ -28,14 +28,12 @@ struct LayeredTranslucencyTargets
     Microsoft::WRL::ComPtr<ID3D12Device> device;
     Microsoft::WRL::ComPtr<D3D12MA::Allocator> allocator;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
-    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 5> pipelines;
+    std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 4> pipelines;
 #if defined(HS_DEVELOPMENT_TOOLS)
     std::unique_ptr<TranslucencyDiagnosticsCapture> work;
 #endif
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> tables, rtv_heap, dsv_heap, exports;
     std::array<AllocationResource, 4> front, identity, optical_component;
-    AllocationResource exit;
-    DXGI_FORMAT exit_format{};
     std::array<AllocationResource, 6> guides;
     std::array<AllocationResource, 2> color;
     // One result resource per slot/layer keeps a front query's CopyDest write
@@ -63,7 +61,7 @@ struct LayeredTranslucencyTargets
     }
     D3D12_CPU_DESCRIPTOR_HANDLE GuideRtv(std::uint32_t index) const
     {
-        return Rtv(index == 5 ? 12 : 8 + index);
+        return Rtv(index == 5 ? 11 : 7 + index);
     }
     D3D12_CPU_DESCRIPTOR_HANDLE Dsv(std::uint32_t offset) const
     {
@@ -100,10 +98,8 @@ struct TranslucencySystem::Impl
         std::shared_ptr<LayeredTranslucencyTargets> targets;
         LayeredTranslucencyInputs inputs;
         Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> shader_heap;
-        std::vector<LayeredTranslucencySceneRead> scene_reads;
         std::vector<Import> imports;
         std::array<ResourceVersion, 4> front, identity, optical_component;
-        ResourceVersion exit;
         std::array<ResourceVersion, kLayeredTranslucencyMaxLayers> occupancy;
         std::array<ResourceVersion, 2> color;
         std::array<ResourceVersion, 6> guides;

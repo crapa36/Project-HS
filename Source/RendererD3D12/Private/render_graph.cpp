@@ -1345,6 +1345,7 @@ Result RenderGraphQueueExecutor::Drain()
                 !waited) return waited;
             continue;
         }
+        if (!retained.retirement_fence) continue; // The owned queue is drained below.
         if (retained.retirement_fence->GetCompletedValue() == UINT64_MAX)
             return RemovedFenceFailure(impl_->device.Get(), "RenderGraph provider drain");
         const auto value = retained.next_value++;
@@ -2179,6 +2180,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         pending.queue = static_cast<ID3D12CommandQueue *>(pending.operation->binding.native_queue_owner.get());
         for (const auto resource : batch.Resources())
             pending.resources.emplace_back(static_cast<ID3D12Resource *>(g.resources[resource].native));
+        if (pending.queue.Get() == impl_->queues[QueueIndex(batch.queue)].queue.Get()) continue;
         const auto result = impl_->device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
                                                       IID_PPV_ARGS(&pending.retirement_fence));
         if (FAILED(result)) return QueueFailure("Create graph provider retirement fence", result);
@@ -2288,9 +2290,12 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 retain(index, UINT64_MAX);
                 return QueueFailure(operation, result);
             };
-            const auto incoming = retained.queue->Wait(state.fence.Get(), value);
-            if (FAILED(incoming)) return external_failure("RenderGraph provider incoming Wait", incoming);
-            ++impl_->stats.cross_queue_waits;
+            if (retained.retirement_fence)
+            {
+                const auto incoming = retained.queue->Wait(state.fence.Get(), value);
+                if (FAILED(incoming)) return external_failure("RenderGraph provider incoming Wait", incoming);
+                ++impl_->stats.cross_queue_waits;
+            }
             RenderExternalPassContext context(retained.queue.Get(), &g);
             auto *cpu_timing = !cpu_passes.empty() ? &cpu_passes[batch.position] : nullptr;
             if (cpu_timing) cpu_timing->cpu_provider_submit_begin_qpc = cpu_counter();
@@ -2308,8 +2313,11 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             }
             const bool valid_provider = ValidExternalCompletion(retained.provider, impl_->device.Get());
             const auto retirement_value = retained.next_value++;
-            const auto retirement = retained.queue->Signal(retained.retirement_fence.Get(), retirement_value);
-            if (FAILED(retirement)) return external_failure("RenderGraph provider retirement Signal", retirement);
+            if (retained.retirement_fence)
+            {
+                const auto retirement = retained.queue->Signal(retained.retirement_fence.Get(), retirement_value);
+                if (FAILED(retirement)) return external_failure("RenderGraph provider retirement Signal", retirement);
+            }
             if (valid_provider && retained.provider.native_fence_owner)
             {
                 const auto waited = state.queue->Wait(
@@ -2317,9 +2325,12 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 if (FAILED(waited)) return external_failure("RenderGraph provider completion Wait", waited);
                 ++impl_->stats.cross_queue_waits;
             }
-            const auto retired = state.queue->Wait(retained.retirement_fence.Get(), retirement_value);
-            if (FAILED(retired)) return external_failure("RenderGraph provider retirement Wait", retired);
-            ++impl_->stats.cross_queue_waits;
+            if (retained.retirement_fence)
+            {
+                const auto retired = state.queue->Wait(retained.retirement_fence.Get(), retirement_value);
+                if (FAILED(retired)) return external_failure("RenderGraph provider retirement Wait", retired);
+                ++impl_->stats.cross_queue_waits;
+            }
             const auto bridge = state.next_fence++;
             const auto bridged = state.queue->Signal(state.fence.Get(), bridge);
             if (FAILED(bridged)) return external_failure("RenderGraph provider bridge Signal", bridged);

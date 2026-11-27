@@ -152,7 +152,7 @@ enum class RenderMesh : std::uint8_t
     MeadowSurface,
 };
 
-inline constexpr std::uint32_t kGroundDetailVariantCount = 19;
+inline constexpr std::uint32_t kGroundDetailVariantCount = 28;
 
 [[nodiscard]] constexpr bool HasEnvironmentWind(RenderMesh mesh, std::uint32_t variant) noexcept
 {

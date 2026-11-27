@@ -57,7 +57,7 @@ struct ReconstructionGuidesInputs
 };
 struct ReconstructionGuidesOutputs
 {
-    ResourceVersion pre_exposed, raw_output, motion, responsive, exposure, depth, composition;
+    ResourceVersion pre_exposed, depth, motion;
     ID3D12Resource *pre_exposed_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE pre_exposed_srv{};
     ID3D12Resource *depth_resource{}, *motion_resource{};
@@ -67,7 +67,7 @@ struct ReconstructionGuidesLayout
 {
     std::uint64_t target_generation{};
     std::array<ResourceHandle,6> imports{};
-    std::array<ResourceVersion,7> outputs{};
+    std::array<ResourceVersion,6> outputs{};
     std::array<ResourceVersion,15> inputs{};
     std::uint32_t first_pass{};
     std::string provider_name;
@@ -76,9 +76,6 @@ struct ReconstructionGuidesLayout
 struct ReconstructionGuidesTargets;
 class ReconstructionGuidesCandidate
 {
-  public:
-    [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-  private:
     std::shared_ptr<ReconstructionGuidesTargets> targets_;
     friend class ReconstructionGuidesSystem;
 };
@@ -107,8 +104,6 @@ class ReconstructionGuidesSystem
         ExecuteReconstruction execute, std::string_view provider_name,
         ReconstructionGuidesOutputs &outputs, RegisterExternalReconstruction external = {},
         ReconstructionGuidesLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesLayout(const ReconstructionGuidesInputs &,bool external,
-        std::string_view provider_name,const ReconstructionGuidesLayout &) const noexcept;
     [[nodiscard]] bool MatchesShape(const ReconstructionGuidesLayout &, bool external,
         std::string_view provider_name, bool transparent_guides, bool screen_overlay) const noexcept;
     // external_bind must call the provider's BindExternal, which supplies the
@@ -120,7 +115,6 @@ class ReconstructionGuidesSystem
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
-    [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
 #if defined(HS_DEVELOPMENT_TOOLS)
     // Retains the current output-resolution pre-exposed HDR allocation and its
     // graph completion/state lease for post-submit capture publication.

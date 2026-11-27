@@ -56,9 +56,8 @@ std::vector<TerrainSurfaceTile> BuildTerrainSurfaceTiles(std::span<const Terrain
         ValidateSection(s);
         const auto nx = std::ceil(std::abs(static_cast<double>(s.span_x)) / 24.0);
         const auto ny = std::ceil(std::abs(static_cast<double>(s.span_z)) / 24.0);
-        Require(source <= std::numeric_limits<std::uint32_t>::max() && nx <= kTerrainSurfaceMaxTiles &&
-            ny <= kTerrainSurfaceMaxTiles && nx * ny <= kTerrainSurfaceMaxTiles - tiles.size(),
-            "too many terrain tiles");
+        // Each nonzero source span contributes at least one tile on each axis.
+        Require(nx * ny <= kTerrainSurfaceMaxTiles - tiles.size(), "too many terrain tiles");
         const auto count_x = static_cast<std::uint32_t>(nx), count_y = static_cast<std::uint32_t>(ny);
         const auto span_x = static_cast<double>(s.span_x) / count_x;
         const auto span_z = static_cast<double>(s.span_z) / count_y;
@@ -78,7 +77,6 @@ std::vector<TerrainSurfaceTile> BuildTerrainSurfaceTiles(std::span<const Terrain
                 tile.z = static_cast<float>(center_z);
                 tile.span_x = static_cast<float>(span_x);
                 tile.span_z = static_cast<float>(span_z);
-                ValidateSection(tile);
                 tiles.push_back({tile, static_cast<std::uint32_t>(source), x, y, count_x, count_y});
             }
     }

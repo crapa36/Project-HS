@@ -2,7 +2,6 @@
 #define HS_DECAL_SURFACE_ABI_HLSLI
 
 #define HS_DECAL_SPACE 36
-#define HS_DECAL_CONSTANT_REGISTER 0
 #define HS_DECAL_TEXTURE_REGISTER_BASE 8
 #define HS_DECAL_EXPORT_REGISTER_BASE 10
 #define HS_DECAL_EMISSION_REGISTER 13
@@ -59,8 +58,7 @@ enum DecalSurfaceUavSlot : std::uint32_t {
 #undef HS_DECAL_SLOT
  DecalSurfaceUavCount
 };
-inline constexpr std::uint32_t kDecalSurfaceCbvOffset = 0;
-inline constexpr std::uint32_t kDecalSurfaceSrvOffset = kDecalSurfaceCbvOffset + 1;
+inline constexpr std::uint32_t kDecalSurfaceSrvOffset = 0;
 inline constexpr std::uint32_t kDecalSurfaceSrvCount = DecalSurfaceSrvCount;
 inline constexpr std::uint32_t kDecalSurfaceUavOffset = kDecalSurfaceSrvOffset + kDecalSurfaceSrvCount;
 inline constexpr std::uint32_t kDecalSurfaceUavCount = DecalSurfaceUavCount;
@@ -76,11 +74,11 @@ static_assert(offsetof(DecalSurfaceConstants, receivers) == 112);
 #undef HS_DECAL_FIELD_Uint4
 #undef HS_DECAL_FIELD_Uint4Array
 #elif defined(HS_DECAL_SHADER)
-#define HS_DECAL_FIELD_Matrix(name) float4x4 name;
+#define HS_DECAL_FIELD_Matrix(name) row_major float4x4 name;
 #define HS_DECAL_FIELD_Float4(name) float4 name;
 #define HS_DECAL_FIELD_Uint4(name) uint4 name;
 #define HS_DECAL_FIELD_Uint4Array(name) uint4 name[2];
-cbuffer DecalConstants : register(HS_DECAL_JOIN(b,HS_DECAL_CONSTANT_REGISTER), HS_DECAL_JOIN(space,HS_DECAL_SPACE)) {
+cbuffer DecalConstants : register(b0) {
 #define HS_DECAL_FIELD(type,native,shader) HS_DECAL_FIELD_##type(shader)
  HS_DECAL_FIELDS(HS_DECAL_FIELD)
 #undef HS_DECAL_FIELD

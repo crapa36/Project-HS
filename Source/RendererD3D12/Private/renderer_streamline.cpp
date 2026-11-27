@@ -1110,7 +1110,7 @@ Result StreamlineSession::PresentCompleted(SdkFrameIdentity identity, std::uint3
     state.presented_without_fence = true;
     sl::DLSSGState native_state;
     auto native = state.fg_get_state(sl::ViewportHandle(0u), native_state, nullptr);
-    const auto observed_qpc = RendererDiagnosticsCounter();
+    const auto observed_qpc = observation ? RendererDiagnosticsCounter() : 0;
     const auto previous_query_qpc = std::exchange(state.fg_last_state_query_qpc, observed_qpc);
     if (native != sl::Result::eOk)
     {

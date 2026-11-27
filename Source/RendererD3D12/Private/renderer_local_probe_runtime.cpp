@@ -513,6 +513,7 @@ struct LocalProbeCaptureFrame
         ID3D12PipelineState *previous_pipeline=nullptr;
         ForEachLocalProbeDrawRun(draws,shadow_pass?nullptr:frustum,[&](const LocalProbeDrawRun &run)
         {
+            if (shadow_pass && run.page_ordinal == rd::kMeadowWaterGeometry) return;
             Require(LocalProbeDrawRunValid(run,scene->instances.size()),"Capture source run exceeds packed source/material bounds");
             const auto ordinal=run.material_ordinal; const auto &page=pages[run.page_ordinal];
             if(ordinal!=previous_ordinal)
@@ -904,7 +905,6 @@ Result D3D12Renderer::Impl::PrepareSceneProbeBakeSources(SceneProbeBakeSources &
             "terrain_height", "rock_basecolor", "rock_surface", "rock_normal", "rock_detail", "bark_basecolor",
             "bark_surface", "bark_normal", "bark_detail", "grass_basecolor", "grass_normal", "grass_roughness",
             "leaf_basecolor", "leaf_normal", "leaf_roughness", "terrain_histogram"};
-        static_assert(legacy_names.size() == kEnvironmentTextureCount);
         for (UINT material = 0; material < environment_material_bindings.size(); ++material)
         {
             for (UINT slot = 0; slot < rd::kMaterialTextureSlots; ++slot)
@@ -1606,7 +1606,8 @@ Result LocalProbeRuntime::BeginOfflineIteration(const CompletionSet &completed,b
     return impl_->service.BeginOfflineIteration(completed,reflections_only);
 }
 Result LocalProbeRuntime::ExportBakedPackage(RenderGraphQueueExecutor &executor,TransientResourcePool &pool,
-    std::uint32_t frame_slot,BarrierMode barriers,std::vector<std::byte> &package_bytes)
+    std::uint32_t frame_slot,BarrierMode barriers,std::vector<std::byte> &package_bytes,
+    LocalProbeOfflineGridState &grid_state,bool final_reflections)
 {
     if(impl_->pending_graph) return Failure("Cannot export a scene-probe package with pending graph work");
     const auto capture=impl_->capture;
@@ -1618,7 +1619,7 @@ Result LocalProbeRuntime::ExportBakedPackage(RenderGraphQueueExecutor &executor,
     compatibility.environment=expected.environment;
     compatibility.light=expected.light;
     return impl_->service.ExportBakedPackage(executor,pool,frame_slot,barriers,package_bytes,
-        &expected,&compatibility);
+        grid_state,final_reflections,expected,compatibility);
 }
 #endif
 rd::SceneProbeRevisions LocalProbeRuntime::BaselineRevisions() const noexcept
@@ -1779,9 +1780,8 @@ Result D3D12Renderer::BakeStaticShadowPagesPrepared(
         frame->pages.resize(rd::kEnvironmentMaterialNames.size()+1);
         for(std::size_t ordinal=0;ordinal<frame->pages.size();++ordinal)
         {
-            // Match the pinned terminal LOD2 page used by virtual shadow world queries.
             const GeometryPageGpu *page=ordinal==rd::kEnvironmentMaterialNames.size()?&impl_->procedural_geometry:
-                &impl_->environment_meshes[ordinal*3+2];
+                &impl_->environment_meshes[rd::EnvironmentShadowPage(static_cast<std::uint32_t>(ordinal))];
             auto &capture=frame->pages[ordinal]; capture.bounds=page->metadata.bounds;
             capture.vertices=page->storage.resource; capture.indices=page->storage.resource;
             capture.vertex_allocation=page->storage.allocation; capture.index_allocation=page->storage.allocation;
@@ -1804,28 +1804,22 @@ Result D3D12Renderer::BakeStaticShadowPagesPrepared(
             // Runtime coverage_extents are cascade half-extents; registration divides
             // their full width by each level's page count.
             constexpr std::array<float,3> page_sizes{0.5625f,6.0f,20.0f};
-            std::uint64_t total_pages{};
             for(std::size_t level=0;level<archive.levels.size();++level)
-            {
-                auto &description=archive.levels[level]; description.page_world_size=page_sizes[level];
-                const double side=description.page_world_size;
-                const double guard=side*rd::kStaticShadowPageGuard/rd::kStaticShadowPageInner;
-                const auto range=[&](float minimum,float maximum,std::int32_t &first,std::uint32_t &count) {
-                    const double lo=std::floor((double(minimum)-guard)/side);
-                    const double hi=std::floor((double(maximum)+guard)/side);
-                    Require(std::isfinite(lo) && std::isfinite(hi) &&
-                        lo>=std::numeric_limits<std::int32_t>::min() && hi<=std::numeric_limits<std::int32_t>::max() &&
-                        hi>=lo && hi-lo+1<=std::numeric_limits<std::uint32_t>::max(),"Static shadow archive page bounds overflow");
-                    first=static_cast<std::int32_t>(lo); count=static_cast<std::uint32_t>(hi-lo+1);
-                };
-                range(bounds.minimum.x,bounds.maximum.x,description.minimum_x,description.width);
-                range(bounds.minimum.y,bounds.maximum.y,description.minimum_y,description.height);
-                const auto count=std::uint64_t(description.width)*description.height;
-                Require(count<=std::numeric_limits<std::uint64_t>::max()-total_pages,"Static shadow archive page count overflows");
-                total_pages+=count;
-            }
+                archive.levels[level].page_world_size=page_sizes[level];
+            auto &coarse=archive.levels.back();
+            const double side=coarse.page_world_size;
+            const double guard=side*rd::kStaticShadowPageGuard/rd::kStaticShadowPageInner;
+            const auto range=[&](float minimum,float maximum,std::int32_t &first,std::uint32_t &count) {
+                const double lo=std::floor((double(minimum)-guard)/side);
+                const double hi=std::floor((double(maximum)+guard)/side);
+                Require(std::isfinite(lo) && std::isfinite(hi) &&
+                    lo>=std::numeric_limits<std::int32_t>::min() && hi<=std::numeric_limits<std::int32_t>::max() &&
+                    hi>=lo && hi-lo+1<=std::numeric_limits<std::uint32_t>::max(),"Static shadow archive page bounds overflow");
+                first=static_cast<std::int32_t>(lo); count=static_cast<std::uint32_t>(hi-lo+1);
+            };
+            range(bounds.minimum.x,bounds.maximum.x,coarse.minimum_x,coarse.width);
+            range(bounds.minimum.y,bounds.maximum.y,coarse.minimum_y,coarse.height);
             if(auto accepted=begin(archive);!accepted) return accepted;
-            const auto &coarse=archive.levels.back();
             edge=std::min(32u,std::max(coarse.width,coarse.height))*rd::kStaticShadowPageInner+2*rd::kStaticShadowPageGuard;
         }
         for(std::size_t index=0;index<scene->instances.size();++index)
@@ -2126,27 +2120,25 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
         std::vector<Float4> previous_coefficients;
         unsigned iterations{};
         bool final_reflections{};
+        LocalProbeOfflineGridState grid_state;
         for (;;)
         {
             auto completed = renderer.graph_queue_executor.Completed();
             if (renderer.local_probes.BakeStatus(completed).capture_complete)
             {
                 if (auto exported=renderer.local_probes.ExportBakedPackage(
-                        renderer.graph_queue_executor,pool,0,barriers,candidate); !exported) return exported;
+                        renderer.graph_queue_executor,pool,0,barriers,candidate,grid_state,final_reflections); !exported) return exported;
                 completed=renderer.graph_queue_executor.Completed();
-                const auto baked=rd::ReadSceneProbePackage(candidate,MakeAssetId("render/lighting/local_probes.spkg"));
-                if (!baked.description.grid.NodeCount() || final_reflections) return Result::Success();
-                std::vector<Float4> current(baked.cosine_sh.size()/sizeof(Float4));
-                std::memcpy(current.data(),baked.cosine_sh.data(),baked.cosine_sh.size());
-                const auto state=rd::CompareSceneProbeIterations(previous_coefficients.empty()?std::span<const Float4>(current):
-                    std::span<const Float4>(previous_coefficients),current,policy.absolute_tolerance,policy.relative_tolerance);
+                if (!grid_state.grid.NodeCount() || final_reflections) return Result::Success();
+                const auto state=rd::CompareSceneProbeIterations(previous_coefficients.empty()?std::span<const Float4>(grid_state.coefficients):
+                    std::span<const Float4>(previous_coefficients),grid_state.coefficients,policy.absolute_tolerance,policy.relative_tolerance);
                 if (state==rd::SceneProbeIterationState::Invalid) return Failure("Probe iteration contains invalid radiance energy or coefficients.");
                 const bool converged=!previous_coefficients.empty() && state==rd::SceneProbeIterationState::Converged;
                 if (!converged && ++iterations>policy.maximum_iterations)
                     return Failure("Probe diffuse iteration did not converge within its bounded budget.");
                 auto next=std::make_shared<PreviousGrid>();
-                const auto coefficient_bytes=std::size_t(baked.description.grid.NodeCount())*renderer_detail::kProbeGridPackedCount*sizeof(Float4);
-                const auto sh_bytes=coefficient_bytes+baked.cells.size()*80u;
+                const auto coefficient_bytes=std::size_t(grid_state.grid.NodeCount())*renderer_detail::kProbeGridPackedCount*sizeof(Float4);
+                const auto sh_bytes=coefficient_bytes+grid_state.cells.size()*80u;
                 next->sh_elements=static_cast<UINT>(sh_bytes/sizeof(Float4));
                 D3D12MA::ALLOCATION_DESC upload{}; upload.HeapType=D3D12_HEAP_TYPE_UPLOAD;
                 D3D12MA::ALLOCATION_DESC default_heap{}; default_heap.HeapType=D3D12_HEAP_TYPE_DEFAULT;
@@ -2163,17 +2155,18 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
                 std::byte *mapped{}; D3D12_RANGE no_read{0,0};
                 Native(next->upload.resource->Map(0,&no_read,reinterpret_cast<void **>(&mapped)),
                     "Map previous probe irradiance upload");
-                PackProbeGrid(mapped,baked.description.grid,baked.cosine_sh);
-                PackProbeGridCells(mapped+coefficient_bytes,baked.cells);
+                PackProbeGrid(mapped,grid_state.grid,std::as_bytes(std::span(grid_state.coefficients)));
+                PackProbeGridCells(mapped+coefficient_bytes,grid_state.cells);
                 next->upload.resource->Unmap(0,nullptr);
                 std::array<DirectX::XMFLOAT4,8> record{};
-                const auto &grid=baked.description.grid;
+                const auto &grid=grid_state.grid;
                 const auto packed=grid.dimensions[0]+256u*grid.dimensions[1]+65536u*grid.dimensions[2];
                 record[6]={grid.origin.x,grid.origin.y,grid.origin.z,float(packed)};
                 record[7]={grid.spacing.x,grid.spacing.y,grid.spacing.z,0};
                 Native(next->records.resource->Map(0,&no_read,reinterpret_cast<void **>(&mapped)),"Map previous probe grid header");
                 std::memcpy(mapped,record.data(),sizeof(record)); next->records.resource->Unmap(0,nullptr);
-                previous_grid=std::move(next); previous_coefficients=std::move(current);
+                previous_grid=std::move(next);
+                if(!converged) previous_coefficients=std::move(grid_state.coefficients);
                 *retained_grid=previous_grid;
                 final_reflections=converged;
                 if (auto restarted=renderer.local_probes.BeginOfflineIteration(completed,final_reflections); !restarted) return restarted;

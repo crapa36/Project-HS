@@ -8,10 +8,10 @@ uint HsGrassCandidateMask(float2 world, uint bender_count, float4 grid, uint4 ma
     if (count <= 3u || grid.w < 0.5) return all_benders;
     // Match the CPU's subtract-then-scale coordinates even far from the origin.
     precise float2 cell = (world - grid.xy) * grid.z;
-    // Outside the encoded grid retains the complete ordered reference loop.
-    if (any(cell < 0.0) || any(cell >= 8.0)) return all_benders;
-    const uint flat = (uint)cell.y * 8u + (uint)cell.x;
-    return masks[flat >> 2u][flat & 3u] & all_benders;
+    // The producer clamps each padded influence range to the same edge cells.
+    const uint2 index = uint2(clamp(cell, 0.0, 7.0));
+    const uint flat = index.y * 8u + index.x;
+    return masks[flat >> 2u][flat & 3u];
 }
 
 struct HsGrassDeformation
@@ -22,8 +22,8 @@ struct HsGrassDeformation
     float3 dz;
 };
 
-HsGrassDeformation HsDeformGrass(float3 world, float3 local_position,
-    float3 local_height_gradient, float time, float4 benders[32], uint bender_count,
+HsGrassDeformation HsDeformGrass(float3 world, float local_height,
+    float height_scale, float time, float4 benders[32], uint bender_count,
     float4 grid, uint4 masks[16], bool evaluate_frame)
 {
     HsGrassDeformation result;
@@ -31,50 +31,53 @@ HsGrassDeformation HsDeformGrass(float3 world, float3 local_position,
     result.dx = float3(1, 0, 0);
     result.dy = float3(0, 1, 0);
     result.dz = float3(0, 0, 1);
-    if (local_position.y <= -0.45) return result;
-    const float height = saturate(local_position.y + 0.5);
-    float3 bend = 0.0;
-    float3 height_displacement = 0.0;
+    if (local_height <= 0.0) return result;
+    const float height = saturate(local_height);
+    const float blade_height = local_height * height_scale;
+    float4 contact = 0.0, contact_dx = 0.0, contact_dz = 0.0;
     uint candidates = HsGrassCandidateMask(world.xz, bender_count, grid, masks);
     while (candidates != 0u)
     {
         const uint index = firstbitlow(candidates);
         candidates &= candidates - 1u;
-        const float2 delta = world.xz - benders[index].xz;
-        const float radius = max(benders[index].w, 0.1);
-        if (max(abs(delta.x), abs(delta.y)) > radius) continue;
-        const float distance = length(delta);
-        const float weight = saturate(1.0 - distance / radius);
-        const float3 displacement = float3(delta.x, 0.0, delta.y) * weight * 0.42;
-        bend += displacement * height;
+        const float inverse_radius = rcp(benders[index].w);
+        const float2 offset = (world.xz - benders[index].xz) * inverse_radius;
+        const float pressure = 1.0 - dot(offset, offset);
+        if (pressure <= 0.0) continue;
+        const float weight = pressure * pressure;
+        const float4 direction = float4(offset.x, -0.9 * pressure, offset.y, 1.0);
+        contact += weight * direction;
         if (evaluate_frame)
         {
-            height_displacement += displacement;
-            if (distance < radius)
-            {
-                const float radial = distance > 0.0 ? rcp(radius * distance) : 0.0;
-                const float xx = 0.42 * (weight - delta.x * delta.x * radial);
-                const float xz = -0.42 * delta.x * delta.y * radial;
-                const float zz = 0.42 * (weight - delta.y * delta.y * radial);
-                result.dx += float3(xx, 0.0, xz) * height;
-                result.dz += float3(xz, 0.0, zz) * height;
-            }
+            float4 pressure_gradient = 2.0 * pressure * direction;
+            pressure_gradient.y -= 0.9 * weight;
+            contact_dx += inverse_radius * (float4(weight, 0, 0, 0) - 2.0 * offset.x * pressure_gradient);
+            contact_dz += inverse_radius * (float4(0, 0, weight, 0) - 2.0 * offset.y * pressure_gradient);
         }
     }
+    // Overlapping feet share one bend. Displacement scales with the blade's
+    // height in metres and stays inside the renderer's half-metre envelope.
+    const float inverse_weight = rcp(0.25 + contact.w);
+    const float3 bend = contact.xyz * inverse_weight;
+    const float height_factor = rcp(1.0 + 2.0 * max(0.0, blade_height));
+    const float reach = max(0.0, blade_height) * height_factor;
     const float phase = time * 1.7 + world.x * 0.11 + world.z * 0.07;
     const float wind = sin(phase) * 0.035;
     const float3 wind_displacement = float3(wind, 0.0, wind * 0.7);
-    result.position = world + bend + wind_displacement * height;
+    // The weight left over after contact is the fraction still free to sway.
+    const float free_weight = 0.25 * inverse_weight;
+    const float wind_height = height * free_weight;
+    result.position = world + bend * reach + wind_displacement * wind_height;
     if (evaluate_frame)
     {
         const float wind_gradient = cos(phase) * 0.035;
-        result.dx += float3(1, 0, 0.7) * (wind_gradient * 0.11 * height);
-        result.dz += float3(1, 0, 0.7) * (wind_gradient * 0.07 * height);
-        const float3 height_gradient = local_position.y < 0.5 ? local_height_gradient : 0.0;
-        height_displacement += wind_displacement;
-        result.dx += height_displacement * height_gradient.x;
-        result.dy += height_displacement * height_gradient.y;
-        result.dz += height_displacement * height_gradient.z;
+        result.dx += float3(1, 0, 0.7) * (wind_height * (wind_gradient * 0.11 - wind * inverse_weight * contact_dx.w));
+        result.dz += float3(1, 0, 0.7) * (wind_height * (wind_gradient * 0.07 - wind * inverse_weight * contact_dz.w));
+        result.dx += (contact_dx.xyz - bend * contact_dx.w) * (inverse_weight * reach);
+        result.dz += (contact_dz.xyz - bend * contact_dz.w) * (inverse_weight * reach);
+        if (blade_height > 0.0) result.dy += bend * (height_factor * height_factor);
+        if (local_height < 1.0 && abs(height_scale) > 0.000001)
+            result.dy += wind_displacement * (free_weight / height_scale);
     }
     return result;
 }

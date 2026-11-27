@@ -35,6 +35,11 @@ Result NativeFailure(std::string_view operation, HRESULT error)
     return LightFailure(ErrorCode::TaskFailed, std::string(operation) + " failed (HRESULT " +
         std::to_string(static_cast<std::int32_t>(error)) + ").");
 }
+BufferRange LightUploadRange(std::uint32_t slot, std::uint64_t stride, std::size_t light_count)
+{
+    return {std::uint64_t(slot) * stride,
+        kHeaderBytes + std::max<std::size_t>(1, light_count) * sizeof(GpuLightRecord)};
+}
 bool ValidExtent(ViewExtent extent)
 {
     return extent.width && extent.height && extent.width <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
@@ -131,7 +136,7 @@ Result EncodeLight(const LightView &light, GpuLightRecord &record)
         light.shadow_flags, light.legacy_attenuation ? 1u : 0u};
     return Result::Success();
 }
-Result CreateBuffer(D3D12MA::Allocator *allocator, std::uint64_t bytes, bool upload, bool uav,
+Result CreateBuffer(ID3D12Device *device, D3D12MA::Allocator *allocator, std::uint64_t bytes, bool upload, bool uav,
     AllocationResource &target)
 {
     D3D12MA::ALLOCATION_DESC allocation{};
@@ -145,6 +150,7 @@ Result CreateBuffer(D3D12MA::Allocator *allocator, std::uint64_t bytes, bool upl
         upload ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COMMON, nullptr,
         &target.allocation, IID_PPV_ARGS(target.resource.ReleaseAndGetAddressOf()));
     if (FAILED(native)) return NativeFailure("Create light-list buffer", native);
+    if (auto checked = target.EnsureNativeContract(device); !checked) return checked;
     target.graph_access = upload ? Access::CopySource : Access::Common;
     return Result::Success();
 }
@@ -175,7 +181,6 @@ void CreateUav(ID3D12Device *device, ID3D12Resource *resource, std::uint32_t str
 
 struct LightListTargets
 {
-    ComPtr<ID3D12Device> device;
     ComPtr<D3D12MA::Allocator> allocator;
     ComPtr<ID3D12RootSignature> root;
     ComPtr<ID3D12PipelineState> pipeline;
@@ -258,17 +263,17 @@ Result LightListSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *alloca
         uploadStride > std::numeric_limits<SIZE_T>::max() / slots)
         return LightFailure(ErrorCode::InvalidArgument, "Light-list capacity exceeds raw/index buffer addressing or host upload limits.");
     auto next = std::make_shared<LightListTargets>();
-    next->device = device; next->allocator = allocator; next->capacity = capacity;
+    next->allocator = allocator; next->capacity = capacity;
     next->max_lights = maxLights;
     next->upload_stride = uploadStride; next->frames.resize(slots);
     next->descriptor_stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for (auto &frame : next->frames)
         for (std::uint32_t index = 0; index < widths.size(); ++index)
         {
-            if (auto result = CreateBuffer(allocator, widths[index], false, index != 0, frame.buffers[index]); !result) return result;
+            if (auto result = CreateBuffer(device, allocator, widths[index], false, index != 0, frame.buffers[index]); !result) return result;
             next->bytes += frame.buffers[index].allocation->GetSize();
         }
-    if (auto result = CreateBuffer(allocator, uploadStride * slots, true, false, next->upload); !result) return result;
+    if (auto result = CreateBuffer(device, allocator, uploadStride * slots, true, false, next->upload); !result) return result;
     next->bytes += next->upload.allocation->GetSize();
     void *mapped{}; D3D12_RANGE noRead{0, 0};
     auto native = next->upload.resource->Map(0, &noRead, &mapped);
@@ -339,11 +344,15 @@ Result LightListSystem::Register(RenderGraphBuilder &graph, const LightListInput
 {
     return RegisterFrame(graph,inputs,outputs,layout,nullptr);
 }
-bool LightListSystem::MatchesLayout(const LightListLayout &layout, bool clustered)const noexcept
+bool LightListSystem::MatchesLayout(const LightListLayout &layout, std::uint32_t frame_slot,
+    std::size_t light_count, bool clustered)const noexcept
 {
     const auto &s=impl_->targets;
-    return layout.valid&&s&&layout.capacity.width==s->capacity.width&&layout.capacity.height==s->capacity.height&&
-        layout.max_lights==s->max_lights&&layout.clustered==clustered;
+    if (!layout.valid || !s || frame_slot >= s->frames.size() || light_count > s->max_lights) return false;
+    const auto range = LightUploadRange(frame_slot, s->upload_stride, light_count);
+    return layout.capacity.width==s->capacity.width&&layout.capacity.height==s->capacity.height&&
+        layout.max_lights==s->max_lights&&layout.clustered==clustered&&
+        layout.upload_range.offset==range.offset&&layout.upload_range.size==range.size;
 }
 Result LightListSystem::BindRetained(RenderGraphBuilder &graph,const LightListInputs &inputs,
     const LightListLayout &layout,LightListOutputs &outputs)
@@ -457,7 +466,7 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     }
     assert(recordIndex == sorted.size());
     const bool clustered = directionalCount != sorted.size();
-    if (retained && !MatchesLayout(*retained, clustered))
+    if (retained && !MatchesLayout(*retained, inputs.frame_slot, inputs.lights.size(), clustered))
         return LightFailure(ErrorCode::InvalidState, "Light-list retained topology changed.");
     LightListConstants constants{};
     DirectX::XMStoreFloat4x4(&constants.world_to_view, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&rotation)));
@@ -473,7 +482,8 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     constants.limits = {UINT(sorted.size()), 0, 0,
         constants.grid.x * constants.grid.y * kSlices};
     const auto slot = inputs.frame_slot;
-    const auto uploadOffset = UINT64(slot) * storage->upload_stride;
+    const auto upload_range = LightUploadRange(slot, storage->upload_stride, sorted.size());
+    const auto uploadOffset = upload_range.offset;
     std::memcpy(storage->mapped + uploadOffset, &constants, sizeof(constants));
     std::memcpy(storage->mapped + uploadOffset + kHeaderBytes, records.data(), records.size() * sizeof(GpuLightRecord));
     auto &frame = storage->frames[slot];
@@ -483,7 +493,6 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     for (std::uint32_t index = 0; index < kLightListResourceCount; ++index)
     {
         auto &resource = frame.buffers[index];
-        if(auto checked=resource.EnsureNativeContract(storage->device.Get());!checked)return checked;
         const auto handle = retained?retained->resources[index]:
             graph.ImportBuffer({resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access, names[index]);
         if(retained&&!graph.BindBuffer(handle,{resource.resource.Get(),resource.graph_completion,resource.graph_queue,{},resource.NativeContract()},resource.graph_access))
@@ -491,14 +500,13 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
         if(capture)capture->resources[index]=handle;
         pending.imports[index] = {&resource, handle}; versions[index] = graph.Version(handle);
     }
-    if(auto checked=storage->upload.EnsureNativeContract(storage->device.Get());!checked)return checked;
     const auto uploadHandle=retained?retained->upload:
         graph.ImportBuffer({storage->upload.resource.Get(), storage->upload.graph_completion,
             storage->upload.graph_queue, {}, storage->upload.NativeContract()}, storage->upload.graph_access, "LightList.Upload");
     if(retained&&!graph.BindBuffer(uploadHandle,{storage->upload.resource.Get(), storage->upload.graph_completion,
         storage->upload.graph_queue, {}, storage->upload.NativeContract()},storage->upload.graph_access))
         return LightFailure(ErrorCode::InvalidState,"Light-list retained upload binding failed.");
-    if(capture)capture->upload=uploadHandle;
+    if(capture){capture->upload=uploadHandle;capture->upload_range=upload_range;}
     pending.imports[kLightListResourceCount]={&storage->upload,uploadHandle};
     const auto uploadVersion=graph.Version(uploadHandle);
     if(capture)capture->passes[0]=graph.PassCount();
@@ -509,9 +517,9 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     if(retained){versions[0]=retained->uploaded[0];versions[1]=retained->uploaded[1];}
     else{versions[0]=upload.Write(versions[0],Access::CopyDest);versions[1]=upload.Write(versions[1],Access::CopyDest);}
     if(!retained)upload.Read(uploadVersion,Access::CopySource,
-        BufferRange{uploadOffset,kHeaderBytes+records.size()*sizeof(GpuLightRecord)});
+        upload_range);
     if(capture)capture->uploaded={versions[0],versions[1]};
-    upload.SetExecuteChecked([storage, slot, uploadOffset, recordBytes = UINT64(records.size()) * sizeof(GpuLightRecord)](RenderPassContext &context) -> Result {
+    upload.SetExecuteChecked([storage, slot, uploadOffset, recordBytes = upload_range.size - kHeaderBytes](RenderPassContext &context) -> Result {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         const auto &buffers = storage->frames[slot].buffers;
         commands->CopyBufferRegion(buffers[0].resource.Get(), 0, storage->upload.resource.Get(), uploadOffset + kHeaderBytes, recordBytes);

@@ -147,12 +147,18 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
                 const auto handle=FindRendererTexture(config,MakeAssetId(id));
                 if(!handle) return TerrainFailure("Terrain plane lacks authenticated texture metadata.");
                 const auto &descriptor=config.packed_textures[handle.value];
+                const auto &range=config.packed_bulks[descriptor.bulk_index].range;
                 TextureStreamRegistration registration;
-                if(auto r=ResolveRendererAsset(config,id,registration.source);!r) return r;
-                UINT64 product_bytes{};
-                if(auto r=registration.source.ByteCount(product_bytes);!r) return r;
-                if(product_bytes!=config.packed_bulks[descriptor.bulk_index].range.byte_count)
-                    return TerrainFailure("Terrain plane size differs from its admitted texture.");
+                if(config.packed_content)
+                    registration.source=RendererAssetSource::Packed(config.packed_content,range);
+                else
+                {
+                    if(auto r=ResolveRendererAsset(config,id,registration.source);!r) return r;
+                    UINT64 product_bytes{};
+                    if(auto r=registration.source.ByteCount(product_bytes);!r) return r;
+                    if(product_bytes!=range.byte_count)
+                        return TerrainFailure("Terrain plane size differs from its admitted texture.");
+                }
                 registration.generation=resource_generation_id; registration.logical_id=id;
                 registration.generation_lease=resident_generation_lease;
                 registration.description=expected; registration.descriptor=descriptor;
@@ -374,7 +380,7 @@ Result D3D12Renderer::Impl::PublishTerrainStreaming(UINT frame_slot)
         if(!needed && !entry.resource) continue;
         const auto view=needed ? texture_streaming.View(terrain_plane_stream_ids[i]) : TextureStreamView{};
         const auto value=view.resource
-            ? GpuTerrainPlaneMip{view.first_mip,view.resident_min_mip,view.logical_description.mip_count,quality}
+            ? GpuTerrainPlaneMip{view.first_mip,view.resident_min_mip,quality}
             : GpuTerrainPlaneMip{};
         if(value!=entry.metadata)
         {

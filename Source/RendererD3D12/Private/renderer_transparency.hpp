@@ -32,7 +32,7 @@ constexpr std::uint32_t kLayeredTranslucencyPhaseCount = HS_TRANSLUCENCY_PHASE_C
 constexpr std::uint32_t kLayeredTranslucencyDescriptorsPerFrame =
     kLayeredTranslucencyTableSize * kLayeredTranslucencyPhaseCount;
 // Keep the historical semantic value in diagnostic logs; Guide is not a pass.
-enum class LayeredTranslucencyPhase : std::uint8_t { Front = 0, Exit = 1, Tail = 2, Composite = 4 };
+enum class LayeredTranslucencyPhase : std::uint8_t { Front = 0, Tail = 2, Composite = 4 };
 struct LayeredTranslucencyGuide { ResourceVersion version; ID3D12Resource *resource{}; };
 struct LayeredTranslucencySceneRead
 {
@@ -114,12 +114,10 @@ struct LayeredTranslucencyLayout
     std::vector<LayeredTranslucencySceneRead> peel_reads, scene_reads;
     ResourceVersion previous_instances{}, previous_skin{};
     std::array<TextureHandle, kLayeredTranslucencyMaxLayers> front{}, identity{}, optical_component{};
-    TextureHandle exit{};
     std::array<TextureHandle, 2> color{};
     std::array<TextureHandle, 6> guides{};
     std::array<BufferHandle, kLayeredTranslucencyMaxLayers> occupancy_results{};
     std::array<std::uint32_t, kLayeredTranslucencyMaxLayers> front_pass{}, copy_pass{}, composite_pass{};
-    std::uint32_t exit_pass{};
     std::uint32_t tail_pass{};
     ResourceVersion accumulation_version{}, revealage_version{};
     TranslucencyDiagnosticsRetainedLayout work{};
@@ -148,7 +146,7 @@ class TranslucencySystem
     // Root registers the regular VFX OIT first, excluding the hero bodies.
     // These passes append only the unpeeled hero fragments to that OIT tail.
     [[nodiscard]] Result RegisterLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *layout = nullptr);
+        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
     [[nodiscard]] Result BindRetainedLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
         const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
     // Call after the existing distortion/OIT composite has produced background.
@@ -156,7 +154,7 @@ class TranslucencySystem
     // qualified write rectangle for later layers before replacing fronts.
     // The final draw emits four guides; depth/identity reuse the peeled front.
     [[nodiscard]] Result RegisterComposition(RenderGraphBuilder &, LayeredTranslucencyGuide background,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *layout = nullptr);
+        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
     [[nodiscard]] Result BindRetainedComposition(RenderGraphBuilder &, LayeredTranslucencyGuide background,
         const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
     // Pure topology check for selecting a retained plan before RestorePlan.
@@ -168,7 +166,7 @@ class TranslucencySystem
     [[nodiscard]] Result ConsumeCompletedWork(const CompletionSet &, std::vector<RendererTranslucencyDiagnosticsSample> &);
     [[nodiscard]] RendererTranslucencyDiagnosticsStatus WorkStatus() const;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    [[nodiscard]] std::array<const AllocationResource *, 14> DiagnosticResources() const noexcept;
+    [[nodiscard]] std::array<const AllocationResource *, 13> DiagnosticResources() const noexcept;
 #endif
     // Called only after all old submissions have reliably completed.
   private:

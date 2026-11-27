@@ -483,19 +483,20 @@ bool D3D12Renderer::Impl::ResidencySegmentForAllocation(
 void D3D12Renderer::Impl::SampleAllocatorBudgetStats(bool local_absorbed,
     bool nonlocal_absorbed) noexcept
 {
-    static_cast<void>(residency.SampleAllocatorStats(allocator, local_absorbed, nonlocal_absorbed));
+    residency.SampleAllocatorStats(allocator, local_absorbed, nonlocal_absorbed);
 }
 
-ResidencyTicket D3D12Renderer::Impl::RegisterNativeAllocation(ResidencyCategory category,
-    std::uint64_t bytes, bool pinned, ResidencySegment segment)
+ResidencyTicket D3D12Renderer::Impl::RegisterNativeAllocation(std::uint64_t bytes, bool pinned, ResidencySegment segment)
 {
     SampleAllocatorBudgetStats(false, false);
-    return residency.Register(category, bytes, pinned, ResidencyStorage::GpuAllocation, segment);
+    return residency.Register(bytes, pinned, ResidencyStorage::GpuAllocation, segment);
 }
 
-Result D3D12Renderer::Impl::RefreshBudgetObservations()
+void D3D12Renderer::Impl::UpdateResidencyBudget(std::chrono::milliseconds interval)
 {
     const auto now = std::chrono::steady_clock::now();
+    if (last_budget_poll != std::chrono::steady_clock::time_point{} && now - last_budget_poll < interval) return;
+    last_budget_poll = now;
     if (!adapter_architecture_observed)
     {
         D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
@@ -517,63 +518,25 @@ Result D3D12Renderer::Impl::RefreshBudgetObservations()
 
     ResidencyBudgetSnapshot snapshot;
     snapshot.unified_memory = adapter_unified_memory;
-    const auto observe = [&](NativeBudgetObservation &observation, DXGI_MEMORY_SEGMENT_GROUP group,
-                             bool supported) {
-        observation.supported = supported;
-        if (!supported) return;
-        observation.attempted_at = now;
+    const auto observe = [&](DXGI_MEMORY_SEGMENT_GROUP group, std::uint64_t &budget, std::uint64_t &usage) {
         DXGI_QUERY_VIDEO_MEMORY_INFO current{};
-        observation.last_result = adapter
-            ? adapter->QueryVideoMemoryInfo(0, group, &current) : E_POINTER;
-        if (SUCCEEDED(observation.last_result))
-        {
-            observation.last_valid = current;
-            observation.valid = true;
-            observation.observed_at = now;
-            if (observation.success_sequence != UINT64_MAX) ++observation.success_sequence;
-        }
+        if (!adapter || FAILED(adapter->QueryVideoMemoryInfo(0, group, &current))) return false;
+        budget = current.Budget;
+        usage = current.CurrentUsage;
+        return true;
     };
-    observe(local_budget_observation, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, true);
-    observe(nonlocal_budget_observation, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, !adapter_unified_memory);
-    if (SUCCEEDED(local_budget_observation.last_result))
-    {
-        snapshot.valid = true;
-        snapshot.local_budget = local_budget_observation.last_valid.Budget;
-        snapshot.local_usage = local_budget_observation.last_valid.CurrentUsage;
-    }
-    if (nonlocal_budget_observation.supported && SUCCEEDED(nonlocal_budget_observation.last_result))
-    {
-        snapshot.nonlocal_valid = true;
-        snapshot.nonlocal_budget = nonlocal_budget_observation.last_valid.Budget;
-        snapshot.nonlocal_usage = nonlocal_budget_observation.last_valid.CurrentUsage;
-    }
+    snapshot.valid = observe(DXGI_MEMORY_SEGMENT_GROUP_LOCAL, snapshot.local_budget, snapshot.local_usage);
+    snapshot.nonlocal_valid = !adapter_unified_memory &&
+        observe(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, snapshot.nonlocal_budget, snapshot.nonlocal_usage);
     MEMORYSTATUSEX host{};
     host.dwLength = sizeof(host);
-    host_budget_observation.attempted_at = now;
     if (GlobalMemoryStatusEx(&host))
     {
-        host_budget_observation.last_valid = host;
-        host_budget_observation.valid = true;
-        host_budget_observation.last_error = ERROR_SUCCESS;
-        host_budget_observation.last_attempt_succeeded = true;
-        host_budget_observation.observed_at = now;
-        if (host_budget_observation.success_sequence != UINT64_MAX) ++host_budget_observation.success_sequence;
-    }
-    else
-    {
-        host_budget_observation.last_error = GetLastError();
-        host_budget_observation.last_attempt_succeeded = false;
-    }
-    if (host_budget_observation.last_attempt_succeeded)
-    {
         snapshot.host_budget_valid = true;
-        snapshot.host_staging_budget = std::min<std::uint64_t>(
-            host_budget_observation.last_valid.ullAvailPhys / 8u, kMaximumHostStagingBudgetBytes);
+        snapshot.host_staging_budget = std::min<std::uint64_t>(host.ullAvailPhys / 8u, kMaximumHostStagingBudgetBytes);
     }
-    SampleAllocatorBudgetStats(SUCCEEDED(local_budget_observation.last_result),
-        nonlocal_budget_observation.supported && SUCCEEDED(nonlocal_budget_observation.last_result));
+    SampleAllocatorBudgetStats(snapshot.valid, snapshot.nonlocal_valid);
     residency.UpdateBudget(snapshot);
-    return Result::Success();
 }
 
 Result D3D12Renderer::Impl::PrepareFrameTimestamps(FrameContext &frame, std::uint32_t pass_count,
@@ -658,7 +621,7 @@ Result D3D12Renderer::Impl::PrepareTextureUploadTimestamps(FrameContext &frame)
 }
 #endif
 
-GpuPassTimings D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &frame) const
+GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &frame) const
 {
     GpuPassTimings timings;
     if (!frame.mapped_timestamps[static_cast<std::size_t>(QueueHint::Direct)] ||
@@ -668,24 +631,25 @@ GpuPassTimings D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
         !frame.completion.IsSatisfiedBy(graph_queue_executor.Completed()))
         return timings;
 
-    const auto publish = [&]() -> GpuPassTimings {
+    const auto publish = [&]() -> GpuFrameTiming {
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (frame.timing_mode == GpuTimingMode::Full && timings.completed_frame_id &&
             frame.timing_stream_published_frame_id != timings.completed_frame_id)
         {
             constexpr std::size_t frame_limit = 240, pass_limit = 262144;
+            frame.timing_stream_published_frame_id = frame.submitted_frame_id;
             if (gpu_timing_stream_overflowed || pending_gpu_timings.size() >= frame_limit ||
                 timings.passes.size() > pass_limit - pending_gpu_timing_passes)
                 gpu_timing_stream_overflowed = true;
             else
             {
-                pending_gpu_timings.push_back(timings);
                 pending_gpu_timing_passes += timings.passes.size();
+                pending_gpu_timings.push_back(std::move(timings));
+                return pending_gpu_timings.back();
             }
-            frame.timing_stream_published_frame_id = timings.completed_frame_id;
         }
 #endif
-        return std::move(timings);
+        return timings;
     };
     timings.cpu_qpc_frequency = frame.cpu_qpc_frequency;
     timings.fence_completed = true;
@@ -1054,15 +1018,9 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
     // These are the non-SRV slots of root table32 in CreatePipelines. Active
     // services replace the nulls with their native resource views, retaining
     // the existing waited frame-bank leases and immutable pass suffixes.
-    constexpr std::array cbv_offsets{
-        kViewDescriptorOffset + 9,
-        kVolumetricDescriptorOffset,
-        kDecalSurfaceDescriptorOffset + kDecalSurfaceCbvOffset};
     struct UavRange { UINT offset, count; };
     constexpr std::array uav_ranges{
         UavRange{kVisibilityUavDescriptorOffset, kVisibilityUavDescriptorCount},
-        UavRange{kViewDescriptorOffset + 7, 2},
-        UavRange{kVolumetricDescriptorOffset + 15, 9},
         UavRange{kTextureFeedbackDescriptorOffset + 1, kTextureFeedbackBindingCount},
         UavRange{kDecalSurfaceDescriptorOffset + kDecalSurfaceUavOffset, kDecalSurfaceUavCount}};
     D3D12_UNORDERED_ACCESS_VIEW_DESC empty_uav{};
@@ -1087,6 +1045,8 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
             view.Texture2DArray.MipLevels = 1;
             view.Texture2DArray.ArraySize = 1;
         }
+        else if (dimension == D3D12_SRV_DIMENSION_TEXTURE3D)
+            view.Texture3D.MipLevels = 1;
         device->CreateShaderResourceView(nullptr, &view, cpu(offset));
     };
 
@@ -1138,16 +1098,69 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
                             index == 2 ? DXGI_FORMAT_R16G16_FLOAT
                                        : DXGI_FORMAT_R8G8B8A8_UNORM); // VfxSmoke
 
-    for (const auto offset : cbv_offsets)
-        device->CreateConstantBufferView(nullptr, cpu(offset));
+    device->CreateConstantBufferView(nullptr, cpu(kVolumetricDescriptorOffset));
     for (const auto range : uav_ranges)
         for (UINT index = 0; index < range.count; ++index)
             device->CreateUnorderedAccessView(nullptr, nullptr, &empty_uav, cpu(range.offset + index));
 
-    device->CopyDescriptorsSimple(kVolumetricDescriptorCount, cpu(kVolumetricFrameTableOffset),
-        cpu(kVolumetricDescriptorOffset), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    for (UINT index = VmSrvDepth; index < VmSrvHeroes; ++index)
+    {
+        const UINT offset = kVolumetricDescriptorOffset + index + VmSrvDescriptorDepth;
+        const auto format = index == VmSrvDepth || index == VmSrvPhase || index == VmSrvPreviousDepth ||
+                            index == VmSrvCompactShadow || index == VmSrvColumnDepth
+            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+        if (index == VmSrvVolumes)
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+            view.Format = DXGI_FORMAT_UNKNOWN;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            view.Buffer.NumElements = 1;
+            view.Buffer.StructureByteStride = sizeof(VolumetricVolume);
+            device->CreateShaderResourceView(nullptr, &view, cpu(offset));
+        }
+        else
+        {
+            const auto dimension = index == VmSrvDepth || index == VmSrvHdr || index == VmSrvPreviousDepth ||
+                                   index == VmSrvCompactShadow || index == VmSrvColumnDepth
+                ? D3D12_SRV_DIMENSION_TEXTURE2D : D3D12_SRV_DIMENSION_TEXTURE3D;
+            create_null_texture(offset, dimension, index == VmSrvHdr
+                ? DXGI_FORMAT_R16G16B16A16_FLOAT : format);
+        }
+    }
+    for (UINT index = VmSrvHeroes; index < VmSrvCount; ++index)
+    {
+        const UINT offset = kVolumetricDescriptorOffset + VmSrvDescriptorHeroes + index - VmSrvHeroes;
+        if (index == VmSrvHeroes)
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+            view.Format = DXGI_FORMAT_UNKNOWN;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            view.Buffer.NumElements = 1;
+            view.Buffer.StructureByteStride = sizeof(VolumetricHeroVolume);
+            device->CreateShaderResourceView(nullptr, &view, cpu(offset));
+        }
+        else
+            create_null_texture(offset, index == VmSrvBlueNoise ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY
+                                                                 : D3D12_SRV_DIMENSION_TEXTURE3D,
+                index == VmSrvBlueNoise ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
+    }
+    for (UINT index = 0; index < VmUavCount; ++index)
+    {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+        view.Format = index == VmUavPhase || index == VmUavColumnDepth
+            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+        if (index == VmUavResolved) view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        view.ViewDimension = index == VmUavColumnDepth || index == VmUavResolved
+            ? D3D12_UAV_DIMENSION_TEXTURE2D : D3D12_UAV_DIMENSION_TEXTURE3D;
+        if (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE3D) view.Texture3D.WSize = 1;
+        device->CreateUnorderedAccessView(nullptr, nullptr, &view,
+            cpu(kVolumetricDescriptorOffset + VmUavDescriptorMedium + index));
+    }
+
     for (const auto &copy : kVolumetricFrameInputCopies)
-        device->CopyDescriptorsSimple(copy.count, cpu(kVolumetricFrameTableOffset + copy.target),
+        device->CopyDescriptorsSimple(copy.count, cpu(kVolumetricDescriptorOffset + copy.target),
             cpu(copy.source), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     InitializeNullTranslucencyDescriptors(device.Get(), cpu(kLayeredTranslucencyDescriptorOffset), stride);
@@ -1158,24 +1171,26 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
             heap_start, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
 void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_DESCRIPTOR_HANDLE decals,
-    D3D12_CPU_DESCRIPTOR_HANDLE translucency) const noexcept
+    D3D12_CPU_DESCRIPTOR_HANDLE translucency, D3D12_CPU_DESCRIPTOR_HANDLE volumetrics) const noexcept
 {
     StartupOperationScope startup_timing(RendererStartupOperation::DescriptorWrite);
     auto source = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     auto destination = srv_heap->GetCPUDescriptorHandleForHeapStart();
     const auto offset = static_cast<SIZE_T>(slot) * kTextureDescriptorCount * srv_stride;
     source.ptr += offset; destination.ptr += offset;
-    if (!decals.ptr && !translucency.ptr)
+    if (!decals.ptr && !translucency.ptr && !volumetrics.ptr)
     {
         device->CopyDescriptorsSimple(kTextureDescriptorCount, destination, source,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         return;
     }
     const auto frame = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{source.ptr + SIZE_T(index) * srv_stride}; };
-    const D3D12_CPU_DESCRIPTOR_HANDLE sources[]{source, decals.ptr ? decals : frame(kDecalSurfaceDescriptorOffset),
-        translucency.ptr ? translucency : frame(kLayeredTranslucencyDescriptorOffset), frame(kVolumetricFrameTableOffset)};
-    constexpr UINT counts[]{kDecalSurfaceDescriptorOffset, kDecalSurfaceDescriptorCount,
-        kLayeredTranslucencyDescriptorsPerFrame, kTextureDescriptorCount - kVolumetricFrameTableOffset};
+    constexpr UINT after_volume = kVolumetricDescriptorOffset + kVolumetricDescriptorCount;
+    const D3D12_CPU_DESCRIPTOR_HANDLE sources[]{source, volumetrics.ptr ? volumetrics : frame(kVolumetricDescriptorOffset),
+        frame(after_volume), decals.ptr ? decals : frame(kDecalSurfaceDescriptorOffset),
+        translucency.ptr ? translucency : frame(kLayeredTranslucencyDescriptorOffset), frame(kViewSkinDescriptorOffset)};
+    constexpr UINT counts[]{kVolumetricDescriptorOffset, kVolumetricDescriptorCount, kDecalSurfaceDescriptorOffset - after_volume,
+        kDecalSurfaceDescriptorCount, kLayeredTranslucencyDescriptorsPerFrame, kTextureDescriptorCount - kViewSkinDescriptorOffset};
     device->CopyDescriptors(1, &destination, &kTextureDescriptorCount, static_cast<UINT>(std::size(sources)), sources, counts,
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }

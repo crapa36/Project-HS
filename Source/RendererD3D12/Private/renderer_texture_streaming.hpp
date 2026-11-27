@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,11 +26,6 @@ struct TextureStreamId
     std::uint32_t value{};
     explicit operator bool() const noexcept { return value != 0; }
     friend bool operator==(TextureStreamId, TextureStreamId) = default;
-};
-struct TextureStreamMipRequirement
-{
-    TextureStreamId texture;
-    std::uint32_t mip{};
 };
 [[nodiscard]] constexpr std::uint32_t NextTextureTransactionTarget(std::uint32_t actual_mip,
     std::uint32_t desired_mip, bool reserved, bool reserved_published, std::uint32_t tail_mip) noexcept
@@ -152,21 +146,6 @@ struct TextureStreamingCapabilities
     // already published at a finer mip than the cap permits us to reload.
     return has_published_backing && minimum_host_mip > requested
         ? std::min(target, resident_mip) : target;
-}
-[[nodiscard]] inline bool TextureBuildBudgetVictimOrder(
-    std::span<const std::uint32_t> priorities,
-    std::span<const std::uint32_t> desired_mips,
-    std::span<const std::uint32_t> tail_mips,
-    std::vector<std::uint32_t> &indices)
-{
-    if (priorities.size() != desired_mips.size() || priorities.size() != tail_mips.size()) return false;
-    indices.clear();
-    for (std::uint32_t index = 0; index < priorities.size(); ++index)
-        if (desired_mips[index] < tail_mips[index]) indices.push_back(index);
-    std::ranges::sort(indices, [&](std::uint32_t left, std::uint32_t right) {
-        return priorities[left] != priorities[right] ? priorities[left] < priorities[right] : left < right;
-    });
-    return true;
 }
 [[nodiscard]] inline bool TextureCoarsenOneMip(
     std::uint32_t &mip, std::uint32_t tail_mip, std::span<const std::uint64_t> mip_costs,
@@ -306,18 +285,10 @@ class RendererTextureStreaming
     void CancelReads(RendererAssetIo &, StreamingManager &) noexcept;
     void SwapState(RendererTextureStreaming &) noexcept;
     [[nodiscard]] std::uint64_t PhysicalBytes() const noexcept;
-    [[nodiscard]] std::uint32_t Count() const noexcept;
     [[nodiscard]] TextureStreamingStatistics Statistics(const StreamingManager &,
         const CompletionSet &) const noexcept;
     [[nodiscard]] TextureStreamingProductStatus ProductStatus(std::string_view logical_id,
         const StreamingManager &, const CompletionSet &) const noexcept;
-    [[nodiscard]] std::optional<bool> RequiredSourceMipFitsMaximumHostBudget(
-        TextureStreamId, std::uint32_t required_mip) const noexcept;
-    // Requirements must contain one entry per distinct stream ID. Checks the
-    // configured hard cap against mandatory tails plus the requested mip set;
-    // transient DXGI pressure does not make an intrinsically feasible set fail.
-    [[nodiscard]] std::optional<bool> RequiredMipSetFitsConfiguredBudget(
-        std::span<const TextureStreamMipRequirement>) const noexcept;
   private:
     [[nodiscard]] Result ImportViewsImpl(RenderGraphBuilder &,
         std::vector<TextureStreamingGraphBinding> &, TextureStreamingLayout *, const TextureStreamingLayout *);

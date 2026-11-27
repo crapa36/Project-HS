@@ -123,7 +123,7 @@ struct VirtualShadowProfile
     std::shared_ptr<const VirtualShadowBakeData> baked;
     std::uint64_t cache_budget_bytes{}; // Authored capacity for both native guarded depth banks.
     std::uint64_t gpu_budget_bytes{}; // Entire service, including all frame buffers.
-    std::uint32_t physical_pages{}, max_casters{}, max_receivers{}, max_draw_groups{};
+    std::uint32_t physical_pages{}, max_casters{}, max_receivers{};
     std::uint32_t filter_samples{};
     std::uint32_t command_capacity{}, frame_slots{3};
     std::array<std::uint32_t,3> virtual_sides{32,8,8}; // Pages per clipmap side.
@@ -149,9 +149,9 @@ struct VirtualShadowCaster
     std::uint32_t source_ref{}, geometry_record{}, draw_group{};
     bool present{true}, previous_present{};
     bool immutable_source{}, previous_immutable_source{};
-    bool skin{}, wind{}, animated_alpha{}, baked_source{};
-    bool previous_skin{}, previous_wind{}, previous_animated_alpha{};
-    bool force_content_invalidation{};
+    bool skin{}, wind{}, baked_source{};
+    bool previous_skin{}, previous_wind{};
+    std::uint32_t packed_half_extents{}; // Three UNORM10 world half extents relative to the current radius.
 };
 // The immutable source prefix is retained between frames; only the dynamic suffix
 // is rebuilt. Iteration preserves one logical caster sequence without copying it.
@@ -186,7 +186,7 @@ struct alignas(16) GpuShadowPageEntry
 {
     std::int32_t x{}, y{};
     std::uint32_t level{}, physical{UINT32_MAX};
-    std::uint32_t epoch{}, flags{}, reserved0{}, reserved1{};
+    std::uint32_t epoch{}, flags{}, publication{}, reserved{};
 };
 struct alignas(16) GpuShadowDrawRecord
 {
@@ -209,7 +209,7 @@ struct alignas(16) VirtualShadowConstants
     std::array<DirectX::XMFLOAT4,3> clipmaps{}; // Page world side, world texel, extent, reserved.
     std::array<DirectX::XMINT4,3> windows{}; // Absolute minimum page XY, side, table base.
     DirectX::XMUINT4 counts{}; // Casters, receivers, virtual entries, physical pages.
-    DirectX::XMUINT4 limits{}; // First changed static caster (UINT32_MAX if none), groups, active width, active height.
+    DirectX::XMUINT4 limits{}; // First changed caster, root-covered fog frustum (UINT32_MAX if absent), active width/height.
     DirectX::XMUINT4 identity{}; // Light stable ID lo/hi, generation, depth epoch.
     DirectX::XMUINT4 frame{}; // Rendered frame ID lo/hi, request words, active draw-group segment count.
     DirectX::XMUINT4 options{}; // Reset cache, enabled, total fixed command capacity, filter samples.
@@ -235,9 +235,8 @@ struct VirtualShadowNativeRead { ResourceVersion version; Access access{Access::
 struct VirtualShadowDrawBatch
 {
     VirtualShadowDrawGroup group;
-    std::uint32_t group_index{}, layer{}, maximum_commands{};
+    std::uint32_t group_index{}, maximum_commands{};
     std::uint64_t argument_offset{}, count_offset{};
-    bool indexed_instanced{};
 };
 struct VirtualShadowOutputs
 {
@@ -248,8 +247,6 @@ struct VirtualShadowOutputs
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,3> depth_views{};
     ViewExtent root_extent;
     ID3D12Resource *indexed_arguments{}, *mesh_arguments{}, *counts_resource{};
-    ViewExtent bank_extent;
-    std::uint32_t descriptor_count{kVirtualShadowDescriptorCount};
 };
 struct VirtualShadowInputs
 {
@@ -270,8 +267,7 @@ struct VirtualShadowInputs
     std::uint32_t frame_slot{};
     std::uint64_t rendered_frame_id{};
     CompletionSet completed;
-    ResourceVersion depth, normal;
-    ID3D12Resource *depth_resource{}, *normal_resource{};
+    ResourceVersion depth;
     ShadowCasterRange casters; // All world candidates; complete resident LOD/proxy.
     std::uint64_t stable_caster_revision{}; // Nonzero, monotonically changed after submission settles.
     std::span<const VirtualShadowReceiver> receivers; // Visible transparent bounds + volume ranges.
@@ -280,9 +276,7 @@ struct VirtualShadowInputs
     // Called once per bank after GPU indirect tile clear. Rebind the main root,
     // table32 suffix and native resources; preserve the supplied full-bank DSV,
     // viewport/scissor. Execute each batch using main-root signatures:
-    // root6 DWORD0 + DRAW_INDEXED (24B) / DISPATCH_MESH (16B). Indexed VSM
-    // batches are group-instanced (one argument, no count buffer); mesh and
-    // local-shadow batches retain per-record commands and their count buffer.
+    // root6 DWORD0 + DRAW_INDEXED (24B) / DISPATCH_MESH (16B). Only virtual mesh batches read a GPU command count.
     std::function<Result(RenderPassContext &, const VirtualShadowOutputs &,
         std::span<const VirtualShadowDrawBatch>)> draw;
     std::function<void(PassBuilder &)> declare_material_sampling;
@@ -297,11 +291,6 @@ struct VirtualShadowInputs
     std::function<bool(std::array<ShadowViewProjection,3> &)> prepare_main_csm;
 };
 struct VirtualShadowTargets;
-// Pure CPU proof. No native/GPU counter or last-frame dynamic data is consulted.
-[[nodiscard]] VirtualShadowGuarantee CheckVirtualShadowGuarantee(
-    const VirtualShadowInputs &, const VirtualShadowConstants &,
-    std::uint32_t physical_pages, bool seed_available,std::span<ShadowCommandSegment> command_segments,
-    std::uint32_t command_capacity,bool fixed_root_eligible,const ShadowCommandDemand &commands);
 struct VirtualShadowFramePlan
 {
     VirtualShadowConstants constants;
@@ -333,7 +322,7 @@ struct VirtualShadowLayout
     std::array<ResourceVersion,10> outputs{};
     std::array<Pass,16> passes{};
     std::uint32_t pass_count{};
-    ResourceVersion depth{}, normal{};
+    ResourceVersion depth{};
     std::vector<VirtualShadowNativeRead> native_reads;
     bool fixed_root{}, baked_present{}, seed_upload{}, root_static_present{};
     bool root_static_upload{}, root_dynamic_present{}, reset{}, material_sampling{};
@@ -346,10 +335,7 @@ class VirtualShadowCandidate
     std::shared_ptr<VirtualShadowTargets> targets_;
     friend class VirtualShadowSystem;
 };
-// Passes147..155,224..225. Off prepares no resources/PSOs. Missing/unpublished/overflow
-// pages return false from HsVirtualShadowLookup; caller samples compact cascades.
-// Caller declares all five output reads in every lighting/transparent/world-query
-// consumer. Partial submission failure faults the cache and does not commit epoch.
+// A partial submission faults the cache. Only a successful submission commits the epoch.
 class VirtualShadowSystem
 {
   public:

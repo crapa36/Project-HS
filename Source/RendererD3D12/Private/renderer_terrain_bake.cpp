@@ -2,6 +2,7 @@
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
 #include <hs/render_data/terrain_surface.hpp>
+#include <hs/render_data/terrain_source_constants.hpp>
 #include <hs/render_data/texture_package.hpp>
 #include "../../../Content/Shaders/terrain_bake_abi.hlsli"
 
@@ -58,22 +59,26 @@ void Transition(ID3D12GraphicsCommandList *list,ID3D12Resource *resource,
 std::vector<UINT> MeadowControls(std::span<const render_data::ExpandedVertex> vertices,
     std::span<const UINT> indices,const render_data::TerrainSurfaceTile &tile)
 {
-    std::vector<UINT> controls(kEdge*kEdge);
-    const float min_tile_x=-12.f+24.f*float(tile.x)/float(tile.count_x);
-    const float min_tile_z=-12.f+24.f*float(tile.y)/float(tile.count_y);
-    const float span_x=24.f/float(tile.count_x),span_z=24.f/float(tile.count_y);
-    struct Coordinate { float world,clamped; };
-    std::vector<Coordinate> xs(kEdge),zs(kEdge);
+    constexpr float extent=render_data::kMeadowLandscapeHalfExtent;
+    const float span_x=2*extent/tile.count_x,span_z=2*extent/tile.count_y;
+    const float min_tile_x=tile.x*span_x-extent,min_tile_z=tile.y*span_z-extent;
+    const auto outside_marks=[](float start,float span) {
+        const float apron=span*kApron/kInterior;
+        return start-apron>=12.f || start+span+apron<=-12.f;
+    };
+    if(outside_marks(min_tile_x,span_x) || outside_marks(min_tile_z,span_z)) return {};
+    std::vector<UINT> controls(kEdge*kEdge,0x38000000u); // dry, neutral relief
+    std::vector<float> xs(kEdge),zs(kEdge);
     for(UINT i=0;i<kEdge;++i)
     {
-        const float wx=min_tile_x+(i+.5f-kApron)/kInterior*span_x;
-        const float wz=min_tile_z+(i+.5f-kApron)/kInterior*span_z;
-        xs[i]={wx,std::clamp(wx,-12.f,12.f)};
-        zs[i]={wz,std::clamp(wz,-12.f,12.f)};
+        xs[i]=min_tile_x+(i+.5f-kApron)/kInterior*span_x;
+        zs[i]=min_tile_z+(i+.5f-kApron)/kInterior*span_z;
     }
     for(size_t i=0;i<indices.size();i+=3)
     {
         const auto &a=vertices[indices[i]],&b=vertices[indices[i+1]],&c=vertices[indices[i+2]];
+        if(a.uv[0]==0 && b.uv[0]==0 && c.uv[0]==0 &&
+           a.uv[1]==.5f && b.uv[1]==.5f && c.uv[1]==.5f) continue;
         const float bx=b.position[0]-a.position[0],bz=b.position[2]-a.position[2];
         const float cx=c.position[0]-a.position[0],cz=c.position[2]-a.position[2];
         const float det=bx*cz-bz*cx;
@@ -84,23 +89,18 @@ std::vector<UINT> MeadowControls(std::span<const render_data::ExpandedVertex> ve
         const float minz=std::min({a.position[2],b.position[2],c.position[2]});
         const float maxx=std::max({a.position[0],b.position[0],c.position[0]});
         const float maxz=std::max({a.position[2],b.position[2],c.position[2]});
-        const int x0=minx<=-12.f?0:std::max(0,int(std::ceil(pixel_x(minx))));
-        const int z0=minz<=-12.f?0:std::max(0,int(std::ceil(pixel_z(minz))));
-        const int x1=maxx>=12.f?int(kEdge)-1:std::min(int(kEdge)-1,int(std::floor(pixel_x(maxx))));
-        const int z1=maxz>=12.f?int(kEdge)-1:std::min(int(kEdge)-1,int(std::floor(pixel_z(maxz))));
+        const int x0=std::max(0,int(std::ceil(pixel_x(minx))));
+        const int z0=std::max(0,int(std::ceil(pixel_z(minz))));
+        const int x1=std::min(int(kEdge)-1,int(std::floor(pixel_x(maxx))));
+        const int z1=std::min(int(kEdge)-1,int(std::floor(pixel_z(maxz))));
         for(int z=z0;z<=z1;++z)
         {
-          const float pz=zs[z].clamped-a.position[2],rz=zs[z].world-a.position[2];
+          const float pz=zs[z]-a.position[2];
           for(int x=x0;x<=x1;++x)
           {
-            const float wx=xs[x].world;
-            const float px=xs[x].clamped-a.position[0];
-            const float pu=(px*cz-pz*cx)/det,pv=(bx*pz-bz*px)/det;
-            if(pu<-.00001f || pv<-.00001f || pu+pv>1.00001f) continue;
-            // Match raster interpolation's affine continuation in helper lanes;
-            // the material's normal [0,1] control clamp is retained below.
-            const float rx=wx-a.position[0];
-            const float u=(rx*cz-rz*cx)/det,v=(bx*rz-bz*rx)/det;
+            const float px=xs[x]-a.position[0];
+            const float u=(px*cz-pz*cx)/det,v=(bx*pz-bz*px)/det;
+            if(u<-.00001f || v<-.00001f || u+v>1.00001f) continue;
             const auto channel=[&](size_t k){return UINT(DirectX::PackedVector::XMConvertFloatToHalf(
                 std::clamp(a.uv[k]+u*(b.uv[k]-a.uv[k])+v*(c.uv[k]-a.uv[k]),0.f,1.f)));};
             controls[size_t(z)*kEdge+x]=channel(0)|(channel(1)<<16);
@@ -125,24 +125,14 @@ struct D3D12Renderer::Impl::TerrainPagePreparation
     std::vector<UINT> meadow_indices;
 };
 
-Result D3D12Renderer::Impl::BakeTerrainPages(const std::shared_ptr<const StaticRenderScene> &scene, std::shared_ptr<TerrainPagePreparation> &lifetime)
+Result D3D12Renderer::Impl::BakeTerrainPages(const RenderInstance &terrain, std::shared_ptr<TerrainPagePreparation> &lifetime)
 {
-    const auto append=[](std::vector<TerrainSection> &sections,const RenderInstance &r) {
-        if(auto section=TerrainSectionFrom(r)) sections.push_back(*section);
-    };
     auto candidate=std::make_shared<TerrainPagePreparation>();
-    if(scene) for(const auto &r:scene->instances) append(candidate->sections,r);
-    const auto &sections=candidate->sections;
-    if(sections.empty() || sections.size()>UINT_MAX/kPlaneCount)
-        return TerrainFailure("Terrain page bake requires a representable nonempty section set.");
-    for(const auto &s:sections)
-        if(!std::isfinite(s.x)||!std::isfinite(s.z)||!std::isfinite(s.span_x)||!std::isfinite(s.span_z)||
-            !std::isfinite(s.cosine)||!std::isfinite(s.sine)) return TerrainFailure("Nonfinite terrain page transform.");
-    candidate->tiles=render_data::BuildTerrainSurfaceTiles(sections);
-    candidate->parent_sections=candidate->sections;
-    candidate->sections.clear();
+    if(auto section=TerrainSectionFrom(terrain)) candidate->parent_sections.push_back(*section);
+    if(candidate->parent_sections.empty()) return TerrainFailure("Terrain page bake requires terrain sections.");
+    candidate->tiles=render_data::BuildTerrainSurfaceTiles(candidate->parent_sections);
+    candidate->sections.reserve(candidate->tiles.size());
     for(const auto &tile:candidate->tiles) candidate->sections.push_back(tile.section);
-    if(sections.empty()) return TerrainFailure("Terrain page bake requires a nonempty tile set.");
     if(auto waited=WaitForGpu();!waited) return waited;
     
     D3D12_RESOURCE_DESC output_desc{};
@@ -173,7 +163,7 @@ Result D3D12Renderer::Impl::BakeTerrainPages(const std::shared_ptr<const StaticR
     hr=device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,cmd_allocator.Get(),nullptr,IID_PPV_ARGS(&list));
     if(FAILED(hr)) return HResultFailure("Create terrain page list",hr);
     std::vector<AllocationResource> uploads;
-    const bool has_meadow=std::ranges::any_of(sections,[](const auto &s){return s.mesh==static_cast<UINT>(RenderMesh::MeadowSurface);});
+    const bool has_meadow=std::ranges::any_of(candidate->parent_sections,[](const auto &s){return s.mesh==static_cast<UINT>(RenderMesh::MeadowSurface);});
     if(has_meadow)
     {
         const auto &geo=environment_geometry_streams[render_data::kMeadowGeometryBegin];
@@ -311,13 +301,13 @@ Result D3D12Renderer::Impl::BakeTerrainPages(const std::shared_ptr<const StaticR
 }
 
 Result D3D12Renderer::BakeTerrainSurfacePages(RendererConfig configuration,
-    const std::shared_ptr<const StaticRenderScene> &scene,
+    const RenderInstance &terrain,
     const std::function<Result(std::span<const render_data::TerrainSurfaceSection>,
         render_data::TextureDescription, std::array<std::byte,32>)> &begin,
     const std::function<Result(std::uint32_t,
         std::span<const render_data::TextureSubresourceView>)> &section_sink)
 {
-    if (!scene || scene->instances.empty() || !begin || !section_sink)
+    if (!Impl::TerrainSectionFrom(terrain) || !begin || !section_sink)
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
             "Terrain page bake requires a nonempty scene and both callbacks.");
     std::shared_ptr<Impl::TerrainPagePreparation> lifetime;
@@ -346,7 +336,7 @@ Result D3D12Renderer::BakeTerrainSurfacePages(RendererConfig configuration,
         if (auto initialized = owner.InitializeWorldTransportBake(std::move(configuration), WorldTransportBakeKind::Terrain); !initialized)
             return initialized;
         auto &impl = *owner.impl_;
-        if (auto prepared = impl.BakeTerrainPages(scene, lifetime); !prepared) return prepared;
+        if (auto prepared = impl.BakeTerrainPages(terrain, lifetime); !prepared) return prepared;
         auto &page = *lifetime;
         const auto &sections = page.sections;
         const auto desc = page.output.resource->GetDesc();
@@ -398,11 +388,14 @@ Result D3D12Renderer::BakeTerrainSurfacePages(RendererConfig configuration,
           if(sections[index].mesh==static_cast<UINT>(RenderMesh::MeadowSurface))
           {
             const auto controls=MeadowControls(page.meadow_vertices,page.meadow_indices,page.tiles[index]);
-            void *mapped_controls{};D3D12_RANGE no_read{};
-            const auto mapped=page.controls.resource->Map(0,&no_read,&mapped_controls);
-            if(FAILED(mapped)) return HResultFailure("Map terrain meadow controls",mapped);
-            std::memcpy(mapped_controls,controls.data(),controls.size()*sizeof(UINT));
-            page.controls.resource->Unmap(0,nullptr);
+            if(!controls.empty())
+            {
+                void *mapped_controls{};D3D12_RANGE no_read{};
+                const auto mapped=page.controls.resource->Map(0,&no_read,&mapped_controls);
+                if(FAILED(mapped)) return HResultFailure("Map terrain meadow controls",mapped);
+                std::memcpy(mapped_controls,controls.data(),controls.size()*sizeof(UINT));
+                page.controls.resource->Unmap(0,nullptr);
+            }
           }
           ComPtr<ID3D12CommandAllocator> allocator;
           ComPtr<ID3D12GraphicsCommandList> list;

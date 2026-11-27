@@ -12,7 +12,7 @@
 
 namespace hs::render_data
 {
-inline constexpr std::uint32_t kRendererCatalogVersion = 4;
+inline constexpr std::uint32_t kRendererCatalogVersion = 5;
 
 struct RendererCatalogView
 {

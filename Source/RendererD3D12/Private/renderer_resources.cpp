@@ -801,6 +801,7 @@ void D3D12Renderer::Impl::WriteOptionTargetDescriptors(OwnedView &owner, std::ui
 Result D3D12Renderer::Impl::CreateGpuData()
 {
     residency.Reset();
+    last_budget_poll = {};
     D3D12MA::ALLOCATION_DESC upload_allocation{};
     upload_allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RANGE no_read{};
@@ -835,6 +836,14 @@ Result D3D12Renderer::Impl::CreateGpuData()
     };
     if (auto created = CreateProceduralGeometry(command_list.Get(), geometry_uploads); !created)
         return created;
+    std::array<std::vector<std::array<float, 3>>, kMonsterReducedGeometryPage + 12> optical_ratios;
+    const auto collect_optics = [&](std::uint32_t page_slot, const PreparedGeometryUpload &prepared) {
+        auto &axes = optical_ratios[page_slot];
+        if (prepared.descriptor)
+            axes.assign(prepared.descriptor->optical_axis_ratios.begin(), prepared.descriptor->optical_axis_ratios.end());
+        else
+            axes = render_data::OpticalAxisRatios(prepared.page.geometry);
+    };
     const auto load_character_geometry = [&](const std::string &logical_id,
         bool validate_upper_body_mask, render_data::CharacterMetadataPackageData &character,
         GeometryPageGpu &geometry_page, std::uint32_t page_slot,
@@ -855,6 +864,7 @@ Result D3D12Renderer::Impl::CreateGpuData()
             PreparedGeometryUpload preparation;
             preparation.descriptor = &compiled; preparation.digest = bulk.range.expected_digest;
             preparation.source_product = page_id;
+            collect_optics(page_slot, preparation);
             if (auto created = CreateGeometryPage(geometry_page, descriptor.geometry, bytes, compiled.asset_id,
                 page_slot, command_list.Get(), geometry_uploads, &preparation); !created) return created;
             if (support_vertices) support_vertices->assign(preparation.descriptor->ground_support.begin(),
@@ -921,6 +931,7 @@ Result D3D12Renderer::Impl::CreateGpuData()
                         extension_bytes, extension_package, archer_named_animations));
                 }
             }
+            collect_optics(page_slot, preparation);
             if (auto created = MeasureStartupOperation(RendererStartupOperation::GeometryPrepare, [&] { return CreateGeometryPage(geometry_page, character.geometry, page_bytes,
                     MakeAssetId(page_id), page_slot, command_list.Get(), geometry_uploads, &preparation); }); !created)
                 return created;
@@ -989,6 +1000,7 @@ Result D3D12Renderer::Impl::CreateGpuData()
                 return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12",error.what());
             }
             const auto slot=kMonsterReducedGeometryPage+static_cast<std::uint32_t>(asset_index*2+lod-1);
+            collect_optics(slot, preparation);
             if(auto created=MeasureStartupOperation(RendererStartupOperation::GeometryPrepare,[&] {
                 return CreateGeometryPage(page,metadata,bytes,MakeAssetId(page_id),slot,
                     command_list.Get(),geometry_uploads,&preparation);
@@ -1292,7 +1304,7 @@ Result D3D12Renderer::Impl::CreateGpuData()
                                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS); !created)
             return created;
     }
-    if (auto prepared = PrepareMeshMaterialBindings(command_list.Get(), geometry_uploads); !prepared) return prepared;
+    if (auto prepared = PrepareMeshMaterialBindings(command_list.Get(), geometry_uploads, optical_ratios); !prepared) return prepared;
     result = command_list->Close();
     if (FAILED(result)) return HResultFailure("Close character geometry upload", result);
     return SubmitResidentUtilityUpload(command_list.Get(), frames[0].allocator.Get(), geometry_uploads);

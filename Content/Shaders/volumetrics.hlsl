@@ -350,7 +350,7 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))) return;
     HsVolumetricTransport integrated=HsVolumetricIdentity();
-    VmLuminanceOutput[uint3(p.xy,0)]=0.0; VmTransmittanceOutput[uint3(p.xy,0)]=1.0;
+    VmCumulativeTransportOutput[uint3(p.xy,0)]=float4(0.0,0.0,0.0,1.0);
     const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
     if(VmCounts.y!=0u)
     {
@@ -362,8 +362,7 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
             const float4 source=VmFilteredScattering.Load(int4(p.xy,slice,0));
             integrated=VmCompose(integrated,VmIntegrateCoefficient(source,
                 VmSegmentMeters(ray_metric,near_depth,far_depth)));
-            VmLuminanceOutput[uint3(p.xy,slice+1u)]=float4(integrated.radiance,0.0);
-            VmTransmittanceOutput[uint3(p.xy,slice+1u)]=integrated.transmittance;
+            VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(integrated.radiance,integrated.transmittance);
             near_depth=far_depth;
         }
     }

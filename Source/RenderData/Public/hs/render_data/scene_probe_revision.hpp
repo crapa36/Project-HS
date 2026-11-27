@@ -46,6 +46,9 @@ namespace hs::render_data
 // character, decal or VFX products present only in the full runtime catalog.
 [[nodiscard]] inline bool IsLocalProbeMaterialRevisionProduct(std::string_view product_id)
 {
+    // Water normal maps are runtime-only, outside the opaque capture input set.
+    if (product_id == "environment/environment_water_normal.dds" ||
+        product_id == "render/texture/environment_water_normal.rpkg") return false;
     if (IsLocalProbeCaptureShaderProduct(product_id)) return true;
     if (!IsRendererMaterialRevisionProduct(product_id)) return false;
     if (product_id.starts_with("render/shader/")) return false;

@@ -181,16 +181,6 @@ struct RendererLightingStatus
     } shadow_cache;
 };
 
-struct RendererTextureStreamingStatus
-{
-    GraphicsQuality applied_quality{GraphicsQuality::Medium};
-    std::uint32_t applied_budget_mib{}; // Zero uses actual DXGI/shared-budget headroom.
-    bool ready{}, native_asset_io{}, sampler_feedback{};
-    std::uint32_t texture_count{};
-    std::uint64_t physical_bytes{};
-    std::string reason;
-};
-
 struct RendererTextureProductStatus
 {
     bool registered{}, pending{}, publication_complete{};
@@ -483,23 +473,8 @@ struct RendererFrameResult
     std::uint8_t debug_command{};
     std::uint64_t debug_value{};
     std::uint32_t debug_secondary{};
-    std::uint32_t typed_vfx_ground_count{};
-    std::uint32_t typed_vfx_flash_count{};
-    std::uint32_t typed_vfx_mesh_count{};
-    std::uint32_t typed_vfx_fresnel_count{}; // Actual boss mesh draws.
-    std::uint32_t typed_vfx_ribbon_count{};
-    std::uint32_t typed_vfx_ribbon_dropped{};
-    std::uint32_t typed_vfx_light_count{};
-    std::uint32_t typed_vfx_distortion_count{};
-    std::uint32_t typed_vfx_decal_count{};
-    std::uint64_t static_scene_upload_count{};
-    std::uint32_t typed_vfx_volume_count{};
     FrameIdentity identity;
     RenderViewInput rendered_view;
-    std::uint64_t view_history_generation{};
-    std::array<float, 16> unjittered_view_projection{};
-    RendererCpuTimings cpu_timings;
-    RendererStreamlinePresentCount streamline_present;
     // World mutation accepted by GPU queues, including a later view/Present failure.
     bool vfx_world_step_submitted{};
     Tick vfx_world_tick{};
@@ -512,8 +487,25 @@ struct RendererFrameResult
     PreviewEditValues preview;
 };
 
+struct RendererFrameCapture
+{
+    std::uint32_t typed_vfx_ground_count{};
+    std::uint32_t typed_vfx_flash_count{};
+    std::uint32_t typed_vfx_mesh_count{};
+    std::uint32_t typed_vfx_fresnel_count{}; // Actual boss mesh draws.
+    std::uint32_t typed_vfx_ribbon_count{};
+    std::uint32_t typed_vfx_ribbon_dropped{};
+    std::uint32_t typed_vfx_light_count{};
+    std::uint32_t typed_vfx_distortion_count{};
+    std::uint32_t typed_vfx_decal_count{};
+    std::uint32_t typed_vfx_volume_count{};
+    RendererCpuTimings cpu_timings;
+    RendererStreamlinePresentCount streamline_present;
+};
+
 struct RendererToolFrameResult : RendererFrameResult
 {
+    RendererFrameCapture capture;
     std::vector<RenderViewFrameResult> views;
 };
 
@@ -557,9 +549,8 @@ enum class GpuFrameTimingKind : std::uint8_t
 
 enum class GpuTimingMode : std::uint8_t { Off, Critical, Full };
 
-struct GpuPassTimings
+struct GpuFrameTiming
 {
-    std::vector<GpuPassTiming> passes;
     GpuTimingMode mode{GpuTimingMode::Off};
     bool valid{};
     bool pass_timings_valid{};
@@ -595,6 +586,11 @@ struct GpuPassTimings
     bool closure_clock_valid{}, closure_gap_checked{};
 };
 
+struct GpuPassTimings : GpuFrameTiming
+{
+    std::vector<GpuPassTiming> passes;
+};
+
 struct RendererQueueStats
 {
     std::uint32_t direct_batches{};
@@ -628,46 +624,16 @@ struct RendererResidencyStats
 };
 
 inline constexpr std::size_t kRendererDiagnosticsFrameCapacity = 240;
-// Matches the renderer's tracked categories; these are partial accounting,
-// independently reported from the process-wide DXGI usage/budget observation.
-enum class RendererDiagnosticsMemoryCategory : std::uint8_t
-{
-    Texture, Geometry, Skin, Shadow, Gi, History, Transient, Sdk, Staging, Count
-};
 struct RendererDiagnosticsMemory
 {
-    enum class ObservationStatus : std::uint8_t { Unavailable, Fresh, Cached, Failed, Unsupported };
-    bool budget_available{}, nonlocal_budget_available{}, host_budget_available{};
-    std::uint64_t local_usage_bytes{}, local_budget_bytes{}, nonlocal_usage_bytes{}, nonlocal_budget_bytes{};
-    std::uint64_t local_success_sequence{}, nonlocal_success_sequence{}, host_success_sequence{};
-    std::uint64_t local_observed_age_ms{}, nonlocal_observed_age_ms{}, host_observed_age_ms{};
-    std::int32_t local_last_error{}, nonlocal_last_error{}, host_last_error{};
-    ObservationStatus local_status{ObservationStatus::Unavailable};
-    ObservationStatus nonlocal_status{ObservationStatus::Unavailable};
-    ObservationStatus host_status{ObservationStatus::Unavailable};
-    std::array<std::uint64_t, static_cast<std::size_t>(RendererDiagnosticsMemoryCategory::Count)> live_bytes{}, retiring_bytes{};
-    std::array<std::uint64_t, static_cast<std::size_t>(RendererDiagnosticsMemoryCategory::Count)> local_live_bytes{}, local_retiring_bytes{}, nonlocal_live_bytes{}, nonlocal_retiring_bytes{};
-    std::uint64_t tracked_live_bytes{}, tracked_retiring_bytes{}, tracked_reclaimed_bytes{}, tracked_gpu_bytes{};
-    std::uint64_t host_staging_bytes{}, host_reserved_bytes{}, gpu_reserved_bytes{}, gpu_growth_since_budget_bytes{};
-    std::uint64_t local_gpu_reserved_bytes{}, nonlocal_gpu_reserved_bytes{};
-    std::uint64_t local_growth_since_budget_bytes{}, nonlocal_growth_since_budget_bytes{};
-    std::uint64_t host_staging_budget_bytes{}, texture_physical_bytes{};
-    std::uint64_t allocator_local_block_bytes{}, allocator_nonlocal_block_bytes{};
-    std::uint64_t allocator_local_usage_estimate_bytes{}, allocator_nonlocal_usage_estimate_bytes{};
-    bool allocator_stats_available{};
-    // Known provider allocations and renderer-owned guide resources are separate;
-    // opaque native SR/SDK allocations are not claimed to be fully accounted.
-    std::uint64_t presentation_provider_bytes{}, reconstruction_guide_bytes{};
-    std::uint64_t renderer_view_bytes{}, shared_deformation_bytes{};
-    bool renderer_view_bytes_available{}, shared_deformation_bytes_available{};
+    bool budget_available{};
+    std::uint64_t local_usage_bytes{}, local_budget_bytes{};
+    std::uint64_t tracked_live_bytes{}, tracked_retiring_bytes{}, texture_physical_bytes{}, host_staging_bytes{};
 };
 struct RendererDiagnosticsFrame
 {
     std::uint64_t rendered_frame_id{}, submit_qpc{}, present_begin_qpc{}, present_end_qpc{}, qpc_frequency{};
     std::uint32_t view_id{};
-    std::uint64_t view_render_sequence{};
-    bool presented{};
-    bool fence_completed{};
     bool validation_enabled{}, gpu_validation_enabled{};
     RendererQueueStats queues;
     RendererDiagnosticsMemory memory;
@@ -677,7 +643,8 @@ struct RendererDiagnosticsSnapshot
     std::uint64_t total_rendered_frames{};
     std::uint64_t newest_presented_frame_id{};
     double validation_on_fps{}, validation_off_fps{};
-    RendererDiagnosticsMemory current_memory;
+    bool budget_available{};
+    std::uint64_t local_usage_bytes{}, local_budget_bytes{};
     std::optional<std::uint64_t> transition_peak_local_usage_bytes;
     RendererReconstructionStatus reconstruction;
 };
@@ -710,13 +677,14 @@ class D3D12Renderer
     [[nodiscard]] RenderViewInput MainViewInput(const CameraView &) const;
     [[nodiscard]] Result Render(const RenderPackage &, RendererFrameResult &);
 #if defined(HS_DEVELOPMENT_TOOLS) && !defined(HS_OFFLINE_PROBE_BAKER)
+    [[nodiscard]] Result Render(const RenderPackage &, RendererFrameResult &, RendererFrameCapture &);
     [[nodiscard]] Result ConfigureView(const RenderViewConfiguration &);
     [[nodiscard]] Result RenderViews(const RenderPackage &, std::span<const RenderViewSample>,
                                      RendererToolFrameResult &);
 #endif
     [[nodiscard]] Result Capture(const CaptureRequest &);
     // Offline and synchronous; Initialize is sufficient without a Render call.
-    // First publication policy: describe all three levels, bake only coarse level 2.
+    // All three page sizes are defined. Only the baked coarse level has a page extent.
     // Bounded GPU chunks; top-down guarded tiles arrive synchronously after completion.
     // Use coordinates, not emission order, to index tiles; each span lasts only for its callback.
     // Offline one-shot owner. This prepares only native static-shadow capture
@@ -732,7 +700,7 @@ class D3D12Renderer
 #if defined(HS_OFFLINE_PROBE_BAKER)
     // Synchronous; both spans are valid only for the duration of the callback.
     [[nodiscard]] static Result BakeTerrainSurfacePages(RendererConfig configuration,
-        const std::shared_ptr<const StaticRenderScene> &scene,
+        const RenderInstance &terrain,
         const std::function<Result(std::span<const render_data::TerrainSurfaceSection>,
             render_data::TextureDescription, std::array<std::byte,32>)> &begin,
         const std::function<Result(std::uint32_t,
@@ -745,10 +713,9 @@ class D3D12Renderer
     [[nodiscard]] std::uint32_t LastParticleCount() const noexcept;
     [[nodiscard]] float DecorativeParticleFraction() const noexcept;
     // Latest collected sample; ordinary rendering without capture/DRS may have none.
-    [[nodiscard]] GpuPassTimings LastGpuPassTimings() const;
     // Owner thread only; cached data remains valid until the next renderer mutation.
     // No query readback, clock calibration, allocation or copy occurs here.
-    [[nodiscard]] const GpuPassTimings &LastCompletedGpuPassTimings() const noexcept;
+    [[nodiscard]] const GpuFrameTiming &LastCompletedGpuFrameTiming() const noexcept;
     // Owner-thread capture stream. Consume performs no native query or GPU wait.
     // Drain waits existing work and collects every remaining timestamp-bearing frame slot.
     // Both replace output, sort by completed frame/view, and explicitly fail on bounded-stream overflow.
@@ -772,7 +739,6 @@ class D3D12Renderer
     [[nodiscard]] Result SimulationCompleted(std::uint64_t identity);
     [[nodiscard]] bool UsesNativeFrameLimiter() const noexcept;
     [[nodiscard]] RendererLightingStatus GetLightingStatus() const;
-    [[nodiscard]] RendererTextureStreamingStatus GetTextureStreamingStatus() const;
     [[nodiscard]] RendererTextureProductStatus GetTextureStreamingStatus(std::string_view logical_id) const noexcept;
     [[nodiscard]] std::vector<RendererCharacterAnimationClip> GetCharacterAnimationClips() const;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -802,9 +768,9 @@ class D3D12Renderer
     [[nodiscard]] Result InitializeGraphicsSettings(const GraphicsSettings &);
     struct CanonicalFrame;
     [[nodiscard]] Result RenderFrame(const RenderPackage &, std::span<const RenderViewSample>,
-                                     std::vector<RenderViewFrameResult> *, RendererFrameResult &);
+                                     std::vector<RenderViewFrameResult> *, RendererFrameResult &, RendererFrameCapture *);
     [[nodiscard]] Result RenderView(const CanonicalFrame &, const RenderViewSample &,
-                                    bool consume_scene_inputs, float view_delta_seconds, RendererFrameResult &);
+                                    bool consume_scene_inputs, float view_delta_seconds, RendererFrameResult &, RendererFrameCapture *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

@@ -18,11 +18,8 @@ namespace hs
 #include "../../../Content/Shaders/volumetrics_abi.hlsli"
 #undef HS_VM_NATIVE
 using VolumetricShaderBinder = std::function<Result(ID3D12GraphicsCommandList *)>;
-using VolumetricFrameTableBuilder = std::function<Result(D3D12_CPU_DESCRIPTOR_HANDLE, std::uint32_t, VolumetricShaderBinder &)>;
 using VolumetricShaderReader = std::function<Result(std::string_view, std::vector<std::byte> &)>;
-// Volume descriptor block, space24: b0 at0, t0..13 at1..14, u0..8 at15..23,
-// hero metadata t14 at24, actual STBN Texture2DArray t15 at25,
-// authored RGBA8 Texture3D t16 at26; probe SH/records space23 t2/t4 at27/28.
+// The volume-owned prefix includes the two local-probe descriptors.
 inline constexpr std::uint32_t kVolumetricDescriptorCount=VmExternalGradient;
 // Compact per-frame table for the volume-owned root signature. Volume-owned
 // descriptors retain the prefix layout above; remaining entries are imported
@@ -68,19 +65,7 @@ struct VolumetricHeroState
             local_to_world==other.local_to_world && bounds==other.bounds;
     }
 };
-class PreparedVfxHeroVolumes
-{
-  public:
-    [[nodiscard]] bool Matches(VfxVolumeInputs inputs) const noexcept
-    { return admitted_ && source_.data()==inputs.data() && source_.size()==inputs.size(); }
-    [[nodiscard]] const std::vector<VolumetricHeroState> &Records() const noexcept { return records_; }
-  private:
-    VfxVolumeInputs source_;
-    std::vector<VolumetricHeroState> records_;
-    bool admitted_{};
-    friend Result PrepareVfxHeroVolumes(VfxVolumeInputs, std::uint32_t, PreparedVfxHeroVolumes &);
-};
-[[nodiscard]] Result PrepareVfxHeroVolumes(VfxVolumeInputs, std::uint32_t gradient_rows, PreparedVfxHeroVolumes &);
+using PreparedVfxHeroVolumes = std::vector<VolumetricHeroState>;
 struct VolumetricCamera
 {
     // Camera-relative row-major row-vector transforms; translation is expressed
@@ -110,20 +95,19 @@ struct VolumetricCompactShadow
 struct VolumetricInputs
 {
     VolumetricGuide depth,hdr; // Actual raw scene-linear opaque HDR, before pre-exposure.
-    LightListOutputs lights;
-    VirtualShadowOutputs shadows; // If enabled, every one of its five reads is declared.
-    LocalShadowOutputs local_shadows; // Actual world-query Point/Spot atlas, all five resources or absent.
+    const LightListOutputs &lights;
+    const VirtualShadowOutputs &shadows;
+    const LocalShadowOutputs &local_shadows;
     VolumetricGuide probe_sh, probe_records;
     bool probe_ready{};
     VolumetricCompactShadow compact_shadow;
     std::span<const VolumetricVolume> volumes;
-    VfxVolumeInputs hero_volumes;
-    const PreparedVfxHeroVolumes *prepared_heroes{};
+    std::span<const VolumetricHeroState> hero_volumes;
     // Resident authored VFX STBN: exactly R8_UNORM, Texture2DArray 64x64x64,
     // one mip and one sample. Required/read/retained only with active heroes.
     VolumetricGuide hero_blue_noise;
     // t1/space3 binding, Texture2D RGBA16_FLOAT width256, one
-    // mip/layer/sample. Its actual row count validates every active output.
+    // mip/layer/sample. Hero rows are checked against this LUT during package admission.
     VolumetricGuide hero_gradient;
     // Authored High-tier FBM source: exact RGBA8 64x64x64 Texture3D, one
     // mip and one sample. Required/read/retained only with active heroes.
@@ -135,7 +119,7 @@ struct VolumetricInputs
     CompletionSet completed;
     VolumetricRevisions revisions;
     bool reset_history{};
-    VolumetricFrameTableBuilder make_bindings; // Builds the compact volume table and retains input table leases.
+    VolumetricShaderBinder bind_shaders;
 };
 struct VolumetricTexture
 {
@@ -145,12 +129,11 @@ struct VolumetricTexture
 };
 struct VolumetricOutputs
 {
-    // Boundary textures have slices+1 planes: plane0 is L=0,T=1 at near.
-    VolumetricTexture scattering,transmittance,resolved,filtered_scattering,column_depth;
+    // Boundary texture has slices+1 planes: plane0 is L=0,T=1 at near.
+    VolumetricTexture cumulative_transport,resolved,filtered_scattering,column_depth;
     ResourceVersion constants;
     ID3D12Resource *constant_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE descriptor_suffix{};
-    std::uint32_t descriptor_count{kVolumetricDescriptorCount};
     ViewExtent froxel_active,froxel_capacity;
     std::uint32_t slices{};
 };
@@ -159,9 +142,9 @@ struct VolumetricLayout
     // Immutable graph declarations only. Native owners, descriptors and callbacks
     // are supplied afresh for each submission.
     std::uint64_t storage_generation{};
-    std::array<ResourceVersion, 22> input_versions{};
-    std::array<ResourceHandle, 14> imports{};
-    std::array<ResourceVersion, 6> output_versions{};
+    std::array<ResourceVersion, 19> input_versions{};
+    std::array<ResourceHandle, 13> imports{};
+    std::array<ResourceVersion, 5> output_versions{};
     std::uint32_t first_pass{};
     bool history{}, hero{}, shadows{}, local_shadows{}, compact_shadow{};
     bool root_static{}, root_dynamic{}, probe_ready{};
@@ -172,8 +155,7 @@ struct VolumetricShapeInput
 {
     std::uint32_t frame_slot{};
     std::size_t volume_count{};
-    VfxVolumeInputs hero_volumes;
-    const PreparedVfxHeroVolumes *prepared_heroes{};
+    std::span<const VolumetricHeroState> hero_volumes;
     bool reset_history{};
     std::uint64_t frame_index{};
     VolumetricRevisions revisions{};
@@ -208,7 +190,6 @@ class VolumetricSystem
         VolumetricLayout *layout=nullptr);
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const VolumetricInputs &,
         const VolumetricLayout &,VolumetricOutputs &);
-    [[nodiscard]] bool MatchesLayout(const VolumetricInputs &,const VolumetricLayout &) const noexcept;
     // Pre-restore shape comparison excludes graph versions, checked at binding.
     [[nodiscard]] bool MatchesShape(const VolumetricShapeInput &,
         const VolumetricLayout &,bool probe_ready) const noexcept;

@@ -148,15 +148,14 @@ Result D3D12Renderer::Impl::CreateEnvironmentMeshes(
             }
             const std::string name(kEnvironmentMaterialNames[index / 3]);
             const bool masked = name.starts_with("leaf_") || name.starts_with("grass_");
-            if (package.chunks.size() != (index % 3 == 0 ? 3u : 2u) || !geometry_chunk ||
+            if (package.chunks.size() != (hierarchy_chunk ? 3u : 2u) || !geometry_chunk ||
                 !geometry_chunk->required || geometry_chunk->version != 1 ||
                 geometry_chunk->stride != render_data::kGeometryMetadataStride || geometry_chunk->count != 1 ||
                 !material_reference || !material_reference->required || material_reference->version != 1 ||
                 material_reference->stride != render_data::kGeometryMaterialReferenceStride ||
-                (index % 3 == 0 && (!hierarchy_chunk || !hierarchy_chunk->required ||
+                (hierarchy_chunk && (index % 3 != 0 || !hierarchy_chunk->required ||
                     hierarchy_chunk->version != 1 || hierarchy_chunk->count != 1 ||
-                    hierarchy_chunk->stride != render_data::kGeometryHierarchyReferenceStride)) ||
-                (index % 3 != 0 && hierarchy_chunk))
+                    hierarchy_chunk->stride != render_data::kGeometryHierarchyReferenceStride)))
                 return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                     "Invalid geometry package chunks: " + path.Describe(logical_id));
             const auto material_dependency = render_data::DecodeGeometryMaterialReference(
@@ -193,7 +192,7 @@ Result D3D12Renderer::Impl::CreateEnvironmentMeshes(
             if (geometry_metadata.lod != index % 3 ||
                 geometry_metadata.page_dependency_index == render_data::kNoGeometryDependency)
                 throw std::runtime_error("environment geometry metadata has invalid LOD/page identity");
-            if (index % 3 == 0)
+            if (hierarchy_chunk)
             {
                 if (auto loaded = environment_cluster_catalogs[index / 3].Load(config, package, logical_id); !loaded)
                     return loaded;
@@ -393,7 +392,7 @@ Result D3D12Renderer::Impl::DemandEnvironmentGeometry(std::uint32_t ordinal,
 
 Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
 {
-    if (auto budget = UpdateResidencyBudget(); !budget) return budget;
+    UpdateResidencyBudget();
     const auto completed = graph_queue_executor.Completed();
     static_cast<void>(residency.Collect(completed));
     static_cast<void>(streaming.Collect(completed));
@@ -603,7 +602,7 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
             return prepared;
         }
         const auto upload_ticket = RegisterNativeAllocation(
-            ResidencyCategory::Staging, upload.allocation->GetSize(), false,
+            upload.allocation->GetSize(), false,
             ResidencySegmentForHeap(D3D12_HEAP_TYPE_UPLOAD));
         if (!upload_ticket)
         {

@@ -166,7 +166,8 @@ class LocalProbeRuntime
 #if defined(HS_OFFLINE_PROBE_BAKER)
     [[nodiscard]] Result BeginOfflineIteration(const CompletionSet &,bool reflections_only);
     [[nodiscard]] Result ExportBakedPackage(RenderGraphQueueExecutor &, TransientResourcePool &,
-        std::uint32_t frame_slot, BarrierMode, std::vector<std::byte> &package_bytes);
+        std::uint32_t frame_slot, BarrierMode, std::vector<std::byte> &package_bytes,
+        LocalProbeOfflineGridState &, bool final_reflections);
 #endif
     [[nodiscard]] render_data::SceneProbeRevisions BaselineRevisions() const noexcept;
 #if defined(HS_DEVELOPMENT_TOOLS)

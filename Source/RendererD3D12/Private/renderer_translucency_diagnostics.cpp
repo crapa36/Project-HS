@@ -60,8 +60,8 @@ Result ShaderBuffer(D3D12MA::Allocator *allocator, UINT64 bytes, bool upload, Al
 }
 UINT PipelineIndex(LayeredTranslucencyPhase phase, UINT layer)
 {
-    // Product3 now shades the nearest composite and writes its six surface guides.
-    return phase == LayeredTranslucencyPhase::Composite && layer == 0 ? 3u : static_cast<UINT>(phase);
+    if (phase == LayeredTranslucencyPhase::Composite) return layer == 0 ? 2u : 3u;
+    return phase == LayeredTranslucencyPhase::Tail ? 1u : 0u;
 }
 } // namespace
 
@@ -90,7 +90,7 @@ struct TranslucencyDiagnosticsCapture::Impl
     };
     std::vector<std::unique_ptr<Slot>> slots;
     ComPtr<ID3D12Device> device;
-    std::array<RendererTranslucencyDiagnosticsPipeline, 5> pipelines;
+    std::array<RendererTranslucencyDiagnosticsPipeline, 4> pipelines;
     RendererTranslucencyDiagnosticsStatus status;
     TranslucencyDiagnosticsShaderLayout shader_layout;
     TranslucencyDiagnosticsMode mode{};
@@ -612,7 +612,7 @@ Result TranslucencyDiagnosticsCapture::Collect(const CompletionSet &completed, s
                     std::uint64_t(row.shader_counters[22]) + row.shader_counters[23] == row.shader_counters[21] &&
                     std::uint64_t(row.shader_counters[20]) * 32 == row.shader_counters[21];
                 row.unique_pixels_available = row.shader_counters_valid;
-                row.layer_rejections_available = row.shader_counters_valid && row.phase != static_cast<UINT>(LayeredTranslucencyPhase::Exit);
+                row.layer_rejections_available = row.shader_counters_valid;
                 // Logical evaluator calls are exported; DCE-retained full instruction work and sampled mip remain unavailable.
                 if (!row.shader_counters_valid) ++impl_->status.shader_invalid_samples;
                 ready.push_back(std::move(row));

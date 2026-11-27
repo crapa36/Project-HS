@@ -7,46 +7,32 @@ cbuffer LayeredTranslucencyConstants : register(b0, space14)
 Texture2D<float> LayeredTranslucencyFrontDepth[4] : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_FRONT_DEPTH);
 Texture2D<uint2> LayeredTranslucencyFrontIdentity[4] : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_FRONT_IDENTITY);
 Texture2D<uint> LayeredTranslucencyFrontOpticalComponent[4] : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_FRONT_OPTICAL_COMPONENT);
-Texture2D<float4> LayeredTranslucencyExitDepth : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_EXIT);
 Texture2D<float4> LayeredTranslucencyBackground : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_BACKGROUND);
 
-float3 HsLayeredTranslucencyBackground(float3 world, float3 direction, float optical_path,
-    uint2 source_pixel, float3 background)
+bool HsRefractedUv(float2 source_uv, float3 exit_world, bool water, out float2 uv, out float exit_depth)
 {
-    // Rejected displaced lookups retain the valid source behind this interface.
-    const float3 exit_world=world+direction*optical_path;
-    const float4 exit_clip=mul(float4(exit_world,1.0),ViewProjection);
-    if(exit_clip.w<=0.0) return background;
-    const float2 uv=HsSurfaceClipUv(exit_clip);
-    if(any(uv<0.0) || any(uv>=1.0)) return background;
-    const uint2 sample_pixel=uint2(uv*ScreenSize.xy);
-    // Both accepted and rejected lookups return the already-loaded color at this pixel.
-    if(all(sample_pixel==source_pixel)) return background;
-    float scene_depth=SurfaceDepth.Load(int3(sample_pixel,0));
-    const uint next=LayeredTranslucencyInfo.x+1u;
-    if(next<LayeredTranslucencyInfo.y)
+    const float4 clip=mul(float4(exit_world,1.0),ViewProjection);
+    uv=source_uv;
+    exit_depth=0.0;
+    if(clip.w<=0.0) return false;
+    exit_depth=clip.z/clip.w;
+    uv=HsSurfaceClipUv(clip);
+    if(water)
     {
-        const float next_depth=LayeredTranslucencyFrontDepth[next].Load(int3(sample_pixel,0));
-        if(next_depth>scene_depth) scene_depth=next_depth;
+        // Fade the displacement over its own footprint at the edge of the available background.
+        const float2 offset=uv-source_uv;
+        const float2 margin=float2(offset.x<0.0 ? source_uv.x : 1.0-source_uv.x,
+            offset.y<0.0 ? source_uv.y : 1.0-source_uv.y);
+        const float2 room=margin/max(2.0*abs(offset),1e-6);
+        uv=source_uv+offset*smoothstep(0.0,1.0,min(room.x,room.y));
     }
-    // The far-to-near source has coverage from the next front or the opaque
-    // surface. A displaced lookup may never pull a foreground silhouette.
-    if(scene_depth>exit_clip.z/exit_clip.w) return background;
-    if(scene_depth>0.0)
-    {
-        const float3 scene_world=HsReconstructSurfaceRelative(
-            HsSurfaceRasterUv(int2(sample_pixel)),scene_depth)+SurfaceViewOrigin.xyz;
-        if(dot(scene_world-exit_world,direction)<0.0) return background;
-    }
-    return LayeredTranslucencyBackground.Load(int3(sample_pixel,0)).rgb;
+    return all(uv>=0.0) && all(uv<1.0);
 }
 
-// Authored-thickness weighted OIT source path. This has one opaque scene guide;
-// measured front/back thickness and bounded multi-interface depth peeling are
-// separate transport paths, not implied by this screen-space lookup.
+// Ordered layers supply their current background and a path length for certified solids.
 float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     float2 pixel, float3 view, float3 normal, float3 transmitted,
-    float measured_path, bool layer_transport, float3 layer_background, float3 world_dx, float3 world_dy)
+    float component_path, bool water, bool layer_transport, float3 layer_background, float3 world_dx, float3 world_dy)
 {
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
     if(IndirectArguments.Load(28u)==2u) { HsTranslucencyDiagnosticsAdd(27u); return 0.0; }
@@ -57,7 +43,7 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     const float base_fresnel_override=total_internal ? 1.0 : -1.0;
     const HsBsdfDirectView prepared=HsBsdfPrepareDirectView(surface,view,normal);
     float3 diffuse,specular,ambient_specular,ambient_diffuse;
-    EnvironmentLightingComponents(solid<1.0,surface,world,view,HsLightAllMask,
+    EnvironmentLightingComponents(solid<1.0,surface,world,HsLightAllMask,
         ShadowVisibility(world,world_dx,world_dy),base_fresnel_override,prepared,diffuse,specular,ambient_specular,ambient_diffuse);
     if(solid==0.0) return HsFogSurface(diffuse+specular+surface.emission,world,pixel);
     const float nv=prepared.no_v;
@@ -70,55 +56,88 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
         // original GGX/anisotropy/layers/proposal/PDF and one ambient sample loop.
         return HsFogSurface(diffuse*(1.0-solid)+specular+surface.emission,world,pixel);
     }
-    const float optical_path=measured_path>=0.0 ? measured_path :
-        surface.thickness_m/max(abs(dot(transmitted,normal)),1e-4);
-    float3 background=EnvironmentSkyRadiance(transmitted);
-    float2 background_uv=pixel*ScreenSize.zw;
+    const float path_per_m=rcp(max(abs(water ? transmitted.y : dot(transmitted,normal)),1e-4));
+    const float full_path=component_path>=0.0 ? component_path : surface.thickness_m*path_per_m;
+    float optical_path=full_path;
+    const bool into_water=water && transmitted.y<0.0;
+    const int2 source_pixel=int2(pixel);
+    const float2 source_uv=HsSurfaceRasterUv(source_pixel);
+    float2 background_uv=source_uv;
     float background_view_depth=VmDepthRange.x;
     const bool fog_enabled=HsFogEnabled();
-    if(layer_transport) background=layer_background;
-    else
+    int2 background_pixel=source_pixel;
+    float background_depth=0.0;
+    if(!layer_transport || into_water)
     {
-        const int3 source_pixel=int3(int2(pixel),0);
-        const float source_depth=SurfaceDepth.Load(source_pixel);
-        if(source_depth>0.0)
+        background_depth=SurfaceDepth.Load(int3(source_pixel,0));
+        if(background_depth>0.0)
         {
-            const float3 source_world=HsReconstructSurfaceRelative(
-                HsSurfaceRasterUv(int2(pixel)),source_depth)+SurfaceViewOrigin.xyz;
-            background=fog_enabled ? VmRawOpaqueHdr.Load(source_pixel).rgb : HdrColor.Load(source_pixel).rgb;
-            background_view_depth=HsFogViewDepth(source_world);
+            const float3 hit=HsReconstructSurfaceRelative(source_uv,background_depth)+SurfaceViewOrigin.xyz;
+            if(into_water) optical_path=min(full_path,max(0.0,world.y-hit.y)*path_per_m);
+            background_view_depth=HsFogViewDepth(hit);
         }
     }
-    const float3 exit_world=world+transmitted*optical_path;
-    const float4 exit_clip=mul(float4(exit_world,1.0),ViewProjection);
-    if(layer_transport && MaterialQualityOptions.w>0.0)
-        background=HsLayeredTranslucencyBackground(world,transmitted,optical_path,uint2(pixel),layer_background);
-    else if(!layer_transport && MaterialQualityOptions.w>0.0 && exit_clip.w>0.0)
+    if(MaterialQualityOptions.w>0.0)
     {
-        const float2 uv=HsSurfaceClipUv(exit_clip);
-        if(all(uv>=0.0) && all(uv<1.0))
+        const uint next=LayeredTranslucencyInfo.x+1u;
+        const bool has_next=layer_transport && next<LayeredTranslucencyInfo.y;
+        float refraction_path=optical_path;
+        if(into_water && has_next)
         {
-            const uint2 sample_pixel=uint2(uv*ScreenSize.xy);
-            const float depth=SurfaceDepth.Load(int3(sample_pixel,0));
-            // Reverse-Z depth must lie behind the authored exit plane. Reject
-            // foreground silhouettes instead of refracting through them.
-            if(depth>0.0 && depth<=exit_clip.z/exit_clip.w)
+            const float next_depth=LayeredTranslucencyFrontDepth[next].Load(int3(source_pixel,0));
+            if(next_depth>background_depth)
             {
-                const float3 opaque_world=HsReconstructSurfaceRelative(
-                    HsSurfaceRasterUv(int2(sample_pixel)),depth)+SurfaceViewOrigin.xyz;
-                if(dot(opaque_world-exit_world,transmitted)>=0.0)
+                // Refract to the first visible layer. The opaque bottom still bounds bulk absorption.
+                const float next_y=HsReconstructSurfaceRelative(source_uv,next_depth).y+SurfaceViewOrigin.y;
+                refraction_path=min(optical_path,max(0.0,world.y-next_y)*path_per_m);
+            }
+        }
+        const float3 exit_world=world+transmitted*refraction_path;
+        float2 uv;
+        float exit_depth;
+        if(HsRefractedUv(source_uv,exit_world,into_water,uv,exit_depth))
+        {
+            const int2 sample_pixel=int2(uv*ScreenSize.xy);
+            if(any(sample_pixel!=source_pixel))
+            {
+                const int3 sample_location=int3(sample_pixel,0);
+                const float opaque_depth=SurfaceDepth.Load(sample_location);
+                float scene_depth=opaque_depth;
+                if(has_next)
+                    scene_depth=max(scene_depth,LayeredTranslucencyFrontDepth[next].Load(sample_location));
+                const float2 raster_uv=HsSurfaceRasterUv(sample_pixel);
+                float3 hit=0.0;
+                bool accepted=layer_transport && scene_depth==0.0 && exit_depth>=0.0;
+                if(scene_depth>0.0)
                 {
-                    background_uv=uv;
-                    if(fog_enabled)
+                    hit=HsReconstructSurfaceRelative(raster_uv,scene_depth)+SurfaceViewOrigin.xyz;
+                    if(into_water && scene_depth==opaque_depth) accepted=hit.y<=world.y;
+                    else accepted=scene_depth<=exit_depth && dot(hit-exit_world,transmitted)>=0.0;
+                }
+                if(accepted)
+                {
+                    background_pixel=sample_pixel;
+                    background_uv=raster_uv;
+                    background_depth=opaque_depth;
+                    background_view_depth=HsFogViewDepth(hit);
+                    if(into_water)
                     {
-                        background=VmRawOpaqueHdr.Load(int3(sample_pixel,0)).rgb;
-                        background_view_depth=HsFogViewDepth(opaque_world);
+                        // Even when a transparent layer supplies the color, only opaque geometry ends the water column.
+                        if(opaque_depth>0.0 && opaque_depth!=scene_depth)
+                            hit=HsReconstructSurfaceRelative(raster_uv,opaque_depth)+SurfaceViewOrigin.xyz;
+                        optical_path=opaque_depth>0.0 ? min(full_path,max(0.0,world.y-hit.y)*path_per_m) : full_path;
                     }
-                    else background=HdrColor.Load(int3(sample_pixel,0)).rgb;
                 }
             }
         }
     }
+    float3 background;
+    if(layer_transport)
+        background=all(background_pixel==source_pixel) ? layer_background :
+            LayeredTranslucencyBackground.Load(int3(background_pixel,0)).rgb;
+    else if(background_depth>0.0)
+        background=fog_enabled ? VmRawOpaqueHdr.Load(int3(background_pixel,0)).rgb : HdrColor.Load(int3(background_pixel,0)).rgb;
+    else background=EnvironmentSkyRadiance(transmitted);
     const float coat=saturate(surface.coat_weight);
     const float coat_transmission=prepared.coat_entry*
         (1.0-coat*HsBsdfCoatFresnel(abs(dot(transmitted,normal))));
@@ -131,11 +150,16 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     const HsVolumetricTransport prefix=HsFogPrefix(world,pixel);
     if(layer_transport)
     {
-        // B is already camera-domain radiance, including its own fog. This
-        // bounded screen-refraction model uses the current camera prefix;
-        // subtract that prefix once, with no transmittance division.
+        float3 through=layer_background-prefix.radiance;
+        if(any(background_pixel!=source_pixel))
+        {
+            // The displaced texel carries its own camera-to-interface fog.
+            const HsVolumetricTransport sampled=HsSampleVolumetricTransport(background_uv,HsFogViewDepth(world));
+            if(sampled.transmittance>=0.001)
+                through=max(background-sampled.radiance,0.0)*(prefix.transmittance/sampled.transmittance);
+        }
         return prefix.radiance+prefix.transmittance*raw_surface+
-            transmission_weight*(background-prefix.radiance);
+            transmission_weight*through;
     }
     // Behind the interface, integrate only the front-to-background interval.
     // A missing opaque exit uses the global sky at the fog far distance.
@@ -145,7 +169,7 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     return prefix.radiance+prefix.transmittance*(raw_surface+transmission_weight*incoming);
 }
 
-float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world, float2 pixel, bool front,
+float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world, float2 pixel, bool front, bool water,
     float3 world_dx, float3 world_dy)
 {
     const float3 view=normalize(CameraTime.xyz-world);
@@ -153,16 +177,32 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world, float2 pix
     if(dot(normal,view)<0.0) normal=-normal;
     const float eta=front ? 1.0/surface.ior : surface.ior;
     const float3 transmitted=refract(-view,normal,eta);
-    return HsTranslucencyLighting(surface,world,pixel,view,normal,transmitted,-1.0,false,0.0,world_dx,world_dy);
+    return HsTranslucencyLighting(surface,world,pixel,view,normal,transmitted,-1.0,water,false,0.0,world_dx,world_dy);
 }
 
-HsSurfaceClosure HsWaterSurfaceClosure(float authored_thickness)
+HsSurfaceClosure HsWaterSurfaceClosure(float thickness, float2 world_xz, HsSceneGradients gradients)
 {
-    const float thickness=max(0.001,authored_thickness);
-    HsSurfaceClosure water=HsMaterialMakeSurfaceClosure(float3(.97,.985,.96),float3(0,1,0),.18,0,1,1);
+    // The mesh already accounts for the bulk relief. Feather only across the exposed half of the residual height.
+    const float coverage=smoothstep(0.0,0.5*TerrainSourceHeightScale.x,thickness);
+    const float ripple_tiles_per_metre=1.65;
+    const float2 uv=world_xz*ripple_tiles_per_metre;
+    const float2 dx=gradients.worldDx.xz*ripple_tiles_per_metre, dy=gradients.worldDy.xz*ripple_tiles_per_metre;
+    const float2 ripple=MeadowWaterNormal.SampleGrad(EnvironmentWrap,
+        float3(uv + CameraTime.w * float2(-.037,.012),0), dx, dy)*2-1;
+    // The crossing wave train uses a rotated tile; turn its slopes back into world axes.
+    const float2 cross_uv=float2(-uv.y,uv.x)*1.57 + CameraTime.w*float2(-.022,-.015);
+    const float2 cross_wave=MeadowWaterNormal.SampleGrad(EnvironmentWrap,float3(cross_uv,0),
+        float2(-dx.y,dx.x)*1.57,float2(-dy.y,dy.x)*1.57)*2-1;
+    const float ripple_strength=coverage*lerp(.14,1.0,smoothstep(.032,.130,thickness));
+    const float2 slope=(ripple*.34 + float2(cross_wave.y,-cross_wave.x)*.14)*ripple_strength;
+    const float3 normal=normalize(float3(slope.x,1,slope.y));
+    // Soil breaks the wet edge while the open water reflects a narrower patch of sky.
+    const float roughness=lerp(.24,.085,coverage);
+    HsSurfaceClosure water=HsMaterialMakeSurfaceClosure(float3(.97,.985,.96),normal,roughness,0,1,coverage);
     water.solid_transmission_weight=1; water.ior=1.333;
     // Suspended soil removes blue first; clear-water absorption made shallow mud look icy.
-    water.absorption_per_m=float3(3.0,8.0,16.0);water.thickness_m=thickness;
+    water.absorption_per_m=float3(3.0,8.0,16.0);
+    water.thickness_m=max(0.0,thickness);
     water.normal_is_world=true;return water;
 }
 
@@ -172,7 +212,7 @@ HsSurfaceClosure HsTranslucencyTransportSurface(SceneOutput input, bool front, H
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER)
     {
         HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(14u);
-        return HsWaterSurfaceClosure(input.Uv.x);
+        return HsWaterSurfaceClosure(input.Uv.x,input.WorldPosition.xz,gradients);
     }
     const uint ordinal=input.MaterialBindings.y;
     if(!HsCharacterTranslucentOrdinalValid(ordinal)) { HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(11u); discard; }
@@ -215,20 +255,13 @@ OitOutput CharacterTranslucentPS(SceneOutput input, bool front : SV_IsFrontFace)
     const HsSceneGradients gradients = RasterSceneGradients(input);
     if(!front && input.OpticalComponentId!=0u) discard;
     HsSurfaceClosure surface = HsTranslucencyTransportSurface(input, front, gradients);
-    const float3 color = HsTranslucencyLighting(surface, input.WorldPosition, input.Position.xy, front, gradients.worldDx, gradients.worldDy);
+    const float3 color = HsTranslucencyLighting(surface, input.WorldPosition, input.Position.xy, front,
+        input.MaterialBindings.y==HS_MATERIAL_PROGRAM_WATER, gradients.worldDx, gradients.worldDy);
     const float alpha = saturate(surface.opacity);
     OitOutput output;
     output.Accumulation = HsWeightedTranslucencyAccumulation(color, alpha, input.WorldPosition);
     output.Revealage = alpha.xxxx;
     return output;
-}
-
-bool HsLayeredTranslucencySelectedFront(SceneOutput input,uint layer)
-{
-    const int3 pixel=int3(int2(input.Position.xy),0);
-    return input.Position.z==LayeredTranslucencyFrontDepth[layer].Load(pixel) &&
-        all(input.InstanceKey==LayeredTranslucencyFrontIdentity[layer].Load(pixel)) &&
-        input.OpticalComponentId==LayeredTranslucencyFrontOpticalComponent[layer].Load(pixel);
 }
 
 struct LayeredTranslucencyPeelFrontOutput
@@ -258,28 +291,6 @@ LayeredTranslucencyPeelFrontOutput LayeredTranslucencyPeelFrontPS(SceneOutput in
     return output;
 }
 
-float4 LayeredTranslucencyGatherExitDepthPS(SceneOutput input HS_TRANSLUCENCY_DIAGNOSTICS_COVERAGE):SV_Target0
-{
-    const HsSceneGradients gradients=RasterSceneGradients(input);
-    HS_TRANSLUCENCY_DIAGNOSTICS_ENTRY(input.Position.xy);
-    if(input.OpticalComponentId==0u) { discard; return 0.0; }
-    const int3 pixel=int3(int2(input.Position.xy),0);
-    float4 exits=0.0;
-    [unroll] for(uint layer=0u;layer<4u;++layer)
-    {
-        if(layer>=LayeredTranslucencyInfo.y) break;
-        const float entry=LayeredTranslucencyFrontDepth[layer].Load(pixel);
-        if(entry>0.0 && input.Position.z<entry &&
-            all(input.InstanceKey==LayeredTranslucencyFrontIdentity[layer].Load(pixel)) &&
-            input.OpticalComponentId==LayeredTranslucencyFrontOpticalComponent[layer].Load(pixel))
-            exits[layer]=input.Position.z;
-    }
-    if(!any(exits>0.0)) discard;
-    HsTranslucencyClipOpacity(input,false,gradients);
-    HS_TRANSLUCENCY_DIAGNOSTICS_ACCEPT(input.Position.xy);
-    return exits;
-}
-
 [earlydepthstencil]
 OitOutput LayeredTranslucencyAccumulateUnpeeledPS(SceneOutput input HS_TRANSLUCENCY_DIAGNOSTICS_COVERAGE)
 {
@@ -287,11 +298,23 @@ OitOutput LayeredTranslucencyAccumulateUnpeeledPS(SceneOutput input HS_TRANSLUCE
     HS_TRANSLUCENCY_DIAGNOSTICS_ENTRY(input.Position.xy);
     // The read-only opaque DSV rejects z <= opaque before this shader runs.
     if(input.InstanceKey.x==0u) { HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(4u); discard; }
+    const int3 pixel=int3(int2(input.Position.xy),0);
     [loop] for(uint layer=0u;layer<LayeredTranslucencyInfo.y;++layer)
-        if(HsLayeredTranslucencySelectedFront(input,layer)) { HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(10u); discard; }
+    {
+        const uint descriptor=NonUniformResourceIndex(layer);
+        const float front_depth=LayeredTranslucencyFrontDepth[descriptor].Load(pixel);
+        if(input.Position.z<front_depth) continue;
+        // Peeled depths strictly decrease. Only this layer can own a coincident fragment.
+        if(input.Position.z==front_depth &&
+            all(input.InstanceKey==LayeredTranslucencyFrontIdentity[descriptor].Load(pixel)) &&
+            input.OpticalComponentId==LayeredTranslucencyFrontOpticalComponent[descriptor].Load(pixel))
+        { HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(10u); discard; }
+        break;
+    }
     const HsSurfaceClosure surface=HsTranslucencyTransportSurface(input,true,gradients);
     HS_TRANSLUCENCY_DIAGNOSTICS_ACCEPT(input.Position.xy);
-    const float3 color=HsTranslucencyLighting(surface,input.WorldPosition,input.Position.xy,true,gradients.worldDx,gradients.worldDy);
+    const float3 color=HsTranslucencyLighting(surface,input.WorldPosition,input.Position.xy,true,
+        input.MaterialBindings.y==HS_MATERIAL_PROGRAM_WATER,gradients.worldDx,gradients.worldDy);
     const float alpha=saturate(surface.opacity);
     OitOutput output;
     output.Accumulation=HsWeightedTranslucencyAccumulation(color,alpha,input.WorldPosition);
@@ -357,6 +380,39 @@ LayeredTranslucencyFrontGuideOutput HsTranslucencySurfaceGuides(SceneOutput inpu
     return output;
 }
 
+float3 HsOpticalAxes(uint base, uint row)
+{
+    const uint offset=base+2u*row;
+    return asfloat(uint3(MeshMaterialBindings[offset],MeshMaterialBindings[offset+1u].x));
+}
+
+float HsComponentOpticalPath(SceneOutput input,float3 transmitted)
+{
+    if(input.OpticalComponentId==0u) return -1.0;
+    const uint page=LoadGeometryDrawRecord(PassValue>>2u).PageSlot;
+    const uint2 header=MeshMaterialBindings[1u+page];
+    float3 axes=HsOpticalAxes(header.x,input.OpticalComponentId-1u);
+    if(header.y!=0u)
+    {
+        const uint4 clip=MonsterClipMeta[input.Mesh-10u][min(input.AnimationClip,4u)];
+        // The cooked boxes span successive pose samples. Interpolate at interval centers.
+        const float frame=max(0.0,input.AnimationProgress*float(clip.y-1u)-0.5);
+        const uint i=(uint)frame;
+        const uint first=clip.x/clip.w;
+        axes*=lerp(HsOpticalAxes(header.y,first+i),HsOpticalAxes(header.y,first+min(i+1u,clip.y-1u)),frac(frame));
+    }
+    const InstanceData instance=HsLoadGpuSceneInstance(input.InstanceKey.x-1u);
+    float sine,cosine;
+    sincos(instance.Yaw,sine,cosine);
+    const float3 normal=normalize(input.WorldNormal);
+    const float3 n=float3(cosine*normal.x-sine*normal.z,normal.y,sine*normal.x+cosine*normal.z);
+    const float3 r=float3(cosine*transmitted.x-sine*transmitted.z,transmitted.y,sine*transmitted.x+cosine*transmitted.z);
+    axes=max(abs(instance.Scale.xyz)*axes,0.00001);
+    // Ellipsoid chord anchored at the entry point with geometric normal n.
+    const float3 scaled_ray=r/axes;
+    return 2.0*abs(dot(n,r))/max(length(axes*n)*dot(scaled_ray,scaled_ray),1e-8);
+}
+
 float4 HsLayeredTranslucencyCompositeSurface(SceneOutput input,HsSurfaceClosure surface,
     HsSceneGradients gradients)
 {
@@ -367,24 +423,10 @@ float4 HsLayeredTranslucencyCompositeSurface(SceneOutput input,HsSurfaceClosure 
     if(dot(normal,view)<0.0) normal=-normal;
     const float3 transmitted=refract(-view,normal,1.0/surface.ior);
     const int3 pixel=int3(int2(input.Position.xy),0);
-    const float exit_depth=LayeredTranslucencyExitDepth.Load(pixel)[layer];
-    float path=-1.0;
-    if(exit_depth>0.0 && dot(transmitted,transmitted)>0.0)
-    {
-        const float2 exit_uv=HsSurfaceRasterUv(int2(input.Position.xy));
-        const float exit_inverse_w=mul(float4(exit_uv*float2(2.0,-2.0)+float2(-1.0,1.0),exit_depth,1.0),
-            InverseViewProjection).w;
-        const float3 geometric_normal=normalize(input.WorldNormal);
-        const float denominator=abs(dot(transmitted,geometric_normal));
-        if(denominator>0.0)
-            // Clip-W ratios give the ray distance; its camera length cancels the view cosine.
-            path=abs((input.Position.w-exit_inverse_w)*dot(to_eye,geometric_normal))/(exit_inverse_w*denominator);
-    }
-    // The paired exit provides a measured local slab. Open geometry uses only
-    // the authored metre-valued thickness; another instance can never supply it.
+    const float path=HsComponentOpticalPath(input,transmitted);
     const float3 background=LayeredTranslucencyBackground.Load(pixel).rgb;
     const float3 color=HsTranslucencyLighting(surface,input.WorldPosition,input.Position.xy,
-        view,normal,transmitted,path,true,background,gradients.worldDx,gradients.worldDy);
+        view,normal,transmitted,path,input.MaterialBindings.y==HS_MATERIAL_PROGRAM_WATER,true,background,gradients.worldDx,gradients.worldDy);
     return float4(lerp(background,color,saturate(surface.opacity)),1.0);
 }
 

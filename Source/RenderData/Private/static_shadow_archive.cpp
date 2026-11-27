@@ -18,7 +18,7 @@ constexpr std::array<std::byte, 8> kMagic{
     std::byte{'A'}, std::byte{'R'}, std::byte{'C'}, std::byte{'1'}};
 constexpr std::uint32_t kRecordBytes = 48;
 constexpr std::size_t kRawBytes = kStaticShadowPageTexels * 4;
-static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+static_assert(std::endian::native == std::endian::little && sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
 
 void Require(bool value, const char *message)
 {
@@ -184,8 +184,7 @@ std::vector<std::byte> EncodeStaticShadowPage(std::span<const float> page)
     bool clear = true;
     for (const float value : page) { ValidateDepth(value); clear &= std::bit_cast<std::uint32_t>(value) == 0; }
     if (clear) return {};
-    std::vector<std::byte> raw(kRawBytes);
-    for (std::size_t i = 0; i < page.size(); ++i) PutFloat(raw, i * 4, page[i]);
+    const auto raw = std::as_bytes(page);
     std::vector<std::byte> encoded(meshopt_encodeVertexBufferBound(page.size(), 4) + 1);
     const auto size = meshopt_encodeVertexBufferLevel(reinterpret_cast<unsigned char *>(encoded.data() + 1),
         encoded.size() - 1, raw.data(), page.size(), 4, 2, 1);
@@ -219,8 +218,6 @@ void DecodeStaticShadowPage(std::span<const std::byte> encoded, std::span<float>
                     reinterpret_cast<const unsigned char *>(encoded.data() + 1), encoded.size() - 1) == 0,
                 "invalid compressed page");
     }
-    if constexpr (std::endian::native != std::endian::little)
-        for (std::size_t i = 0; i < page.size(); ++i) page[i] = GetFloat(std::as_bytes(page), i * 4);
     for (const float value : page) ValidateDepth(value);
 }
 } // namespace hs::render_data

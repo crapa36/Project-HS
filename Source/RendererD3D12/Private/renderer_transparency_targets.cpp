@@ -17,13 +17,13 @@ constexpr DXGI_FORMAT kOpticalComponentFormat = DXGI_FORMAT_R16_UINT;
 constexpr std::array<DXGI_FORMAT, 6> kGuideFormats{
     DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
     kColor, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R16G16_FLOAT};
-constexpr std::array<std::string_view, 5> kPixelProducts{
-    "render/shader/layered_translucency_peel_front_ps.dxil", "render/shader/layered_translucency_gather_exit_depth_ps.dxil",
+constexpr std::array<std::string_view, 4> kPixelProducts{
+    "render/shader/layered_translucency_peel_front_ps.dxil",
     "render/shader/layered_translucency_accumulate_unpeeled_ps.dxil", "render/shader/layered_translucency_composite_front_ps.dxil",
     "render/shader/layered_translucency_composite_layer_ps.dxil"};
 #if defined(HS_DEVELOPMENT_TOOLS)
-constexpr std::array<std::string_view, 5> kWorkPixelProducts{
-    "diagnostics/shader/layered_translucency_peel_front_ps_translucency_diagnostics.dxil", "diagnostics/shader/layered_translucency_gather_exit_depth_ps_translucency_diagnostics.dxil",
+constexpr std::array<std::string_view, 4> kWorkPixelProducts{
+    "diagnostics/shader/layered_translucency_peel_front_ps_translucency_diagnostics.dxil",
     "diagnostics/shader/layered_translucency_accumulate_unpeeled_ps_translucency_diagnostics.dxil", "diagnostics/shader/layered_translucency_composite_front_ps_translucency_diagnostics.dxil",
     "diagnostics/shader/layered_translucency_composite_layer_ps_translucency_diagnostics.dxil"};
 #endif
@@ -110,8 +110,6 @@ static void WriteTranslucencySrvs(ID3D12Device *device, D3D12_CPU_DESCRIPTOR_HAN
         write(HS_TRANSLUCENCY_SRV_FRONT_OPTICAL_COMPONENT + layer, kOpticalComponentFormat,
             targets ? targets->optical_component[layer].resource.Get() : nullptr);
     }
-    write(HS_TRANSLUCENCY_SRV_EXIT, targets ? targets->exit_format : DXGI_FORMAT_R32G32B32A32_FLOAT,
-        targets ? targets->exit.resource.Get() : nullptr);
     write(HS_TRANSLUCENCY_SRV_BACKGROUND, kColor, nullptr);
     write(HS_TRANSLUCENCY_SRV_GUIDE_DEPTH, kGuideFormats[0], targets ? targets->front[0].resource.Get() : nullptr);
     for (UINT index : kCompositeGuideIndices)
@@ -135,23 +133,22 @@ TranslucencySystem::~TranslucencySystem() = default;
 std::uint64_t LayeredTranslucencyCandidate::AllocatedBytes() const noexcept { return targets_ ? targets_->bytes : 0; }
 std::uint64_t TranslucencySystem::AllocatedBytes() const noexcept { return impl_->targets ? impl_->targets->bytes : 0; }
 #if defined(HS_DEVELOPMENT_TOOLS)
-std::array<const AllocationResource *, 14> TranslucencySystem::DiagnosticResources() const noexcept
+std::array<const AllocationResource *, 13> TranslucencySystem::DiagnosticResources() const noexcept
 {
     if (!impl_->targets || !impl_->targets->enabled || !impl_->targets->usable ||
         !impl_->diagnostic_submission_valid) return {};
     const auto &targets = *impl_->targets;
-    std::array<const AllocationResource *, 14> resources{
+    std::array<const AllocationResource *, 13> resources{
         &targets.front[0], &targets.guides[1], &targets.guides[2],
         &targets.guides[3], &targets.identity[0], &targets.guides[5],
         &targets.color[impl_->diagnostic_color_index]};
     if (targets.layer_count > 1)
     {
         resources[7] = &targets.front[1];
-        resources[13] = &targets.identity[1];
+        resources[12] = &targets.identity[1];
     }
     for (std::uint32_t layer = 0; layer < targets.layer_count; ++layer)
         resources[8 + layer] = &targets.optical_component[layer];
-    resources[12] = &targets.exit;
     return resources;
 }
 #endif
@@ -222,24 +219,6 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
         if (auto created = CreateTexture(allocator, capacity, kOpticalComponentFormat,
                 D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, next->optical_component[layer]); !created) return created;
     }
-    next->exit_format = layerCount == 1 ? DXGI_FORMAT_R32_FLOAT :
-        layerCount == 2 ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
-    constexpr auto exitRequired = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_LOAD |
-        D3D12_FORMAT_SUPPORT1_RENDER_TARGET | D3D12_FORMAT_SUPPORT1_BLENDABLE;
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT exitSupport{next->exit_format};
-    auto exitQuery = device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &exitSupport, sizeof(exitSupport));
-    if (FAILED(exitQuery)) return NativeFailure("Check translucency exit format", exitQuery);
-    if ((exitSupport.Support1 & exitRequired) != exitRequired && next->exit_format != DXGI_FORMAT_R32G32B32A32_FLOAT)
-    {
-        next->exit_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-        exitSupport = {next->exit_format};
-        exitQuery = device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &exitSupport, sizeof(exitSupport));
-        if (FAILED(exitQuery)) return NativeFailure("Check translucency exit format", exitQuery);
-    }
-    if ((exitSupport.Support1 & exitRequired) != exitRequired)
-        return Failure(ErrorCode::TaskFailed, "Translucency exit depth format lacks required texture, load, render or blend support.");
-    if (auto created = CreateTexture(allocator, capacity, next->exit_format,
-            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, next->exit); !created) return created;
     for (std::uint32_t index = 1; index < next->guides.size(); ++index)
     {
         if (index == 4) continue;
@@ -276,11 +255,11 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
         if (auto read = readShader(product, pixel); !read) return read;
         if (pixel.empty()) return Failure(ErrorCode::TaskFailed, "Translucency transparency pixel product is empty: " + std::string(product));
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pipeline{};
-        const auto &phase_vertex = index == 3 ? vertex : current_vertex;
+        const auto &phase_vertex = index == 2 ? vertex : current_vertex;
         pipeline.pRootSignature = root; pipeline.VS = {phase_vertex.data(), phase_vertex.size()}; pipeline.PS = {pixel.data(), pixel.size()};
         pipeline.SampleMask = UINT_MAX; pipeline.SampleDesc.Count = 1;
         pipeline.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-        pipeline.RasterizerState.CullMode = index == 1 ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK;
+        pipeline.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
         pipeline.RasterizerState.DepthClipEnable = TRUE;
         pipeline.InputLayout = {layout, static_cast<UINT>(std::size(layout))};
         pipeline.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -306,14 +285,6 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
         }
         else if (index == 1)
         {
-            pipeline.NumRenderTargets = 1; pipeline.RTVFormats[0] = next->exit_format;
-            auto &blend = pipeline.BlendState.RenderTarget[0];
-            blend.BlendEnable = TRUE;
-            blend.SrcBlend = blend.DestBlend = blend.SrcBlendAlpha = blend.DestBlendAlpha = D3D12_BLEND_ONE;
-            blend.BlendOp = blend.BlendOpAlpha = D3D12_BLEND_OP_MAX;
-        }
-        else if (index == 2)
-        {
             // Reverse-Z: exactly the tail's former z > opaque-depth predicate.
             // Read-only depth allows early rejection before material work.
             pipeline.DepthStencilState.DepthEnable = TRUE;
@@ -332,7 +303,7 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
             reveal.SrcBlendAlpha = D3D12_BLEND_ZERO; reveal.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
             reveal.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN;
         }
-        else if (index == 3)
+        else if (index == 2)
         {
             // Reuse peeled depth/identity; emit only motion, history, class and transport.
             pipeline.NumRenderTargets = 1 + static_cast<UINT>(kCompositeGuideIndices.size());
@@ -345,7 +316,7 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
             pipeline.BlendState.IndependentBlendEnable = TRUE;
         }
         else { pipeline.NumRenderTargets = 1; pipeline.RTVFormats[0] = kColor; }
-        if (index == 3 || index == 4)
+        if (index == 2 || index == 3)
         {
             // Shared current-position evaluation with the front peel. Keep the
             // identity check in the PS to reject coincident other instances.
@@ -368,11 +339,11 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
     heap.NumDescriptors = 2;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->exports));
     if (FAILED(native)) return NativeFailure("Create translucency transparency exports", native);
-    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.NumDescriptors = 15;
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.NumDescriptors = 14;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->rtv_heap));
     if (FAILED(native)) return NativeFailure("Create translucency transparency RTVs", native);
     next->rtv_stride = device->GetDescriptorHandleIncrementSize(heap.Type);
-    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; heap.NumDescriptors = 12;
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; heap.NumDescriptors = 8;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->dsv_heap));
     if (FAILED(native)) return NativeFailure("Create translucency transparency DSVs", native);
     next->dsv_stride = device->GetDescriptorHandleIncrementSize(heap.Type);
@@ -382,20 +353,19 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
         device->CreateDepthStencilView(next->front[layer].resource.Get(), &dsv, next->Dsv(layer));
         auto read_only = dsv;
         read_only.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
-        device->CreateDepthStencilView(next->front[layer].resource.Get(), &read_only, next->Dsv(8 + layer));
+        device->CreateDepthStencilView(next->front[layer].resource.Get(), &read_only, next->Dsv(4 + layer));
         device->CreateRenderTargetView(next->identity[layer].resource.Get(), nullptr, next->Rtv(layer));
         device->CreateRenderTargetView(next->optical_component[layer].resource.Get(), nullptr, next->Rtv(4 + layer));
     }
-    device->CreateRenderTargetView(next->exit.resource.Get(), nullptr, next->Rtv(8));
     for (std::uint32_t index = 1; index < next->guides.size(); ++index)
     {
         if (index == 4) continue;
         device->CreateRenderTargetView(next->guides[index].resource.Get(), nullptr,
-            next->Rtv(index == 5 ? 12 : 8 + index));
+            next->GuideRtv(index));
     }
     for (std::uint32_t index = 0; index < next->color.size(); ++index)
     {
-        device->CreateRenderTargetView(next->color[index].resource.Get(), nullptr, next->Rtv(13 + index));
+        device->CreateRenderTargetView(next->color[index].resource.Get(), nullptr, next->Rtv(12 + index));
         WriteTextureSrv(device, next->color[index].resource.Get(), kColor, next->Export(index));
     }
     D3D12MA::ALLOCATION_DESC uploadAllocation{}; uploadAllocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
@@ -424,7 +394,6 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
             device->CopyDescriptorsSimple(1, next->Cpu(kCompositePhase + layer, 1 + HS_TRANSLUCENCY_SRV_BACKGROUND),
                 next->Export((layerCount - layer - 2) % 2), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
-    next->InitializeTable(phase_constants, 4, 0, LayeredTranslucencyPhase::Exit);
     next->InitializeTable(phase_constants, kTailPhase, 0, LayeredTranslucencyPhase::Tail);
     next->constants.resource->Unmap(0, nullptr);
     auto include = [&](const AllocationResource &resource) { if (resource.allocation) next->bytes += resource.allocation->GetSize(); };
@@ -432,7 +401,6 @@ Result TranslucencySystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
     for (const auto &resource : next->front) include(resource);
     for (const auto &resource : next->identity) include(resource);
     for (const auto &resource : next->optical_component) include(resource);
-    include(next->exit);
     for (const auto &resource : next->guides) include(resource);
     for (const auto &resource : next->color) include(resource);
 #if defined(HS_DEVELOPMENT_TOOLS)

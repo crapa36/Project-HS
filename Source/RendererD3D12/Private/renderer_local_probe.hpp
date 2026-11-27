@@ -70,6 +70,12 @@ struct LocalProbeInputs
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
 struct LocalProbeBakeStatus { bool sources_ready{}, capture_complete{}; };
+struct LocalProbeOfflineGridState
+{
+    render_data::SceneIrradianceGrid grid;
+    std::vector<Float4> coefficients;
+    std::vector<render_data::SceneProbeCell> cells;
+};
 #endif
 struct LocalProbeOutputs
 {
@@ -141,8 +147,9 @@ class LocalProbeSystem
     [[nodiscard]] Result PrepareCapture(const ShaderReader &, const CompletionSet &completed);
     [[nodiscard]] Result ExportBakedPackage(RenderGraphQueueExecutor &, TransientResourcePool &,
         std::uint32_t frame_slot, BarrierMode, std::vector<std::byte> &package_bytes,
-        const render_data::SceneProbeRevisions *expected_capture = nullptr,
-        const render_data::SceneProbeRevisions *compatibility = nullptr);
+        LocalProbeOfflineGridState &, bool final_reflections,
+        const render_data::SceneProbeRevisions &expected_capture,
+        const render_data::SceneProbeRevisions &compatibility);
 #endif
     [[nodiscard]] Result Register(RenderGraphBuilder &, const LocalProbeInputs &, LocalProbeOutputs &);
     [[nodiscard]] Result PrepareFrameRecordData(const LocalProbeInputs &,LocalProbeFramePlan &) const;

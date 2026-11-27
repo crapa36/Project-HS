@@ -112,7 +112,6 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
 {
     if (impl_) return Failure(ErrorCode::InvalidState, "Destroy the detached presentation configuration before resolving another request.");
     status_ = {};
-    actual_present_count_ = {};
     status_.requested = request;
     status_.availability = "available";
     if (request.mode == GraphicsFrameGenerationMode::Off && request.low_latency != GraphicsAutoToggle::On)
@@ -369,10 +368,9 @@ Result SdkPresentation::NotifySubmission(const SdkFrameIdentity &identity, ID3D1
     return result;
 }
 Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &identity, UINT sync, UINT flags,
-                                bool &native_presented)
+                                bool &native_presented, RendererStreamlinePresentCount *observation)
 {
     native_presented = false;
-    actual_present_count_ = {};
     if (!chain) return Failure(ErrorCode::InvalidArgument, "Present requires the sole current swapchain.");
     if (impl_)
     {
@@ -386,7 +384,6 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
     Result sdk = Result::Success();
     HRESULT native = S_OK;
     std::uint32_t streamline_frames_actually_presented{};
-    RendererStreamlinePresentCount observation;
     if (impl_ && impl_->owner == SdkPresentationOwner::Fsr)
         sdk = impl_->fsr->Present(sync, flags, native_presented);
     else
@@ -395,7 +392,7 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
         native_presented = native == S_OK;
     }
     if (impl_ && impl_->owner == SdkPresentationOwner::Streamline)
-        sdk = impl_->sl->PresentCompleted(identity, &streamline_frames_actually_presented, &observation);
+        sdk = impl_->sl->PresentCompleted(identity, &streamline_frames_actually_presented, observation);
     if (impl_ && impl_->owner == SdkPresentationOwner::Xess)
     {
         XessFrameGenerationPresentStatus actual;
@@ -411,7 +408,6 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
     if (!sdk) { status_.availability = "unavailable"; status_.fallback_reason = sdk.Message(); return sdk; }
     if (!marker) return marker;
     if (FAILED(native)) return Failure(ErrorCode::TaskFailed, "Native swapchain Present failed (HRESULT " + std::to_string(static_cast<std::int32_t>(native)) + ").");
-    actual_present_count_ = observation;
     return Result::Success();
 }
 Result SdkPresentation::DrainBeforeSwapChainMutation(bool abandonCompletedPrepare)
@@ -483,7 +479,6 @@ Result SdkPresentation::Marker(const SdkFrameIdentity &identity, SdkLatencyMarke
     }
 }
 const RendererPresentationStatus &SdkPresentation::Status() const noexcept { return status_; }
-const RendererStreamlinePresentCount &SdkPresentation::ActualPresentCount() const noexcept { return actual_present_count_; }
 void SdkPresentation::ReportFrameGenerationPolicy(const RendererPresentationRequest &requested, bool suppressed, bool allowed)
 {
     status_.requested = requested;

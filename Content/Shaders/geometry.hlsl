@@ -29,9 +29,10 @@ SceneOutput ClusterSceneCurrentVS(uint vertex_id : SV_VertexID, uint instance_id
 SceneOutput ClusterShadowVS(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 {
     SceneOutput output = EvaluateClusterVertex(vertex_id, instance_id, false);
-    output.Position = HsShadowIsDraw(PassValue)
-        ? HsShadowProject(output.WorldPosition, output.RasterDrawRecordId)
-        : mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
+    if (HsShadowIsDraw(PassValue))
+        output.Position = HsShadowProject(output.WorldPosition, output.RasterDrawRecordId, output.ShadowClipDistance);
+    else
+        output.Position = mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
     return output;
 }
 

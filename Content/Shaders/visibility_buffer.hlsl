@@ -120,7 +120,10 @@ void BuildRasterRecordsCS(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     record.instanceIndex = draw.InstanceIndex;
     record.instanceGeneration = draw.InstanceGeneration;
     record.pageGeneration = geometry.GeometryGeneration;
-    record.flags = HsRasterVariantForGeometry(geometry);
+    const bool primitiveMaterial = (geometry.Flags & 16u) == 0u &&
+                                   geometry.MaterialBindingSet != 0u;
+    record.flags = HsRasterVariantForGeometry(geometry) |
+        (primitiveMaterial ? HsRasterPrimitiveMaterial : 0u);
     HsStoreRasterRecord(HsRasterRecordsWrite,
                         range.rasterBase + local, record);
 }
@@ -389,9 +392,9 @@ uint HsResolveVaryingDemand(uint variant, uint mesh)
     if ((mask & (HsContextDStableWorldDx | HsContextDStableWorldDy)) != 0u)
         demand |= HsResolveWorldGradients;
 #else
-    if ((mask & HsContextSampledBaseColor) != 0u)
+    if ((mask & HsContextSampledBaseColor) != 0u || (mesh == 17u && (mask & HsContextSampledAo) != 0u))
         demand |= HsResolveColor;
-    if ((mask & HsContextStableWorldPosition) != 0u || mesh == 19u)
+    if ((mask & HsContextStableWorldPosition) != 0u)
         demand |= HsResolveStable;
     if ((mask & (HsContextDStableWorldDx | HsContextDStableWorldDy)) != 0u)
         demand |= HsResolveStableGradients;

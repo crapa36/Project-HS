@@ -1,4 +1,5 @@
 #include "renderer_impl.hpp"
+#include <hs/render_data/render_package.hpp>
 
 #include <array>
 #include <cstring>
@@ -154,43 +155,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         local_probe_null.ptr += srv_stride;
     }
     auto volume_null = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    volume_null.ptr += (static_cast<SIZE_T>(frame) * kTextureDescriptorCount + kVolumetricDescriptorOffset) * srv_stride;
-    device->CreateConstantBufferView(nullptr, volume_null);
-    volume_null.ptr += srv_stride;
-    for (UINT index = 0; index < 14; ++index)
-    {
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.Format = index == 0 || index == 4 || index == 7 || index >= 11 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
-        if (index == 2)
-        {
-            view.Format = DXGI_FORMAT_UNKNOWN;
-            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer.NumElements = 1;
-            view.Buffer.StructureByteStride = sizeof(VolumetricVolume);
-        }
-        else if (index == 0 || index == 1 || index == 7 || index == 12 || index == 13)
-        {
-            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            view.Texture2D.MipLevels = 1;
-        }
-        else
-        {
-            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-            view.Texture3D.MipLevels = 1;
-        }
-        device->CreateShaderResourceView(nullptr, &view, volume_null);
-        volume_null.ptr += srv_stride;
-    }
-    for (UINT index = 0; index < 9; ++index)
-    {
-        D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-        view.Format = index == 1 || index == 4 || index == 7 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
-        view.ViewDimension = index == 4 || index == 8 ? D3D12_UAV_DIMENSION_TEXTURE2D : D3D12_UAV_DIMENSION_TEXTURE3D;
-        if (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE3D) view.Texture3D.WSize = 1;
-        device->CreateUnorderedAccessView(nullptr, nullptr, &view, volume_null);
-        volume_null.ptr += srv_stride;
-    }
     auto rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(kFrameCount + frame * kRtvBankStride + kViewRtvOffset) * rtv_stride;
     const auto create_rtv = [&](ID3D12Resource *resource, DXGI_FORMAT format) {
@@ -206,7 +170,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         create_rtv(history.resource.Get(), DXGI_FORMAT_R32G32_UINT);
     create_rtv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     create_rtv(owner.targets.display_linear.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    create_rtv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
 
     auto descriptor = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     descriptor.ptr += (static_cast<SIZE_T>(frame) * kTextureDescriptorCount +
@@ -224,8 +187,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     create_texture_srv(owner.targets.temporal_material_history[read_history].resource.Get(), DXGI_FORMAT_R32G32_UINT);
     create_texture_srv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     create_texture_srv(owner.targets.display_linear.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    create_texture_srv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-    create_texture_srv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
 
     D3D12_SHADER_RESOURCE_VIEW_DESC exposure_srv{};
     exposure_srv.Format = DXGI_FORMAT_UNKNOWN;
@@ -236,10 +197,93 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     device->CreateShaderResourceView(owner.exposure_value.resource.Get(),
                                      &exposure_srv, descriptor);
     descriptor.ptr += srv_stride;
-    // Keep the native table's ambient views at offsets 11/12.
-    descriptor.ptr += 4u * srv_stride;
     create_texture_srv(nullptr, DXGI_FORMAT_R16_FLOAT);
     create_texture_srv(nullptr, DXGI_FORMAT_R16_FLOAT);
     InitializeFrameSamplerDescriptors(frame);
+}
+
+Result D3D12Renderer::Impl::PrepareDecalSurface(const RendererConfig &candidate_config,
+    ViewExtent capacity, bool admitted_work, DecalSurfaceCandidate &candidate) const
+{
+    // Prepare produces a candidate independently; the selected OwnedView takes
+    // ownership when it commits the candidate after its own completion checks.
+    return DecalSurfaceSystem{}.Prepare(device.Get(), allocator, root_signature.Get(), pipeline_cache, capacity, kFrameCount,
+        admitted_work, [&](std::string_view name, std::vector<std::byte> &bytes) {
+            if (candidate_config.packed_content && name == "decal_surface_cs.dxil")
+            {
+                for (const auto &material : candidate_config.packed_materials)
+                {
+                    if (material.kind != render_data::MaterialKind::Decal) continue;
+                    const auto program = std::ranges::find(material.programs, render_data::MaterialProgramKind::DecalSurfaceCS,
+                        &render_data::MaterialProgramDescriptor::kind);
+                    if (program != material.programs.end() && program->product_id == "render/shader/decal_surface_cs.dxil")
+                    {
+                        StartupOperationScope timing(RendererStartupOperation::CheckedBinaryRead);
+                        return ReadRendererMaterialProgram(candidate_config, *program, bytes);
+                    }
+                }
+                return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Missing declared decal Surface program.");
+            }
+            RendererAssetSource path;
+            if (auto r = ResolveRendererAsset(candidate_config, "render/shader/" + std::string(name), path); !r) return r;
+            return ReadBinary(path, bytes);
+        }, candidate);
+}
+
+
+void D3D12Renderer::Impl::InvalidateCanonicalDeformationAfterCompletion() noexcept
+{
+#if defined(HS_DEVELOPMENT_TOOLS)
+    for (auto &[id, view] : owned_views)
+    {
+        view->hdr_capture_source.Reset();
+        view->hdr_capture_valid = false;
+    }
+#endif
+    for (auto &[id, view] : owned_views)
+    {
+        if (id == active_view_id.value) continue;
+        view->previous_skin_deformation.reset();
+        view->previous_instances.reset();
+        view->skin_history.Clear();
+    }
+    canonical_skin_current.reset();
+    canonical_instance_current.reset();
+    canonical_skin_frames.clear();
+    for (auto &frame : frames) frame.skin_cache_valid = false;
+}
+
+Result D3D12Renderer::Impl::ResetOwnedViewAfterCompletion(OwnedView &view)
+{
+    view.last_history_frame_slot = UINT32_MAX;
+    ResetClusterViewResources(view.cluster_view);
+    if (view.reconstruction_provider)
+        if (auto r = view.reconstruction_provider->ResetAfterCompletion(); !r) return r;
+    if (auto r = view.ambient_occlusion.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.adaptive_shading.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.subsurface.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.screen_reflections.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = RetireLayeredTranslucency(view.translucency); !r) return r;
+    if (auto r = view.hdr_post.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.screen_overlay.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.virtual_shadows.Commit(VirtualShadowCandidate{}, graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.local_shadows.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.volumetrics.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.light_list.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.decal_surface.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    if (auto r = view.reconstruction_guides.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
+    return Result::Success();
+}
+
+Result D3D12Renderer::Impl::ResetOwnedViewsAfterCompletion()
+{
+    for (auto &[id, view] : owned_views)
+        if (auto r = ResetOwnedViewAfterCompletion(*view); !r) return r;
+    for (auto &candidate : unresolved_view_candidates)
+        if (auto r = ResetOwnedViewAfterCompletion(*candidate); !r) return r;
+    unresolved_view_candidates.clear();
+    owned_views.clear();
+    timing_previous_source_endpoints.clear();
+    return Result::Success();
 }
 } // namespace hs

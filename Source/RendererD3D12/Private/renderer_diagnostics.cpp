@@ -44,34 +44,21 @@ std::uint64_t RendererDiagnosticsCounter() noexcept
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 void RendererDiagnosticsRecorder::RecordRenderedFrame(std::uint64_t id, std::uint64_t submit,
-    std::uint64_t present_begin, std::uint64_t present_end, const RendererQueueStats &queues,
+    std::uint64_t present_begin, std::uint64_t present_end, std::uint64_t frequency, const RendererQueueStats &queues,
     const RendererDiagnosticsMemory &memory, bool validation, bool gpu_validation,
     bool presented, std::uint32_t view_id) noexcept
 {
-    if (id <= last_rendered_id_) return;
-    auto &frame = frames_[next_frame_];
-    frame = {};
-    frame.rendered_frame_id = id;
-    frame.submit_qpc = submit;
-    frame.present_begin_qpc = presented ? present_begin : 0;
-    frame.present_end_qpc = presented ? present_end : 0;
-    frame.presented = presented;
-    frame.view_id = view_id;
-    frame.view_render_sequence = view_id == kMainRenderViewId.value ? ++rendered_main_sequence_ : 0;
-    LARGE_INTEGER frequency{};
-    if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
-        frame.qpc_frequency = static_cast<std::uint64_t>(frequency.QuadPart);
-    frame.queues = queues;
-    frame.memory = memory;
-    frame.validation_enabled = validation;
-    frame.gpu_validation_enabled = gpu_validation;
+    if (id <= latest_.rendered_frame_id) return;
+    latest_ = {id, submit, presented ? present_begin : 0, presented ? present_end : 0,
+        frequency, view_id, validation, gpu_validation, queues, memory};
+    const auto sequence = view_id == kMainRenderViewId.value ? ++rendered_main_sequence_ : 0;
+    frames_[next_frame_] = {id, submit, sequence, view_id, presented, false, validation || gpu_validation};
     next_frame_ = (next_frame_ + 1) % frames_.size();
     frame_count_ = std::min(frame_count_ + 1, frames_.size());
-    last_rendered_id_ = id;
     ++rendered_;
 }
 
-void RendererDiagnosticsRecorder::RecordCompleted(const GpuPassTimings &timings) noexcept
+void RendererDiagnosticsRecorder::RecordCompleted(const GpuFrameTiming &timings) noexcept
 {
     if (!timings.fence_completed || !timings.valid || !timings.completed_frame_id) return;
     auto entry = std::find_if(frames_.begin(), frames_.end(), [&](const auto &frame) {
@@ -102,8 +89,7 @@ RendererDiagnosticsSnapshot RendererDiagnosticsRecorder::Snapshot() const
     output.total_rendered_frames = rendered_;
     std::array<std::size_t, 2> intervals{};
     std::array<double, 2> elapsed{};
-    const RendererDiagnosticsFrame *previous{};
-    bool previous_validation{};
+    const CadenceFrame *previous{};
     auto index = (next_frame_ + frames_.size() - frame_count_) % frames_.size();
     for (std::size_t count = 0; count < frame_count_; ++count)
     {
@@ -111,19 +97,17 @@ RendererDiagnosticsSnapshot RendererDiagnosticsRecorder::Snapshot() const
         index = (index + 1) % frames_.size();
         if (!frame.fence_completed || !frame.presented) continue;
         output.newest_presented_frame_id = frame.rendered_frame_id;
-        const bool validation = frame.validation_enabled || frame.gpu_validation_enabled;
-        if (!frame.submit_qpc || !frame.qpc_frequency) { previous = nullptr; continue; }
-        const auto validation_index = validation ? 1u : 0u;
-        if (previous && previous_validation == validation &&
+        if (!frame.submit_qpc || !latest_.qpc_frequency) { previous = nullptr; continue; }
+        const auto validation_index = frame.validation ? 1u : 0u;
+        if (previous && previous->validation == frame.validation &&
             frame.view_render_sequence == previous->view_render_sequence + 1 &&
-            frame.qpc_frequency == previous->qpc_frequency && frame.submit_qpc > previous->submit_qpc)
+            frame.submit_qpc > previous->submit_qpc)
         {
             elapsed[validation_index] += static_cast<double>(frame.submit_qpc - previous->submit_qpc) * 1000.0 /
-                static_cast<double>(frame.qpc_frequency);
+                static_cast<double>(latest_.qpc_frequency);
             ++intervals[validation_index];
         }
         previous = &frame;
-        previous_validation = validation;
     }
     if (intervals[1] && elapsed[1] > 0.0)
         output.validation_on_fps = static_cast<double>(intervals[1]) * 1000.0 / elapsed[1];
@@ -137,77 +121,10 @@ RendererDiagnosticsSnapshot RendererDiagnosticsRecorder::Snapshot() const
 #if defined(HS_DEVELOPMENT_TOOLS)
 RendererDiagnosticsMemory D3D12Renderer::Impl::DiagnosticsMemory() const
 {
-    RendererDiagnosticsMemory output;
+    const auto &budget = residency.Budget();
     const auto accounting = residency.Accounting();
-    static_assert(static_cast<std::size_t>(RendererDiagnosticsMemoryCategory::Count) == static_cast<std::size_t>(ResidencyCategory::Count));
-    output.live_bytes = accounting.live_bytes; output.retiring_bytes = accounting.retiring_bytes;
-    output.local_live_bytes = accounting.local_live_bytes; output.local_retiring_bytes = accounting.local_retiring_bytes;
-    output.nonlocal_live_bytes = accounting.nonlocal_live_bytes; output.nonlocal_retiring_bytes = accounting.nonlocal_retiring_bytes;
-    output.tracked_live_bytes = accounting.live_total; output.tracked_retiring_bytes = accounting.retiring_total;
-    output.tracked_reclaimed_bytes = accounting.reclaimed_total;
-    output.tracked_gpu_bytes = accounting.live_total + accounting.retiring_total;
-    output.host_staging_bytes = accounting.host_staging_total; output.host_reserved_bytes = accounting.host_reserved_total;
-    output.gpu_reserved_bytes = accounting.gpu_reserved_total; output.gpu_growth_since_budget_bytes = accounting.gpu_growth_since_snapshot;
-    output.local_gpu_reserved_bytes = accounting.gpu_reserved_by_segment[0];
-    output.nonlocal_gpu_reserved_bytes = accounting.gpu_reserved_by_segment[1];
-    output.local_growth_since_budget_bytes = accounting.local_growth_since_snapshot;
-    output.nonlocal_growth_since_budget_bytes = accounting.nonlocal_growth_since_snapshot;
-    output.host_budget_available = accounting.budget.host_budget_valid;
-    output.host_staging_budget_bytes = accounting.budget.host_staging_budget;
-    const auto age_ms = [](auto observed_at) -> std::uint64_t {
-        if (observed_at == std::chrono::steady_clock::time_point{}) return 0;
-        return static_cast<std::uint64_t>(std::max<std::int64_t>(0,
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - observed_at).count()));
-    };
-    const auto status = [](bool valid, bool supported, HRESULT result, std::uint64_t age) {
-        using Status = RendererDiagnosticsMemory::ObservationStatus;
-        if (!supported) return Status::Unsupported;
-        if (!valid) return FAILED(result) ? Status::Failed : Status::Unavailable;
-        if (FAILED(result)) return Status::Failed;
-        return age <= 1000 ? Status::Fresh : Status::Cached;
-    };
-    output.budget_available = local_budget_observation.valid;
-    output.local_usage_bytes = local_budget_observation.last_valid.CurrentUsage;
-    output.local_budget_bytes = local_budget_observation.last_valid.Budget;
-    output.local_success_sequence = local_budget_observation.success_sequence;
-    output.local_observed_age_ms = age_ms(local_budget_observation.observed_at);
-    output.local_last_error = static_cast<std::int32_t>(local_budget_observation.last_result);
-    output.local_status = status(local_budget_observation.valid, local_budget_observation.supported,
-        local_budget_observation.last_result, output.local_observed_age_ms);
-    output.nonlocal_budget_available = nonlocal_budget_observation.valid;
-    output.nonlocal_usage_bytes = nonlocal_budget_observation.last_valid.CurrentUsage;
-    output.nonlocal_budget_bytes = nonlocal_budget_observation.last_valid.Budget;
-    output.nonlocal_success_sequence = nonlocal_budget_observation.success_sequence;
-    output.nonlocal_observed_age_ms = age_ms(nonlocal_budget_observation.observed_at);
-    output.nonlocal_last_error = static_cast<std::int32_t>(nonlocal_budget_observation.last_result);
-    output.nonlocal_status = status(nonlocal_budget_observation.valid, nonlocal_budget_observation.supported,
-        nonlocal_budget_observation.last_result, output.nonlocal_observed_age_ms);
-    output.host_budget_available = host_budget_observation.valid;
-    output.host_success_sequence = host_budget_observation.success_sequence;
-    output.host_observed_age_ms = age_ms(host_budget_observation.observed_at);
-    output.host_last_error = static_cast<std::int32_t>(host_budget_observation.last_error);
-    output.host_status = !host_budget_observation.last_attempt_succeeded
-        ? (host_budget_observation.attempted_at == std::chrono::steady_clock::time_point{}
-            ? RendererDiagnosticsMemory::ObservationStatus::Unavailable
-            : RendererDiagnosticsMemory::ObservationStatus::Failed)
-        : output.host_observed_age_ms <= 1000 ? RendererDiagnosticsMemory::ObservationStatus::Fresh
-                                              : RendererDiagnosticsMemory::ObservationStatus::Cached;
-    output.allocator_local_block_bytes = accounting.allocator_stats.local_block_bytes;
-    output.allocator_nonlocal_block_bytes = accounting.allocator_stats.nonlocal_block_bytes;
-    output.allocator_local_usage_estimate_bytes = accounting.allocator_stats.local_usage_bytes;
-    output.allocator_nonlocal_usage_estimate_bytes = accounting.allocator_stats.nonlocal_usage_bytes;
-    output.allocator_stats_available = accounting.allocator_stats_available;
-    output.texture_physical_bytes = texture_streaming.PhysicalBytes();
-    output.presentation_provider_bytes = sdk_presentation.Status().allocated_bytes + presentation_guides.AllocatedBytes();
-    const auto add_guides = [&](const OwnedView &owner) {
-        const auto bytes = owner.reconstruction_guides.AllocatedBytes();
-        output.reconstruction_guide_bytes = bytes > UINT64_MAX - output.reconstruction_guide_bytes
-            ? UINT64_MAX : output.reconstruction_guide_bytes + bytes;
-    };
-    for (const auto &entry : owned_views) add_guides(*entry.second);
-    for (const auto &owner : unresolved_view_candidates) add_guides(*owner);
-    return output;
+    return {budget.valid, budget.local_usage, budget.local_budget,
+        accounting.live_total, accounting.retiring_total, texture_streaming.PhysicalBytes(), accounting.host_staging_total};
 }
 RendererDiagnosticsSnapshot D3D12Renderer::GetDiagnostics()
 {
@@ -218,7 +135,10 @@ RendererDiagnosticsSnapshot D3D12Renderer::GetDiagnostics()
                 frame.completion.IsSatisfiedBy(impl_->graph_queue_executor.Completed()))
                 impl_->diagnostics.RecordCompleted(impl_->ReadFrameGpuTimings(frame));
     auto output = impl_->diagnostics.Snapshot();
-    output.current_memory = impl_->DiagnosticsMemory();
+    const auto &budget = impl_->residency.Budget();
+    output.budget_available = budget.valid;
+    output.local_usage_bytes = budget.local_usage;
+    output.local_budget_bytes = budget.local_budget;
     output.reconstruction = GetReconstructionStatus();
     return output;
 }

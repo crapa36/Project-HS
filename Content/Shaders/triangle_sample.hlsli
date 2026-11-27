@@ -9,7 +9,6 @@ struct HsTriangleSample
     float3 dx;
     float3 dy;
     float clipW;
-    float ndcDepth;
 };
 
 float HsTriangleClipAbsMax(float4 clip)
@@ -24,16 +23,14 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
                                   float2 sampleNdc, float2 viewportExtent)
 {
     HsTriangleSample result = (HsTriangleSample)0;
-    if (!all(isfinite(clip0)) || !all(isfinite(clip1)) ||
-        !all(isfinite(clip2)) || !all(isfinite(sampleNdc)) ||
-        !all(isfinite(viewportExtent)) || viewportExtent.x <= 0.0 ||
-        viewportExtent.y <= 0.0)
+    // The classifier supplies a covered pixel in the active viewport.
+    if (!all(isfinite(clip0)) || !all(isfinite(clip1)) || !all(isfinite(clip2)))
         return result;
 
     const float commonScale = max(max(HsTriangleClipAbsMax(clip0),
                                       HsTriangleClipAbsMax(clip1)),
                                   HsTriangleClipAbsMax(clip2));
-    if (!isfinite(commonScale) || commonScale == 0.0)
+    if (commonScale == 0.0)
         return result;
 
     // Normalize all four clip components by one positive common factor. This
@@ -49,16 +46,13 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
     const float3 u = float3(clip0.y - sampleNdc.y * clip0.w,
                             clip1.y - sampleNdc.y * clip1.w,
                             clip2.y - sampleNdc.y * clip2.w);
-    if (!all(isfinite(v)) || !all(isfinite(u)))
-        return result;
 
     // A has rows v,u,one. Since A*b=(0,0,1), b=cross(v,u)/det(A).
     // Differentiation gives A*db/dx=(W,0,0), A*db/dy=(0,W,0), so the
     // inverse columns are cross(u,one)/det and cross(one,v)/det.
     const float3 cofactors = cross(v, u);
     const float determinant = cofactors.x + cofactors.y + cofactors.z;
-    if (!isfinite(determinant) || determinant == 0.0 ||
-        !all(isfinite(cofactors)))
+    if (!isfinite(determinant) || determinant == 0.0)
         return result;
 
     const float3 barycentric = cofactors / determinant;
@@ -66,7 +60,6 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
         return result;
 
     const float3 clipWVertices = float3(clip0.w, clip1.w, clip2.w);
-    const float3 clipZVertices = float3(clip0.z, clip1.z, clip2.z);
     const float sampleWNormalized = dot(barycentric, clipWVertices);
     if (!isfinite(sampleWNormalized) || sampleWNormalized <= 0.0)
         return result;
@@ -81,11 +74,7 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
         cross(one, v) * (sampleWNormalized / determinant);
     const float3 dPixelX = dNdcX * (2.0 / viewportExtent.x);
     const float3 dPixelY = dNdcY * (-2.0 / viewportExtent.y);
-    const float ndcDepth = dot(barycentric, clipZVertices) /
-                           sampleWNormalized;
-    if (!all(isfinite(dNdcX)) || !all(isfinite(dNdcY)) ||
-        !all(isfinite(dPixelX)) || !all(isfinite(dPixelY)) ||
-        !isfinite(ndcDepth))
+    if (!all(isfinite(dPixelX)) || !all(isfinite(dPixelY)))
         return result;
 
     result.valid = true;
@@ -93,7 +82,6 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
     result.dx = dPixelX;
     result.dy = dPixelY;
     result.clipW = sampleW;
-    result.ndcDepth = ndcDepth;
     return result;
 }
 

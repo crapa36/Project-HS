@@ -28,6 +28,9 @@ bool HsLoadClassifiedPixel(uint2 pixel, out HsRasterRecord record,
     record = HsLoadRasterRecord(HsRasterRecords, visibility.x);
     if (!HsRasterRecordDomainValid(record))
         return false;
+    variant = HsRasterVariant(record);
+    if ((record.flags & HsRasterPrimitiveMaterial) == 0u)
+        return variant < HsCharacterVisibilityVariantBegin;
     const GeometryDrawRecord geometry = LoadGeometryDrawRecord(record.geometryRecordId);
     return HsClassifiedVariant(visibility, record, geometry, variant);
 }
