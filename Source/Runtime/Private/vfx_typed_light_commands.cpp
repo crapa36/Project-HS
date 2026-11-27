@@ -1,3 +1,4 @@
+#include "vfx_stable_id.hpp"
 #include "vfx_typed_light_commands.hpp"
 #include <hs/render_data/vfx_payload_ids.hpp>
 #include <algorithm>
@@ -9,7 +10,6 @@ namespace hs::runtime_detail
 namespace
 {
 bool Finite(Float3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
-std::uint64_t Mix(std::uint64_t v){v^=v>>30;v*=0xbf58476d1ce4e5b9ull;v^=v>>27;v*=0x94d049bb133111ebull;return v^(v>>31);}
 std::optional<Float3> Center(const VfxEventInput &input,std::uint32_t schema)
 {
  if(const auto *v=std::get_if<VfxPointPayload>(&input.payload)){if(schema==hs::vfx_payload::PointEvent&&Finite(v->position))return v->position;}
@@ -66,7 +66,7 @@ void AppendVfxTypedLightCommands(const VfxImage &image,VfxEventView inputs,doubl
     }
    }
    const float intensity=r.intensity_scale*pulse*envelope;if(!std::isfinite(intensity)||intensity<=0)continue;
-   auto stable=Mix(input.sequence^r.seed_xor);if(stable==0)stable=1;
+   auto stable=VfxIdMix(input.sequence ^ r.seed_xor);if(stable==0)stable=1;
    result.push_back({stable,*center,r.radius,r.rgb,intensity,input.importance_override?input.importance_override:r.importance,input.quality});
   }
  }

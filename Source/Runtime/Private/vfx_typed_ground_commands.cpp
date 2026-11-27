@@ -27,7 +27,6 @@ class GroundCommandOutput
                         std::vector<float> &frame_gap_angles) noexcept
         : output_(output), frame_gap_angles_(frame_gap_angles) {}
 
-    [[nodiscard]] std::size_t Size() const noexcept { return output_.size(); }
     void Push(VfxGroundSpawnInput &&command) { output_.push_back(std::move(command)); }
     void AppendPulseRows(std::span<const VfxGroundSpawnInput> commands)
     {
@@ -61,16 +60,6 @@ class GroundCommandOutput
         geometry.frame_gap_count = current_gap_count_;
     }
 
-    void MarkWaveTimer(std::size_t first, std::uint8_t source_visual_kind)
-    {
-        for (std::size_t index = first; index < output_.size(); ++index)
-        {
-            auto &command = output_[index];
-            command.source_visual_kind = source_visual_kind;
-            command.command.lifetime_min = command.command.lifetime_max = 2.0f / 60.0f;
-        }
-    }
-
   private:
     std::vector<VfxGroundSpawnInput> &output_;
     std::vector<float> &frame_gap_angles_;
@@ -91,9 +80,10 @@ std::span<const VfxGroundRecipe> TakeSourceRecipes(std::span<const VfxGroundReci
 }
 
 std::array<std::span<const VfxGroundRecipe>, 2> TwoSourceRecipes(
-    std::span<const VfxGroundRecipe> recipes, std::uint32_t first_source)
+    std::span<const VfxGroundRecipe> recipes)
 {
-    const auto split = recipes.front().source_index == first_source ? recipes.front().source_row_count : 0u;
+    if (recipes.front().context_source > 1) return {};
+    const auto split = recipes.front().context_source == 0 ? recipes.front().source_row_count : 0u;
     return {recipes.first(split), recipes.subspan(split)};
 }
 
@@ -159,7 +149,7 @@ struct GroundOwner
 };
 
 void AppendSourceOutputs(const VfxImage &image, std::span<const VfxGroundRecipe> recipes,
-                         const GroundOwner &owner,
+                         const GroundOwner &owner, float pulse_duration,
                          GroundCommandOutput &result,
                          VfxGroundBirthSuppressionFacts *birth_facts = nullptr)
 {
@@ -175,7 +165,7 @@ void AppendSourceOutputs(const VfxImage &image, std::span<const VfxGroundRecipe>
         {
             const auto keys = image.program.curve_keys.subspan(recipe.pulse_curve_keys.first,
                                                                recipe.pulse_curve_keys.count);
-            phase = IntegratedPulse(keys, owner.normalized_age, owner.command_lifetime);
+            phase = IntegratedPulse(keys, owner.normalized_age, pulse_duration);
             if (!std::isfinite(phase)) continue;
         }
         const float primary = recipe.primary;
@@ -276,46 +266,26 @@ void AppendSourceOutputs(const VfxImage &image, std::span<const VfxGroundRecipe>
         result.Push(std::move(item));
     }
 }
-void AppendWaveGroundOutputs(const VfxImage &image, const VfxEventInput &input, float age,
-                            std::span<const VfxGroundRecipe> recipes,
-                            const std::array<std::span<const VfxGroundRecipe>, 2> &source_recipes,
-                            GroundCommandOutput &result,
-                            VfxGroundBirthSuppressionFacts *birth_facts = nullptr)
+void AppendWaveGroundOutputs(const VfxImage &image, const VfxContextPayload &context, const VfxTransform &transform,
+                            GroundOwner owner, std::span<const VfxGroundRecipe> recipes,
+                            GroundCommandOutput &result, VfxGroundBirthSuppressionFacts *birth_facts = nullptr)
 {
-    if (recipes.empty()) return;
-    const auto flags = recipes.front().admission_profiles;
-    const bool warning = (flags & kVfxGroundEventWaveWarning) != 0;
-    if (!(flags & (kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning))) return;
-    const auto *context = std::get_if<VfxContextPayload>(&input.payload);
-    if (!context || !std::isfinite(context->scalar0) || context->scalar0 <= 0 ||
-        !std::isfinite(age) || age < 0 || age >= 1)
-        return;
-    const Float3 center{input.world_transform[12], input.world_transform[13],
-                        input.world_transform[14]};
-    if (!Finite(center)) return;
-    for (std::size_t offset = 0; offset < source_recipes.size(); ++offset)
+    const float age = owner.normalized_age;
+    owner.circle.center = {transform[12], transform[13], transform[14]};
+    if (!Finite(owner.circle.center) || !std::isfinite(context.scalar0) || context.scalar0 <= 0 ||
+        !std::isfinite(age) || age < 0 || age >= 1) return;
+
+    if (context.owner_id) owner.stable_id = context.owner_id;
+    owner.circle.radius = context.scalar0;
+    owner.circle.lifetime01 = owner.lifetime01 = age;
+    owner.is_circle_preview = (recipes.front().admission_profiles & kVfxGroundEventWaveWarning) != 0;
+    // The pulse runs over the authored wave even when a timer renews its draw every two ticks.
+    for (const auto source_rows : TwoSourceRecipes(recipes))
     {
-        const auto &source_rows = source_recipes[offset];
         if (source_rows.empty() || !source_rows.front().wave_source_supported) continue;
-        const auto &source_recipe = source_rows.front();
-        float envelope{};
-        if (!SourceEnvelope(source_recipe.knot_count, source_recipe.knots, age, envelope)) continue;
-        GroundOwner owner{};
-        owner.stable_id = context->owner_id ? context->owner_id : input.sequence;
-        owner.effect_handle = input.effect_handle;
-        owner.circle.center = center;
-        // Arena presentation context is a cosmetic arena-scale indicator;
-        // it never represents an attack or changes an authoritative hitbox.
-        owner.circle.radius = context->scalar0;
-        owner.circle.lifetime01 = age;
-        owner.is_circle_preview = warning;
-        owner.normalized_age = owner.lifetime01 = age;
-        owner.alpha = envelope;
-        owner.quality = input.quality;
-        owner.stable_seed = input.stable_seed;
-        owner.command_tick = input.event_tick;
-        owner.command_lifetime = recipes.front().seconds;
-        AppendSourceOutputs(image, source_rows, owner, result, birth_facts);
+        const auto &source = source_rows.front();
+        if (SourceEnvelope(source.knot_count, source.knots, age, owner.alpha))
+            AppendSourceOutputs(image, source_rows, owner, recipes.front().seconds, result, birth_facts);
     }
 }
 
@@ -634,15 +604,14 @@ struct ChargedPulseOutput
     float envelope{}, extent{};
 };
 
-std::size_t EvaluateChargedPulseOutputs(const VfxEventInput &input, float age,
+std::size_t EvaluateChargedPulseOutputs(const VfxEventInput &input, const VfxContextPayload &context, float age,
     const std::array<std::span<const VfxGroundRecipe>, 2> &source_recipes,
     std::array<ChargedPulseOutput, 2> &outputs)
 {
-    const auto *context = std::get_if<VfxContextPayload>(&input.payload);
-    if (!context || context->owner_id != (1ull << 60) ||
-        !Finite(context->direction) || !std::isfinite(context->ratio01) ||
-        context->ratio01 < 0.0f || context->ratio01 > 1.0f ||
-        !std::isfinite(context->scalar0) || !std::isfinite(context->scalar1) ||
+    if (context.owner_id != (1ull << 60) ||
+        !Finite(context.direction) || !std::isfinite(context.ratio01) ||
+        context.ratio01 < 0.0f || context.ratio01 > 1.0f ||
+        !std::isfinite(context.scalar0) || !std::isfinite(context.scalar1) ||
         std::any_of(input.world_transform.begin(), input.world_transform.end(),
                     [](float value) { return !std::isfinite(value); }) ||
         input.geometry_owner_id != 0) return 0;
@@ -669,16 +638,14 @@ std::size_t EvaluateChargedPulseOutputs(const VfxEventInput &input, float age,
     return output_count;
 }
 
-void AppendChargedPulseGroundOutputs(const VfxEventInput &input, float age,
+void AppendChargedPulseGroundOutputs(const VfxEventInput &input, const VfxContextPayload &context, float age,
                                      const std::array<std::span<const VfxGroundRecipe>, 2> &source_recipes,
                                      GroundCommandOutput &result,
                                      VfxGroundBirthSuppressionFacts *birth_facts = nullptr)
 {
-    const auto *context = std::get_if<VfxContextPayload>(&input.payload);
-    if (!context) return;
     std::array<ChargedPulseOutput, 2> outputs{};
     const auto output_count = EvaluateChargedPulseOutputs(
-        input, age, source_recipes, outputs);
+        input, context, age, source_recipes, outputs);
     if (birth_facts)
     {
         for (std::size_t i = 0; i < output_count; ++i)
@@ -702,7 +669,7 @@ void AppendChargedPulseGroundOutputs(const VfxEventInput &input, float age,
         const float value = recipe.primary;
         const float extent = accepted.extent;
         auto &item = commands[index];
-        item.stable_id = context->owner_id;
+        item.stable_id = context.owner_id;
         item.effect_handle = input.effect_handle;
         item.motion = {recipe.motion_rate_hz, recipe.motion_amplitude,
                        recipe.motion_inset_fraction};
@@ -716,11 +683,11 @@ void AppendChargedPulseGroundOutputs(const VfxEventInput &input, float age,
             item.geometry.edge_width = value;
             item.geometry.spokes = 6;
             item.geometry.rings = 1; // The renderer's explicit charge-segment mode.
-            item.geometry.progress = context->ratio01;
+            item.geometry.progress = context.ratio01;
             item.geometry.animation_phase = age * recipe.seconds;
         }
         auto &command = item.command;
-        command.sequence = context->owner_id ^ input.event_tick ^
+        command.sequence = context.owner_id ^ input.event_tick ^
             (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
         command.tick = input.event_tick;
         command.position = {center.x, kGroundHeight, center.z};
@@ -743,23 +710,16 @@ void AppendChargedPulseGroundOutputs(const VfxEventInput &input, float age,
 }
 
 void AppendPersistentEntityGroundOutputs(const VfxImage &image,
-                                  const VfxPersistentInput &input, Tick current_tick,
+                                  std::span<const VfxGroundRecipe> recipes, const VfxPersistentInput &input,
+                                  const VfxEntityPayload &entity, Tick current_tick,
                                   GroundCommandOutput &result)
 {
     const auto &cooked = image.program;
-    if (input.effect_handle == 0 || input.effect_handle > image.ground_effect_ranges.size() ||
-        !std::holds_alternative<VfxEntityPayload>(input.payload) ||
-        static_cast<std::uint32_t>(input.quality) > 2 || input.stable_id == 0)
-        return;
-    const auto recipe_range=image.ground_effect_ranges[input.effect_handle-1];
-    if(!recipe_range.count) return;
-    const auto recipes=image.ground_recipes.subspan(recipe_range.first,recipe_range.count);
     const auto routes = recipes.front().admission_profiles;
-    if (!(routes & (kVfxGroundEntityPolar | kVfxGroundEntityState | kVfxGroundEntityCrown))) return;
+    if (!input.stable_id || !(routes & (kVfxGroundEntityPolar | kVfxGroundEntityState | kVfxGroundEntityCrown))) return;
     const bool pickup_idle = (routes & kVfxGroundEntityPickup) != 0;
     const bool charged_overcharge = (routes & kVfxGroundEntityCharged) != 0;
     const bool pickup_relic_idle = (routes & kVfxGroundEntityRelic) != 0;
-    const auto &entity = std::get<VfxEntityPayload>(input.payload);
     const Float3 anchor{input.current_transform[12], input.current_transform[13],
                         input.current_transform[14]};
     if (!Finite(anchor) || !std::isfinite(entity.footprint_radius) ||
@@ -956,7 +916,7 @@ void AppendPersistentChevronOutputs(std::span<const VfxGroundRecipe> recipes,
                                     const GroundOwner &owner, GroundCommandOutput &result)
 {
     const auto &source = recipes.front();
-    if (source.timing_kind != 1 || owner.stable_id == 0 ||
+    if (owner.stable_id == 0 ||
         std::abs(owner.normalized_age - owner.lifetime01) > 0.00001f) return;
     const float progress = (owner.normalized_age - source.knots[0]) /
         (source.knots[1] - source.knots[0]);
@@ -1010,18 +970,12 @@ void AppendPersistentChevronOutputs(std::span<const VfxGroundRecipe> recipes,
         result.Push(std::move(item));
     }
 }
-void AppendSafeSector(const VfxImage &image, const VfxEventInput &input,
+void AppendSafeSector(std::span<const VfxGroundRecipe> recipes, const VfxEventInput &input, const VfxSafeSectorPayload &sector,
                       double tick, GroundCommandOutput &result)
 {
-    const auto &cooked = image.program;
-    if (input.effect_handle == 0 || input.effect_handle > cooked.effects.size()) return;
-    const auto &effect = cooked.effects[input.effect_handle - 1];
-    const auto &sector = std::get<VfxSafeSectorPayload>(input.payload);
-    if (effect.handle != input.effect_handle || effect.input_mode != 0 || effect.timing_kind != 1 ||
-        effect.payload_kind != hs::vfx_payload::SafeGapSector || input.geometry_owner_id == 0 ||
-        input.geometry_end_tick <= input.geometry_start_tick || tick < input.event_tick ||
+    if (input.geometry_owner_id == 0 || input.geometry_end_tick <= input.geometry_start_tick ||
         tick < input.geometry_start_tick || tick >= input.geometry_end_tick ||
-        static_cast<std::uint32_t>(input.quality) > 2 || !Finite(sector.center) || !Finite(sector.direction) ||
+        !Finite(sector.center) || !Finite(sector.direction) ||
         !std::isfinite(sector.inner_radius) || !std::isfinite(sector.outer_radius) || sector.inner_radius < 0 ||
         sector.outer_radius <= sector.inner_radius || !std::isfinite(sector.half_angle_degrees) ||
         sector.half_angle_degrees <= 0 || sector.half_angle_degrees > 180) return;
@@ -1031,9 +985,6 @@ void AppendSafeSector(const VfxImage &image, const VfxEventInput &input,
     const float elapsed = static_cast<float>(tick - input.geometry_start_tick) / 60.0f;
     const float age = elapsed / duration;
     if (!std::isfinite(duration) || !std::isfinite(age)) return;
-    if (input.effect_handle>image.ground_effect_ranges.size()) return;
-    const auto recipe_range=image.ground_effect_ranges[input.effect_handle-1];
-    const auto recipes=image.ground_recipes.subspan(recipe_range.first,recipe_range.count);
     for (auto remaining_recipes = recipes; !remaining_recipes.empty();)
     {
         const auto source_recipes = TakeSourceRecipes(remaining_recipes);
@@ -1056,7 +1007,7 @@ void AppendSafeSector(const VfxImage &image, const VfxEventInput &input,
             geometry.edge_width = .035f; geometry.progress = age; geometry.animation_phase = phase;
             geometry.spokes = recipe.tick_count; geometry.rings = recipe.pulse_curve_interpolation;
             auto &command = item.command;
-            command.sequence = input.sequence ^ input.geometry_start_tick ^ (static_cast<std::uint64_t>(effect.handle) << 32) ^ recipe.output_index;
+            command.sequence = input.sequence ^ input.geometry_start_tick ^ (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
             command.tick = input.geometry_start_tick; command.position = sector.center; command.direction = geometry.direction;
             command.shape = ParticleShape::Point; command.velocity_mode = ParticleVelocity::Direction;
             command.facing = ParticleFacing::Ground; command.renderer = VfxRenderer::Ground; command.primitive = VfxPrimitive::ExactRing;
@@ -1076,50 +1027,39 @@ void AppendPersistentGroundCommands(
     Tick current_tick,
     GroundCommandOutput &result)
 {
-    const auto &cooked = image.program;
     for (const auto &input : inputs)
     {
         result.BeginInput();
+        if (input.effect_handle == 0 || input.effect_handle > image.ground_effect_ranges.size() ||
+            static_cast<std::uint32_t>(input.quality) > 2) continue;
+        const auto range = image.ground_effect_ranges[input.effect_handle - 1];
+        if (!range.count) continue;
+        const auto recipes = image.ground_recipes.subspan(range.first, range.count);
+        const auto routes = recipes.front().admission_profiles;
         if (input.source_visual_kind == static_cast<std::uint8_t>(PersistentVfxKind::WaveTimer))
         {
-            if (input.effect_handle == 0 || input.effect_handle > cooked.effects.size() ||
-                input.stable_id == 0 || !std::holds_alternative<VfxContextPayload>(input.payload) ||
-                !std::isfinite(input.elapsed_seconds) || input.elapsed_seconds < 0 ||
-                static_cast<std::uint32_t>(input.quality) > 2)
+            const auto *context = std::get_if<VfxContextPayload>(&input.payload);
+            if (!(routes & (kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning)) || input.stable_id == 0 ||
+                !context || !std::isfinite(input.elapsed_seconds) || input.elapsed_seconds < 0)
                 continue;
-            VfxEventInput timer{};
-            timer.effect_handle = input.effect_handle;
-            timer.sequence = input.stable_id;
-            timer.event_tick = current_tick;
-            timer.world_transform = input.current_transform;
-            timer.stable_seed = input.stable_seed;
-            timer.quality = input.quality;
-            timer.payload = input.payload;
-            if (input.effect_handle > image.ground_effect_ranges.size()) continue;
-            const auto range = image.ground_effect_ranges[input.effect_handle - 1];
-            const auto recipes = image.ground_recipes.subspan(range.first, range.count);
-            if (recipes.empty() || !(recipes.front().admission_profiles &
-                (kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning))) continue;
-            const auto &effect = cooked.effects[input.effect_handle - 1];
-            const auto source_recipes = TwoSourceRecipes(recipes, effect.sources.first);
-            const auto first = result.Size();
-            AppendWaveGroundOutputs(image, timer, input.normalized_age,
-                                    recipes, source_recipes, result);
-            result.MarkWaveTimer(first, input.source_visual_kind);
+            AppendWaveGroundOutputs(image, *context, input.current_transform,
+                {.stable_id = input.stable_id, .effect_handle = input.effect_handle,
+                 .source_visual_kind = input.source_visual_kind, .normalized_age = input.normalized_age,
+                 .quality = input.quality, .stable_seed = input.stable_seed, .command_tick = current_tick,
+                 .command_lifetime = 2.0f / 60.0f}, recipes, result);
             continue;
         }
-        if (std::holds_alternative<VfxEntityPayload>(input.payload))
+        if (const auto *entity = std::get_if<VfxEntityPayload>(&input.payload))
         {
-            AppendPersistentEntityGroundOutputs(image, input, current_tick, result);
+            AppendPersistentEntityGroundOutputs(image, recipes, input, *entity, current_tick, result);
             continue;
         }
-        if (input.effect_handle == 0 || input.effect_handle > cooked.effects.size()) continue;
-        const auto &effect = cooked.effects[input.effect_handle - 1];
+        if (!(routes & kVfxGroundPersistentGeometry)) continue;
         const auto *circle = std::get_if<VfxCirclePayload>(&input.payload);
         const auto *ring_gaps = std::get_if<VfxRingGapsPayload>(&input.payload);
         const auto *line = std::get_if<VfxLinePayload>(&input.payload);
-        if ((!circle && !ring_gaps && !line) || effect.input_mode != 1 ||
-            effect.payload_kind != (line ? kLinePayload : (ring_gaps ? kRingGapsPayload : kCirclePayload)))
+        if ((!circle && !ring_gaps && !line) ||
+            recipes.front().payload_kind != (line ? kLinePayload : (ring_gaps ? kRingGapsPayload : kCirclePayload)))
             continue;
         if ((circle && (!Finite(circle->center) || !std::isfinite(circle->radius) || circle->radius <= 0.0f)) ||
             (line && (!Finite(line->start) || !Finite(line->end) || !std::isfinite(line->width) || line->width <= 0.0f)))
@@ -1128,18 +1068,13 @@ void AppendPersistentGroundCommands(
             !std::isfinite(ring_gaps->outer_radius) || ring_gaps->inner_radius < 0 || ring_gaps->outer_radius <= ring_gaps->inner_radius ||
             !std::isfinite(ring_gaps->gap_half_width_degrees) || ring_gaps->gap_half_width_degrees < 0 || ring_gaps->gap_half_width_degrees > 180 ||
             std::any_of(ring_gaps->gap_angles_degrees.begin(), ring_gaps->gap_angles_degrees.end(), [](float v) { return !std::isfinite(v); }))) continue;
-        if (static_cast<std::uint32_t>(input.quality) > 2) continue;
         if (!std::isfinite(input.normalized_age) || input.normalized_age < 0.0f || input.normalized_age > 1.0f)
             continue;
         const float lifetime = line ? line->lifetime01 : (circle ? circle->lifetime01 : ring_gaps->lifetime01);
         if (!std::isfinite(lifetime) || lifetime < 0.0f || lifetime > 1.0f) continue;
-        if (input.effect_handle > image.ground_effect_ranges.size()) continue;
-        const auto range = image.ground_effect_ranges[input.effect_handle - 1];
-        if (!range.count) continue;
-
         GroundOwner owner;
         owner.stable_id = input.stable_id;
-        owner.effect_handle = effect.handle;
+        owner.effect_handle = input.effect_handle;
         owner.source_visual_kind = input.source_visual_kind;
         if (circle) owner.circle = *circle;
         if (line)
@@ -1161,16 +1096,18 @@ void AppendPersistentGroundCommands(
         owner.stable_seed = input.stable_seed;
         owner.command_tick = current_tick;
         owner.command_lifetime = 2.0f / 60.0f;
-        auto remaining_recipes = image.ground_recipes.subspan(range.first, range.count);
+        auto remaining_recipes = recipes;
         while (!remaining_recipes.empty())
         {
             const auto source_recipes = TakeSourceRecipes(remaining_recipes);
             const auto &source = source_recipes.front();
+            if (!source.source_outputs) continue;
             // Persistent circles use owner timing without a source fade.
             if (!circle && !SourceEnvelope(source.knot_count, source.knots, owner.normalized_age, owner.alpha))
                 continue;
-            if (line) AppendPersistentChevronOutputs(source_recipes, owner, result);
-            AppendSourceOutputs(image, source_recipes, owner, result);
+            if (source.source_outputs & GroundRepeatingChevron) AppendPersistentChevronOutputs(source_recipes, owner, result);
+            if (source.source_outputs & GroundDirectShape)
+                AppendSourceOutputs(image, source_recipes, owner, owner.command_lifetime, result);
         }
     }
 }
@@ -1182,7 +1119,6 @@ void AppendEventGroundCommands(
     GroundCommandOutput &result,
     std::vector<VfxGroundBirthSuppressionFacts> *birth_facts)
 {
-    const auto &cooked = image.program;
     for (const auto &input : inputs)
     {
         result.BeginInput();
@@ -1192,19 +1128,18 @@ void AppendEventGroundCommands(
             birth_facts->push_back({input.sequence});
             event_birth_facts = &birth_facts->back();
         }
-        if (std::holds_alternative<VfxSafeSectorPayload>(input.payload))
-        {
-            if (!event_birth_facts) AppendSafeSector(image, input, current_tick, result);
-            continue;
-        }
-        if (input.effect_handle == 0 || input.effect_handle > cooked.effects.size() ||
+        if (input.effect_handle == 0 || input.effect_handle > image.ground_effect_ranges.size() ||
             current_tick < input.event_tick || static_cast<std::uint32_t>(input.quality) > 2)
             continue;
-        const auto &effect = cooked.effects[input.effect_handle - 1];
         const auto effect_recipe_range = image.ground_effect_ranges[input.effect_handle - 1];
         const auto effect_recipes = image.ground_recipes.subspan(
             effect_recipe_range.first, effect_recipe_range.count);
         if (effect_recipes.empty()) continue;
+        if (const auto *sector = std::get_if<VfxSafeSectorPayload>(&input.payload))
+        {
+            if (!event_birth_facts) AppendSafeSector(effect_recipes, input, *sector, current_tick, result);
+            continue;
+        }
         const auto &prepared_effect = effect_recipes.front();
         const auto routes = prepared_effect.admission_profiles;
         const auto *point = std::get_if<VfxPointPayload>(&input.payload);
@@ -1212,7 +1147,7 @@ void AppendEventGroundCommands(
         const auto *circle = std::get_if<VfxCirclePayload>(&input.payload);
         const auto *line = std::get_if<VfxLinePayload>(&input.payload);
         const auto *cone = std::get_if<VfxConePayload>(&input.payload);
-        const bool context_payload = std::holds_alternative<VfxContextPayload>(input.payload);
+        const auto *context_payload = std::get_if<VfxContextPayload>(&input.payload);
         const bool projectile_payload = std::holds_alternative<VfxProjectilePayload>(input.payload);
         const auto payload_kind = point ? kPointPayload : circle ? kCirclePayload :
             line ? kLinePayload : cone ? kConePayload : ring_gaps ? kRingGapsPayload :
@@ -1249,14 +1184,16 @@ void AppendEventGroundCommands(
         const float age = static_cast<float>(current_tick - start_tick) / (60.0f * duration);
         if (!std::isfinite(age) || age < 0.0f || age >= 1.0f)
             continue;
-        if (context_payload && effect.sources.count == 2 &&
+        if (context_payload &&
             (routes & (kVfxGroundEventChargedPulse | kVfxGroundEventWaveStart | kVfxGroundEventWaveWarning)))
         {
-            const auto context_sources = TwoSourceRecipes(effect_recipes, effect.sources.first);
             if (routes & kVfxGroundEventChargedPulse)
-                AppendChargedPulseGroundOutputs(input, age, context_sources, result, event_birth_facts);
+                AppendChargedPulseGroundOutputs(input, *context_payload, age, TwoSourceRecipes(effect_recipes), result, event_birth_facts);
             else
-                AppendWaveGroundOutputs(image, input, age, effect_recipes, context_sources, result, event_birth_facts);
+                AppendWaveGroundOutputs(image, *context_payload, input.world_transform,
+                    {.stable_id = input.sequence, .effect_handle = input.effect_handle, .normalized_age = age,
+                     .quality = input.quality, .stable_seed = input.stable_seed, .command_tick = input.event_tick,
+                     .command_lifetime = prepared_effect.seconds}, effect_recipes, result, event_birth_facts);
         }
         auto enabled = GroundExpandingRing | GroundDirectShape;
         if (!event_birth_facts) enabled |= GroundHexConstellation | GroundBossSignature | GroundContactShape;
@@ -1266,7 +1203,7 @@ void AppendEventGroundCommands(
         {
             const auto source_recipes = TakeSourceRecipes(remaining_recipes);
             const auto &source_recipe = source_recipes.front();
-            const auto outputs = source_recipe.source_event_outputs & enabled;
+            const auto outputs = source_recipe.source_outputs & enabled;
             if (!outputs) continue;
             float envelope = 1.0f;
             if (!SourceEnvelope(source_recipe.knot_count, source_recipe.knots, age, envelope)) continue;
@@ -1281,7 +1218,7 @@ void AppendEventGroundCommands(
             if (!(outputs & GroundDirectShape)) continue;
             GroundOwner owner;
             owner.stable_id = input.geometry_owner_id != 0 ? input.geometry_owner_id : static_cast<std::uint64_t>(input.sequence);
-            owner.effect_handle = effect.handle;
+            owner.effect_handle = input.effect_handle;
             if (circle) { owner.circle = *circle; owner.is_circle_preview = true; }
             owner.ring_gaps = ring_gaps;
             if (line)
@@ -1310,7 +1247,7 @@ void AppendEventGroundCommands(
             owner.stable_seed = input.stable_seed;
             owner.command_tick = start_tick;
             owner.command_lifetime = duration;
-            AppendSourceOutputs(image, source_recipes, owner, result, event_birth_facts);
+            AppendSourceOutputs(image, source_recipes, owner, duration, result, event_birth_facts);
         }
     }
 }

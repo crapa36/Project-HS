@@ -664,7 +664,7 @@ Result FinalizeExperimentArtifacts(const ExperimentSpec &spec,
 {
     try
     {
-        constexpr std::array required{"result.json", "timeline.csv", "events.ndjson"};
+        constexpr std::array required{"result.json", "events.ndjson"};
         for (const auto name : required)
         {
             if (!std::filesystem::is_regular_file(directory / name))
@@ -672,6 +672,8 @@ Result FinalizeExperimentArtifacts(const ExperimentSpec &spec,
                 return Failure(std::format("Missing experiment artifact: {}", name));
             }
         }
+        if (spec.mode == ExperimentMode::SimulationOnly && !std::filesystem::is_regular_file(directory / "timeline.csv"))
+            return Failure("Missing experiment artifact: timeline.csv");
         if (!spec.final_capture_path.empty() && !std::filesystem::is_regular_file(directory / spec.final_capture_path))
             return Failure(std::format("Missing requested capture: {}", spec.final_capture_path));
 

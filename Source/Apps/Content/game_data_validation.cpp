@@ -1,4 +1,5 @@
 #include "game_data_parameters.hpp"
+#include "arena_layout_payload.hpp"
 #include "../AssetPipeline/action.hpp"
 
 #include <algorithm>
@@ -710,6 +711,12 @@ Json ParseGameDataDocument(std::string_view text, std::string_view name)
 }
 
 } // namespace
+
+ArenaLayoutPayload LoadArenaLayout()
+{
+    const auto level = ParseGameDataDocument(ReadRequiredText(GameDataCategoryPath("level")), "level");
+    return BuildArenaLayout(level.at("entries").at(0));
+}
 
 ContentSources LoadAndValidateGameDataDocuments()
 {

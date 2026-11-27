@@ -81,7 +81,8 @@ void ValidateOnly(const fs::path &source_root, const fs::path &build_root)
     RequireConfiguredRoots(source_root, build_root);
     const auto sources = hs::content::LoadAndValidateGameDataDocuments();
     const auto camera = hs::content::ReadPresentationCamera(sources);
-    static_cast<void>(hs::content::BuildSimulationRules(sources, camera));
+    const auto arena = hs::content::BuildArenaLayout(sources.documents.at("level").at("entries").at(0));
+    static_cast<void>(hs::content::BuildSimulationRules(sources, camera, arena));
     static_cast<void>(hs::content::BuildPresentationCatalog(sources, camera));
     std::cout << "game-data.validated documents=" << sources.documents.size() << '\n';
 }
@@ -95,28 +96,36 @@ void Produce(std::string_view mode, const fs::path &source_root,
     ap::ActionSpec spec;
     spec.action_id = "game-data." + std::string(mode);
     spec.recipe_id = "project-hs.game-data." + std::string(mode);
-    spec.recipe_version = mode == "simulation-payload" ? 5 :
+    spec.recipe_version = mode == "simulation-payload" ? 6 :
                           (mode == "finalize-simulation" || mode == "presentation-payload") ? 3 :
                           mode == "finalize-presentation" ? 2 : 1;
     spec.namespace_path = "game-data/" + std::string(mode);
     std::string filename;
     std::string logical_id;
     std::string bytes;
-    std::string arena_layout_bytes;
-
-    if (mode == "simulation-payload" || mode == "presentation-payload")
+    if (mode == "arena-layout")
+    {
+        bytes = hs::content::EncodeArenaLayoutPayload(hs::content::LoadArenaLayout());
+        filename = "arena_layout.json";
+        logical_id = "game-data/arena-layout";
+        spec.inputs.push_back({"level/arena", hs::content::GameDataCategoryPath("level"),
+                               ap::Sha256Bytes(Bytes(bytes))});
+    }
+    else if (mode == "simulation-payload" || mode == "presentation-payload")
     {
         const bool simulation = mode == "simulation-payload";
         const auto sources = hs::content::LoadScopedGameDataSources(simulation, spec.inputs);
         const auto camera = hs::content::ReadPresentationCamera(sources);
         if (simulation)
         {
-            const auto rules = hs::content::BuildSimulationRules(sources, camera);
+            ap::UpstreamProduct layout_dependency;
+            const ap::ActionResultSnapshot layout_result(build_root, "game-data/arena-layout");
+            const auto arena = hs::content::DecodeArenaLayoutPayload(
+                layout_result.ReadProductBytes("game-data/arena-layout", layout_dependency));
+            spec.upstream.push_back(std::move(layout_dependency));
+            const auto rules = hs::content::BuildSimulationRules(sources, camera, arena);
             const auto payload = hs::EncodeSimulationRules(rules);
             bytes.assign(reinterpret_cast<const char *>(payload.data()), payload.size());
-            arena_layout_bytes = hs::content::EncodeArenaLayoutPayload(
-                {rules.arena_half_extent, rules.arena_boundary, rules.arena_obstacles,
-                 rules.arena_obstacle_count});
             filename = "simulation_rules.payload";
             logical_id = "game-data/simulation-payload";
         }
@@ -175,16 +184,7 @@ void Produce(std::string_view mode, const fs::path &source_root,
     try
     {
         ap::WriteBytes(stage / filename, Bytes(std::string_view(bytes)));
-        std::vector<ap::Product> products;
-        products.push_back(ap::HashProduct(logical_id, filename, stage / filename));
-        if (mode == "simulation-payload")
-        {
-            const auto arena_path = stage / "arena_layout.json";
-            ap::WriteBytes(arena_path, Bytes(std::string_view(arena_layout_bytes)));
-            products.push_back(ap::HashProduct("game-data/arena-layout", "arena_layout.json",
-                                               arena_path));
-        }
-        ap::Publish(build_root, spec, stage, std::move(products));
+        ap::Publish(build_root, spec, stage, {ap::HashProduct(logical_id, filename, stage / filename)});
     }
     catch (...)
     {

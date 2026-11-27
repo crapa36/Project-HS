@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hs/core/process_info.hpp>
 #include <hs/core/result.hpp>
 #include <hs/core/graphics_settings.hpp>
 #include <hs/core/types.hpp>
@@ -57,6 +58,7 @@ struct ApplicationConfig
     float preview_camera_yaw{180.0f};
     float preview_camera_pitch{10.0f};
     float preview_camera_distance{8.0f};
+    std::optional<Float3> preview_camera_target;
     bool vfx_showcase{};
     std::uint32_t skill_vfx_capture{0xFFFFFFFFu};
     std::uint32_t skill_vfx_upgrade_mask{0xFFu};
@@ -107,6 +109,7 @@ struct ApplicationResult
     std::filesystem::path playtest_directory;
 };
 
-[[nodiscard]] ApplicationResult RunApplication(const ApplicationConfig &config);
+[[nodiscard]] ApplicationResult RunApplication(const ApplicationConfig &config,
+    const std::filesystem::path &runtime_directory = CurrentExecutableDirectory());
 
 } // namespace hs

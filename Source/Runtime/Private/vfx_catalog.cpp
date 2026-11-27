@@ -50,7 +50,6 @@ Result VfxCatalog::Bind(const VfxImage &image)
 }
 Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative_fraction,
     VfxPreparedLegacyEvent &prepared, std::vector<std::uint32_t> &emitter_indices,
-    bool particles_replaced, bool mesh_replaced,
     VfxLegacyGroundSuppression ground_suppression) const
 {
     prepared = {};
@@ -87,7 +86,6 @@ Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative
     candidate.event = &event; candidate.definition = definition;
     candidate.parameters = parameters; candidate.forward = forward; candidate.right = right;
     candidate.decorative_fraction = decorative_fraction; candidate.decorative = policy.decorative;
-    candidate.particles_replaced = particles_replaced; candidate.mesh_replaced = mesh_replaced;
     candidate.first_index = old_index_size;
     candidate.importance = policy.importance;
     if (definition->kind != VfxDefinitionKind::Line && ground_suppression.all_particles)
@@ -96,8 +94,7 @@ Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative
     {
         if ((parameters.flags & static_cast<std::uint32_t>(VfxEventFlag::HasTarget)) == 0)
             return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "VFX line has no target.");
-        candidate.required_count = candidate.maximum_required_count = 1;
-        candidate.replacement_counts_ready = true;
+        candidate.required_count = 1;
         prepared = candidate;
         return Result::Success();
     }
@@ -120,64 +117,33 @@ Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative
         if (typed_wavefront && emitter.renderer == VfxRenderer::Ground && emitter.primitive == VfxPrimitive::Ring)
             continue;
         emitter_indices.push_back(emitter_index);
+        if (!candidate.decorative || emitter.renderer == VfxRenderer::Ground) ++candidate.required_count;
     }
     candidate.index_count = emitter_indices.size() - candidate.first_index;
-    if (auto result = SetPreparedReplacements(candidate, emitter_indices,
-            particles_replaced, mesh_replaced); !result)
-        return result;
+    candidate.count = candidate.admitted_count = candidate.index_count - candidate.required_count;
     prepared = candidate;
     return Result::Success();
 }
 
-Result VfxCatalog::SetPreparedReplacements(VfxPreparedLegacyEvent &prepared,
-    std::span<const std::uint32_t> emitter_indices,
+void VfxCatalog::RemoveReplacedEmitters(VfxPreparedLegacyEvent &prepared, std::span<std::uint32_t> emitter_indices,
     bool particles_replaced, bool mesh_replaced) const
 {
-    if (!prepared.definition)
-        return prepared.event ? Result::Failure(ErrorCode::InvalidArgument, "hs_vfx",
-            "Prepared legacy VFX definition is missing.") : Result::Success();
-    if (!prepared.event)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX event is missing.");
-    if (prepared.definition->kind == VfxDefinitionKind::Line)
+    if ((!particles_replaced && !mesh_replaced) || prepared.definition->kind == VfxDefinitionKind::Line) return;
+    if (particles_replaced)
     {
-        prepared.particles_replaced = particles_replaced;
-        prepared.mesh_replaced = mesh_replaced;
-        prepared.maximum_required_count = prepared.required_count = 1;
-        prepared.count = prepared.admitted_count = 0;
-        prepared.replacement_counts_ready = true;
-        return Result::Success();
+        prepared.index_count = prepared.required_count = prepared.count = prepared.admitted_count = 0;
+        return;
     }
-    if (prepared.first_index > emitter_indices.size() ||
-        prepared.index_count > emitter_indices.size() - prepared.first_index)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX range is invalid.");
-    if (prepared.replacement_counts_ready && prepared.particles_replaced == particles_replaced &&
-        prepared.mesh_replaced == mesh_replaced)
-        return Result::Success();
-
-    std::size_t maximum_required_count{}, required_count{}, count{};
-    for (const auto emitter_index : emitter_indices.subspan(prepared.first_index, prepared.index_count))
-    {
-        if (emitter_index < prepared.definition->first_emitter ||
-            emitter_index - prepared.definition->first_emitter >= prepared.definition->emitter_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX emitter index is invalid.");
-        const auto &emitter = image_.emitters[emitter_index];
-        const bool optional = prepared.decorative && emitter.renderer != VfxRenderer::Ground;
-        if (!optional) ++maximum_required_count;
-        if (particles_replaced ||
-            (mesh_replaced && emitter.renderer == VfxRenderer::Mesh &&
-             (emitter.primitive != VfxPrimitive::ShockShell ||
-              prepared.event->asset.value == kExplosiveArrowMain.value)))
-            continue;
-        if (optional) ++count;
-        else ++required_count;
-    }
-    prepared.particles_replaced = particles_replaced;
-    prepared.mesh_replaced = mesh_replaced;
-    prepared.maximum_required_count = maximum_required_count;
-    prepared.required_count = required_count;
-    prepared.count = prepared.admitted_count = count;
-    prepared.replacement_counts_ready = true;
-    return Result::Success();
+    auto indices = emitter_indices.subspan(prepared.first_index, prepared.index_count);
+    const bool replace_shell = prepared.event->asset.value == kExplosiveArrowMain.value;
+    const auto kept = std::remove_if(indices.begin(), indices.end(), [&](std::uint32_t index) {
+        const auto &emitter = image_.emitters[index];
+        return emitter.renderer == VfxRenderer::Mesh && (replace_shell || emitter.primitive != VfxPrimitive::ShockShell);
+    });
+    // Each event owns its slice. Later events keep their offsets in the shared scratch.
+    prepared.index_count = static_cast<std::size_t>(kept - indices.begin());
+    if (!prepared.decorative) prepared.required_count = prepared.index_count;
+    prepared.count = prepared.admitted_count = prepared.index_count - prepared.required_count;
 }
 
 Result VfxCatalog::AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
@@ -185,7 +151,7 @@ Result VfxCatalog::AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
     std::vector<ParticleSpawnCommand> &particles, std::vector<VfxLineSpawnCommand> &lines) const
 {
     if (!prepared.definition) return Result::Success();
-    if (!prepared.event || !prepared.replacement_counts_ready || prepared.admitted_count > prepared.count ||
+    if (!prepared.event || prepared.admitted_count > prepared.count ||
         prepared.first_index > emitter_indices.size() ||
         prepared.index_count > emitter_indices.size() - prepared.first_index)
         return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX range or admission is invalid.");
@@ -197,27 +163,15 @@ Result VfxCatalog::AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
     const auto decorative_fraction = prepared.decorative_fraction;
     if (definition->kind == VfxDefinitionKind::Line)
     {
-        if (prepared.maximum_required_count != 1 || prepared.required_count != 1 ||
-            prepared.count != 0 || prepared.admitted_count != 0 || prepared.index_count != 0)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared VFX line admission is invalid.");
-        if (prepared.required_count)
-            lines.push_back({event.sequence, event.tick, event.position, parameters.target,
-                definition->line_color, definition->line_width * parameters.scale,
-                definition->line_lifetime, definition->line_sprite,
-                definition->line_frame_columns, definition->line_frame_rows,
-                definition->line_uv_repeat, definition->line_scroll_speed,
-                definition->line_primitive});
+        lines.push_back({event.sequence, event.tick, event.position, parameters.target,
+            definition->line_color, definition->line_width * parameters.scale,
+            definition->line_lifetime, definition->line_sprite,
+            definition->line_frame_columns, definition->line_frame_rows,
+            definition->line_uv_repeat, definition->line_scroll_speed,
+            definition->line_primitive});
         return Result::Success();
     }
-    for (const auto emitter_index : emitter_indices.subspan(prepared.first_index, prepared.index_count))
-        if (emitter_index < definition->first_emitter ||
-            emitter_index - definition->first_emitter >= definition->emitter_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX emitter index is invalid.");
-    if (prepared.maximum_required_count > prepared.index_count ||
-        prepared.count > prepared.index_count - prepared.maximum_required_count ||
-        prepared.required_count > prepared.index_count ||
-        prepared.admitted_count > prepared.index_count - prepared.required_count)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_vfx", "Prepared legacy VFX counts exceed the emitter range.");
+    if (!prepared.required_count && !prepared.admitted_count) return Result::Success();
     if (prepared.required_count > particles.max_size() - particles.size() ||
         prepared.admitted_count > particles.max_size() - particles.size() - prepared.required_count)
         throw std::length_error("Prepared legacy VFX output exceeds vector capacity");
@@ -226,11 +180,6 @@ Result VfxCatalog::AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
     for (const auto emitter_index : emitter_indices.subspan(prepared.first_index, prepared.index_count))
     {
         const auto &emitter = image_.emitters[emitter_index];
-        if (prepared.particles_replaced ||
-            (prepared.mesh_replaced && emitter.renderer == VfxRenderer::Mesh &&
-             (emitter.primitive != VfxPrimitive::ShockShell ||
-              event.asset.value == kExplosiveArrowMain.value)))
-            continue;
         const auto index = emitter_index - definition->first_emitter;
         if (decorative && emitter.renderer != VfxRenderer::Ground)
         {

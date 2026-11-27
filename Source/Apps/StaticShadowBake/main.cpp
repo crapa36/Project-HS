@@ -29,7 +29,7 @@
 extern "C"
 {
 __declspec(dllexport) extern const UINT D3D12SDKVersion = 619;
-__declspec(dllexport) extern const char *D3D12SDKPath = ".\\D3D12\\";
+__declspec(dllexport) extern const char *D3D12SDKPath = "..\\D3D12\\";
 }
 
 namespace hs::static_shadow
@@ -117,9 +117,9 @@ int Run(int argc, char **argv)
 
         ap::ActionSpec spec;
         spec.action_id = kAction; spec.namespace_path = kNamespace;
-        spec.recipe_id = "project-hs.render.static-shadow/coarse-fallback-lod2";
-        spec.recipe_version = 1;
-        hs::app::BakeProductInputs inputs(build, generation);
+        spec.recipe_id = "project-hs.render.static-shadow/coarse";
+        spec.recipe_version = 4;
+        hs::app::BakeProductInputs inputs(build, generation, pointer);
         std::set<std::string> dependencies;
         const auto add_closure = [&](std::string root) {
             std::vector<std::string> pending{std::move(root)};
@@ -133,8 +133,8 @@ int Run(int argc, char **argv)
                     if (!hs::app::IsRuntimeSurfaceShaderDependency(id, dependency)) pending.push_back(dependency);
             }
         };
-        // Verify the rules before the shared scene builder decodes them.
-        add_closure("game-data/simulation-rules");
+        // Verify the layout before the shared scene builder decodes it.
+        add_closure("game-data/arena-layout");
         // Static shadow archives must use the same default scene seed as gameplay.
         constexpr std::uint64_t kDefaultGameplaySeed = 1;
         const auto scene = hs::app::WorldTransportScene(generation, kDefaultGameplaySeed);
@@ -152,10 +152,9 @@ int Run(int argc, char **argv)
                 Require(geometry < rd::kEnvironmentMaterialNames.size(), "Invalid static shadow geometry ordinal");
                 if (geometry_seen[geometry]) continue;
                 geometry_seen[geometry] = true;
-                const auto lod = rd::kEnvironmentGeometryLodCount - 1;
-                // Native static shadow capture draws only the terminal fallback page.
+                const auto lod = rd::EnvironmentShadowPage(geometry) % rd::kEnvironmentGeometryLodCount;
                 add_closure("render/" + std::string(rd::kEnvironmentMaterialNames[geometry]) +
-                    "_lod" + std::to_string(lod) + ".rpkg");
+                    (lod ? "_lod" + std::to_string(lod) : "") + ".rpkg");
                 material = rd::EnvironmentGeometryMaterialOrdinal(geometry);
             }
             materials.insert(material);
@@ -196,9 +195,6 @@ int Run(int argc, char **argv)
                 [&](const rd::StaticShadowArchiveDescription &description) {
                     Require(!begun && description.layout_digest == layout, "Native static shadow archive layout differs");
                     index.description = description;
-                    // Fine pages retain the existing runtime static raster/cache producer.
-                    for (std::size_t level = 0; level < 2; ++level)
-                        index.description.levels[level].width = index.description.levels[level].height = 0;
                     const auto &coarse = index.description.levels[2];
                     const auto count = std::uint64_t(coarse.width) * coarse.height;
                     Require(count > 0 && count <= 1'000'000, "Static shadow coarse extent is invalid");

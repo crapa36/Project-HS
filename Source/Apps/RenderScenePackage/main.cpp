@@ -82,37 +82,53 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
     spec.namespace_path = "render/hlod/arena";
     std::map<std::string, ap::ActionResultSnapshot> snapshots;
     const auto arena_bytes = Upstream(build, spec, snapshots,
-        "game-data/simulation-payload", "game-data/arena-layout");
+        "game-data/arena-layout", "game-data/arena-layout");
     const auto arena = hs::content::DecodeArenaLayoutPayload(arena_bytes);
     const auto layout = hs::BuildEnvironmentLayout(arena.half_extent, arena.boundary,
         std::span(arena.obstacles).first(arena.obstacle_count), 0);
     std::vector<hs::geometry_content::SceneHlodCookMember> members;
     for (const auto &member : layout.eligible_static_members)
         members.push_back({layout.instances.at(member.instance_index), member.object_id});
-    std::vector<std::string_view> selected_names;
+    struct SelectedGeometry
+    {
+        std::string_view name;
+        ap::ActionResultSnapshot *snapshot;
+        std::array<std::string, 4> identifiers;
+    };
+    std::vector<SelectedGeometry> selected_geometry;
     for (const auto name : rd::kEnvironmentMaterialNames)
     {
         const auto id = "render/" + std::string(name) + ".rpkg";
         const auto asset_id = hs::MakeAssetId(id);
         if (!std::ranges::any_of(members, [&](const auto &member) { return member.instance.asset_id.value == asset_id.value; })) continue;
-        selected_names.push_back(name);
         const auto action_namespace = "render/" + std::string(name);
         auto &snapshot = snapshots.try_emplace(action_namespace, build, action_namespace).first->second;
-        for (const auto &product_id : {id, "render/geometry/" + std::string(name) + ".rpage",
-                "render/" + std::string(name) + "_lod2.rpkg",
-                "render/geometry/" + std::string(name) + "_lod2.rpage"})
+        SelectedGeometry selected{name, &snapshot, {
+            id,
+            "render/geometry/" + std::string(name) + ".rpage",
+            "render/" + std::string(name) + "_lod2.rpkg",
+            "render/geometry/" + std::string(name) + "_lod2.rpage"}};
+        for (const auto &product_id : selected.identifiers)
         {
-            ap::UpstreamProduct dependency;
-            fs::path path;
-            snapshot.ReadProduct(product_id, dependency, path);
-            spec.upstream.push_back(std::move(dependency));
+            const auto &metadata = snapshot.ProductMetadata(product_id);
+            spec.upstream.push_back({product_id, metadata.at("digest").get<std::string>(),
+                metadata.at("size").get<std::uint64_t>(),
+                build / "Actions" / action_namespace / "result.json"});
         }
+        selected_geometry.push_back(std::move(selected));
     }
     std::ranges::sort(spec.inputs, {}, &ap::Input::logical_id);
     std::ranges::sort(spec.upstream, {}, &ap::UpstreamProduct::logical_id);
     phase("inputs");
     if (!exhaustive_geometry_error && Current(build, spec, layout.eligible_digest))
     {
+        for (const auto &selected : selected_geometry)
+            for (const auto &id : selected.identifiers)
+            {
+                ap::UpstreamProduct ignored;
+                fs::path path;
+                selected.snapshot->ReadProduct(id, ignored, path);
+            }
         phase("current_hit");
         return;
     }
@@ -121,19 +137,19 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
     // Geometry expansion is only needed for a miss; each decoder consumes verified bytes.
     struct Source { std::string id; rd::GeometryData geometry, coarse; std::vector<std::string> materials; bool coarse_material_matches{}; };
     std::map<std::uint64_t, Source> assets;
-    for (const auto name : selected_names)
+    for (const auto &selected : selected_geometry)
     {
-        const auto id = "render/" + std::string(name) + ".rpkg";
+        const auto name = selected.name;
+        const auto &id = selected.identifiers[0];
         const auto asset_id = hs::MakeAssetId(id);
-        const auto action_namespace = "render/" + std::string(name);
-        const auto &snapshot = snapshots.at(action_namespace);
+        const auto &snapshot = *selected.snapshot;
         ap::UpstreamProduct dependency;
         const auto package_bytes = snapshot.ReadProductBytes(id, dependency);
         const auto package = rd::ReadPackage(Bytes(package_bytes), asset_id);
         const auto metadata_chunk = std::ranges::find(package.chunks, rd::ChunkType::GeometryMetadata, &rd::ChunkView::type);
         Require(metadata_chunk != package.chunks.end(), "source geometry metadata missing");
         const auto metadata = rd::DecodeGeometryMetadata(metadata_chunk->bytes, package.dependencies, id);
-        const auto page_id = "render/geometry/" + std::string(name) + ".rpage";
+        const auto &page_id = selected.identifiers[1];
         const auto page_bytes = snapshot.ReadProductBytes(page_id, dependency);
         auto geometry = rd::DecodeGeometryPage(Bytes(page_bytes), hs::MakeAssetId(page_id), metadata);
         std::uint32_t selectors{};
@@ -148,7 +164,7 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
         Require(material_id == rd::MaterialProduct(
             rd::kAuthoredMaterialNames[rd::EnvironmentGeometryMaterialOrdinal(ordinal)]),
             "source canonical material does not match its geometry");
-        const auto coarse_id = "render/" + std::string(name) + "_lod2.rpkg";
+        const auto &coarse_id = selected.identifiers[2];
         const auto coarse_bytes = snapshot.ReadProductBytes(coarse_id, dependency);
         const auto coarse_package = rd::ReadPackage(Bytes(coarse_bytes), hs::MakeAssetId(coarse_id));
         const auto coarse_metadata_chunk = std::ranges::find(coarse_package.chunks,
@@ -163,7 +179,7 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
             "authored LOD canonical material reference missing");
         const auto &coarse_material = coarse_package.dependencies[rd::DecodeGeometryMaterialReference(
             coarse_reference->bytes, coarse_package.dependencies)];
-        const auto coarse_page_id = "render/geometry/" + std::string(name) + "_lod2.rpage";
+        const auto &coarse_page_id = selected.identifiers[3];
         const auto coarse_page_bytes = snapshot.ReadProductBytes(coarse_page_id, dependency);
         auto coarse = rd::DecodeGeometryPage(Bytes(coarse_page_bytes), hs::MakeAssetId(coarse_page_id), coarse_metadata);
         assets.emplace(asset_id.value, Source{id, std::move(geometry), std::move(coarse),
@@ -180,7 +196,8 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
     const auto cooked = hs::geometry_content::CookSceneHlod(hs::MakeAssetId(kSceneId), layout.abi,
         layout.eligible_digest, members, sources, "render/hlod/arena/page", options);
     phase("cook");
-    // CookSceneHlod validates the complete scene/page payload before returning.
+    Require(cooked.pages.size() == cooked.scene.pages.size(), "page component count");
+    const auto scene_bytes = rd::EncodeSceneHlod(cooked.scene);
     const auto stage = ap::CreateStage(build / "Actions" / spec.namespace_path);
     try
     {
@@ -196,11 +213,10 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
         {
             const auto &id = cooked.scene.pages[i].logical_id;
             const auto filename = fs::path(id).filename().string();
-            const auto bytes = rd::BuildGeometryPage(hs::MakeAssetId(id), cooked.scene.dependencies, cooked.pages[i]);
+            const auto bytes = rd::EncodeSceneHlodPage(cooked.scene, i, cooked.pages[i]);
             products.push_back(write_product(id, filename, bytes));
         }
-        const auto bytes = rd::EncodeSceneHlod(cooked.scene);
-        auto product = write_product(std::string(kSceneId), "arena.shl1", bytes);
+        auto product = write_product(std::string(kSceneId), "arena.shl1", scene_bytes);
         for (const auto &page : cooked.scene.pages) product.dependencies.push_back(page.logical_id);
         product.dependencies.push_back("game-data/arena-layout");
         products.push_back(std::move(product));

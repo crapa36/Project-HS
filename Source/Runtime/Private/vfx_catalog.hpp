@@ -86,10 +86,10 @@ struct VfxPreparedLegacyEvent
     const CookedVfxDefinition *definition{};
     VfxEventParameters parameters{};
     Float3 forward{}, right{};
-    std::size_t first_index{}, index_count{}, maximum_required_count{}, required_count{}, count{}, admitted_count{};
+    std::size_t first_index{}, index_count{}, required_count{}, count{}, admitted_count{};
     std::uint32_t importance{};
     float decorative_fraction{1};
-    bool decorative{}, particles_replaced{}, mesh_replaced{}, replacement_counts_ready{};
+    bool decorative{};
 };
 
 class VfxCatalog
@@ -111,10 +111,9 @@ class VfxCatalog
     // A failed activation is terminal; discard its emitter scratch.
     [[nodiscard]] Result PrepareEvent(const PresentationEvent &event, float decorative_fraction,
         VfxPreparedLegacyEvent &prepared, std::vector<std::uint32_t> &emitter_indices,
-        bool particles_replaced = false, bool mesh_replaced = false,
-        VfxLegacyGroundSuppression ground_suppression = {}) const;
-    [[nodiscard]] Result SetPreparedReplacements(VfxPreparedLegacyEvent &prepared,
-        std::span<const std::uint32_t> emitter_indices,
+        VfxLegacyGroundSuppression ground_suppression) const;
+    void RemoveReplacedEmitters(VfxPreparedLegacyEvent &prepared,
+        std::span<std::uint32_t> emitter_indices,
         bool particles_replaced, bool mesh_replaced) const;
     [[nodiscard]] Result AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
         std::span<const std::uint32_t> emitter_indices,

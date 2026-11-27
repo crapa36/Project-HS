@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -1466,11 +1467,14 @@ struct VfxSessionState
             seen_persistent_bursts_.end(), PersistentBurstKey{stable_id, visual_kind});
     }
 
-    // First source row owns each new episode; return accepted rows in source order.
-    void SelectUnseenPersistentBurstOwners(std::span<const VfxPersistentInput> owners,
-        std::vector<std::size_t> &indices) const
+    // Prepare the next retained key set before restoring source order for emission.
+    void PreparePersistentBursts(std::span<const VfxPersistentInput> owners, std::vector<std::size_t> &indices)
     {
         indices.clear();
+        prepared_persistent_bursts_.clear();
+        const auto key = [&](std::size_t index) {
+            return PersistentBurstKey{owners[index].stable_id, owners[index].source_visual_kind};
+        };
         for (std::size_t index = 0; index < owners.size(); ++index)
         {
             const auto &owner = owners[index];
@@ -1478,88 +1482,40 @@ struct VfxSessionState
                 !HasPersistentBurst(owner.stable_id, owner.source_visual_kind))
                 indices.push_back(index);
         }
+        if (indices.empty()) return;
         std::ranges::sort(indices, [&](std::size_t a, std::size_t b) {
-            const auto &left = owners[a];
-            const auto &right = owners[b];
-            if (left.stable_id != right.stable_id) return left.stable_id < right.stable_id;
-            if (left.source_visual_kind != right.source_visual_kind)
-                return left.source_visual_kind < right.source_visual_kind;
-            return a < b;
+            const auto left = key(a), right = key(b);
+            return left == right ? a < b : left < right;
         });
-        const auto duplicates = std::unique(indices.begin(), indices.end(), [&](std::size_t a, std::size_t b) {
-            return owners[a].stable_id == owners[b].stable_id &&
-                owners[a].source_visual_kind == owners[b].source_visual_kind;
-        });
-        indices.erase(duplicates, indices.end());
+        indices.erase(std::unique(indices.begin(), indices.end(),
+            [&](std::size_t a, std::size_t b) { return key(a) == key(b); }), indices.end());
+        ReserveTo(prepared_persistent_bursts_, CheckedAdd(seen_persistent_bursts_.size(), indices.size()));
+        const auto new_keys = indices | std::views::transform(key);
+        std::merge(seen_persistent_bursts_.begin(), seen_persistent_bursts_.end(),
+            new_keys.begin(), new_keys.end(), std::back_inserter(prepared_persistent_bursts_));
         std::ranges::sort(indices);
     }
 
-    // Query the already prepared current/previous source owners, independently of typed quality.
-    void RetireUnownedPersistentBursts(bool has_current_snapshot, Tick current_tick,
-        auto &&has_live_owner) noexcept
+    void RetireUnownedPersistentBursts(Tick current_tick, bool new_pair, auto &&has_live_owner)
     {
-        if (!has_current_snapshot) return;
-        if (has_status_burst_tick && current_tick < last_status_burst_tick)
-        {
-            std::erase_if(seen_persistent_bursts_, [](const auto &key) {
-                return IsPersistentStatusBurstKind(key.visual_kind);
-            });
-            last_status_burst_tick = current_tick;
+        if (last_status_burst_tick_ && current_tick < *last_status_burst_tick_)
+            seen_persistent_bursts_.clear();
+        else if (new_pair)
+            std::erase_if(seen_persistent_bursts_, [&](const auto &key) { return !has_live_owner(key); });
+        else
             return;
-        }
-        last_status_burst_tick = current_tick;
-        has_status_burst_tick = true;
-        std::erase_if(seen_persistent_bursts_, [&](const auto &key) {
-            if (!IsPersistentStatusBurstKind(key.visual_kind)) return false;
-            return !has_live_owner(key);
-        });
+        last_status_burst_tick_ = current_tick;
     }
 
-    void ReservePersistentBursts(std::size_t additional_keys)
+    void CommitPersistentBursts(const std::vector<ParticleSpawnCommand> &commands,
+        std::vector<ParticleSpawnCommand> &destination)
     {
-        if (!additional_keys) return;
-        ReserveTo(new_persistent_burst_keys_, additional_keys);
-        ReserveTo(merged_persistent_burst_keys_, CheckedAdd(seen_persistent_bursts_.size(), additional_keys));
-    }
-
-    // The staged command vector must be independent of destination. All allocating work
-    // completes before tombstones or retained commands are published.
-    [[nodiscard]] bool CommitPersistentBursts(std::span<const PersistentBurstKey> keys,
-        const std::vector<ParticleSpawnCommand> &commands, std::vector<ParticleSpawnCommand> &destination)
-    {
-        if (std::addressof(commands) == std::addressof(destination)) return false;
-        if (keys.empty()) return commands.empty();
-        struct ClearScratch
-        {
-            std::vector<PersistentBurstKey> &new_keys;
-            std::vector<PersistentBurstKey> &merged_keys;
-            ~ClearScratch() { new_keys.clear(); merged_keys.clear(); }
-        } clear_scratch{new_persistent_burst_keys_, merged_persistent_burst_keys_};
-
-        ReserveTo(new_persistent_burst_keys_, keys.size());
-        for (const auto &key : keys) new_persistent_burst_keys_.push_back(key);
-        std::sort(new_persistent_burst_keys_.begin(), new_persistent_burst_keys_.end());
-        for (std::size_t index = 0; index < new_persistent_burst_keys_.size(); ++index)
-        {
-            const auto &key = new_persistent_burst_keys_[index];
-            if (!key.stable_id || (index && key == new_persistent_burst_keys_[index - 1]))
-                return false;
-        }
-        const auto needed_keys = CheckedAdd(seen_persistent_bursts_.size(), new_persistent_burst_keys_.size());
-        const auto needed_commands = CheckedAdd(destination.size(), commands.size());
-
-        ReserveTo(merged_persistent_burst_keys_, needed_keys);
-        std::set_union(seen_persistent_bursts_.begin(), seen_persistent_bursts_.end(),
-            new_persistent_burst_keys_.begin(), new_persistent_burst_keys_.end(),
-            std::back_inserter(merged_persistent_burst_keys_));
-        // A smaller union means a new key was already published.
-        if (merged_persistent_burst_keys_.size() != needed_keys) return false;
-
-        ReserveTo(destination, needed_commands);
+        if (prepared_persistent_bursts_.empty()) return;
+        ReserveTo(destination, CheckedAdd(destination.size(), commands.size()));
         static_assert(std::is_nothrow_copy_constructible_v<ParticleSpawnCommand>);
-        seen_persistent_bursts_.swap(merged_persistent_burst_keys_);
-        for (const auto &command : commands) destination.push_back(command);
-        return true;
+        destination.insert(destination.end(), commands.begin(), commands.end());
+        seen_persistent_bursts_.swap(prepared_persistent_bursts_);
+        prepared_persistent_bursts_.clear();
     }
 
     // Canonical and queued output rows; frame scratch and actual allocator/RSS are separate.
@@ -1582,8 +1538,6 @@ struct VfxSessionState
     std::uint64_t next_native_batch_sequence{1};
     bool has_committed_stateful_target{};
     bool particle_reset_pending{};
-    Tick last_status_burst_tick{};
-    bool has_status_burst_tick{};
 
     template<class HeldBytesFn>
     void SelectBirthRows(std::array<std::size_t, 3> &rows,
@@ -1601,8 +1555,8 @@ struct VfxSessionState
 
   private:
     std::vector<PersistentBurstKey> seen_persistent_bursts_;
-    std::vector<PersistentBurstKey> new_persistent_burst_keys_;
-    std::vector<PersistentBurstKey> merged_persistent_burst_keys_;
+    std::vector<PersistentBurstKey> prepared_persistent_bursts_;
+    std::optional<Tick> last_status_burst_tick_;
 
     static std::size_t CheckedAdd(std::size_t value, std::size_t increment)
     {
@@ -1720,18 +1674,6 @@ struct VfxSessionState
         return true;
     }
 
-    bool MarkPersistentBurst(std::uint64_t stable_id, std::uint8_t visual_kind)
-    {
-        if (!stable_id) return false;
-        const PersistentBurstKey key{stable_id, visual_kind};
-        const auto position = std::lower_bound(seen_persistent_bursts_.begin(),
-            seen_persistent_bursts_.end(), key);
-        if (position != seen_persistent_bursts_.end() && *position == key) return false;
-        const auto index = static_cast<std::size_t>(position - seen_persistent_bursts_.begin());
-        ReserveTo(seen_persistent_bursts_, CheckedAdd(seen_persistent_bursts_.size(), 1));
-        seen_persistent_bursts_.insert(seen_persistent_bursts_.begin() + index, key);
-        return true;
-    }
 
     void ClearDecoded() noexcept { decoded.Clear(); }
 
@@ -1770,16 +1712,6 @@ struct VfxSessionState
         return true;
     }
 
-    void ReserveSurfaceCaptures(std::size_t additional_profile_rows)
-    {
-        const auto surface = ActiveEffectStore::Profile::EntitySurface;
-        const auto capture_rows = CheckedAdd(active_effects.ProfileEvents(surface).size(),
-            additional_profile_rows);
-        // Every queued surface event can transfer to one retained capture after CPU acceptance.
-        vfx_retained_size::ReserveAppend(decoded.entity_surface_captures, capture_rows);
-        static_assert(std::is_nothrow_move_constructible_v<RetainedVfxEntitySurfaceCapture>);
-    }
-
     [[nodiscard]] bool CommitPreparedActivation(DecodedVfxState &prepared_births,
         ActiveEffectStore::PreparedAppendBatch &prepared_profiles, bool commit_profiles)
     {
@@ -1787,8 +1719,12 @@ struct VfxSessionState
         if (std::addressof(prepared_births) == std::addressof(decoded) ||
             (commit_profiles && !active_effects.CanCommitAppendBatch(prepared_profiles)))
             return false;
-        ReserveSurfaceCaptures(commit_profiles ?
-            prepared_profiles.AdditionalProfileRows(ActiveEffectStore::Profile::EntitySurface) : 0);
+        // Each queued surface event can transfer to one retained capture after publication.
+        constexpr auto surface = ActiveEffectStore::Profile::EntitySurface;
+        const auto capture_rows = CheckedAdd(active_effects.ProfileEvents(surface).size(),
+            commit_profiles ? prepared_profiles.AdditionalProfileRows(surface) : 0);
+        vfx_retained_size::ReserveAppend(decoded.entity_surface_captures, capture_rows);
+        static_assert(std::is_nothrow_move_constructible_v<RetainedVfxEntitySurfaceCapture>);
         if (!AppendPreparedBirths(prepared_births)) return false;
         if (commit_profiles && !active_effects.CommitPreparedAppendBatch(prepared_profiles)) return false;
         raw_events.AcknowledgeActivation();
@@ -1838,10 +1774,8 @@ struct VfxSessionState
         has_committed_stateful_target = false;
         particle_reset_pending = false;
         seen_persistent_bursts_.clear();
-        new_persistent_burst_keys_.clear();
-        merged_persistent_burst_keys_.clear();
-        last_status_burst_tick = 0;
-        has_status_burst_tick = false;
+        prepared_persistent_bursts_.clear();
+        last_status_burst_tick_.reset();
         raw_events.DiscardBeforeSession(session_id);
         return true;
     }

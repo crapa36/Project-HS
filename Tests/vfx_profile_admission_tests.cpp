@@ -207,7 +207,6 @@ void TestVfxProfileAdmission()
     ground_recipes[0].kind = VfxGroundRecipeKind::SafeSector;
     Require(runtime_detail::ClassifyCosmeticVfxEventProfiles(image, 1, Bit(Profile::Ground), false) == 0);
     effects[0].timing_kind = 1;
-    ground_recipes[0].timing_kind = 1;
     ground_recipes[0].kind = VfxGroundRecipeKind::Preview;
     Require(runtime_detail::ClassifyCosmeticVfxEventProfiles(image, 1, Bit(Profile::Ground), false) == 0);
 

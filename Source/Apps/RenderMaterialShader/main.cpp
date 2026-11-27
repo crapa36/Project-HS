@@ -268,8 +268,6 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                       "Content/Shaders/adaptive_shading.hlsl", L"AdaptiveShadingRateCS", L"cs_6_0"},
         ProgramOutput{"render/shader/layered_translucency_peel_front_ps.dxil", "layered_translucency_peel_front_ps.dxil",
                       "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyPeelFrontPS", L"ps_6_0"},
-        ProgramOutput{"render/shader/layered_translucency_gather_exit_depth_ps.dxil", "layered_translucency_gather_exit_depth_ps.dxil",
-                      "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyGatherExitDepthPS", L"ps_6_0"},
         ProgramOutput{"render/shader/layered_translucency_accumulate_unpeeled_ps.dxil", "layered_translucency_accumulate_unpeeled_ps.dxil",
                       "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyAccumulateUnpeeledPS", L"ps_6_0"},
         ProgramOutput{"render/shader/layered_translucency_composite_front_ps.dxil", "layered_translucency_composite_front_ps.dxil",

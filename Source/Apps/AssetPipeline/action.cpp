@@ -246,12 +246,8 @@ void ValidateActionResult(const Json &result, std::string_view namespace_path,
             result.at("action_id").is_string(), "upstream ActionResult schema mismatch");
     Require(IsActionId(result.at("action_id").get<std::string>()),
             "upstream ActionResult has an invalid flat action ID");
-    if (result.contains("namespace_path"))
-        Require(result.at("namespace_path") == std::string(namespace_path),
-                "upstream ActionResult namespace mismatch");
-    else
-        Require(namespace_path == "audio" && result.at("action_id") == "audio",
-                "upstream ActionResult namespace is missing");
+    Require(result.at("namespace_path").get_ref<const std::string &>() == namespace_path,
+            "upstream ActionResult namespace mismatch");
     const auto id = result.at("product_set_id").get<std::string>();
     Require(IsProductSetId(id), "invalid upstream ProductSetId");
     const auto &products = result.at("products");
@@ -452,7 +448,7 @@ namespace
 struct ProducerRecipe
 {
     std::string identity;
-    std::vector<fs::path> dependencies;
+    fs::path executable;
 };
 
 const ProducerRecipe &CurrentProducerRecipe()
@@ -460,9 +456,8 @@ const ProducerRecipe &CurrentProducerRecipe()
     // The linked executable captures implementation changes without re-reading source dependencies.
     static const ProducerRecipe recipe = [] {
         ProducerRecipe result;
-        const auto executable = CurrentExecutablePath();
-        result.dependencies = {executable};
-        result.identity = Sha256File(executable);
+        result.executable = CurrentExecutablePath();
+        result.identity = Sha256File(result.executable);
         return result;
     }();
     return recipe;
@@ -853,12 +848,13 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
             VerifyPublished(published, products);
         }
     }
-    std::string depfile = EscapeDepfile(result_path) + ":";
+    std::set<fs::path> prerequisites{CurrentProducerRecipe().executable};
     for (const auto &input : inputs)
-        depfile += " " + EscapeDepfile(input.path);
+        prerequisites.insert(input.path);
     for (const auto &entry : upstream)
-        depfile += " " + EscapeDepfile(entry.result_path);
-    for (const auto &path : CurrentProducerRecipe().dependencies)
+        prerequisites.insert(entry.result_path);
+    std::string depfile = EscapeDepfile(result_path) + ":";
+    for (const auto &path : prerequisites)
         depfile += " " + EscapeDepfile(path);
     depfile += '\n';
     AtomicWriteIfDifferent(actions / "result.d", depfile);
@@ -867,6 +863,7 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
         {"schema_version", 1},
         {"action_id", spec.action_id},
         {"action_key", key},
+        {"namespace_path", spec.namespace_path},
         {"recipe_id", spec.recipe_id},
         {"recipe_version", spec.recipe_version},
         {"inputs", Json::array()},
@@ -874,8 +871,6 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
         {"product_set_id", id},
         {"products", Json::array()},
     };
-    if (spec.include_namespace_field)
-        result["namespace_path"] = spec.namespace_path;
     result["recipe_identity"] = CurrentProducerRecipe().identity;
     for (const auto &input : inputs)
         result["inputs"].push_back({{"logical_id", input.logical_id},

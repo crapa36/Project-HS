@@ -3,6 +3,7 @@
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 #include <hs/presentation/meadow_surface.hpp>
+#include <hs/render_data/terrain_source_constants.hpp>
 namespace hs::runtime_detail
 {
 AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &clips,
@@ -83,15 +84,15 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             Entry entry{}; entry.mesh = RenderMesh::Archer;
             entry.group = Group::Vfx;
             entry.fixed_pose = true;
+            entry.owner_kind = TestRoomPersistentKind(lookup.effect_id, effect);
             if (lookup.handle == vfx.entity_surface_routes.phase_effect || lookup.handle == vfx.entity_surface_routes.death_effect ||
-                TestRoomPersistentKind(lookup.effect_id, effect) == PersistentVfxKind::BossPhaseTransition)
+                entry.owner_kind == PersistentVfxKind::BossPhaseTransition)
                 entry.mesh = RenderMesh::BossFinal;
             entry.name = std::format("VFX {:016x} / {}", lookup.effect_id,
-                effect.input_mode == 0 ? "event" : TestRoomPersistentKind(lookup.effect_id, effect) ? "owner" : "unmapped owner");
+                effect.input_mode == 0 ? "event" : entry.owner_kind ? "owner" : "unmapped owner");
             entry.duration = std::isfinite(effect.seconds) && effect.seconds > 0 ? effect.seconds : 2;
             entry.effect_id = lookup.effect_id; entry.effect_handle = lookup.handle; entry.payload_kind = effect.payload_kind;
             entry.screen_effect = IsVfxTypedScreenEffect(vfx, lookup.handle);
-            entry.owner_kind = TestRoomPersistentKind(lookup.effect_id, effect);
             if (entry.owner_kind == PersistentVfxKind::EnemyBleedStatus || entry.owner_kind == PersistentVfxKind::EnemyBurnStatus ||
                 entry.owner_kind == PersistentVfxKind::EnemySlowStatus || entry.owner_kind == PersistentVfxKind::EnemyMarkStatus)
                 entry.mesh = RenderMesh::MonsterMelee;
@@ -116,6 +117,7 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
         }
         // Sort only layout indices: station IDs and all catalog ordinals remain stable.
         float row_front = 3.0f;
+        constexpr float meadow_exhibit_half_extent = 12.0f;
         float min_x = 0.0f, max_x = 0.0f, max_z = 0.0f;
         for (unsigned zone = 0; zone < 3; ++zone)
         {
@@ -226,12 +228,16 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
                 entry.mesh == RenderMesh::EnemyProjectile) entry.capture_distance = 2;
             if (entry.mesh == RenderMesh::MeadowSurface || entry.mesh == RenderMesh::Ground)
                 entry.capture_distance = 32;
+            if (entry.mesh == RenderMesh::MeadowSurface)
+            {
+                constexpr float scale = meadow_exhibit_half_extent / render_data::kMeadowLandscapeHalfExtent;
+                entry.scale = {scale, scale, scale};
+            }
             if (entry.mesh == RenderMesh::BossFiveMinute || entry.mesh == RenderMesh::BossTenMinute ||
                 entry.mesh == RenderMesh::BossFinal || entry.mesh == RenderMesh::TreeTrunk || entry.mesh == RenderMesh::TreeCanopy)
                 entry.capture_distance = 18;
         }
-        // Meadow ground and water replace the flat floor inside their authored
-        // 24 m footprints, just as they do in the normal environment layout.
+        // Leave the two terrain exhibits open in the room floor.
         // Leave enough ground around edge exhibits for the normal viewing camera.
         constexpr float floor_margin = 16.0f;
         const float floor_left = min_x - floor_margin;
@@ -243,7 +249,7 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             RenderInstance floor{}; floor.mesh = RenderMesh::Ground;
             floor.scale = {right - left, .1f, back - front};
             floor.position = {(left + right) * .5f, -.055f, (front + back) * .5f};
-            floor.environment_seed = kMeadowSurfaceSeed;
+            floor.environment_seed = render_data::kMeadowSurfaceSeed;
             floor.stable_id = 0x545354524f4f4d01ull + floors.size();
             PopulateRenderInstanceRevisions(floor);
             floors.push_back(floor);
@@ -254,11 +260,11 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
         std::ranges::sort(meadow, {}, [](const Entry *entry) { return entry->position.z; });
         for (const auto *entry : meadow)
         {
-            const float front = entry->position.z - 12.0f;
-            const float back = entry->position.z + 12.0f;
+            const float front = entry->position.z - meadow_exhibit_half_extent;
+            const float back = entry->position.z + meadow_exhibit_half_extent;
             add_floor(floor_left, floor_right, floor_front, front);
-            add_floor(floor_left, entry->position.x - 12.0f, front, back);
-            add_floor(entry->position.x + 12.0f, floor_right, front, back);
+            add_floor(floor_left, entry->position.x - meadow_exhibit_half_extent, front, back);
+            add_floor(entry->position.x + meadow_exhibit_half_extent, floor_right, front, back);
             floor_front = back;
         }
         add_floor(floor_left, floor_right, floor_front, floor_end);

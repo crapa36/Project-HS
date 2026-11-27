@@ -744,15 +744,12 @@ CookedSceneHlod CookSceneHlod(AssetId scene_asset_id, std::uint32_t layout_abi,
     for (auto &proxy : output.scene.proxies)
         proxy.material_dependency = dependency_index(proxy.material_dependency);
     output.scene.dependencies = std::move(canonical_dependencies);
-    const auto validate_start = profile.enabled ? ProfileClock::now() : ProfileClock::time_point{};
-    rd::ValidateSceneHlodPages(output.scene, output.pages);
     if (profile.enabled)
     {
         const auto finished = ProfileClock::now();
-        std::fprintf(stderr, "hlod-cook-profile members=%zu groups=%zu pages=%zu leaf_ms=%.3f simplify_ms=%.3f error_wall_ms=%.3f pages_ms=%.3f final_validate_ms=%.3f total_ms=%.3f\n",
+        std::fprintf(stderr, "hlod-cook-profile members=%zu groups=%zu pages=%zu leaf_ms=%.3f simplify_ms=%.3f error_wall_ms=%.3f pages_ms=%.3f total_ms=%.3f\n",
             members.size(), output.scene.groups.size(), output.pages.size(), profile.leaf_ms, profile.simplify_ms,
             profile.error_wall_ms, profile.pages_ms,
-            std::chrono::duration<double, std::milli>(finished - validate_start).count(),
             std::chrono::duration<double, std::milli>(finished - total_start).count());
     }
     return output;

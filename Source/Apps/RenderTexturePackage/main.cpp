@@ -26,12 +26,12 @@ struct TextureSpec
     rd::TextureDescription description;
 };
 constexpr TextureSpec kSpecs[] = {
-    {"terrain_gaussian", {2048, 2048, 4, 12, rd::kTextureFormatBc7}},
+    {"terrain_gaussian", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc7}},
     {"terrain_histogram", {HS_TERRAIN_HISTOGRAM_WIDTH, HS_TERRAIN_HISTOGRAM_HEIGHT, HS_TERRAIN_HISTOGRAM_LAYERS, 1, rd::kTextureFormatRgba32Float}},
-    {"terrain_surface", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"terrain_normal", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"terrain_detail", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"terrain_height", {2048, 2048, 4, 12, rd::kTextureFormatBc4}},
+    {"terrain_surface", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
+    {"terrain_normal", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
+    {"terrain_detail", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
+    {"terrain_height", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc4}},
     {"rock_basecolor", {2048, 2048, 4, 12, rd::kTextureFormatBc7Srgb}},
     {"rock_surface", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
     {"rock_normal", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
@@ -49,6 +49,7 @@ constexpr TextureSpec kSpecs[] = {
     {"ground_detail_basecolor", {2048, 2048, 2, 12, rd::kTextureFormatBc7Srgb}},
     {"ground_detail_surface", {2048, 2048, 2, 12, rd::kTextureFormatBc5}},
     {"ground_detail_normal", {2048, 2048, 2, 12, rd::kTextureFormatBc5}},
+    {"water_normal", {2048, 2048, 1, 12, rd::kTextureFormatBc5}},
 };
 
 std::string SourceId(const TextureSpec &texture)

@@ -2,11 +2,11 @@
 #include <hs/render_data/render_snapshot_storage.hpp>
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
-#include <hs/game_rules/simulation_rules_io.hpp>
+#include "../AssetPipeline/action.hpp"
+#include "../Content/arena_layout_payload.hpp"
 #endif
 #include <hs/presentation/environment_layout.hpp>
 
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,23 +17,21 @@ namespace hs::app
 std::shared_ptr<const StaticRenderScene> WorldTransportScene(
     const SelectedGeneration &generation, std::uint64_t seed)
 {
-    std::filesystem::path rules_path;
-    const auto required = generation.Require("game-data/simulation-rules", rules_path);
+    std::filesystem::path layout_path;
+    const auto required = generation.Require("game-data/arena-layout", layout_path);
     if (!required) throw std::runtime_error(std::string(required.Message()));
-    SimulationRules rules;
-    const auto loaded = LoadSimulationRules(rules_path, rules);
-    if (!loaded) throw std::runtime_error(std::string(loaded.Message()));
-    return WorldTransportScene(rules,generation.id,seed);
+    const auto layout = content::DecodeArenaLayoutPayload(asset_pipeline::ReadBytes(layout_path));
+    return WorldTransportScene(layout.half_extent, layout.boundary,
+        std::span(layout.obstacles).first(layout.obstacle_count), generation.id, seed);
 }
 #endif
 
 std::shared_ptr<const StaticRenderScene> WorldTransportScene(
-    const SimulationRules &rules, std::string_view content_id, std::uint64_t seed)
+    float half_extent, const ArenaBoundary &boundary,
+    std::span<const ArenaObstacle2D> obstacles, std::string_view content_id,
+    std::uint64_t seed)
 {
-    if (rules.arena_obstacle_count > rules.arena_obstacles.size())
-        throw std::runtime_error("simulation rules contain an invalid obstacle count");
-    auto layout = BuildEnvironmentLayout(rules.arena_half_extent, rules.arena_boundary,
-        std::span(rules.arena_obstacles).first(rules.arena_obstacle_count), seed);
+    auto layout = BuildEnvironmentLayout(half_extent, boundary, obstacles, seed);
     if (layout.eligible_static_members.empty())
         throw std::runtime_error("production arena has no HLOD eligible static members");
     auto scene = std::make_unique<StaticRenderSceneStorage>();

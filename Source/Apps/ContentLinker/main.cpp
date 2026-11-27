@@ -253,7 +253,7 @@ void Link(const fs::path &build_root, const fs::path &font_path,
         retained.bytes=bulk.snapshot->ReadProductBytes(bulk.id,retained.dependency);
         geometry_catalog.AddMetadata(bulk.id,Bytes(retained.bytes));
     }
-    const auto pack_path = build_root / "bin" / HS_SHIPPING_PACK_RELATIVE_PATH;
+    const auto pack_path = build_root / HS_SHIPPING_PACK_RELATIVE_PATH;
     ap::MakeDirectory(pack_path.parent_path());
     const auto stage=ap::CreateStage(pack_path.parent_path());
     try

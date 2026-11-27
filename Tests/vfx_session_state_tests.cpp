@@ -471,103 +471,44 @@ void CheckOwnerRefreshExpiry()
         "compaction must retain only the expected Ribbon-owned row");
 }
 
-void CheckPersistentBurstCommit()
-{
-    hs::runtime_detail::VfxSessionState state;
-    state.Synchronize(3);
-    using Key = hs::runtime_detail::VfxSessionState::PersistentBurstKey;
-    const std::array empty_output_key{Key{41, 2}};
-    const std::vector<hs::ParticleSpawnCommand> no_commands;
-    std::vector<hs::ParticleSpawnCommand> destination;
-    Check(state.CommitPersistentBursts(empty_output_key, no_commands, destination) &&
-          state.HasPersistentBurst(41, 2) && destination.empty(),
-          "an activated empty burst still records its persistent episode");
-    Check(!state.CommitPersistentBursts(empty_output_key, no_commands, destination) &&
-          !state.MarkPersistentBurst(41, 2),
-          "a committed empty burst cannot be revived by later output or quality changes");
-
-    const std::array keys{Key{42, 3}, Key{43, 4}};
-    std::vector<hs::ParticleSpawnCommand> staged(2);
-    staged[0].sequence = 11; staged[0].seed = 101;
-    staged[1].sequence = 12; staged[1].seed = 102;
-    Check(state.CommitPersistentBursts(keys, staged, destination) && destination.size() == 2 &&
-          destination[0].sequence == 11 && destination[1].sequence == 12 &&
-          state.HasPersistentBurst(42, 3) && state.HasPersistentBurst(43, 4),
-          "burst keys and staged commands commit once in stable input order");
-    const std::array out_of_order{Key{49, 1}, Key{45, 4}, Key{47, 2}};
-    Check(state.CommitPersistentBursts(out_of_order, no_commands, destination) &&
-          state.HasPersistentBurst(45, 4) && state.HasPersistentBurst(47, 2) &&
-          state.HasPersistentBurst(49, 1),
-          "separate batches accept out-of-order keys while keeping the retained set searchable");
-    const std::array warm_key{Key{48, 3}};
-    Check(state.CommitPersistentBursts(warm_key, no_commands, destination) &&
-          state.HasPersistentBurst(48, 3), "new burst remains searchable");
-    Check(!state.CommitPersistentBursts(keys, staged, destination) && destination.size() == 2,
-          "retrying committed burst inputs does not append commands twice");
-    const std::array invalid_keys{Key{44, 5}, Key{44, 5}};
-    Check(!state.CommitPersistentBursts(invalid_keys, staged, destination) &&
-          !state.HasPersistentBurst(44, 5) && destination.size() == 2,
-          "duplicate keys reject the batch before publishing a tombstone or commands");
-    const std::array zero_key{Key{0, 5}};
-    Check(!state.CommitPersistentBursts(zero_key, no_commands, destination) &&
-          !state.HasPersistentBurst(0, 5),
-          "zero stable ids reject the batch without changing retained tombstones");
-
-}
-
 void CheckPersistentBurstRetirement()
 {
     using State = hs::runtime_detail::VfxSessionState;
-    using Key = State::PersistentBurstKey;
-    const auto retire = [](State &owner, std::span<const Key> current,
-                           std::span<const Key> previous, bool has_current, hs::Tick tick) {
-        owner.RetireUnownedPersistentBursts(has_current, tick, [&](const Key &key) noexcept {
-            return std::ranges::find(current, key) != current.end() ||
-                std::ranges::find(previous, key) != previous.end();
-        });
-    };
     constexpr auto kind = static_cast<std::uint8_t>(hs::PersistentVfxKind::ChargedFullReady);
     State state;
     state.Synchronize(5);
-    const std::array first_episode{Key{501, kind}, Key{503, kind}};
-    const std::vector<hs::ParticleSpawnCommand> no_commands;
-    std::vector<hs::ParticleSpawnCommand> destination;
-    Check(state.CommitPersistentBursts(first_episode, no_commands, destination),
-          "first status episode commits");
-    const std::array current_owner{Key{501, kind}};
-    retire(state, current_owner, {}, true, 100);
-    Check(state.HasPersistentBurst(501, kind) && !state.HasPersistentBurst(503, kind),
-          "retiring an absent key preserves sorted lookup for the current owner");
-    retire(state, {}, current_owner, true, 101);
-    Check(state.HasPersistentBurst(501, kind), "previous interpolation owner retains its tombstone");
-    retire(state, {}, {}, false, 102);
-    Check(state.HasPersistentBurst(501, kind), "a skipped current snapshot cannot retire an episode");
-    retire(state, {}, {}, true, 102);
-    Check(!state.HasPersistentBurst(501, kind), "absence from both authoritative samples retires an ended episode");
+    std::array<hs::VfxPersistentInput, 4> owners{};
+    for (auto &owner : owners) owner.source_visual_kind = kind;
+    owners[0].stable_id = owners[2].stable_id = 503;
+    owners[1].stable_id = 501;
+    std::vector<std::size_t> selected;
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected == std::vector<std::size_t>{0, 1}, "first owner of each episode wins in source order");
+    hs::ParticleSpawnCommand shard;
+    shard.seed = 77;
+    const std::vector commands{shard};
+    state.CommitPersistentBursts(commands, state.decoded.particle_spawns);
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected.empty(), "repeated owners cannot emit a second burst");
+    state.RetireUnownedPersistentBursts(100, true, [](auto key) { return key.stable_id == 501; });
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected == std::vector<std::size_t>{0}, "only the retired episode can reactivate");
+    state.CommitPersistentBursts({}, state.decoded.particle_spawns);
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected.empty(), "an empty burst still consumes the episode");
 
-    const std::array next_episode{Key{502, kind}};
-    Check(state.CommitPersistentBursts(next_episode, no_commands, destination) &&
-          state.HasPersistentBurst(502, kind), "a new stable episode can commit after retirement");
-    retire(state, next_episode, {}, true, 102);
-    retire(state, next_episode, {}, true, 90);
-    Check(!state.HasPersistentBurst(502, kind), "same-session timeline rewind explicitly clears status tombstones");
-
-    State frozen;
-    frozen.Synchronize(6);
-    hs::ParticleSpawnCommand command;
-    command.tick = 20; command.authored_birth_tick = 19; command.seed = 77;
-    const std::vector staged{command};
-    const std::array frozen_key{Key{601, kind}};
-    Check(frozen.CommitPersistentBursts(frozen_key, staged, frozen.decoded.particle_spawns),
-          "frozen-batch status command commits");
-    auto *batch = frozen.PrepareNativeBatch(20, true);
-    Check(batch && batch->particle_spawns.size() == 1, "status command enters a frozen native batch");
+    auto *batch = state.PrepareNativeBatch(100, true);
+    Check(batch && batch->particle_spawns.size() == 1, "exactly one shard enters the native batch");
     const auto identity = batch->identity;
-    retire(frozen, {}, {}, true, 21);
-    Check(!frozen.HasPersistentBurst(601, kind) && frozen.native_batch_active &&
-          frozen.native_batch.particle_spawns[0].seed == 77 &&
-          frozen.AcknowledgeNativeBatch(identity, true),
-          "retiring CPU episode identity leaves copied frozen native work and its receipt independent");
+    state.RetireUnownedPersistentBursts(90, false, [](auto) { return true; });
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected == std::vector<std::size_t>{0, 1} && state.native_batch_active &&
+          state.native_batch.particle_spawns[0].seed == 77 && state.AcknowledgeNativeBatch(identity, true),
+          "rewind releases both episode keys and preserves an outstanding native receipt");
+    state.Synchronize(6);
+    state.CommitPersistentBursts({}, state.decoded.particle_spawns);
+    state.PreparePersistentBursts(owners, selected);
+    Check(selected.size() == 2, "a new session discards unpublished episodes");
 }
 }
 
@@ -1089,7 +1030,6 @@ int main()
         CheckSurfaceFrameCaptureAdmission();
         CheckPreparedGroundOwnerReplacement();
         CheckOwnerRefreshExpiry();
-        CheckPersistentBurstCommit();
         CheckPersistentBurstRetirement();
         CheckPendingEmissionOrder();
         CheckPreparedBirthAppend();
@@ -1107,7 +1047,6 @@ int main()
         Check(state.UpdateTerminalClock(120, SessionPhase::Victory, start) == 120,
               "terminal episode starts on snapshot tick");
         state.low_health_pulse.stable_id = 77;
-        Check(state.MarkPersistentBurst(88, 3), "first burst admitted");
         hs::PresentationEvent pending;
         pending.session_id = 10; pending.tick = 140; pending.sequence = 9;
         Check(state.raw_events.Enqueue(pending), "event enqueue");
@@ -1117,9 +1056,8 @@ int main()
               "terminal presentation clock advances from the held snapshot tick");
         state.ClearDecoded();
         CheckSize(state.decoded, 0);
-        Check(state.terminal_clock.has_value() && state.raw_events.PendingCount() == 1 &&
-                  !state.MarkPersistentBurst(88, 3),
-              "decoded clear must preserve pending events, clock and burst tombstones");
+        Check(state.terminal_clock.has_value() && state.raw_events.PendingCount() == 1,
+              "decoded clear must preserve pending events and clock");
         Check(state.raw_events.Prepare(139, 10).events.empty(), "future event dispatched early");
         const auto &batch = state.raw_events.Prepare(140, 10);
         Check(batch.events.size() == 1 && batch.events[0].sequence == 9,
@@ -1132,8 +1070,8 @@ int main()
         Resize(state.decoded, 1);
         Check(state.Synchronize(11), "new session");
         CheckSize(state.decoded, 0);
-        Check(!state.terminal_clock && state.low_health_pulse.stable_id == 0 &&
-                  state.MarkPersistentBurst(88, 3), "session restart clears episode state");
+        Check(!state.terminal_clock && state.low_health_pulse.stable_id == 0,
+              "session restart clears episode state");
         Check(state.UpdateTerminalClock(240, SessionPhase::Defeat, start) == 240 &&
                   state.UpdateTerminalClock(240, SessionPhase::Defeat,
                       start - Clock::kFixedStep) == 240,

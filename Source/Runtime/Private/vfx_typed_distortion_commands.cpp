@@ -1,3 +1,4 @@
+#include "vfx_stable_id.hpp"
 #include "vfx_typed_distortion_commands.hpp"
 #include <hs/render_data/vfx_payload_ids.hpp>
 #include <algorithm>
@@ -15,7 +16,6 @@ constexpr auto kCirclePayload = hs::vfx_payload::CircleArea;
 constexpr auto kConePayload = hs::vfx_payload::Cone;
 constexpr auto kRingGapsPayload = hs::vfx_payload::RingWithGaps;
 constexpr auto kProjectilePayload = hs::vfx_payload::Projectile;
-std::uint64_t Mix(std::uint64_t v){v^=v>>30;v*=0xbf58476d1ce4e5b9ull;v^=v>>27;v*=0x94d049bb133111ebull;return v^(v>>31);}
 bool Finite(Float3 v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);}
 struct Anchor{Float3 position{},direction{};float scale{1},circle_radius{},inner_radius{},half_angle_degrees{},gap_half_width_degrees{};std::span<const float> gap_angles_degrees;VfxUniformRingGaps uniform_gaps{};std::uint32_t frame_gap_first{},frame_gap_count{};bool projectile{},cone{},ring_gaps{};};
 std::optional<Anchor> EventAnchor(const VfxEventInput &in,std::uint32_t schema)
@@ -60,7 +60,7 @@ void Append(const VfxDistortionRecipe&r,Anchor&a,float age,std::uint64_t owner,
  const auto envelope=Envelope(r,age);if(!envelope||*envelope<=0)return;
  const float radius=a.projectile?r.radius:(a.circle_radius>0?a.circle_radius:r.radius*a.scale);
  const float local_age=(age-r.knots[0])/(r.knots[r.knot_count-1]-r.knots[0]);if(!std::isfinite(radius)||radius<=0)return;
- auto stable=Mix(owner^Mix(r.effect_id)^Mix(r.source_stable_id)^Mix(static_cast<std::uint64_t>(r.motion)));if(!stable)stable=1;
+ auto stable=VfxIdMix(owner ^ r.seed_xor);if(!stable)stable=1;
  VfxDistortionInput command{stable,a.position,radius,a.direction,r.strength,local_age,r.alpha*(*envelope),
    a.cone?VfxDistortionShape::ConeSector:a.ring_gaps?VfxDistortionShape::GappedAnnulus:r.kind,quality,importance,seed};
  command.inner_radius=a.inner_radius;command.half_angle_degrees=a.half_angle_degrees;

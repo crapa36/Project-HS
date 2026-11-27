@@ -137,6 +137,7 @@ Result GameSimulation::Initialize(const SimulationConfig &config,
     if (config.capture_hit_rates)
         impl_->telemetry.balance_observer.player_hit_casts.reserve(256);
     impl_->rules = rules;
+    impl_->progression.pickup_work.SetArenaExtent(rules.arena_half_extent);
     impl_->RebuildNavigation();
     impl_->session_phase = config.start_in_main_menu ? SessionPhase::MainMenu : SessionPhase::Playing;
     impl_->InitializePlayerState();
@@ -192,8 +193,8 @@ const SimulationRules &GameSimulation::Rules() const noexcept
 
 SessionProbe GameSimulation::GetSessionProbe() const
 {
-    auto read = BorrowTickReadView();
-    return read.View().session;
+    if (impl_->observation.small_facts_dirty) impl_->RefreshSmallReadFacts();
+    return impl_->read_facts.session;
 }
 
 SessionProbe GameSimulation::SimulationWorld::BuildSessionProbe() const
@@ -233,8 +234,7 @@ SessionProbe GameSimulation::SimulationWorld::BuildSessionProbe() const
                            std::numeric_limits<std::uint32_t>::max()));
     }
     probe.stat_points = actors.player.stats;
-    probe.effective_cooldown_reduction = rules.stats.allocations[static_cast<std::size_t>(StatKind::CooldownReduction)].amount_per_point *
-        actors.player.stats[static_cast<std::size_t>(StatKind::CooldownReduction)];
+    probe.effective_cooldown_reduction = CooldownReduction();
     probe.relic_mask = actors.player.relic_mask;
     probe.cards = progression.cards;
     probe.card_count = progression.card_count;
@@ -390,38 +390,14 @@ Result GameSimulation::ApplyDebugCommand(const DebugCommand &command)
 #endif
 }
 
-Result GameSimulation::ApplySimulationRules(const SimulationRules &rules)
-{
-    impl_->observation.checksum_dirty = true;
-    if (!impl_->initialized || impl_->session_phase != SessionPhase::MainMenu)
-        return Result::Failure(ErrorCode::InvalidState, "hs_gameplay",
-                               "Gameplay data Hot Reload requires the main menu.");
-    if (!SimulationRulesHaveSafeProgression(rules))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_gameplay", "Invalid progression or projectile array bounds.");
-    if (rules.relics.movement_echo.position_history_age_ticks >=
-        impl_->actors.player_position_history.max_size())
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_gameplay",
-                               "Movement echo history age exceeds storage capacity.");
-    impl_->observation.small_facts_dirty = true;
-    impl_->rules = rules;
-    impl_->RebuildNavigation();
-    impl_->InitializeContentReadFacts();
-    impl_->progression.pickup_work.Invalidate();
-    return Result::Success();
-}
-
 SimulationObservation GameSimulation::GetObservation() const
 {
-    SimulationObservation observation;
-    static_cast<SessionProbe &>(observation) = GetSessionProbe();
-    observation.balance = impl_->Metrics();
-    return observation;
+    return {GetSessionProbe(), impl_->Metrics()};
 }
 
-SimulationDiagnostics GameSimulation::GetDiagnostics() const
+const BalanceTelemetry &GameSimulation::GetBalanceTelemetry() const & noexcept
 {
-    auto read = BorrowTickReadView();
-    return {impl_->Metrics()};
+    return impl_->Metrics();
 }
 
 void GameSimulation::ApplyUiAction(const UiAction &action)
@@ -552,7 +528,8 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
     for (std::size_t index = 0; index < facts.skills.size(); ++index)
     {
         const auto skill = static_cast<SkillKind>(index);
-        facts.skills[index].effective_cooldown = index == 0 ? Tick{} : EffectiveCooldownTicks(skill);
+        facts.skills[index].effective_cooldown = index == 0 ? Tick{} :
+            EffectiveCooldownTicks(skill, facts.session.effective_cooldown_reduction);
         facts.skills[index].displayed_damage = RoundDamage(attack * rules.skills[index].damage_coefficient);
     }
     if (actors.player.charging &&

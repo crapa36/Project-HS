@@ -36,31 +36,31 @@ struct VfxLightRecipe
 enum class VfxBallisticDirection : std::uint8_t { Up, EventNormal, ProjectileVelocity };
 struct VfxBallisticRecipe
 {
-    std::uint64_t effect_id{};
+    static constexpr std::uint8_t kEventSource = 0xff;
     std::uint32_t source_seed_salt{}, payload_kind{}, importance{}, min_quality{}, gradient_row{}, mesh_index{}, count{};
     VfxBallisticDirection direction{};
-    bool persistent_status{}, cosmetic{};
+    std::uint8_t source_visual_kind{kEventSource};
+    bool cosmetic{};
     double birth_floor_ticks{}, birth_ceil_ticks{};
-    float birth_fraction{}, event_lifetime{}, end_knot{}, seconds{};
+    float birth_fraction{}, event_lifetime{}, end_knot{}, fixed_seconds{};
     float min_size{}, max_size{}, min_speed{}, max_speed{};
-    float gravity{}, bounce{}, drag{.8f}, speed{-1}, cone{}, min_spin{}, max_spin{};
+    float gravity{}, bounce{}, drag{.8f}, speed{-1}, cone_cosine{1.0f}, min_spin{}, max_spin{};
     Float4 color{};
     float hdr{};
 };
 struct VfxDistortionRecipe
 {
-    std::uint64_t effect_id{};
-    std::uint32_t effect_handle{}, source_stable_id{}, payload_kind{}, importance{};
+    std::uint64_t seed_xor{};
+    std::uint32_t payload_kind{}, importance{};
     std::uint32_t input_mode{}, timing_kind{}, min_quality{}, knot_count{};
     VfxDistortionShape kind{VfxDistortionShape::RadialRing};
-    VfxMotionKind motion{};
     std::array<float, 4> knots{};
     float seconds{}, radius{}, strength{}, alpha{};
 };
 struct VfxDecalRecipe
 {
-    std::uint64_t effect_id{};
-    std::uint32_t effect_handle{}, source_stable_id{}, payload_kind{}, importance{};
+    std::uint64_t seed_xor{};
+    std::uint32_t payload_kind{}, importance{};
     std::uint32_t input_mode{}, timing_kind{}, min_quality{}, knot_count{};
     VfxDecalKind kind{VfxDecalKind::Fracture};
     std::array<float, 4> knots{};
@@ -88,16 +88,17 @@ inline constexpr std::uint32_t kVfxGroundEntityCrown = 1u << 9;
 inline constexpr std::uint32_t kVfxGroundEntityPickup = 1u << 10;
 inline constexpr std::uint32_t kVfxGroundEntityRelic = 1u << 11;
 inline constexpr std::uint32_t kVfxGroundEntityCharged = 1u << 12;
-enum VfxGroundEventOutput : std::uint8_t
+inline constexpr std::uint32_t kVfxGroundPersistentGeometry = 1u << 13;
+enum VfxGroundSourceOutput : std::uint8_t
 {
     GroundDirectShape = 1, GroundExpandingRing = 2, GroundHexConstellation = 4,
-    GroundBossSignature = 8, GroundContactShape = 16
+    GroundBossSignature = 8, GroundContactShape = 16, GroundRepeatingChevron = 32
 };
 struct VfxGroundRecipe
 {
     // The first row of each source group carries its length.
-    std::uint32_t source_index{}, source_row_count{}, output_index{}, gradient_row{};
-    std::uint32_t payload_kind{}, timing_kind{}, min_quality{};
+    std::uint32_t source_row_count{}, output_index{}, gradient_row{};
+    std::uint32_t payload_kind{}, min_quality{};
     VfxGroundRecipeKind kind{VfxGroundRecipeKind::Ring};
     VfxGroundShape shape{VfxGroundShape::Circle};
     bool direct_output{};
@@ -118,7 +119,7 @@ struct VfxGroundRecipe
     std::array<MaskVariant,3> mask_variants{};
     bool texture_contract_valid{};
     bool wave_source_supported{};
-    std::uint8_t source_event_outputs{}; // First row of the source group.
+    std::uint8_t source_outputs{}, context_source{2}; // First group row. Slots 0 and 1 form a context pair.
     // Aggregated once per effect; only the first row in its range carries these bits.
     std::uint32_t admission_profiles{};
 };
@@ -214,13 +215,14 @@ struct VfxMoteSourceRecipe
     std::uint32_t count{};
     std::int32_t rate{};
     float curl{.2f}, drag{.8f}, speed{}, cone_degrees{};
-    bool common_params_valid{}, rate_valid{}, residual_valid{}, spark_valid{};
+    bool spark_valid{};
     std::uint64_t effect_id{};
-    std::uint32_t effect_routes{}, stable_id{};
+    std::uint32_t effect_routes{}, seed_salt{};
     VfxRange output_range{};
     std::array<float,2> knots{};
+    float burst_delay{}, burst_lifetime{};
     std::uint32_t spark_schedule{0xffffffffu};
-    bool output_range_valid{}, common_route_valid{}, residual_route_valid{}, rate_route_valid{}, tick_route_valid{};
+    bool residual_route_valid{}, rate_route_valid{}, tick_route_valid{};
     bool cosmetic{};
 };
 struct VfxMoteOutputRecipe
@@ -232,9 +234,9 @@ struct VfxMoteOutputRecipe
     float persistent_size{};
     VfxFlashAppearance appearance;
     std::uint8_t mask_present_mask{}, mask_quality_mask{0x7};
-    bool output_color_valid{}, persistent_params_valid{}, spark_textures_valid{};
+    bool persistent_params_valid{};
     std::uint32_t common_recipe_index{0xffffffffu};
-    bool empty_parameters_valid{}, residual_route_valid{}, rate_route_valid{}, tick_route_valid{}, persistent_route_valid{};
+    bool residual_route_valid{}, rate_route_valid{}, tick_route_valid{}, persistent_route_valid{};
 };
 enum class VfxScreenRoute : std::uint8_t { Unsupported=0, EventHit=1, PersistentLowHealth=2 };
 struct VfxScreenEffectRecipe
@@ -355,7 +357,7 @@ struct VfxRibbonLinkEffectRecipe
 {
     std::uint32_t effect_handle{}, importance{};
     VfxRibbonLinkKind kind{};
-    float seconds{}, window_start{}, window_end{}, taper{};
+    float seconds{}, start_seconds{}, history_seconds{}, taper{};
     std::uint32_t segments{};
     VfxRange outputs{};
 };

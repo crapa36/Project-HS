@@ -220,21 +220,18 @@ bool PickupCollectRibbon(
     const VfxRibbonLinkEffectRecipe &recipe, const VfxLinkPayload &link, double current_tick,
     VfxRibbonSourceInput &ribbon, RibbonOutputWriter &outputs)
 {
-    if (recipe.kind != VfxRibbonLinkKind::PickupCollect || event.sequence == 0 ||
-        current_tick < event.event_tick ||
+    if (event.sequence == 0 || current_tick < event.event_tick ||
         static_cast<std::uint32_t>(event.quality) > 2 ||
         !Finite(link.source_position) || !Finite(link.target_position))
+        return false;
+    const float elapsed = static_cast<float>(current_tick - event.event_tick) / 60.0f;
+    if (!std::isfinite(elapsed) || elapsed < recipe.start_seconds || elapsed >= recipe.seconds)
         return false;
     const float distance = std::hypot(
         link.target_position.x - link.source_position.x,
         link.target_position.y - link.source_position.y,
         link.target_position.z - link.source_position.z);
     if (!std::isfinite(distance) || distance <= 0.0001f) return false;
-    const float elapsed = static_cast<float>(current_tick - event.event_tick) / 60.0f;
-    const float start = recipe.window_start * recipe.seconds;
-    const float end = recipe.window_end * recipe.seconds;
-    if (!std::isfinite(elapsed) || elapsed < start || elapsed >= end || recipe.outputs.count != 1)
-        return false;
     const auto &prepared = cooked.ribbon_link_output_recipes[recipe.outputs.first];
     if (prepared.min_quality > static_cast<std::uint32_t>(event.quality)) return false;
     const auto &detail = prepared.details[static_cast<std::uint32_t>(event.quality)];
@@ -257,8 +254,8 @@ bool PickupCollectRibbon(
     ribbon.control = Add3(Scale3(link.source_position, 0.5f),
                           Scale3(link.target_position, 0.5f));
     ribbon.control.y += std::min(0.35f, distance * 0.12f);
-    ribbon.history_seconds = end - start;
-    ribbon.normalized_age = (elapsed - start) / (end - start);
+    ribbon.history_seconds = recipe.history_seconds;
+    ribbon.normalized_age = (elapsed - recipe.start_seconds) / recipe.history_seconds;
     ribbon.segments = recipe.segments;
     outputs.Push(translated);
     return true;
@@ -726,7 +723,6 @@ void AppendVfxEventRibbonInputs(
                 continue;
             }
             if (!recipe || recipe->kind != VfxRibbonLinkKind::ArrowRain ||
-                !std::isfinite(recipe->seconds) || recipe->seconds <= 0.0f ||
                 event.sequence == 0 ||
                 current_tick < event.event_tick || link->source_id == 0 ||
                 link->target_id == 0 || link->source_id != link->target_id)

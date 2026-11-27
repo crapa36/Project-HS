@@ -14,8 +14,9 @@ namespace hs::app
 class BakeProductInputs
 {
 public:
-    BakeProductInputs(const std::filesystem::path &build, const SelectedGeneration &generation)
-        : build_(build), products_root_(build / "Products"), generation_(generation) {}
+    BakeProductInputs(const std::filesystem::path &build, const SelectedGeneration &generation,
+                      const std::filesystem::path &manifest)
+        : build_(build), products_root_(build / "Products"), generation_(generation), manifest_(manifest) {}
 
     asset_pipeline::UpstreamProduct Verify(const std::string &id)
     {
@@ -36,13 +37,15 @@ public:
             asset_pipeline::Sha256File(path) != digest ||
             generation_.product_dependencies.at(id) != metadata.value("dependencies", std::vector<std::string>{}))
             throw std::runtime_error("Selected bake input differs from its Action product: " + id);
-        return {id, digest, size, build_ / "Actions" / owner / "result.json"};
+        // The selection command tracks producer receipts. Schedule this bake from its selected manifest.
+        return {id, digest, size, manifest_};
     }
 
 private:
     const std::filesystem::path &build_;
     std::filesystem::path products_root_;
     const SelectedGeneration &generation_;
+    const std::filesystem::path &manifest_;
     std::map<std::string, asset_pipeline::ActionResultSnapshot> receipts_;
 };
 

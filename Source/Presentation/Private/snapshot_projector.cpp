@@ -325,8 +325,8 @@ Result MeadowGroundQuery::Prepare(std::span<const RenderInstance> instances)
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
             !std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite(s.z) ||
             !std::isfinite(instance.yaw) || s.x == 0 || s.y == 0 || s.z == 0 ||
-            std::abs(double(p.x)) + 12.0 * (std::abs(double(s.x)) + std::abs(double(s.z))) > limit ||
-            std::abs(double(p.z)) + 12.0 * (std::abs(double(s.x)) + std::abs(double(s.z))) > limit ||
+            std::abs(double(p.x)) + render_data::kMeadowLandscapeHalfExtent * (std::abs(double(s.x)) + std::abs(double(s.z))) > limit ||
+            std::abs(double(p.z)) + render_data::kMeadowLandscapeHalfExtent * (std::abs(double(s.x)) + std::abs(double(s.z))) > limit ||
             std::abs(double(p.y)) + double(render_data::kMeadowGroundHeightBound) * std::abs(double(s.y)) > limit)
             return Result::Failure(ErrorCode::InvalidArgument, "hs_presentation", "Invalid Meadow transform.");
         next.push_back({p, s, std::sin(instance.yaw), std::cos(instance.yaw)});
@@ -343,9 +343,8 @@ float MeadowGroundQuery::Height(Float2 world) const noexcept
         const double x = double(world.x) - surface.position.x, z = double(world.y) - surface.position.z;
         const double local_x = (surface.cosine*x - surface.sine*z)/surface.scale.x;
         const double local_z = (surface.sine*x + surface.cosine*z)/surface.scale.z;
-        if (std::abs(local_x) > 12 || std::abs(local_z) > 12) continue;
+        if (std::max(std::abs(local_x), std::abs(local_z)) > render_data::kMeadowLandscapeHalfExtent) continue;
         const Float2 local{static_cast<float>(local_x), static_cast<float>(local_z)};
-        if (!MeadowContains(local)) continue;
         const float candidate = surface.position.y + surface.scale.y * MeadowGroundHeight(local);
         if (!found || candidate > height) height = candidate;
         found = true;

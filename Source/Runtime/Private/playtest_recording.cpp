@@ -13,7 +13,6 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
-#include <optional>
 #include <string_view>
 
 namespace hs
@@ -140,12 +139,11 @@ struct PlaytestRecorder::Impl
     std::ofstream events;
     PlaytestRecorderConfig config;
     SimulationObservation last_probe;
-    std::optional<SimulationObservation> terminal_probe;
     Float2 previous_position{};
     std::array<std::uint64_t, 4> skill_press_counts{};
     std::uint64_t frame_count{};
-    std::uint64_t summary_frame_count{}, summary_session{};
-    bool summary_session_set{};
+    std::uint64_t summary_frame_count{};
+    std::uint64_t summary_session{};
     std::uint64_t near_death_ticks{};
     std::uint64_t maximum_damage_taken_in_tick{};
     std::uint64_t previous_damage_taken{};
@@ -162,13 +160,12 @@ struct PlaytestRecorder::Impl
     std::array<Tick, kRelicCount> relic_acquired_ticks{};
     double distance_moved{};
     enum class FinishState { Pending, Failed, Succeeded };
-    bool active{};
     FinishState finish_state{FinishState::Pending};
 
     void ResetSummary(std::uint64_t session) noexcept
     {
-        summary_session = session; summary_session_set = true; summary_frame_count = 0;
-        last_probe = {}; previous_position = {}; skill_press_counts = {};
+        summary_session = session; summary_frame_count = 0;
+        previous_position = {}; skill_press_counts = {};
         near_death_ticks = maximum_damage_taken_in_tick = previous_damage_taken = 0;
         minimum_health = std::numeric_limits<std::uint32_t>::max();
         peak_enemies = peak_projectiles = peak_pickups = 0; first_kill_tick = 0;
@@ -186,35 +183,36 @@ struct PlaytestRecorder::Impl
     }
 };
 
-PlaytestRecorder::PlaytestRecorder() : impl_(std::make_unique<Impl>()) {}
+PlaytestRecorder::PlaytestRecorder() = default;
 PlaytestRecorder::~PlaytestRecorder() = default;
 
 Result PlaytestRecorder::Start(const PlaytestRecorderConfig &config)
 {
-    if (impl_->active) return Invalid("Recorder is already active.");
-    impl_->config = config;
-    impl_->directory = config.output_directory.empty()
+    if (impl_) return Invalid("Recorder is already active.");
+    auto recording = std::make_unique<Impl>();
+    recording->config = config;
+    recording->directory = config.output_directory.empty()
                            ? DefaultDirectory(config.seed)
                            : config.output_directory;
-    if (impl_->directory.empty())
+    if (recording->directory.empty())
         return Result::Failure(ErrorCode::InvalidState, "hs_playtest",
                                "LOCALAPPDATA is unavailable and no output directory was set.");
     std::error_code error;
-    std::filesystem::create_directories(impl_->directory, error);
+    std::filesystem::create_directories(recording->directory, error);
     if (error)
         return Result::Failure(ErrorCode::InvalidState, "hs_playtest", error.message());
 
-    impl_->inputs.open(impl_->directory / "inputs.ndjson", std::ios::trunc);
-    impl_->timeline.open(impl_->directory / "timeline.csv", std::ios::trunc);
-    impl_->events.open(impl_->directory / "events.ndjson", std::ios::trunc);
-    if (!impl_->inputs || !impl_->timeline || !impl_->events)
+    recording->inputs.open(recording->directory / "inputs.ndjson", std::ios::trunc);
+    recording->timeline.open(recording->directory / "timeline.csv", std::ios::trunc);
+    recording->events.open(recording->directory / "events.ndjson", std::ios::trunc);
+    if (!recording->inputs || !recording->timeline || !recording->events)
     {
-        (void)impl_->FinishTraceFiles();
+        (void)recording->FinishTraceFiles();
         return Result::Failure(ErrorCode::InvalidState, "hs_playtest",
                                "Cannot create playtest trace files.");
     }
 
-    std::ofstream metadata(impl_->directory / "metadata.json", std::ios::trunc);
+    std::ofstream metadata(recording->directory / "metadata.json", std::ios::trunc);
     metadata << Json{{"format_version", 4},
                 {"simulation_version", kSimulationVersion},
                 {"gameplay_hash_version", kGameplayHashVersion},
@@ -227,50 +225,25 @@ Result PlaytestRecorder::Start(const PlaytestRecorderConfig &config)
         << '\n';
     if (!runtime_detail::FinishRecordingFile(metadata))
     {
-        (void)impl_->FinishTraceFiles();
+        (void)recording->FinishTraceFiles();
         return Result::Failure(ErrorCode::InvalidState, "hs_playtest",
                                "Cannot finalize playtest metadata.");
     }
-    impl_->timeline
+    recording->timeline
         << "tick,growth_tick,boss_tick,phase,level,xp,hp,max_hp,enemies,bosses,"
            "player_projectiles,enemy_projectiles,pickups,kills,damage_dealt,"
            "damage_taken,healing,x,z,checksum\n";
-    impl_->active = true;
-    impl_->finish_state = Impl::FinishState::Pending;
-    impl_->frame_count = 0;
-    impl_->summary_session_set = false;
-    impl_->terminal_probe.reset();
-    for (auto &skill : impl_->upgrade_acquired_ticks)
-        skill.fill(std::numeric_limits<Tick>::max());
-    impl_->relic_acquired_ticks.fill(std::numeric_limits<Tick>::max());
+    recording->ResetSummary(0);
+    impl_ = std::move(recording);
     return Result::Success();
 }
 
 Result PlaytestRecorder::Record(const InputFrame &input, GameplayChecksum checksum,
-                                const SimulationObservation &probe,
+                                const SessionProbe &probe, const BalanceTelemetry &balance,
                                 std::span<const PresentationEvent> presentation_events,
                                 std::uint64_t session_id)
 {
-    if (!impl_->active || impl_->finish_state != Impl::FinishState::Pending) return Result::Success();
-    if (!impl_->terminal_probe && (!impl_->summary_session_set || impl_->summary_session != session_id))
-        impl_->ResetSummary(session_id);
-    const bool summarize = !impl_->terminal_probe;
-    if (summarize) {
-    for (std::size_t skill = 0; skill < kCombatSkillCount; ++skill)
-        for (std::size_t upgrade = 0; upgrade < kUpgradeCount; ++upgrade)
-            if ((probe.upgrade_masks[skill] & (1u << upgrade)) != 0 &&
-                impl_->upgrade_acquired_ticks[skill][upgrade] ==
-                    std::numeric_limits<Tick>::max())
-            {
-                impl_->upgrade_acquired_ticks[skill][upgrade] = probe.tick;
-                impl_->upgrade_uses_at_acquisition[skill][upgrade] =
-                    probe.balance.skill_uses[skill];
-            }
-    for (std::size_t relic = 0; relic < kRelicCount; ++relic)
-        if ((probe.relic_mask & (RelicMask{1} << relic)) != 0 &&
-            impl_->relic_acquired_ticks[relic] == std::numeric_limits<Tick>::max())
-            impl_->relic_acquired_ticks[relic] = probe.tick;
-    }
+    if (!impl_ || impl_->finish_state != Impl::FinishState::Pending) return Result::Success();
     impl_->inputs << InputJson(input, checksum).dump() << '\n';
     impl_->timeline << probe.tick << ',' << probe.growth_ticks << ','
                     << probe.boss_fight_ticks << ','
@@ -293,43 +266,58 @@ Result PlaytestRecorder::Record(const InputFrame &input, GameplayChecksum checks
                       << '\n';
     }
 
-    if (summarize) {
-    for (const auto &edge : input.ordered_edges)
+    if (impl_->last_probe.phase != SessionPhase::Victory &&
+        impl_->last_probe.phase != SessionPhase::Defeat)
     {
-        if (edge.kind != EdgeKind::Pressed) continue;
-        if (edge.action >= GameAction::SkillQ && edge.action <= GameAction::SkillR)
-            ++impl_->skill_press_counts[static_cast<std::size_t>(edge.action) -
-                                        static_cast<std::size_t>(GameAction::SkillQ)];
-    }
-    if (impl_->summary_frame_count != 0)
-    {
-        const auto dx = probe.player_position.x - impl_->previous_position.x;
-        const auto dz = probe.player_position.y - impl_->previous_position.y;
-        impl_->distance_moved += std::sqrt(dx * dx + dz * dz);
-    }
-    impl_->previous_position = probe.player_position;
-    impl_->minimum_health = std::min(impl_->minimum_health,
-        static_cast<std::uint32_t>(std::max(probe.health, 0)));
-    impl_->peak_enemies = std::max(impl_->peak_enemies,
-                                  probe.normal_enemy_count + probe.boss_count);
-    impl_->peak_projectiles = std::max(
-        impl_->peak_projectiles,
-        probe.player_projectile_count + probe.enemy_projectile_count);
-    impl_->peak_pickups = std::max(impl_->peak_pickups, probe.pickup_count);
-    if (probe.max_health > 0 && probe.health * 4 <= probe.max_health)
-        ++impl_->near_death_ticks;
-    ++impl_->phase_ticks[static_cast<std::size_t>(probe.phase)];
-    if (impl_->first_kill_tick == 0 && probe.kills != 0)
-        impl_->first_kill_tick = probe.tick;
-    const auto damage_delta = probe.damage_taken - impl_->previous_damage_taken;
-    impl_->maximum_damage_taken_in_tick = std::max(
-        impl_->maximum_damage_taken_in_tick, damage_delta);
-    impl_->previous_damage_taken = probe.damage_taken;
-    impl_->last_probe = probe;
-    if (!impl_->terminal_probe &&
-        (probe.phase == SessionPhase::Victory || probe.phase == SessionPhase::Defeat))
-        impl_->terminal_probe = probe;
-    ++impl_->summary_frame_count;
+        if (impl_->summary_session != session_id) impl_->ResetSummary(session_id);
+        for (std::size_t skill = 0; skill < kCombatSkillCount; ++skill)
+            for (std::size_t upgrade = 0; upgrade < kUpgradeCount; ++upgrade)
+                if ((probe.upgrade_masks[skill] & (1u << upgrade)) != 0 &&
+                    impl_->upgrade_acquired_ticks[skill][upgrade] ==
+                        std::numeric_limits<Tick>::max())
+                {
+                    impl_->upgrade_acquired_ticks[skill][upgrade] = probe.tick;
+                    impl_->upgrade_uses_at_acquisition[skill][upgrade] =
+                        balance.skill_uses[skill];
+                }
+        for (std::size_t relic = 0; relic < kRelicCount; ++relic)
+            if ((probe.relic_mask & (RelicMask{1} << relic)) != 0 &&
+                impl_->relic_acquired_ticks[relic] == std::numeric_limits<Tick>::max())
+                impl_->relic_acquired_ticks[relic] = probe.tick;
+        for (const auto &edge : input.ordered_edges)
+        {
+            if (edge.kind != EdgeKind::Pressed) continue;
+            if (edge.action >= GameAction::SkillQ && edge.action <= GameAction::SkillR)
+                ++impl_->skill_press_counts[static_cast<std::size_t>(edge.action) -
+                                            static_cast<std::size_t>(GameAction::SkillQ)];
+        }
+        if (impl_->summary_frame_count != 0)
+        {
+            const auto dx = probe.player_position.x - impl_->previous_position.x;
+            const auto dz = probe.player_position.y - impl_->previous_position.y;
+            impl_->distance_moved += std::sqrt(dx * dx + dz * dz);
+        }
+        impl_->previous_position = probe.player_position;
+        impl_->minimum_health = std::min(impl_->minimum_health,
+            static_cast<std::uint32_t>(std::max(probe.health, 0)));
+        impl_->peak_enemies = std::max(impl_->peak_enemies,
+                                      probe.normal_enemy_count + probe.boss_count);
+        impl_->peak_projectiles = std::max(
+            impl_->peak_projectiles,
+            probe.player_projectile_count + probe.enemy_projectile_count);
+        impl_->peak_pickups = std::max(impl_->peak_pickups, probe.pickup_count);
+        if (probe.max_health > 0 && probe.health * 4 <= probe.max_health)
+            ++impl_->near_death_ticks;
+        ++impl_->phase_ticks[static_cast<std::size_t>(probe.phase)];
+        if (impl_->first_kill_tick == 0 && probe.kills != 0)
+            impl_->first_kill_tick = probe.tick;
+        const auto damage_delta = probe.damage_taken - impl_->previous_damage_taken;
+        impl_->maximum_damage_taken_in_tick = std::max(
+            impl_->maximum_damage_taken_in_tick, damage_delta);
+        impl_->previous_damage_taken = probe.damage_taken;
+        static_cast<SessionProbe &>(impl_->last_probe) = probe;
+        impl_->last_probe.balance = balance;
+        ++impl_->summary_frame_count;
     }
     ++impl_->frame_count;
     if (impl_->frame_count % 60 == 0)
@@ -346,7 +334,7 @@ Result PlaytestRecorder::Record(const InputFrame &input, GameplayChecksum checks
 
 Result PlaytestRecorder::Finish(bool execution_valid)
 {
-    if (!impl_->active || impl_->finish_state == Impl::FinishState::Succeeded)
+    if (!impl_ || impl_->finish_state == Impl::FinishState::Succeeded)
         return Result::Success();
     if (impl_->finish_state == Impl::FinishState::Failed)
         return Result::Failure(ErrorCode::InvalidState, "hs_playtest",
@@ -354,8 +342,7 @@ Result PlaytestRecorder::Finish(bool execution_valid)
     impl_->finish_state = Impl::FinishState::Failed;
     const bool trace_written = impl_->FinishTraceFiles();
 
-    const auto &probe = impl_->terminal_probe ? *impl_->terminal_probe
-                                              : impl_->last_probe;
+    const auto &probe = impl_->last_probe;
     Json skill_metrics = Json::array();
     Json upgrade_metrics = Json::array();
     for (std::size_t skill = 0; skill < kCombatSkillCount; ++skill)
@@ -665,14 +652,9 @@ Result PlaytestRecorder::Finish(bool execution_valid)
                                       "Cannot finalize playtest reports.");
 }
 
-const std::filesystem::path &PlaytestRecorder::Directory() const noexcept
+std::filesystem::path PlaytestRecorder::Directory() const
 {
-    return impl_->directory;
-}
-
-bool PlaytestRecorder::Active() const noexcept
-{
-    return impl_->active && impl_->finish_state == Impl::FinishState::Pending;
+    return impl_ ? impl_->directory : std::filesystem::path{};
 }
 
 Result LoadPlaytestReplay(const std::filesystem::path &directory,

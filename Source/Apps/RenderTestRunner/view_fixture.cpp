@@ -59,8 +59,7 @@ inline bool SameStamp(const RenderViewFrameResult &a, const RenderViewFrameResul
 inline bool SameRejectedResultEvidence(const RendererToolFrameResult &a, const RendererToolFrameResult &b)
 {
     return a.frame == b.frame && SameIdentity(a.identity, b.identity) &&
-        a.view_history_generation == b.view_history_generation && SameView(a.rendered_view, b.rendered_view) &&
-        a.unjittered_view_projection == b.unjittered_view_projection &&
+        SameView(a.rendered_view, b.rendered_view) &&
         a.views.size() == b.views.size() && std::ranges::equal(a.views, b.views, SameStamp) &&
         !a.vfx_world_step_submitted && a.vfx_world_tick == 0 && a.vfx_world_session_id == 0 &&
         a.presented_ui_packet_generation == 0;
@@ -156,7 +155,7 @@ inline Result VerifyTerrainSubmission(const nlohmann::ordered_json &metadata,
     const auto check_section = [&](const Json &row, const RenderInstance &source,
                                    bool dynamic) -> bool {
         const bool meadow = source.mesh == RenderMesh::MeadowSurface;
-        const double section_scale = meadow ? 24.0 : 1.0;
+        const double section_scale = meadow ? 2.0 * render_data::kMeadowLandscapeHalfExtent : 1.0;
         const double cosine = std::cos(static_cast<double>(source.yaw));
         const double sine = std::sin(static_cast<double>(source.yaw));
         const auto center = read_vec2(row, "center");
@@ -426,10 +425,9 @@ Result RunOwnedViewProbe(D3D12Renderer &renderer,
         {
             hero.density = .75f;
             views[2].camera_cut = false;
-            // Reappear Preview with a small camera movement. Its previous GPU
-            // projection must come from package 0, not Main or the cut Capture.
-            views[1].camera.position.x += 0.5f;
-            views[1].camera.target.x += 0.5f;
+            // The archer advances in X while Preview is absent; a Y camera move preserves relative motion.
+            views[1].camera.position.y += 0.5f;
+            views[1].camera.target.y += 0.5f;
             auto changed_epoch = std::ranges::find(moving_instances, 0x41524348u,
                 &RenderInstance::stable_id);
             if (changed_epoch == moving_instances.end())
@@ -503,18 +501,18 @@ Result RunOwnedViewProbe(D3D12Renderer &renderer,
                 result.vfx_world_tick != world.stateful_target || result.vfx_world_session_id != world.session ||
                 result.vfx_world_batch_sequence != world.sequence)))
             return Failure("World receipt must identify its frozen producer batch independently of snapshot tick and view order.");
-        if (result.typed_vfx_volume_count != 1)
+        if (result.capture.typed_vfx_volume_count != 1)
             return Failure("Each multi-view package must register its prepared hero volume on Main.");
-        if (result.typed_vfx_ground_count != (package == 1 ? 0u : 2u))
+        if (result.capture.typed_vfx_ground_count != (package == 1 ? 0u : 2u))
             return Failure("Ground gap-pool package did not retain its commands or clear the empty package.");
-        if (result.typed_vfx_ribbon_count != ribbon_outputs.size())
+        if (result.capture.typed_vfx_ribbon_count != ribbon_outputs.size())
             return Failure("Ribbon packet did not retain both analytic outputs.");
-        if (result.typed_vfx_decal_count != admitted.size())
+        if (result.capture.typed_vfx_decal_count != admitted.size())
             return Failure("Decal Surface probe did not admit both authored command kinds or clear the empty package.");
         const auto expected_distortions = package == 1 ? 0u : 2u;
-        if (result.typed_vfx_distortion_count != expected_distortions)
+        if (result.capture.typed_vfx_distortion_count != expected_distortions)
             return Failure("Distortion gap-pool package " + std::to_string(package) +
-                " admitted " + std::to_string(result.typed_vfx_distortion_count) +
+                " admitted " + std::to_string(result.capture.typed_vfx_distortion_count) +
                 " commands; expected " + std::to_string(expected_distortions) + ".");
         if (result.views.size() != submitted_views.size() || result.identity.view_id != kMainRenderViewId)
             return Failure("Frame package did not return its actual keyed submissions and Main result.");
@@ -557,8 +555,7 @@ Result RunOwnedViewProbe(D3D12Renderer &renderer,
             }
         }
         const auto &main_stamp = evidence.frames[package][0];
-        if (result.frame != main_stamp.rendered_frame || result.view_history_generation != main_stamp.history_generation ||
-            result.unjittered_view_projection != main_stamp.unjittered_view_projection)
+        if (result.frame != main_stamp.rendered_frame || !SameView(result.rendered_view, main_stamp.rendered_view))
             return Failure("Auxiliary rendering changed the public primary Main frame result.");
         if (package == 0)
         {
@@ -617,10 +614,12 @@ Result RunOwnedViewProbe(D3D12Renderer &renderer,
             const auto unrelated_capture_current = ReadMatrix(capture_origin_reset.at("temporal_inputs"), "current_vp");
             if (!SameMatrix(previous, old_preview_current) ||
                 !SameMatrix(old_preview_current, StampMatrix(evidence.frames[0][1])) ||
-                SameMatrix(previous, unrelated_capture_current) ||
-                SameMatrix(previous, current_preview) ||
-                preview_after_skip.value("nonzero_motion_pixels", std::uint64_t{}) == 0)
-                return Failure("Reappearing Preview did not retain its own previous projection and real nonzero motion after another view's camera cut.");
+                SameMatrix(previous, unrelated_capture_current) || SameMatrix(previous, current_preview))
+                return Failure("Reappearing Preview used the wrong previous projection after Capture's camera cut.");
+            if (preview_after_skip.at("nonzero_motion_pixels") == 0)
+                return Failure(std::format("Reappearing Preview has zero motion across {} foreground pixels with valid history ({} total foreground).",
+                    preview_after_skip.at("historical_foreground_pixels").get<std::uint64_t>(),
+                    preview_after_skip.at("foreground_depth_pixels").get<std::uint64_t>()));
             const auto terrain_bound = [](const nlohmann::ordered_json &metadata) {
                 return metadata.at("temporal_inputs").at("particle_terrain").at("upper_bound").get<float>();
             };

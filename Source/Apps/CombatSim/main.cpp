@@ -618,20 +618,21 @@ Json RunCombatBuild(const CombatBuild &build, std::uint64_t seed, hs::Tick maxim
             apply({hs::DebugCommandKind::SpawnEnemy, 0, 0, {0.5f, 0.0f}});
             apply({hs::DebugCommandKind::SpawnEnemy, 0, 0, {2.0f, 0.0f}});
         }
-        const auto before = simulation.GetObservation();
-        if (before.phase == hs::SessionPhase::Victory ||
-            before.phase == hs::SessionPhase::Defeat || before.health == 0) break;
-        const auto input = [&] {
+        hs::InputFrame input;
+        {
             auto read = simulation.BorrowTickReadView();
-            return MakeCombatInput(before, read.View().enemies, target_tick, control);
-        }();
+            const auto &view = read.View();
+            if (view.session.phase == hs::SessionPhase::Victory ||
+                view.session.phase == hs::SessionPhase::Defeat || view.session.health == 0) break;
+            input = MakeCombatInput(view.session, view.enemies, target_tick, control);
+        }
         const auto started = std::chrono::steady_clock::now();
         const auto tick = simulation.TickFixed(input);
         tick_microseconds.push_back(static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(
                 std::chrono::steady_clock::now() - started).count()));
         simulation.ClearDomainSignals();
-        const auto probe = simulation.GetObservation();
+        const auto probe = simulation.GetSessionProbe();
         maximum_enemies = std::max(maximum_enemies,
                                    probe.normal_enemy_count + probe.boss_count);
         maximum_projectiles = std::max(maximum_projectiles,
@@ -822,7 +823,7 @@ void ResolveProgressionChoices(hs::GameSimulation &simulation,
 {
     for (std::size_t guard = 0; guard < 64; ++guard)
     {
-        const auto probe = simulation.GetObservation();
+        const auto probe = simulation.GetSessionProbe();
         if (probe.phase == hs::SessionPhase::StatAllocation)
         {
             constexpr std::array allowed{hs::StatKind::AttackPower,
@@ -889,7 +890,7 @@ void ResolveProgressionChoices(hs::GameSimulation &simulation,
         const auto card = probe.cards[selected];
         acquisitions.push_back({probe.tick, card,
             card.subject < hs::kCombatSkillCount
-                ? probe.balance.skill_uses[card.subject] : 0});
+                ? simulation.GetBalanceTelemetry().skill_uses[card.subject] : 0});
         if (auto result = simulation.ApplyDebugCommand(
                 {hs::DebugCommandKind::SelectCard, selected});
             !result)
@@ -970,23 +971,24 @@ Json RunProgression(const ProgressionDraftProfile &profile, std::uint64_t seed,
     for (hs::Tick target_tick = 1; target_tick <= maximum_ticks; ++target_tick)
     {
         ResolveProgressionChoices(simulation, profile, seed, acquisitions);
-        const auto before = simulation.GetObservation();
-        if (before.phase == hs::SessionPhase::Victory) break;
-        const auto input = [&] {
+        hs::InputFrame input;
+        {
             auto read = simulation.BorrowTickReadView();
-            return MakeCombatInput(before, read.View().enemies, target_tick, control);
-        }();
+            const auto &view = read.View();
+            if (view.session.phase == hs::SessionPhase::Victory) break;
+            input = MakeCombatInput(view.session, view.enemies, target_tick, control);
+        }
         (void)simulation.TickFixed(input);
         simulation.ClearDomainSignals();
-        const auto after = simulation.GetObservation();
+        const auto growth_ticks = simulation.GetSessionProbe().growth_ticks;
         constexpr std::array phase_boundaries{hs::Tick{300 * 60},
                                                hs::Tick{600 * 60},
                                                hs::Tick{900 * 60}};
         if (std::ranges::any_of(phase_boundaries, [&](hs::Tick boundary) {
                 return checkpoints.back().growth_ticks < boundary &&
-                       after.growth_ticks >= boundary;
+                       growth_ticks >= boundary;
             }))
-            checkpoints.push_back(after);
+            checkpoints.push_back(simulation.GetObservation());
     }
     ResolveProgressionChoices(simulation, profile, seed, acquisitions);
     const auto probe = simulation.GetObservation();

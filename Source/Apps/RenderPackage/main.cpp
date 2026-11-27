@@ -311,10 +311,7 @@ void ProduceStandaloneMaterial(std::string_view name, const fs::path &source_roo
         dependencies.push_back(texture.product_id);
     }
 
-    const auto shader_namespace = "render/shader/" + std::string(name);
-    const std::string shader_id = std::string(shader_namespace) + "_scene.dxil";
-    spec.inputs.push_back(ProductIdentityInput(shader_id,
-        upstream_products.Identity(shader_namespace, shader_id).result_path));
+    const auto shader_id = "render/shader/" + std::string(name) + "_scene.dxil";
     dependencies.push_back(shader_id);
     std::ranges::sort(dependencies);
     dependencies.erase(std::unique(dependencies.begin(), dependencies.end()), dependencies.end());
@@ -530,7 +527,7 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
             const auto contents = result.ReadProductBytes(package.logical_id, ignored);
             const auto bytes = std::as_bytes(std::span(contents.data(), contents.size()));
             const auto view = rd::ReadPackage(bytes, hs::MakeAssetId(package.logical_id));
-            if (view.chunks.size() != (package.lod == 0 ? 3u : 2u) ||
+            if (view.chunks.size() != (package.hierarchy_id.empty() ? 2u : 3u) ||
                 view.dependencies != package.dependencies)
                 return false;
             const auto material_reference = std::ranges::find(view.chunks,
@@ -547,7 +544,7 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
             result.ReadProduct(package.page_id,ignored,page_path);
             expected_products.insert(package.logical_id);
             expected_products.insert(package.page_id);
-            if (package.lod == 0 && !CurrentHierarchy(result, package, view,
+            if (!package.hierarchy_id.empty() && !CurrentHierarchy(result, package, view,
                     geometry.flags, expected_products))
                 return false;
         }
@@ -586,7 +583,10 @@ void Produce(std::string_view name, const fs::path &source_root,
     hs::geometry_content::GeometryHierarchyCookOptions hierarchy_options;
     if (exhaustive_geometry_error)
         hierarchy_options.error_checks = hs::geometry_content::GeometryErrorCheckMode::Exhaustive;
-    spec.inputs.push_back(HierarchyContractInput(source_root, name, hierarchy_options));
+    // The authored bale LODs keep both full shells and their rope impressions.
+    const bool bake_hierarchy = name != "haystack";
+    if (bake_hierarchy)
+        spec.inputs.push_back(HierarchyContractInput(source_root, name, hierarchy_options));
     std::vector<PackageInput> packages;
     packages.reserve(3);
     const auto material_relative = "ContentSource/Materials/" + std::string(material_name) + ".json";
@@ -621,22 +621,6 @@ void Produce(std::string_view name, const fs::path &source_root,
         spec.upstream.push_back(upstream_products.Identity(texture_namespace, texture.product_id));
         upstream_sources.push_back({texture_namespace, texture.product_id});
     }
-    const auto shader_namespace = "render/shader/" + std::string(material_name);
-    const auto scene_id = shader_namespace + "_scene.dxil";
-    const auto shadow_id = shader_namespace + "_shadow.dxil";
-    for (const auto &shader_id : masked ? std::vector<std::string>{scene_id, shadow_id}
-                                        : std::vector<std::string>{scene_id})
-    {
-        spec.inputs.push_back(ProductIdentityInput(shader_id,
-            upstream_products.Identity(shader_namespace, shader_id).result_path));
-    }
-    std::vector<std::string> material_dependencies{parameter_id, scene_id};
-    if (masked) material_dependencies.push_back(shadow_id);
-    for (const auto &texture : material.textures)
-        if (!texture.empty()) material_dependencies.push_back(texture);
-    std::ranges::sort(material_dependencies);
-    material_dependencies.erase(std::unique(material_dependencies.begin(), material_dependencies.end()),
-        material_dependencies.end());
     for (const auto *suffix : {"", "_lod1", "_lod2"})
     {
         const auto stem = std::string(name) + suffix;
@@ -646,7 +630,7 @@ void Produce(std::string_view name, const fs::path &source_root,
         PackageInput package{"render/" + stem + ".rpkg", {mesh_id}};
         package.page_id="render/geometry/"+stem+".rpage";package.mesh_id=mesh_id;
         package.lod=static_cast<std::uint16_t>(packages.size());
-        if (package.lod == 0)
+        if (package.lod == 0 && bake_hierarchy)
         {
             package.hierarchy_id = "render/hierarchy/" + std::string(name) + ".ghbin";
             package.dependencies.push_back(package.hierarchy_id);
@@ -751,40 +735,52 @@ void Produce(std::string_view name, const fs::path &source_root,
         if (surface_layout.capability_mask &
             static_cast<std::uint32_t>(rd::MaterialClosureCapability::SolidTransmission))
             for (auto &profile : optical_profiles) profile = {1, true};
-        const auto hierarchy_mapping = MaterialPartitionMapping(packages.front().vertices, packages.front().vertices);
-        const auto cooked_hierarchy = hs::geometry_content::CookGeometryHierarchy(
-            packages.front().vertices, geometry_flags, "render/hierarchy/" + std::string(name),
-            hierarchy_mapping, hierarchy_options, optical_profiles);
-        const auto hierarchy_bytes = rd::EncodeGeometryHierarchy(cooked_hierarchy.hierarchy);
-        const rd::AdmittedGeometryHierarchy admitted_hierarchy(hierarchy_bytes);
-        std::vector<std::string> hierarchy_dependencies;
-        for (std::size_t index = 0; index < cooked_hierarchy.pages.size(); ++index)
+        if (bake_hierarchy)
         {
-            const auto &page_id = cooked_hierarchy.hierarchy.pages[index].logical_id;
-            hierarchy_dependencies.push_back(page_id);
-            const std::vector<std::string> dependencies{packages.front().mesh_id};
-            const auto bytes = rd::BuildGeometryPage(hs::MakeAssetId(page_id), dependencies,
-                cooked_hierarchy.pages[index]);
-            const auto payload = rd::PrepareGeometryPagePayload(bytes, hs::MakeAssetId(page_id), geometry_flags);
-            admitted_hierarchy.ValidatePage(static_cast<std::uint32_t>(index), payload);
-            const auto filename = fs::path(page_id).filename().string();
-            const auto output = stage / filename;
-            ap::WriteBytes(output, bytes);
-            auto product = ap::HashProduct(page_id, filename, output);
-            product.dependencies = dependencies;
-            products.push_back(std::move(product));
+            const auto hierarchy_mapping = MaterialPartitionMapping(packages.front().vertices, packages.front().vertices);
+            const auto cooked_hierarchy = hs::geometry_content::CookGeometryHierarchy(
+                packages.front().vertices, geometry_flags, "render/hierarchy/" + std::string(name),
+                hierarchy_mapping, hierarchy_options, optical_profiles);
+            const auto hierarchy_bytes = rd::EncodeGeometryHierarchy(cooked_hierarchy.hierarchy);
+            const rd::AdmittedGeometryHierarchy admitted_hierarchy(hierarchy_bytes);
+            std::vector<std::string> hierarchy_dependencies;
+            for (std::size_t index = 0; index < cooked_hierarchy.pages.size(); ++index)
+            {
+                const auto &page_id = cooked_hierarchy.hierarchy.pages[index].logical_id;
+                hierarchy_dependencies.push_back(page_id);
+                const std::vector<std::string> dependencies{packages.front().mesh_id};
+                const auto bytes = rd::BuildGeometryPage(hs::MakeAssetId(page_id), dependencies,
+                    cooked_hierarchy.pages[index]);
+                const auto payload = rd::PrepareGeometryPagePayload(bytes, hs::MakeAssetId(page_id), geometry_flags);
+                admitted_hierarchy.ValidatePage(static_cast<std::uint32_t>(index), payload);
+                const auto filename = fs::path(page_id).filename().string();
+                const auto output = stage / filename;
+                ap::WriteBytes(output, bytes);
+                auto product = ap::HashProduct(page_id, filename, output);
+                product.dependencies = dependencies;
+                products.push_back(std::move(product));
+            }
+            const auto hierarchy_filename = fs::path(packages.front().hierarchy_id).filename().string();
+            const auto hierarchy_output = stage / hierarchy_filename;
+            ap::WriteBytes(hierarchy_output, hierarchy_bytes);
+            auto hierarchy_product = ap::HashProduct(packages.front().hierarchy_id, hierarchy_filename, hierarchy_output);
+            hierarchy_product.dependencies = std::move(hierarchy_dependencies);
+            products.push_back(std::move(hierarchy_product));
         }
-        const auto hierarchy_filename = fs::path(packages.front().hierarchy_id).filename().string();
-        const auto hierarchy_output = stage / hierarchy_filename;
-        ap::WriteBytes(hierarchy_output, hierarchy_bytes);
-        auto hierarchy_product = ap::HashProduct(packages.front().hierarchy_id, hierarchy_filename, hierarchy_output);
-        hierarchy_product.dependencies = std::move(hierarchy_dependencies);
-        products.push_back(std::move(hierarchy_product));
-        const auto parameter_layout = rd::EncodeMaterialParameterLayout(
-            definition.prepared.Graph().parameters);
-        const auto surface_bytes = rd::EncodeMaterialSurfaceLayout(surface_layout);
         if (material_product.ends_with("/material.rpkg"))
         {
+            const auto shader_prefix = "render/shader/" + std::string(material_name);
+            const auto scene_id = shader_prefix + "_scene.dxil";
+            const auto shadow_id = shader_prefix + "_shadow.dxil";
+            std::vector<std::string> material_dependencies{parameter_id, scene_id};
+            if (masked) material_dependencies.push_back(shadow_id);
+            for (const auto &texture : material.textures)
+                if (!texture.empty()) material_dependencies.push_back(texture);
+            std::ranges::sort(material_dependencies);
+            material_dependencies.erase(std::unique(material_dependencies.begin(), material_dependencies.end()),
+                material_dependencies.end());
+            const auto parameter_layout = rd::EncodeMaterialParameterLayout(definition.prepared.Graph().parameters);
+            const auto surface_bytes = rd::EncodeMaterialSurfaceLayout(surface_layout);
             const auto material_metadata = rd::EncodeRockMaterial(material, material_dependencies);
             const auto material_program = masked
                 ? rd::EncodeMaterialPrograms(material_dependencies, std::array{
@@ -839,7 +835,7 @@ void Produce(std::string_view name, const fs::path &source_root,
                 rd::ChunkSource{static_cast<std::uint32_t>(rd::ChunkType::GeometryMaterialReference),1,true,
                     material_reference,1,rd::kGeometryMaterialReferenceStride}};
             std::vector<std::byte> hierarchy_reference;
-            if (input.lod == 0)
+            if (!input.hierarchy_id.empty())
             {
                 hierarchy_reference = rd::EncodeGeometryHierarchyReference(dep(input.hierarchy_id),
                     input.dependencies, input.logical_id);

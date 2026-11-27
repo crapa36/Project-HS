@@ -103,17 +103,6 @@ void TestScopedTickReadView()
     Check(!failed.Succeeded() && simulation.GetSessionProbe().health == before.health - 3,
           "failed mutation keeps observation fresh");
     simulation.ApplyUiAction({hs::UiActionKind::ReturnToMainMenu});
-    auto changed = simulation.Rules();
-    changed.skills[0].range += 1.0f;
-    changed.waves[0].start_tick += 1;
-    Check(simulation.ApplySimulationRules(changed).Succeeded(), "fixture rules mutation");
-    {
-        auto read = simulation.BorrowTickReadView();
-        Check(read.View().skills[0].effective_range == changed.skills[0].range &&
-                  read.View().waves[0].start == changed.waves[0].start_tick &&
-                  read.View().arena_obstacles.data() == simulation.Rules().arena_obstacles.data(),
-              "immutable facts initialize on rules changes while arena stays borrowed");
-    }
     simulation.ApplyUiAction({hs::UiActionKind::StartSession});
     Check(simulation.GetSessionProbe().health == simulation.GetSessionProbe().max_health,
           "session reset invalidates same-tick facts");

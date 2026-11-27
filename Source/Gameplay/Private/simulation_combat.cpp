@@ -132,7 +132,8 @@ void GameSimulation::SimulationWorld::RecordUpgradeEffect(SkillKind skill, std::
                          UpgradeEffectMetric metric,
                          std::uint64_t amount) noexcept
 {
-    if (skill >= SkillKind::Count || upgrade >= kUpgradeCount || amount == 0) return;
+    if (!Metrics().detailed_balance_captured ||
+        skill >= SkillKind::Count || upgrade >= kUpgradeCount || amount == 0) return;
     Metrics().upgrade_effects[static_cast<std::size_t>(skill)][upgrade]
                            [static_cast<std::size_t>(metric)] += amount;
 }
@@ -193,11 +194,11 @@ void GameSimulation::SimulationWorld::RecordUpgradeDamage(SkillKind skill, std::
 void GameSimulation::SimulationWorld::RecordUpgradeDisplacement(SkillKind skill, std::uint8_t upgrade,
                                Float2 before, Float2 after) noexcept
 {
+    if (!Metrics().detailed_balance_captured) return;
     RecordUpgradeEffect(
         skill, upgrade, UpgradeEffectMetric::DisplacementMillimetres,
-        static_cast<std::uint64_t>(std::llround(DistanceSquared(before, after) > 0.0f
-                                                    ? Length(Subtract(after, before)) * 1000.0f
-                                                    : 0.0f)));
+        static_cast<std::uint64_t>(std::llround(
+            Length(Subtract(after, before)) * 1000.0f)));
 }
 
 void GameSimulation::SimulationWorld::QueueEnemyDisplacement(
@@ -224,13 +225,16 @@ std::size_t GameSimulation::SimulationWorld::EnemyTelemetryIndex(ConstEnemyRow e
                       : static_cast<std::size_t>(enemy.life.kind);
 }
 
-Tick GameSimulation::SimulationWorld::EffectiveCooldownTicks(SkillKind skill) const noexcept
+float GameSimulation::SimulationWorld::CooldownReduction() const noexcept
+{
+    constexpr auto index = static_cast<std::size_t>(StatKind::CooldownReduction);
+    return rules.stats.allocations[index].amount_per_point * actors.player.stats[index];
+}
+
+Tick GameSimulation::SimulationWorld::EffectiveCooldownTicks(SkillKind skill, float reduction) const noexcept
 {
     const auto index = static_cast<std::size_t>(skill);
     auto ticks = static_cast<float>(rules.skills[index].cooldown_ticks);
-    const auto reduction_index = static_cast<std::size_t>(StatKind::CooldownReduction);
-    const auto reduction = rules.stats.allocations[reduction_index].amount_per_point *
-                           actors.player.stats[reduction_index];
     ticks *= 1.0f - reduction;
     if (HasUpgrade(actors.player.upgrades[index], 8))
     {
@@ -246,6 +250,30 @@ Tick GameSimulation::SimulationWorld::EffectiveCooldownTicks(SkillKind skill) co
     }
     return std::max<Tick>(rules.stats.combat.minimum_cooldown_ticks,
                           static_cast<Tick>(std::llround(ticks)));
+}
+
+void GameSimulation::SimulationWorld::StartSkillCooldown(SkillKind skill) noexcept
+{
+    const auto index = static_cast<std::size_t>(skill);
+    const float reduction = CooldownReduction();
+    const Tick cooldown = EffectiveCooldownTicks(skill, reduction);
+    actors.player.cooldowns[index - 1] = cooldown + 1;
+    if (Metrics().CapturesAttackCounts()) ++Metrics().skill_uses[index];
+    if (reduction > 0.0f && Metrics().detailed_balance_captured)
+    {
+        const auto without_stat = static_cast<Tick>(std::llround(static_cast<double>(cooldown) / (1.0 - reduction)));
+        Metrics().stat_utility[static_cast<std::size_t>(StatKind::CooldownReduction)] +=
+            without_stat - std::min(without_stat, cooldown);
+    }
+    if (Metrics().detailed_balance_captured &&
+        (skill == SkillKind::PiercingShot || skill == SkillKind::ExplosiveArrow || skill == SkillKind::RicochetArrow) &&
+        HasUpgrade(actors.player.upgrades[index], 8))
+    {
+        const auto without_upgrade = std::max<Tick>(rules.stats.combat.minimum_cooldown_ticks,
+            static_cast<Tick>(std::llround(rules.skills[index].cooldown_ticks * (1.0f - reduction))));
+        RecordUpgradeEffect(skill, 7, UpgradeEffectMetric::CooldownTicksSaved,
+                            without_upgrade - std::min(without_upgrade, cooldown));
+    }
 }
 
 std::optional<EnemyRow> GameSimulation::SimulationWorld::FindEnemy(std::uint64_t id) noexcept
@@ -553,12 +581,16 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
     const auto release_ticks = AnimationMarkerTicks(kBasicArrowReleaseTicks,
                                                     animation_ticks);
     actors.player.next_basic_attack = tick + attack_interval;
-    ++Metrics().skill_uses[static_cast<std::size_t>(SkillKind::BasicAttack)];
-    const auto base_interval = std::max<Tick>(
-        1, static_cast<Tick>(std::floor(
-               60.0f / rules.stats.base_basic_attack_rate_per_second + 0.5f)));
-    Metrics().stat_utility[static_cast<std::size_t>(StatKind::AttackSpeed)] +=
-        base_interval - std::min(base_interval, attack_interval);
+    if (Metrics().CapturesAttackCounts())
+        ++Metrics().skill_uses[static_cast<std::size_t>(SkillKind::BasicAttack)];
+    if (Metrics().detailed_balance_captured)
+    {
+        const auto base_interval = std::max<Tick>(
+            1, static_cast<Tick>(std::floor(
+                   60.0f / rules.stats.base_basic_attack_rate_per_second + 0.5f)));
+        Metrics().stat_utility[static_cast<std::size_t>(StatKind::AttackSpeed)] +=
+            base_interval - std::min(base_interval, attack_interval);
+    }
     actors.player.basic_attack_animation_start = tick;
     actors.player.basic_attack_animation_until = actors.player.next_basic_attack;
     ++actors.player.basic_sequence;
@@ -622,37 +654,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
     {
         return false;
     }
-    actors.player.cooldowns[cooldown_index] = EffectiveCooldownTicks(skill) + 1;
-    if (HasUpgrade(actors.player.upgrades[skill_index], 8) &&
-        (skill == SkillKind::PiercingShot || skill == SkillKind::ExplosiveArrow ||
-         skill == SkillKind::RicochetArrow))
-    {
-        const auto stat_reduction =
-            1.0f - rules.stats.allocations[static_cast<std::size_t>(
-                                 StatKind::CooldownReduction)].amount_per_point *
-                       actors.player.stats[static_cast<std::size_t>(StatKind::CooldownReduction)];
-        const auto without_upgrade = std::max<Tick>(
-            rules.stats.combat.minimum_cooldown_ticks,
-            static_cast<Tick>(std::llround(
-                definition.cooldown_ticks * stat_reduction)));
-        RecordUpgradeEffect(
-            skill, 7, UpgradeEffectMetric::CooldownTicksSaved,
-            without_upgrade - std::min(without_upgrade,
-                                         actors.player.cooldowns[cooldown_index] - 1));
-    }
-    ++Metrics().skill_uses[skill_index];
-    const auto cooldown_reduction =
-        rules.stats.allocations[static_cast<std::size_t>(StatKind::CooldownReduction)]
-                .amount_per_point *
-        actors.player.stats[static_cast<std::size_t>(StatKind::CooldownReduction)];
-    if (cooldown_reduction > 0.0f)
-    {
-        const auto without_stat = static_cast<Tick>(std::llround(
-            static_cast<double>(actors.player.cooldowns[cooldown_index] - 1) /
-            (1.0 - cooldown_reduction)));
-        Metrics().stat_utility[static_cast<std::size_t>(StatKind::CooldownReduction)] +=
-            without_stat - std::min(without_stat, actors.player.cooldowns[cooldown_index] - 1);
-    }
+    StartSkillCooldown(skill);
     actors.player.active_animation_start = tick;
     actors.player.basic_attack_animation_until = tick;
     // A successful skill supersedes the pending basic attack release and its
@@ -1159,22 +1161,7 @@ void GameSimulation::SimulationWorld::ReleaseChargedShot()
         projectile->combat.full_charge = ratio >= 0.999f;
         projectile->combat.charge_ratio = ratio;
     }
-    actors.player.cooldowns[static_cast<std::size_t>(SkillKind::ChargedShot) - 1] =
-        EffectiveCooldownTicks(SkillKind::ChargedShot) + 1;
-    ++Metrics().skill_uses[static_cast<std::size_t>(SkillKind::ChargedShot)];
-    const auto cooldown_reduction =
-        rules.stats.allocations[static_cast<std::size_t>(StatKind::CooldownReduction)]
-                .amount_per_point *
-        actors.player.stats[static_cast<std::size_t>(StatKind::CooldownReduction)];
-    if (cooldown_reduction > 0.0f)
-    {
-        const auto cooldown =
-            actors.player.cooldowns[static_cast<std::size_t>(SkillKind::ChargedShot) - 1] - 1;
-        const auto without_stat = static_cast<Tick>(std::llround(
-            static_cast<double>(cooldown) / (1.0 - cooldown_reduction)));
-        Metrics().stat_utility[static_cast<std::size_t>(StatKind::CooldownReduction)] +=
-            without_stat - std::min(without_stat, cooldown);
-    }
+    StartSkillCooldown(SkillKind::ChargedShot);
     actors.player.active_animation_start = tick;
     actors.player.basic_attack_animation_until = tick;
     actors.player.active_cast_tick = tick + 9;
@@ -1394,8 +1381,9 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                 if (action.source_upgrade == 0)
                 {
                     ++actors.player.basic_sequence;
-                    ++Metrics().skill_uses[
-                        static_cast<std::size_t>(SkillKind::BasicAttack)];
+                    if (Metrics().CapturesAttackCounts())
+                        ++Metrics().skill_uses[
+                            static_cast<std::size_t>(SkillKind::BasicAttack)];
                 }
                 ++actors.player.basic_arrow_sequence;
                 if (HasUpgrade(action.upgrade_mask, 4) &&
@@ -1733,11 +1721,12 @@ void GameSimulation::SimulationWorld::MovementPhase()
     actors.player.position = ClampToArena(rules.arena_boundary, actors.player.position,
                                    rules.stats.player_collision_radius);
     actors.player.tick_motion.final_position = actors.player.position;
-    actors.player.movement_since_echo += Length(Subtract(actors.player.position,
-                                                   actors.player.previous_position));
-    const auto moved = Length(Subtract(actors.player.position, actors.player.previous_position));
+    const auto displacement_squared = LengthSquared(Subtract(actors.player.position, actors.player.previous_position));
+    const auto moved = std::sqrt(displacement_squared);
+    actors.player.movement_since_echo += moved;
     const auto move_points = actors.player.stats[static_cast<std::size_t>(StatKind::MoveSpeed)];
-    if (move_points != 0 && moved > 0.0f && tick >= actors.player.retreat_until)
+    if (move_points != 0 && moved > 0.0f && tick >= actors.player.retreat_until &&
+        Metrics().detailed_balance_captured)
     {
         const auto extra = moved *
                            (1.0f - 1.0f /
@@ -1754,9 +1743,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
     else if (actors.player.locomotion_moving)
         actors.player.movement_stopped_tick = tick;
     actors.player.locomotion_moving = locomotion_moving;
-    const auto locomotion_target =
-        LengthSquared(Subtract(actors.player.position, actors.player.previous_position)) > 0.000001f
-            ? 1.0f : 0.0f;
+    const auto locomotion_target = displacement_squared > 0.000001f ? 1.0f : 0.0f;
     const auto locomotion_step = 1.0f / (Seconds(0.12f));
     actors.player.locomotion_blend += std::clamp(locomotion_target - actors.player.locomotion_blend,
                                            -locomotion_step, locomotion_step);
@@ -3772,7 +3759,8 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
             telemetry.damage_by_skill[skill_index] += applied_damage;
             if (enemy->life.boss)
                 Metrics().skill_boss_damage[skill_index] += applied_damage;
-            ++Metrics().skill_hit_events[skill_index];
+            if (Metrics().CapturesAttackCounts())
+                ++Metrics().skill_hit_events[skill_index];
             if (Metrics().hit_rates_captured && event.cast_id != 0)
             {
                 if (BalanceObserver::RecordHit(
@@ -3847,7 +3835,7 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
         else Metrics().damage_over_time += applied_damage;
         const auto attack_points =
             actors.player.stats[static_cast<std::size_t>(StatKind::AttackPower)];
-        if (attack_points != 0)
+        if (attack_points != 0 && Metrics().detailed_balance_captured)
         {
             const auto multiplier = 1.0 + rules.stats.allocations[static_cast<std::size_t>(StatKind::AttackPower)].amount_per_point * attack_points;
             const auto without_stat = static_cast<std::uint64_t>(
@@ -4059,11 +4047,15 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
         }
     }
     ++telemetry.kills;
-    const auto enemy_index = EnemyTelemetryIndex(enemy);
-    ++Metrics().enemy_killed[enemy_index];
-    Metrics().enemy_lifetime_ticks[enemy_index] += tick - enemy.life.spawned_tick;
-    if (enemy.cold.last_damage_skill < SkillKind::Count)
-        ++Metrics().skill_kills[static_cast<std::size_t>(enemy.cold.last_damage_skill)];
+    auto &metrics = Metrics();
+    if (metrics.detailed_balance_captured)
+    {
+        const auto enemy_index = EnemyTelemetryIndex(enemy);
+        ++metrics.enemy_killed[enemy_index];
+        metrics.enemy_lifetime_ticks[enemy_index] += tick - enemy.life.spawned_tick;
+        if (enemy.cold.last_damage_skill < SkillKind::Count)
+            ++metrics.skill_kills[static_cast<std::size_t>(enemy.cold.last_damage_skill)];
+    }
     if (enemy.cold.last_damage_relic < kRelicCount)
     {
         ++Metrics().relic_kills[enemy.cold.last_damage_relic];
@@ -4079,7 +4071,8 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
     const auto xp = EnemyExperience(enemy);
     if (xp)
     {
-        ++Metrics().pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Experience)];
+        if (metrics.detailed_balance_captured)
+            ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Experience)];
         SpawnPickup(PickupKind::Experience, enemy.motion.position, xp);
     }
     if (enemy.life.boss)
@@ -4087,8 +4080,8 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
         if (*enemy.life.boss != BossKind::Final &&
             config.scenario.progression_enabled)
         {
-            ++Metrics().pickup_drop_attempts[
-                static_cast<std::size_t>(PickupKind::RelicChest)];
+            if (metrics.detailed_balance_captured)
+                ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::RelicChest)];
             SpawnPickup(PickupKind::RelicChest, enemy.motion.position,
                         rules.relic_drop.guaranteed_boxes_per_mid_boss, true);
             Heal(RoundDamage(actors.player.max_health * rules.relic_drop
@@ -4268,8 +4261,11 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
             }
         }
         ++progression.normal_chest_kills;
-        ++Metrics().pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Heal)];
-        ++Metrics().pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Magnet)];
+        if (metrics.detailed_balance_captured)
+        {
+            ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Heal)];
+            ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::Magnet)];
+        }
         const auto utility_drop = [&](std::uint32_t &misses,
                                       std::uint64_t purpose,
                                       float chance_multiplier) {
@@ -4300,8 +4296,8 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
             (!rules.relic_drop.stop_normal_box_rolls_after_all_acquired ||
              actors.player.relic_mask != kAllRelicsMask))
         {
-            ++Metrics().pickup_drop_attempts[
-                static_cast<std::size_t>(PickupKind::RelicChest)];
+            if (metrics.detailed_balance_captured)
+                ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::RelicChest)];
             const auto chance = std::min(
                 rules.relic_drop.normal_enemy_probability_cap,
                 rules.relic_drop.normal_enemy_base_probability +

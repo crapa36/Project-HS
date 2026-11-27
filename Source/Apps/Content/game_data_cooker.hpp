@@ -12,6 +12,8 @@
 namespace hs::content
 {
 
+struct ArenaLayoutPayload;
+
 struct ContentSources
 {
     std::unordered_map<std::string, Json> documents;
@@ -36,7 +38,10 @@ void RequirePositive(Number value, std::string_view file, std::string_view path)
 ContentSources LoadAndValidateGameDataDocuments();
 ContentSources LoadScopedGameDataSources(bool is_simulation, std::vector<asset_pipeline::Input> &inputs);
 hs::PresentationCamera ReadPresentationCamera(const ContentSources &sources);
-hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera);
+ArenaLayoutPayload BuildArenaLayout(const Json &level);
+ArenaLayoutPayload LoadArenaLayout();
+hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera,
+                                         const ArenaLayoutPayload &layout);
 hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera);
 
 } // namespace hs::content
