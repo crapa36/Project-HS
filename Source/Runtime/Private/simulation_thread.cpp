@@ -85,6 +85,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <stop_token>
 #include <utility>
 #include <vector>
 
@@ -983,8 +984,9 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
 
 } // namespace
 
-void RunSimulationThread(runtime_detail::SimulationThreadContext context)
+void RunSimulationThread(runtime_detail::SimulationThreadContext context, std::stop_token stop)
 {
+    const std::stop_callback on_owner_stop(stop, [&] { context.control.request_stop(); });
     try
     {
         RunSimulationThreadBody(context);
