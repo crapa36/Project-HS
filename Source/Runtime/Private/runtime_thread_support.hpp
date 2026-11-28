@@ -1,0 +1,67 @@
+#pragma once
+
+#include <hs/core/result.hpp>
+#include <hs/core/types.hpp>
+#include <hs/render_data/render_snapshot_values.hpp>
+
+#include <Windows.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <functional>
+#include <string_view>
+
+namespace hs::runtime_detail
+{
+
+// Display-settings modal state. Main owns the transitions; Simulation reads it
+// to draw the modal and Main's click handler reads the drawn copy.
+enum class GraphicsUiPhase : std::uint8_t
+{
+    Applied,
+    Requested,
+    Pending,
+    AwaitingDisplayConfirmation,
+    RestoringDisplay,
+    ApplyFailed,
+};
+
+// Shared failure and stop signals for the Simulation and Render threads.
+// Every callback is safe to call from any runtime thread.
+struct RuntimeThreadControl
+{
+    std::function<void(Result)> record_failure;
+    std::function<void()> request_stop;
+    std::function<void()> finish_simulation;
+};
+
+inline void SetThreadName(const wchar_t *name) noexcept
+{
+    SetThreadDescription(GetCurrentThread(), name);
+}
+
+inline UiModel SettingsStatusText(std::string_view label, Float2 anchor,
+                                  std::uint32_t color = 0xFFFFFFFFu)
+{
+    UiModel model;
+    model.kind = UiModel::Kind::Text;
+    model.anchor_pixels = anchor;
+    model.size_pixels = {920, 27};
+    model.color_rgba = color;
+    model.font_pixels = 18;
+    std::copy_n(label.data(), std::min(label.size(), model.utf8_text.size() - 1),
+                model.utf8_text.data());
+    return model;
+}
+
+inline UiModel SettingsConfirmButton(std::string_view label, Float2 anchor)
+{
+    auto model = SettingsStatusText(label, anchor, 0xFFFFFFFFu);
+    model.kind = UiModel::Kind::Button;
+    model.size_pixels = {260, 64};
+    model.color_rgba = 0xFF34495Eu;
+    model.font_pixels = 25;
+    return model;
+}
+
+} // namespace hs::runtime_detail
