@@ -166,6 +166,18 @@ struct PlayerState
     SkillKind buffered_skill{SkillKind::Count};
     Tick buffered_skill_expires{};
     std::uint8_t buffered_skill_slot{0xFF};
+
+    [[nodiscard]] bool HasBufferedSkillState() const noexcept
+    {
+        return buffered_skill != SkillKind::Count || buffered_skill_expires != 0 ||
+            buffered_skill_slot != 0xFF;
+    }
+    void ClearBufferedSkill() noexcept
+    {
+        buffered_skill = SkillKind::Count;
+        buffered_skill_expires = 0;
+        buffered_skill_slot = 0xFF;
+    }
 };
 
 enum class AreaKind : std::uint8_t

@@ -439,9 +439,7 @@ bool GameSimulation::SimulationWorld::ProcessInput()
             if (actors.player.buffered_skill == SkillKind::ChargedShot &&
                 actors.player.buffered_skill_slot == *skill_slot)
             {
-                actors.player.buffered_skill = SkillKind::Count;
-                actors.player.buffered_skill_slot = 0xFF;
-                actors.player.buffered_skill_expires = 0;
+                actors.player.ClearBufferedSkill();
             }
             if (actors.player.charging && actors.player.charging_slot == *skill_slot)
             {
@@ -455,9 +453,7 @@ bool GameSimulation::SimulationWorld::ProcessInput()
         }
 
         // A new press replaces the previous buffered intent, even when it succeeds now.
-        actors.player.buffered_skill = SkillKind::Count;
-        actors.player.buffered_skill_slot = 0xFF;
-        actors.player.buffered_skill_expires = 0;
+        actors.player.ClearBufferedSkill();
         if (TryBeginSkill(skill))
         {
             if (skill == SkillKind::ChargedShot)
