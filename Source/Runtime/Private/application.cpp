@@ -91,6 +91,9 @@ namespace hs
 namespace
 {
 
+// Render cadence while the window is minimized (about 10 frames per second).
+constexpr auto kMinimizedFrameInterval = std::chrono::milliseconds(100);
+
 enum class GraphicsUiPhase : std::uint8_t
 {
     Applied,
@@ -1539,6 +1542,13 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 channels.NotifyMain();
             }
 
+            // A minimized window shows nothing, but simulation keeps running and
+            // VFX/UI state still advances per rendered frame. Throttle instead of
+            // skipping frames so every consumer keeps its normal ordering.
+            // Smoke and capture runs keep their exact cadence.
+            if (!config.smoke && channels.resize_commands.Minimized() &&
+                !channels.stop_requested.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(kMinimizedFrameInterval);
             const bool active_gameplay = AllowGameplayFrameGeneration(static_cast<SessionPhase>(
                 channels.session_phase.load(std::memory_order_acquire)));
             if (auto policy = set_frame_generation_allowed(active_gameplay); !policy)
