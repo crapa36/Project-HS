@@ -603,8 +603,7 @@ SimulationRules SimulationRules::Defaults() noexcept
                             SpawnFallbackLocation::FarthestArenaEdge,
                             -10.0f, 32.0f, 24.0f, 0.70710678118f,
                             0.70710678118f};
-    data.boss_common = {1.1f, 90, 90, 3, 1, 2, false, false, true, true,
-                        true, true, true, true, true, 24.0f, 0.25f};
+    data.boss_common = {1.1f, 90, 90, 3, 1, 2, 24.0f, 0.25f};
 
     SetSkill(data.skills[0], AbilityHandlerId::BasicProjectileCadence, 0, 1.0f,
              32.0f, 18.0f, 0.36f, 0.0f, 0, 1, 0);
@@ -1083,15 +1082,6 @@ std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept
     hash.Add(common.preferred_pattern_weight);
     hash.Add(common.other_pattern_weight);
     hash.Add(common.maximum_same_pattern_repeats);
-    hash.Add(common.body_contact_damage);
-    hash.Add(common.time_scaling);
-    hash.Add(common.affected_by_damage);
-    hash.Add(common.affected_by_bleed);
-    hash.Add(common.affected_by_burn);
-    hash.Add(common.affected_by_slow);
-    hash.Add(common.immune_to_pull);
-    hash.Add(common.immune_to_push);
-    hash.Add(common.immune_to_alignment_move);
     hash.Add(common.projectile_range);
     hash.Add(common.projectile_collision_radius);
 

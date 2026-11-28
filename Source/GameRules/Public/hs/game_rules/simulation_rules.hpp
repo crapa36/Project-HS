@@ -335,15 +335,6 @@ struct BossCommonRules
     std::uint32_t preferred_pattern_weight{};
     std::uint32_t other_pattern_weight{};
     std::uint32_t maximum_same_pattern_repeats{};
-    bool body_contact_damage{};
-    bool time_scaling{};
-    bool affected_by_damage{};
-    bool affected_by_bleed{};
-    bool affected_by_burn{};
-    bool affected_by_slow{};
-    bool immune_to_pull{};
-    bool immune_to_push{};
-    bool immune_to_alignment_move{};
     float projectile_range{};
     float projectile_collision_radius{};
 };
