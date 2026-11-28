@@ -1054,6 +1054,29 @@ struct D3D12Renderer::Impl
     // Scene/assets/canonical deformation remain common owners.
     struct OwnedView
     {
+        enum class HistoryReset : std::uint8_t
+        {
+            // Frame was not committed: drop reprojection inputs only.
+            FailedSubmission,
+            // Discontinuous camera: also restart exposure and the denoiser histories.
+            CameraCut,
+        };
+        void ResetHistory(HistoryReset scope)
+        {
+            temporal_history_valid = false;
+            hzb_history_valid = false;
+            last_history_frame_slot = UINT32_MAX;
+            previous_submission_valid = false;
+            previous_skin_deformation.reset();
+            previous_instances.reset();
+            skin_history.Clear();
+            if (scope != HistoryReset::CameraCut) return;
+            exposure_initialized = false;
+            ambient_occlusion.ResetHistory();
+            screen_reflections.ResetHistory();
+            volumetrics.ResetHistory();
+        }
+
         ViewId view_id{kMainRenderViewId};
         RenderViewRole role{RenderViewRole::Main};
         OptionTargets targets;

@@ -341,14 +341,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
         ~PreparedSceneLease() { scene.ReleaseBorrowed(); }
     } prepared_scene_lease{prepared_scene};
     const auto invalidate_failed_history = [&](ViewId id) {
-        auto &failed = *impl_->owned_views.at(id.value);
-        failed.temporal_history_valid = false;
-        failed.hzb_history_valid = false;
-        failed.last_history_frame_slot = UINT32_MAX;
-        failed.previous_submission_valid = false;
-        failed.previous_skin_deformation.reset();
-        failed.previous_instances.reset();
-        failed.skin_history.Clear();
+        impl_->owned_views.at(id.value)->ResetHistory(Impl::OwnedView::HistoryReset::FailedSubmission);
     };
     const auto render_one = [&](const RenderViewSample &view, bool first, RendererFrameResult &rendered, RendererFrameCapture *view_capture) {
         auto &owner = *impl_->owned_views.at(view.id.value);
@@ -360,15 +353,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
             owner.hzb_history_valid = false; owner.last_history_frame_slot = UINT32_MAX;
             owner.targets.hzb_layout = MakeHzbLayout(owner.render_width, owner.render_height);
         }
-        if (view.camera_cut)
-        {
-            owner.temporal_history_valid = false; owner.hzb_history_valid = false;
-            owner.last_history_frame_slot = UINT32_MAX;
-            owner.exposure_initialized = false; owner.previous_submission_valid = false;
-            owner.previous_skin_deformation.reset(); owner.previous_instances.reset(); owner.skin_history.Clear();
-            owner.ambient_occlusion.ResetHistory(); owner.screen_reflections.ResetHistory();
-            owner.volumetrics.ResetHistory();
-        }
+        if (view.camera_cut) owner.ResetHistory(Impl::OwnedView::HistoryReset::CameraCut);
 #if defined(HS_DEVELOPMENT_TOOLS)
         const auto start = capture_cpu ? std::chrono::steady_clock::now()
                                        : std::chrono::steady_clock::time_point{};
