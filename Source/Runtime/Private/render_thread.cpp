@@ -88,6 +88,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <stop_token>
 #include <utility>
 #include <vector>
 
@@ -2444,8 +2445,13 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 
 } // namespace
 
-void RunRenderThread(runtime_detail::RenderThreadContext context)
+void RunRenderThread(runtime_detail::RenderThreadContext context, std::stop_token stop)
 {
+    // Render drains until Simulation is done, so both flags are raised.
+    const std::stop_callback on_owner_stop(stop, [&] {
+        context.control.request_stop();
+        context.control.finish_simulation();
+    });
     RunRenderThreadBody(context);
 }
 

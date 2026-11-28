@@ -666,7 +666,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             .smoke_cv = smoke_cv,
             .notify_smoke = notify_smoke,
 #endif
-        }](std::stop_token) { RunRenderThread(context); });
+        }](std::stop_token stop) { RunRenderThread(context, stop); });
 
     // Renderer initialization may call DXGI with this HWND from the render
     // thread. Keep its owner thread dispatching window/system messages until
@@ -747,7 +747,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             .smoke_cv = smoke_cv,
             .notify_smoke = notify_smoke,
 #endif
-        }](std::stop_token) { RunSimulationThread(context); });
+        }](std::stop_token stop) { RunSimulationThread(context, stop); });
 
     bool display_start_deferred{};
     bool display_previous_borderless{};

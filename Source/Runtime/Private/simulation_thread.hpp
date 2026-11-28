@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <stop_token>
 #include <string>
 
 namespace hs::runtime_detail
@@ -58,6 +59,9 @@ namespace hs
 
 // Thread entry: owns the GameSimulation, runs fixed ticks, publishes
 // snapshots and events until stop is requested, then finishes Simulation.
-void RunSimulationThread(runtime_detail::SimulationThreadContext context);
+// A stop request on the owning std::jthread (its destructor while still
+// joinable, i.e. an exception unwinding RunApplication) raises the runtime stop
+// signals so the thread exits and the join cannot hang.
+void RunSimulationThread(runtime_detail::SimulationThreadContext context, std::stop_token stop);
 
 } // namespace hs

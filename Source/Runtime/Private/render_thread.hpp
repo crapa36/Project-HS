@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 
 namespace hs::runtime_detail
@@ -71,6 +72,9 @@ namespace hs
 // Thread entry: initializes the D3D12 renderer, publishes render_ready, then
 // renders the latest Simulation snapshot until Simulation is done and stop is
 // requested, and shuts the renderer down.
-void RunRenderThread(runtime_detail::RenderThreadContext context);
+// A stop request on the owning std::jthread (its destructor while still
+// joinable, i.e. an exception unwinding RunApplication) raises the runtime stop
+// signals so the thread exits and the join cannot hang.
+void RunRenderThread(runtime_detail::RenderThreadContext context, std::stop_token stop);
 
 } // namespace hs
