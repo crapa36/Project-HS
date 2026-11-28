@@ -1355,13 +1355,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             publish_graphics_receipt();
             return Result::Success();
         };
-#ifdef HS_DEVELOPMENT_TOOLS
-        const auto read_performance_qpc = [] {
-            LARGE_INTEGER qpc{};
-            QueryPerformanceCounter(&qpc);
-            return static_cast<std::uint64_t>(qpc.QuadPart);
-        };
-#endif
         pending_particle_spawns.reserve(256);
         pending_effect_lines.reserve(64);
 
@@ -1412,7 +1405,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         for (;;)
         {
 #ifdef HS_DEVELOPMENT_TOOLS
-            const auto loop_start_qpc = performance_lines ? read_performance_qpc() : 0;
+            const auto loop_start_qpc = performance_lines ? ReadDiagnosticQpc() : 0;
 #endif
             GraphicsSettingsCommitRequest renderer_settings;
             bool apply_renderer_settings{};
@@ -1553,7 +1546,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             const bool has_current_snapshot = !renderer_settings_suspended && snapshot_consumer.AcquireLatest().has_current;
             std::uint64_t input_token{};
 #ifdef HS_DEVELOPMENT_TOOLS
-            const auto latency_begin_qpc = performance_lines ? read_performance_qpc() : 0;
+            const auto latency_begin_qpc = performance_lines ? ReadDiagnosticQpc() : 0;
             std::uint64_t input_wait_ticks{}, simulation_wait_ticks{};
 #endif
             // Evaluate Auto cadence even while its native latency/FG owner is Off,
@@ -1563,7 +1556,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 { record_thread_failure(begun); break; }
 #ifdef HS_DEVELOPMENT_TOOLS
             const auto latency_begin_ticks = performance_lines
-                ? runtime_detail::PerformanceLogState::ElapsedTicks(latency_begin_qpc, read_performance_qpc()) : 0;
+                ? runtime_detail::PerformanceLogState::ElapsedTicks(latency_begin_qpc, ReadDiagnosticQpc()) : 0;
 #endif
             auto current_presentation = renderer.GetPresentationStatus();
             const bool native_latency = current_presentation.low_latency_active;
@@ -1595,11 +1588,11 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     break;
                 }
 #ifdef HS_DEVELOPMENT_TOOLS
-                const auto input_wait_begin = performance_lines ? read_performance_qpc() : 0;
+                const auto input_wait_begin = performance_lines ? ReadDiagnosticQpc() : 0;
 #endif
                 if (!native_input_frame.WaitInput(token)) break;
 #ifdef HS_DEVELOPMENT_TOOLS
-                if (performance_lines) input_wait_ticks = runtime_detail::PerformanceLogState::ElapsedTicks(input_wait_begin, read_performance_qpc());
+                if (performance_lines) input_wait_ticks = runtime_detail::PerformanceLogState::ElapsedTicks(input_wait_begin, ReadDiagnosticQpc());
 #endif
                 if (auto sampled = renderer.InputSampled(token); !sampled) { record_thread_failure(sampled); break; }
                 if (!native_input_frame.RequestSimulation(token))
@@ -1609,11 +1602,11 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     break;
                 }
 #ifdef HS_DEVELOPMENT_TOOLS
-                const auto simulation_wait_begin = performance_lines ? read_performance_qpc() : 0;
+                const auto simulation_wait_begin = performance_lines ? ReadDiagnosticQpc() : 0;
 #endif
                 if (!native_input_frame.WaitSimulation(token)) break;
 #ifdef HS_DEVELOPMENT_TOOLS
-                if (performance_lines) simulation_wait_ticks = runtime_detail::PerformanceLogState::ElapsedTicks(simulation_wait_begin, read_performance_qpc());
+                if (performance_lines) simulation_wait_ticks = runtime_detail::PerformanceLogState::ElapsedTicks(simulation_wait_begin, ReadDiagnosticQpc());
 #endif
                 if (auto simulated = renderer.SimulationCompleted(token); !simulated) { record_thread_failure(simulated); break; }
             }
@@ -2577,7 +2570,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 }
                 active_effects.Compact(vfx_session.decoded.entity_surface_captures);
 #ifdef HS_DEVELOPMENT_TOOLS
-                const auto render_start_qpc = performance_lines ? read_performance_qpc() : 0;
+                const auto render_start_qpc = performance_lines ? ReadDiagnosticQpc() : 0;
 #endif
 #ifdef HS_DEVELOPMENT_TOOLS
                 std::uint64_t render_cpu_begin{};
@@ -2709,7 +2702,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #ifdef HS_DEVELOPMENT_TOOLS
                 if (performance_lines)
                 {
-                    const auto render_end_qpc = read_performance_qpc();
+                    const auto render_end_qpc = ReadDiagnosticQpc();
                     std::uint64_t render_cpu_end{};
                     const bool render_thread_cpu_valid = render_cpu_available &&
                         ReadRenderThreadCpuTicks(render_cpu_end) && render_cpu_end >= render_cpu_begin;
@@ -2722,7 +2715,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     const auto &diagnostic = renderer.LastRenderedFrameDiagnostics();
                     const auto &memory = diagnostic.memory;
                     const auto &queues = diagnostic.queues;
-                    const auto capture_log_begin = read_performance_qpc();
+                    const auto capture_log_begin = ReadDiagnosticQpc();
                     performance_row.clear();
 #define HS_FRAME_PERFORMANCE_FIELD(name, expression) \
                     runtime_detail::AppendCsvValue(performance_row, expression);
@@ -2746,7 +2739,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                         record_thread_failure(collected);
                         break;
                     }
-                    const auto capture_log_end = read_performance_qpc();
+                    const auto capture_log_end = ReadDiagnosticQpc();
                     previous_capture_log_ticks = runtime_detail::PerformanceLogState::ElapsedTicks(
                         capture_log_begin, capture_log_end);
                 }
@@ -3313,8 +3306,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 }
             };
             std::erase_if(retained_line_signals, [&](const DomainSignal &signal) {
-                return signal.session_id != model.session_id || !is_line_signal(signal.kind) ||
-                    signal.tick + 11 <= model.tick;
+                return signal.tick + 11 <= model.tick;
             });
             for (const auto &signal : model.domain_signals)
             {
@@ -3437,10 +3429,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                                                         authoritative_session))
                         ui_action_storage[ui_action_count++] = queued_ui_action.action;
                     else
-                    {
-                        channels.stale_ui_action_drops.fetch_add(1, std::memory_order_relaxed);
                         channels.ui_input_rejected.store(true, std::memory_order_release);
-                    }
                 }
                 const auto focus_epoch = channels.focus_epoch.load(std::memory_order_acquire);
                 if (focus_epoch != observed_focus_epoch)

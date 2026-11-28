@@ -12,12 +12,12 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <initializer_list>
 #include <limits>
 #include <numbers>
 #include <ranges>
 #include <string>
 #include <string_view>
-#include <stdexcept>
 #include <type_traits>
 namespace hs { namespace {
 constexpr Tick Seconds(float v) noexcept { return static_cast<Tick>(v*60.0f+0.5f); }
@@ -30,6 +30,18 @@ bool HasUpgrade(std::uint8_t m,std::uint8_t o) noexcept{return o&&(m&(1u<<(o-1))
 bool HasRelic(RelicMask m,RelicKind r) noexcept{return m&(RelicMask{1}<<static_cast<unsigned>(r));}
 Float2 Add(Float2 a,Float2 b) noexcept{return {a.x+b.x,a.y+b.y};} Float2 Subtract(Float2 a,Float2 b) noexcept{return {a.x-b.x,a.y-b.y};} Float2 Multiply(Float2 v,float s) noexcept{return {v.x*s,v.y*s};}
 float LengthSquared(Float2 v) noexcept{return v.x*v.x+v.y*v.y;} Float2 Normalize(Float2 v) noexcept{auto l=std::sqrt(LengthSquared(v));return l>.0001f?Multiply(v,1/l):Float2{0,1};} Float2 Rotate(Float2 v,float r) noexcept{auto c=std::cos(r),s=std::sin(r);return {v.x*c-v.y*s,v.x*s+v.y*c};}
+// Nonzero FNV-1a over little-endian parts; renderer state slots key on these ids.
+std::uint64_t StableVisualId(std::initializer_list<std::uint64_t> parts) noexcept
+{
+    std::uint64_t identity = 14695981039346656037ull;
+    for (const auto value : parts)
+        for (unsigned byte = 0; byte < 8; ++byte)
+        {
+            identity ^= (value >> (byte * 8)) & 255u;
+            identity *= 1099511628211ull;
+        }
+    return identity ? identity : 1;
+}
 } // namespace
 
 void EnemyAnimationState::Update(const TickReadView &model,
@@ -47,13 +59,24 @@ void EnemyAnimationState::Update(const TickReadView &model,
     std::erase_if(deaths_, [&](const DeathPose &pose) {
         return model.tick < pose.started || model.tick - pose.started >= 48;
     });
-    for (auto &[id, pose] : living_) pose.seen = false;
+    for (auto &entry : living_) entry.pose.seen = false;
+    const auto old_count = living_.size();
+    bool inserted_any = false;
     for (const auto &enemy : model.enemies)
     {
         if (enemy.boss || enemy.dead) continue;
-        auto [it, inserted] = living_.try_emplace(
-            enemy.id.value, LivingPose{enemy.max_health, {}, {}, {}, false});
-        auto &pose = it->second;
+        const auto existing_end = living_.begin() + static_cast<std::ptrdiff_t>(old_count);
+        const auto it = std::lower_bound(
+            living_.begin(), existing_end, enemy.id.value,
+            [](const LivingEntry &entry, std::uint64_t key) { return entry.id < key; });
+        LivingPose *pose_ptr = (it != existing_end && it->id == enemy.id.value) ? &it->pose : nullptr;
+        if (!pose_ptr)
+        {
+            living_.push_back({enemy.id.value, LivingPose{enemy.max_health, {}, {}, {}, false}});
+            pose_ptr = &living_.back().pose;
+            inserted_any = true;
+        }
+        auto &pose = *pose_ptr;
         pose.seen = true;
         if (pose.attacking && !enemy.attacking)
         {
@@ -95,9 +118,16 @@ void EnemyAnimationState::Update(const TickReadView &model,
         }
         pose.health = enemy.health;
     }
-    std::erase_if(living_, [&](const auto &entry) {
-        return !entry.second.seen;
-    });
+    std::erase_if(living_, [](const LivingEntry &entry) { return !entry.pose.seen; });
+    if (inserted_any)
+        std::sort(living_.begin(), living_.end(),
+                  [](const LivingEntry &a, const LivingEntry &b) { return a.id < b.id; });
+    const auto find_living = [&](std::uint64_t id) -> LivingPose * {
+        const auto it = std::lower_bound(
+            living_.begin(), living_.end(), id,
+            [](const LivingEntry &entry, std::uint64_t key) { return entry.id < key; });
+        return it != living_.end() && it->id == id ? &it->pose : nullptr;
+    };
     for (const auto &signal : signals)
     {
         if (signal.kind == DomainSignalKind::UpgradeVisual &&
@@ -112,12 +142,12 @@ void EnemyAnimationState::Update(const TickReadView &model,
             player_motion_epoch_ = signal.sequence;
         if (signal.kind == DomainSignalKind::RangedEnemyReleased && signal.source_entity_id != 0)
         {
-            if (auto it = living_.find(signal.source_entity_id); it != living_.end())
+            if (auto *pose = find_living(signal.source_entity_id))
             {
-                it->second.release = signal.tick;
-                it->second.release_direction = signal.direction;
-                it->second.recoil = signal.tick + 1;
-                it->second.attack_recoil = true;
+                pose->release = signal.tick;
+                pose->release_direction = signal.direction;
+                pose->recoil = signal.tick + 1;
+                pose->attack_recoil = true;
             }
             continue;
         }
@@ -130,52 +160,37 @@ void EnemyAnimationState::Update(const TickReadView &model,
         deaths_.push_back({signal.source_entity_id, static_cast<EnemyKind>(signal.context),
                           {signal.position.x, 0.0f, signal.position.z},
                           signal.direction, signal.tick});
-        living_.erase(signal.source_entity_id);
+        const auto it = std::lower_bound(
+            living_.begin(), living_.end(), signal.source_entity_id,
+            [](const LivingEntry &entry, std::uint64_t key) { return entry.id < key; });
+        if (it != living_.end() && it->id == signal.source_entity_id)
+            living_.erase(it);
     }
 }
 
-std::optional<Tick> EnemyAnimationState::RecoilStart(std::uint64_t id) const
+namespace
 {
-    const auto it = living_.find(id);
-    return it == living_.end() ? std::nullopt : it->second.recoil;
-}
-bool EnemyAnimationState::IsAttackRecoil(std::uint64_t id) const
+template <typename Entry>
+const auto *FindLivingPose(const std::vector<Entry> &living, std::uint64_t id) noexcept
 {
-    const auto it = living_.find(id);
-    return it != living_.end() && it->second.attack_recoil;
+    const auto it = std::lower_bound(
+        living.begin(), living.end(), id,
+        [](const Entry &entry, std::uint64_t key) { return entry.id < key; });
+    return it != living.end() && it->id == id ? &it->pose : nullptr;
 }
-std::optional<Tick> EnemyAnimationState::ReleaseTick(std::uint64_t id) const
-{
-    const auto it = living_.find(id);
-    return it == living_.end() ? std::nullopt : it->second.release;
-}
-std::optional<Float3> EnemyAnimationState::ReleaseDirection(std::uint64_t id) const
-{
-    const auto it = living_.find(id);
-    return it == living_.end() ? std::nullopt : std::optional<Float3>{it->second.release_direction};
-}
-
-std::optional<float> EnemyAnimationState::CancelProgress(std::uint64_t id) const
-{
-    const auto it = living_.find(id);
-    if (it == living_.end() || !it->second.cancel_started) return std::nullopt;
-    if (tick_ < *it->second.cancel_started) return std::nullopt;
-    return it->second.cancel_progress * std::clamp(
-        1.0f - static_cast<float>(tick_ - *it->second.cancel_started) / 36.0f, 0.0f, 1.0f);
-}
+} // namespace
 
 EnemyAnimationState::Sample EnemyAnimationState::AnimationSample(std::uint64_t id) const
 {
-    const auto it = living_.find(id);
-    if (it == living_.end()) return {};
-    const auto &pose = it->second;
-    Sample sample{pose.recoil, pose.attack_recoil, pose.release,
-                  (pose.release || pose.cancel_started)
-                      ? std::optional<Float3>{pose.release_direction} : std::nullopt,
+    const auto *pose = FindLivingPose(living_, id);
+    if (!pose) return {};
+    Sample sample{pose->recoil, pose->attack_recoil, pose->release,
+                  (pose->release || pose->cancel_started)
+                      ? std::optional<Float3>{pose->release_direction} : std::nullopt,
                   std::nullopt};
-    if (pose.cancel_started && tick_ >= *pose.cancel_started)
-        sample.cancel_progress = pose.cancel_progress * std::clamp(
-            1.0f - static_cast<float>(tick_ - *pose.cancel_started) / 36.0f, 0.0f, 1.0f);
+    if (pose->cancel_started && tick_ >= *pose->cancel_started)
+        sample.cancel_progress = pose->cancel_progress * std::clamp(
+            1.0f - static_cast<float>(tick_ - *pose->cancel_started) / 36.0f, 0.0f, 1.0f);
     return sample;
 }
 
@@ -289,7 +304,7 @@ EnemyProjection ProjectEnemy(const EnemyView &enemy, Tick tick,
         enemy_pose.clip = CharacterAnimationClip::Draw;
         enemy_pose.normalized_time = *cancel_progress;
     }
-    else if (!enemy.boss && enemy_animations && animation.recoil_start &&
+    else if (!enemy.boss && animation.recoil_start &&
              tick >= *animation.recoil_start)
     {
         enemy_pose.clip = CharacterAnimationClip::Recoil;
@@ -387,24 +402,13 @@ Result ProjectDynamicTick(const TickReadView &model,
     };
     const auto add_visual = [&](PersistentVfxVisual visual,
                                 const ProjectileGroundHeights *projectile_ground = nullptr) {
-        const bool body_trail = visual.projectile_owner_id != 0 &&
-            visual.projectile_hitbox_radius > 0.0f &&
-            (visual.kind == PersistentVfxKind::ProjectileTrail ||
-             visual.kind == PersistentVfxKind::RicochetProjectileTrail ||
-             visual.kind == PersistentVfxKind::ProjectileTrailOuter);
-        // The short segment is behind the body, but shares its center height.
-        // Sampling terrain at that offset would detach it on banks and slopes.
-        auto anchor = body_trail ? visual.projectile_current_position : visual.position;
-        anchor.y = visual.position.y;
+        // Projectile-owned visuals, trail segments behind the body included,
+        // share the projectile's flight heights instead of sampling terrain.
         visual.position.y += projectile_ground
-            ? projectile_ground->current : ground.Height({anchor.x, anchor.z});
-        if (visual.projectile_hitbox_radius > 0.0f) {
-                visual.projectile_current_position.y += projectile_ground
-                    ? projectile_ground->current
-                    : ground.Height({visual.projectile_current_position.x, visual.projectile_current_position.z});
-                visual.projectile_previous_position.y += projectile_ground
-                    ? projectile_ground->previous
-                    : ground.Height({visual.projectile_previous_position.x, visual.projectile_previous_position.z});
+            ? projectile_ground->current : ground.Height({visual.position.x, visual.position.z});
+        if (projectile_ground && visual.projectile_hitbox_radius > 0.0f) {
+                visual.projectile_current_position.y += projectile_ground->current;
+                visual.projectile_previous_position.y += projectile_ground->previous;
         }
         switch (visual.kind) {
         case PersistentVfxKind::RicochetLink:
@@ -421,7 +425,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             visual.return_start_position = grounded(visual.return_start_position);
         snapshot.AddPersistentVfx(visual);
     };
-    snapshot.camera.target = grounded(snapshot.camera.target);
+    // Runtime's camera configuration owns the grounded target height.
 
     if (model.player.revive_invulnerable_until > model.tick)
     {
@@ -464,14 +468,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                                            std::uint8_t source_upgrade = 0xFF) {
         PersistentVfxVisual visual{};
         visual.kind = kind;
-        std::uint64_t identity = 14695981039346656037ull;
-        for (const auto value : {model.session_id, kind_tag, activation})
-            for (unsigned byte = 0; byte < 8; ++byte)
-            {
-                identity ^= (value >> (byte * 8)) & 255u;
-                identity *= 1099511628211ull;
-            }
-        visual.stable_id = identity ? identity : 1;
+        visual.stable_id = StableVisualId({model.session_id, kind_tag, activation});
         visual.position = {model.player.position.x, 0.0f, model.player.position.y};
         visual.yaw = std::atan2(model.player.facing.x, model.player.facing.y);
         visual.radius = attachment_radius;
@@ -684,12 +681,9 @@ Result ProjectDynamicTick(const TickReadView &model,
             const auto &episode=enemy.status_episodes[i];
             if(episode.generation==0||episode.started>model.tick||episode.expires<=model.tick||episode.expires<=episode.started||enemy.footprint_radius<=0) continue;
             // Session, entity and activation distinguish repeated status episodes.
-            std::uint64_t identity=14695981039346656037ull;
-            for(const auto value:{model.session_id,enemy.id.value,static_cast<std::uint64_t>(i),episode.generation})
-                for(unsigned byte=0;byte<8;++byte){identity^=(value>>(byte*8))&255u;identity*=1099511628211ull;}
             PersistentVfxVisual status;
             status.position={enemy.position.x,0,enemy.position.y};status.yaw=std::atan2(facing.x,facing.y);
-            status.radius=enemy.footprint_radius;status.kind=status_kinds[i];status.stable_id=identity?identity:1;
+            status.radius=enemy.footprint_radius;status.kind=status_kinds[i];status.stable_id=StableVisualId({model.session_id,enemy.id.value,static_cast<std::uint64_t>(i),episode.generation});
             status.status_episode_generation=episode.generation;
             status.active_tick=episode.started;status.expires=episode.expires;status.effect_asset=MakeAssetId(status_names[i]);
             status.entity_health_fraction=enemy.max_health>0?std::clamp(static_cast<float>(enemy.health)/enemy.max_health,0.0f,1.0f):0.0f;
@@ -700,15 +694,8 @@ Result ProjectDynamicTick(const TickReadView &model,
         if (enemy.boss && enemy.footprint_radius > 0.0f)
         {
             const auto identity = [&](std::uint64_t kind, Tick started) {
-                std::uint64_t value = 14695981039346656037ull;
-                for (const auto part : {model.session_id, enemy.id.value, kind,
-                                        static_cast<std::uint64_t>(started)})
-                    for (unsigned byte = 0; byte < 8; ++byte)
-                    {
-                        value ^= (part >> (byte * 8)) & 255u;
-                        value *= 1099511628211ull;
-                    }
-                return value ? value : 1ull;
+                return StableVisualId({model.session_id, enemy.id.value, kind,
+                                       static_cast<std::uint64_t>(started)});
             };
             if (enemy.dash_started <= model.tick && model.tick < enemy.dash_until)
             {
@@ -809,16 +796,8 @@ Result ProjectDynamicTick(const TickReadView &model,
                 PersistentVfxVisual countdown{};
                 countdown.kind = PersistentVfxKind::SuicideCountdownLoop;
                 countdown.effect_asset = MakeAssetId("particle.enemy.suicide.countdown_loop");
-                std::uint64_t identity = 14695981039346656037ull;
-                for (const auto value : {model.session_id, enemy.id.value,
-                                        static_cast<std::uint64_t>(enemy.attack_started),
-                                        countdown.effect_asset.value})
-                    for (unsigned byte = 0; byte < 8; ++byte)
-                    {
-                        identity ^= (value >> (byte * 8)) & 255u;
-                        identity *= 1099511628211ull;
-                    }
-                countdown.stable_id = identity ? identity : 1;
+                countdown.stable_id = StableVisualId({model.session_id, enemy.id.value,
+                    static_cast<std::uint64_t>(enemy.attack_started), countdown.effect_asset.value});
                 countdown.position = {enemy.position.x, 0.0f, enemy.position.y};
                 countdown.radius = enemy.footprint_radius;
                 countdown.active_tick = enemy.attack_started;
@@ -847,12 +826,11 @@ Result ProjectDynamicTick(const TickReadView &model,
             const auto mesh = death.kind == EnemyKind::Ranged ? RenderMesh::MonsterRanged :
                               death.kind == EnemyKind::Suicide ? RenderMesh::MonsterSuicide :
                                                                  RenderMesh::MonsterMelee;
-            const auto scale_value = death.kind == EnemyKind::Ranged ? 1.40625f :
-                                      death.kind == EnemyKind::Suicide ? 1.5625f : 1.25f;
+            const auto appearance = DefaultCharacterRenderAppearance(mesh);
             const auto index = snapshot.InstanceCount();
             add_instance(
                 {death.position, std::atan2(death.direction.x, death.direction.z),
-                 {scale_value, scale_value, scale_value}, 0xFF5D66E8u, mesh,
+                 appearance.scale, appearance.color_rgba, mesh,
                  kEnemyRenderId | death.id});
             AnimationPoseRef pose;
             pose.instance_index = static_cast<std::uint32_t>(index);
@@ -872,14 +850,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             continue;
         PersistentVfxVisual visual{};
         visual.kind = PersistentVfxKind::ScheduledAreaDelivery;
-        std::uint64_t identity = 14695981039346656037ull;
-        for (const auto value : {model.session_id, delivery.owner_id})
-            for (unsigned byte = 0; byte < 8; ++byte)
-            {
-                identity ^= (value >> (byte * 8)) & 255u;
-                identity *= 1099511628211ull;
-            }
-        visual.stable_id = identity ? identity : 1;
+        visual.stable_id = StableVisualId({model.session_id, delivery.owner_id});
         // This is the real landing circle and schedule. Runtime derives the
         // authored final approach window from the selected cooked recipe.
         visual.position = {delivery.position.x, 0.016f, delivery.position.y};
@@ -933,12 +904,21 @@ Result ProjectDynamicTick(const TickReadView &model,
             default: break;
             }
         }
+        // Fly level at the launch ground height; follow the terrain only where it departs
+        // far enough that the projectile would visibly pass over or under its target.
+        constexpr float kFlightHeightTolerance = 0.4f;
+        const auto launch_ground = terrain_height(projectile.launch_position);
+        const auto flight_ground = [&](Float2 position) {
+            const auto local = terrain_height(position);
+            return std::clamp(launch_ground, local - kFlightHeightTolerance,
+                              local + kFlightHeightTolerance);
+        };
         const ProjectileGroundHeights projectile_ground{
-            terrain_height(projectile.position), terrain_height(projectile.previous_position)};
+            flight_ground(projectile.position), flight_ground(projectile.previous_position)};
         const auto render_position = projectile.position;
         add_instance(
             {{render_position.x,
-              projectile.player_owned ? 1.05f : 0.45f,
+              render_height,
               render_position.y},
              std::atan2(projectile.velocity.x, projectile.velocity.y),
              scale, color,
@@ -973,14 +953,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         add_visual(head, &projectile_ground);
         const auto projectile_effect_id = [&](std::uint64_t effect_tag,
                                               std::uint64_t episode) {
-            std::uint64_t identity = 14695981039346656037ull;
-            for (const auto value : {model.session_id, owner_id, effect_tag, episode})
-                for (unsigned byte = 0; byte < 8; ++byte)
-                {
-                    identity ^= (value >> (byte * 8)) & 255u;
-                    identity *= 1099511628211ull;
-                }
-            return identity ? identity : 1;
+            return StableVisualId({model.session_id, owner_id, effect_tag, episode});
         };
         if (projectile.skill == SkillKind::MultiShot &&
             projectile.origin == EffectOrigin::Derived &&
@@ -1217,8 +1190,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                                         0.0f, area.radius, 0.0f,
                                         PersistentVfxKind::BossAreaActive);
         }
-        if (area.half_length > 0.0f && area.kind == AreaViewKind::Damage &&
-            model.tick >= area.active_tick)
+        if (area.half_length > 0.0f && area.kind == AreaViewKind::Damage)
         {
             add_area_visual(
                 {area.position.x, 0.014f, area.position.y},
@@ -1316,11 +1288,9 @@ Result ProjectDynamicTick(const TickReadView &model,
         warning.skill = static_cast<std::uint8_t>(SkillKind::ExplosiveArrow); warning.source_upgrade = 1;
         add_visual(warning);
     }
+    // Runtime admits only current-session, targeted, already-reached line signals.
     for (const auto &link : retained_visual_links)
     {
-        if (link.session_id != model.session_id || link.tick > model.tick ||
-            (link.flags & static_cast<std::uint8_t>(DomainSignalFlag::HasTarget)) == 0)
-            continue;
         PersistentVfxVisual visual{};
         Tick duration{};
         switch (link.kind)
@@ -1499,17 +1469,10 @@ Result ProjectDynamicTick(const TickReadView &model,
             "particle.pickup.xp.idle", "particle.pickup.heal.idle",
             "particle.pickup.magnet.idle", "particle.pickup.relic_chest.idle"};
         const auto kind_index = static_cast<std::size_t>(pickup.kind);
-        std::uint64_t identity = 14695981039346656037ull;
-        for (const auto value : {model.session_id, instance.stable_id,
-                                 static_cast<std::uint64_t>(pickup.spawned_tick)})
-            for (unsigned byte = 0; byte < 8; ++byte)
-            {
-                identity ^= (value >> (byte * 8)) & 255u;
-                identity *= 1099511628211ull;
-            }
         PersistentVfxVisual idle{};
         idle.kind = idle_kinds[kind_index];
-        idle.stable_id = identity ? identity : 1;
+        idle.stable_id = StableVisualId({model.session_id, instance.stable_id,
+                                         static_cast<std::uint64_t>(pickup.spawned_tick)});
         idle.position = instance.position;
         idle.yaw = instance.yaw;
         idle.radius = std::max(instance.scale.x, instance.scale.z);
@@ -1523,7 +1486,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         {
             PersistentVfxVisual trail{};
             trail.kind = PersistentVfxKind::PickupXpMagnetTrail;
-            trail.stable_id = identity ^ 0x58504d41474e4554ull ^ pickup.motion_started;
+            trail.stable_id = idle.stable_id ^ 0x58504d41474e4554ull ^ pickup.motion_started;
             if (trail.stable_id == 0) trail.stable_id = 1;
             trail.position = instance.position;
             trail.link_target_position = {model.player.position.x, 0.55f,
@@ -2378,13 +2341,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
         }
     };
     const auto &probe = model.session;
-    switch (probe.phase)
-    {
-    case SessionPhase::MainMenu: case SessionPhase::Playing: case SessionPhase::Paused:
-    case SessionPhase::CardSelection: case SessionPhase::StatAllocation: case SessionPhase::RelicSelection:
-    case SessionPhase::Victory: case SessionPhase::Defeat: case SessionPhase::QuitRequested: break;
-    default: throw std::invalid_argument("Unknown UI projection session phase.");
-    }
     word(input_rejected);
     if (ui.page == UiPage::MainMenuSettings || ui.page == UiPage::PauseSettings)
         word(modal_phase);
@@ -2729,10 +2685,7 @@ void CaptureUiProjectionFacts(const TickReadView &model,
         // Root pause draws the same HUD above its panel; nonstandard paused
         // pages also retain that HUD even when they add no known overlay.
         word(ui.page);
-        return;
     }
-    if (probe.phase == SessionPhase::QuitRequested) return;
-    throw std::invalid_argument("Unknown UI projection session phase.");
 }
 
 Result ProjectTick(const TickReadView &model,
@@ -2753,21 +2706,6 @@ Result ProjectTick(const TickReadView &model,
     if (!result) return result;
     ProjectTickUi(model, presentation, ui, settings, snapshot, pending_rebind_slot, graphics_ui);
     return Result::Success();
-}
-
-Result ProjectRenderSnapshot(const GameReadModel &model,
-    const PresentationCatalog &presentation, const PresentationUiState &ui,
-    const SettingsData &settings, RenderSnapshotStorage &snapshot,
-    std::uint8_t pending_rebind_slot, const EnemyAnimationState *enemy_animations,
-    std::shared_ptr<const StaticRenderScene> environment_scene,
-    const GraphicsSettingsUiModel *graphics_ui,
-    std::span<const DomainSignal> retained_visual_links)
-{
-    const auto view = development::BorrowOwnedReadModel(model);
-    if (!environment_scene) environment_scene = ProcessSceneView(BuildProcessSceneAtLaunch(view, {}));
-    return ProjectTick(view, presentation, ui, settings,
-        snapshot, std::move(environment_scene), pending_rebind_slot, enemy_animations, graphics_ui,
-        retained_visual_links);
 }
 
 } // namespace hs

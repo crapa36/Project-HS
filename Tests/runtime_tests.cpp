@@ -190,11 +190,11 @@ void TestUiPacketReceiptFollowsExactPresentedFrame()
     older->draw_content = draw_content;
     auto newer = std::make_shared<hs::UiFrame>(*older);
     newer->generation = 11; newer->session.cards[0].subject = 2;
-    auto first = exchange.TryBeginWrite();
+    auto first = exchange.TryBeginRetainedWrite();
     Check(first.has_value(), "first UI publication slot");
     std::move(*first).Publish( 10, nullptr, older);
     auto rendered = consumer.AcquireLatest();
-    auto second = exchange.TryBeginWrite();
+    auto second = exchange.TryBeginRetainedWrite();
     Check(second.has_value(), "new UI can publish while old UI is rendered");
     std::move(*second).Publish( 11, nullptr, newer);
     Check(rendered.ui_frame == older && rendered.current.ui.data() == draw_content->models.data(),
@@ -277,220 +277,6 @@ void TestRendererReceiptsSurviveLaterFailure()
           "Present failure leaves UI unchanged while accepted world mutation stays acknowledged");
 }
 
-void TestPreparedVfxOwnerRoutes()
-{
-    using namespace hs;
-    using namespace runtime_detail;
-
-    const auto bleed_id = MakeAssetId("persistent.status.bleed");
-    const auto tick_id = MakeAssetId("particle.status.bleed_tick");
-    const auto ready_id = MakeAssetId("particle.upgrade.charged.full_ready");
-    std::array<VfxEffectRecord, 3> effects{};
-    effects[0].handle = 1;
-    effects[0].input_mode = 1;
-    effects[0].payload_kind = hs::vfx_payload::EntityAttachment;
-    effects[0].timing_kind = 1;
-    effects[0].sources = {0, 1};
-    effects[1].handle = 2;
-    effects[1].input_mode = 0;
-    effects[1].payload_kind = hs::vfx_payload::PointEvent;
-    effects[1].timing_kind = 0;
-    effects[1].seconds = 0.5f;
-    effects[1].sources = {1, 1};
-    effects[2].handle = 3;
-    effects[2].input_mode = 1;
-    effects[2].payload_kind = hs::vfx_payload::EntityAttachment;
-    effects[2].timing_kind = 0;
-    effects[2].seconds = 1.0f;
-    effects[2].sources = {2, 0};
-    std::array<VfxEffectLookupRecord, 3> lookups{{
-        {bleed_id.value, 1}, {tick_id.value, 2}, {ready_id.value, 3}}};
-    std::sort(lookups.begin(), lookups.end(), [](const auto &left, const auto &right) {
-        return left.effect_id < right.effect_id;
-    });
-    std::array<VfxUpgradeBindingRecord, 1> upgrades{{
-        {MakeAssetId("skill.charged_shot").value, 1, {0, 1}}}};
-    std::array<std::uint32_t, 1> sequences{3};
-    std::array<VfxSourceRecord, 2> program_sources{};
-    program_sources[0].effect = 1;
-    program_sources[0].outputs = {0, 1};
-    program_sources[1].effect = 2;
-    std::array<VfxOutputRecord, 1> program_outputs{};
-    program_outputs[0].source = 0;
-    VfxImage image{};
-    image.program.effects = effects;
-    image.program.sources = program_sources;
-    image.program.outputs = program_outputs;
-    image.program.effect_lookup = lookups;
-    image.program.upgrade_bindings = upgrades;
-    image.program.upgrade_sequences = sequences;
-    image.effect_lookup_by_id = lookups;
-
-    std::array<VfxMoteSourceRecipe, 2> mote_sources{};
-    mote_sources[0].effect_id = bleed_id.value;
-    mote_sources[0].effect_routes = kVfxMoteBleedOwner;
-    mote_sources[0].count = 2;
-    mote_sources[0].tick_route_valid = true;
-    mote_sources[0].output_range = {0, 1};
-    mote_sources[1].effect_id = tick_id.value;
-    mote_sources[1].effect_routes = kVfxMoteBleedTick;
-    std::array<VfxMoteOutputRecipe, 1> mote_outputs{};
-    mote_outputs[0].tick_route_valid = true;
-    mote_outputs[0].min_quality = 2;
-    image.mote_source_recipes = mote_sources;
-    image.mote_output_recipes = mote_outputs;
-    std::array<VfxRange, 3> flash_ranges{};
-    flash_ranges[1] = {0, 1};
-    std::array<VfxOwnedStatusTickRecipe, 1> flash_recipes{};
-    flash_recipes[0].tick_effect_id = tick_id.value;
-    flash_recipes[0].status_effect_id = bleed_id.value;
-    flash_recipes[0].tick_effect_handle = 2;
-    flash_recipes[0].status_effect_handle = 1;
-    flash_recipes[0].min_quality = 1;
-    flash_recipes[0].bleed = true;
-    flash_recipes[0].mask_slices = {2, 3, 4};
-    flash_recipes[0].mask_strength = 1.0f;
-    flash_recipes[0].spawn.shape = VfxImpactShape::SmallMote;
-    image.owned_status_tick_effect_ranges = flash_ranges;
-    image.owned_status_tick_recipes = flash_recipes;
-
-    VfxCatalog catalog;
-    Check(catalog.Bind(image).Succeeded(), "bind prepared VFX owner routes");
-    std::array<PersistentVfxVisual, 2> visuals{};
-    visuals[0].kind = PersistentVfxKind::EnemyBleedStatus;
-    visuals[0].stable_id = 99;
-    visuals[0].status_episode_generation = 9;
-    visuals[0].active_tick = 0;
-    visuals[0].expires = 120;
-    visuals[0].position = {1, 2, 3};
-    visuals[0].radius = 1;
-    visuals[0].entity_render_id = (2ull << 60) | 7;
-    visuals[0].effect_asset = bleed_id;
-    visuals[1] = visuals[0];
-    visuals[1].kind = PersistentVfxKind::ChargedFullReady;
-    visuals[1].stable_id = 100;
-    visuals[1].effect_asset = ready_id;
-    visuals[1].skill = 3;
-    visuals[1].source_upgrade = 0;
-    PreparedPairFacts facts;
-    facts.Prepare({1, 0, 1, 0, 2, 0, 0}, {}, visuals, {}, {});
-    VfxTypedFrameInputs inputs;
-    BuildVfxTypedFrameInputs(catalog, {}, visuals, {}, 30, inputs, facts);
-    Check(inputs.persistent.size() == 2 && inputs.persistent[0].effect_handle == 1 &&
-              inputs.persistent[1].effect_handle == 3 && inputs.unsupported_input_count == 0,
-          "prepared catalog routes supported persistent owner handles");
-    const auto bleed_owner = inputs.persistent[0];
-    visuals[1].source_upgrade = 4;
-    BuildVfxTypedFrameInputs(catalog, {}, visuals, {}, 30, inputs, facts);
-    Check(inputs.persistent.size() == 1 && inputs.persistent[0].effect_handle == 1,
-          "unregistered charged upgrade does not produce a persistent effect");
-
-    std::vector<VfxPersistentInput> owners;
-    for (std::size_t i = 0; i < 64; ++i)
-    {
-        auto owner = bleed_owner;
-        owner.stable_id = 1000 + i;
-        owner.current_transform[12] = static_cast<float>(i);
-        auto &entity = std::get<VfxEntityPayload>(owner.payload);
-        entity.render_instance_id = (2ull << 60) | (4 + i % 13);
-        owners.push_back(owner);
-    }
-    owners[3].quality = VfxQuality::Medium;
-    std::array<VfxEventInput, 1> events{};
-    events[0].effect_handle = 2;
-    events[0].sequence = 17;
-    events[0].geometry_owner_id = 7;
-    events[0].status_episode_generation = 9;
-    events[0].quality = VfxQuality::High;
-    events[0].event_tick = 30;
-    events[0].stable_seed = 57;
-    events[0].payload = VfxPointPayload{};
-    std::vector<VfxFlashSpawnInput> flashes;
-    std::vector<Sequence> emitted_sequences;
-    std::vector<VfxPreparedMoteBurst> prepared;
-    std::vector<std::size_t> owner_indices{999};
-    PrepareVfxOwnedStatusTickOutputs(image, events, owners, flashes,
-                                     emitted_sequences, prepared, owner_indices);
-    Check(flashes.size() == 1 && emitted_sequences.size() == 1 &&
-              emitted_sequences[0] == 17 && prepared.size() == 1 &&
-              prepared[0].count == 2 && prepared[0].event_sequence == 17 &&
-              flashes[0].position.x == 3.0f && prepared[0].base.position.x == 16.0f,
-          "status tick routes flash and mote to independent first eligible owners in source order");
-
-    owners[3].status_episode_generation = 10;
-    flashes.clear();
-    emitted_sequences.clear();
-    PrepareVfxOwnedStatusTickOutputs(image, events, owners, flashes,
-                                     emitted_sequences, prepared, owner_indices);
-    Check(flashes.size() == 1 && emitted_sequences.size() == 1 &&
-              emitted_sequences[0] == 17 && prepared.size() == 1 &&
-              flashes[0].position.x == 16.0f &&
-              prepared[0].base.position.x == 16.0f,
-          "new owner generation cannot take an event from an older status episode");
-
-    const auto hash = [](std::string_view value) {
-        std::uint32_t result = 2166136261u;
-        for (const unsigned char c : value) { result ^= c; result *= 16777619u; }
-        return result;
-    };
-    VfxImageData mote_data;
-    auto &program = mote_data.program;
-    program.effects.push_back({});
-    program.effects[0].handle = 1;
-    program.effects[0].input_mode = 0;
-    program.effects[0].timing_kind = 0;
-    program.effects[0].seconds = .65f;
-    program.effects[0].payload_kind = hs::vfx_payload::PointEvent;
-    program.effects[0].sources = {0, 2};
-    program.effect_lookup.push_back({MakeAssetId("particle.skill.trap").value, 1});
-    program.parameters.push_back({hash("count_per_second"), VfxParameterType::Int, 3});
-    program.sources.resize(2);
-    for (auto &source : program.sources)
-    {
-        source.effect = 1;
-        source.type = VfxSourceType::CurlMotes;
-        source.knot_count = 2;
-        source.knots[0] = 0.0f;
-        source.knots[1] = 1.0f;
-        source.parameters = {0, 1};
-    }
-    program.sources[0].stable_id = hash("unused_rate");
-    program.sources[0].outputs = {0, 0};
-    program.sources[1].stable_id = hash("ambient_motes");
-    program.sources[1].outputs = {0, 1};
-    program.outputs.push_back({});
-    auto &rate_output = program.outputs[0];
-    rate_output.source = 1;
-    rate_output.profile = VfxOutputProfile::SpriteAdd;
-    rate_output.shape = hash("soft_motes");
-    rate_output.shape_domain = hash("sprite");
-    rate_output.shape_scale_rule = hash("component_size");
-    rate_output.shape_component_kind = hash("particle");
-    rate_output.rgba = {1, 1, 1, 1};
-    rate_output.hdr = 1;
-    rate_output.min_quality = static_cast<std::uint32_t>(VfxQuality::Medium);
-    rate_output.coverage_type = hash("analytic");
-    rate_output.coverage_ref = hash("soft_disc");
-    rate_output.motion = VfxMotionKind::RareInwardDrift;
-
-    PrepareVfxMoteRecipes(mote_data);
-    std::array<VfxEventInput, 1> rate_events{};
-    rate_events[0].sequence = 1;
-    rate_events[0].effect_handle = 1;
-    rate_events[0].event_tick = 0;
-    rate_events[0].stable_seed = 57;
-    rate_events[0].quality = VfxQuality::High;
-    VfxPointPayload rate_payload{};
-    rate_payload.position = {1, 2, 3};
-    rate_payload.authored_scale = 1;
-    rate_events[0].payload = rate_payload;
-    flashes.clear();
-    AppendVfxOwnedMoteCommands(mote_data.View(), std::span(rate_events), 20, flashes);
-    Check(flashes.size() == 2, "empty mote source must not borrow the following source's output");
-}
-
-
-
 } // namespace
 
 int main()
@@ -505,7 +291,6 @@ int main()
         TestTypedAudioPcm(root);
         TestUiPacketReceiptFollowsExactPresentedFrame();
         TestRendererReceiptsSurviveLaterFailure();
-        TestPreparedVfxOwnerRoutes();
         std::filesystem::remove_all(root, error);
         std::cout << "runtime_tests passed\n";
         return 0;

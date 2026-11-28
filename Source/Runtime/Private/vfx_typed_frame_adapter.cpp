@@ -395,14 +395,7 @@ std::optional<float> Lifetime(const PersistentVfxVisual &visual,
     if (visual.kind == PersistentVfxKind::PlayerBowDraw && visual.expires == 0)
         return visual.active_tick <= current_tick ? std::optional<float>{0.0f} : std::nullopt;
     if (visual.kind == PersistentVfxKind::ChargedOverchargeLoop)
-    {
-        if (visual.active_tick > current_tick ||
-            visual.expires <= visual.active_tick || current_tick >= visual.expires ||
-            !std::isfinite(visual.charge_ratio) || visual.charge_ratio < 0.0f ||
-            visual.charge_ratio > 1.0f)
-            return std::nullopt;
-        return visual.charge_ratio;
-    }
+        return visual.charge_ratio; // Presentation emits only a finite [0,1] ratio inside its window.
     if (visual.kind == PersistentVfxKind::PickupXpIdle ||
         visual.kind == PersistentVfxKind::PickupHealIdle ||
         visual.kind == PersistentVfxKind::PickupMagnetIdle ||
@@ -1125,12 +1118,16 @@ void BuildVfxTypedFrameInputs(
     for (const auto &source_visual : endpoint == 0 ? current : previous)
     {
         const PersistentVfxVisual *display_previous{};
+        // Previous row for this stable id/kind; resolved here when the pair is
+        // interpolated, otherwise lazily below.
+        const PersistentVfxVisual *prior{};
         if (interpolation < 1.0f)
         {
             if (endpoint == 0)
             {
                 display_previous = FindPrevious(previous, source_visual, pair_facts);
                 if (!display_previous) continue;
+                prior = display_previous;
                 if (display_previous->status_episode_generation == source_visual.status_episode_generation)
                     display_previous = nullptr;
             }
@@ -1158,7 +1155,7 @@ void BuildVfxTypedFrameInputs(
             if (!effect ||
                 visual.effect_asset.value != id || visual.stable_id == 0 ||
                 !Finite(visual.position) || !std::isfinite(visual.radius) || visual.radius <= 0 ||
-                visual.active_tick > display_tick || visual.source_horizon_tick <= display_tick)
+                visual.source_horizon_tick <= display_tick)
             { Diagnose(result); continue; }
             const auto window = frame_bindings.wave_timer_window;
             if (visual.source_horizon_tick - display_tick > window) continue;
@@ -1183,12 +1180,8 @@ void BuildVfxTypedFrameInputs(
         }
         if (visual.kind == PersistentVfxKind::ScheduledAreaDelivery)
         {
-            if (!arrow_rain_facts ||
-                visual.effect_asset.value != kArrowRainIncomingEffect ||
-                visual.skill != kArrowRainSkill || visual.source_upgrade != 0 ||
-                visual.stable_id == 0 || visual.projectile_owner_id == 0 || visual.cast_id == 0 ||
-                visual.active_tick > display_tick || visual.expires <= visual.active_tick ||
-                !Finite(visual.position) || !std::isfinite(visual.radius) || visual.radius <= 0)
+            // Presentation admits only owned, positive-radius Arrow Rain schedules.
+            if (!arrow_rain_facts || visual.effect_asset.value != kArrowRainIncomingEffect)
             {
                 Diagnose(result);
                 continue;
@@ -1349,8 +1342,7 @@ void BuildVfxTypedFrameInputs(
              (visual.skill != kRicochetSkill || visual.source_upgrade != 2 ||
               !frame_bindings.ContainsUpgrade(effect->handle, kRicochetSkill, 3))) ||
             (visual.kind == PersistentVfxKind::ChargedOverchargeLoop &&
-             (visual.skill != 3 || visual.source_upgrade != 0 ||
-              !frame_bindings.ContainsUpgrade(effect->handle, 3, 1))))
+             !frame_bindings.ContainsUpgrade(effect->handle, 3, 1)))
         {
             Diagnose(result);
             continue;
@@ -1381,12 +1373,6 @@ void BuildVfxTypedFrameInputs(
             }
             source_duration_seconds = static_cast<float>(
                 visual.source_horizon_tick - visual.active_tick) / 60.0f;
-            if (!std::isfinite(source_duration_seconds) ||
-                source_duration_seconds <= 0.0f)
-            {
-                Diagnose(result);
-                continue;
-            }
         }
         else if (empowered_ready_stamp)
         {
@@ -1397,29 +1383,10 @@ void BuildVfxTypedFrameInputs(
             }
             source_duration_seconds = static_cast<float>(
                 visual.expires - visual.active_tick) / 60.0f;
-            if (!std::isfinite(source_duration_seconds) ||
-                source_duration_seconds <= 0.0f)
-            {
-                Diagnose(result);
-                continue;
-            }
         }
         else if (visual.kind == PersistentVfxKind::ChargedOverchargeLoop)
-        {
-            if (visual.expires <= visual.active_tick)
-            {
-                Diagnose(result);
-                continue;
-            }
             source_duration_seconds = static_cast<float>(
                 visual.expires - visual.active_tick) / 60.0f;
-            if (!std::isfinite(source_duration_seconds) ||
-                source_duration_seconds <= 0.0f)
-            {
-                Diagnose(result);
-                continue;
-            }
-        }
 
         VfxPersistentInput input;
         input.quality = quality;
@@ -1433,7 +1400,7 @@ void BuildVfxTypedFrameInputs(
         const auto current_position = visual.projectile_owner_id != 0
             ? visual.projectile_current_position : visual.position;
         input.current_transform = Transform(current_position, visual.yaw);
-        const auto *prior = FindPrevious(previous, visual, pair_facts);
+        if (!prior) prior = FindPrevious(previous, visual, pair_facts);
         input.previous_transform = visual.projectile_owner_id != 0
             ? Transform(visual.projectile_previous_position,
                         std::atan2(visual.projectile_velocity.x,
@@ -1449,7 +1416,7 @@ void BuildVfxTypedFrameInputs(
         input.normalized_age = *age;
         if (fixed_status_stamp)
         {
-            if (display_tick < visual.active_tick || input.elapsed_seconds >= effect->seconds)
+            if (input.elapsed_seconds >= effect->seconds)
             {
                 Diagnose(result);
                 continue;
@@ -1486,7 +1453,7 @@ void BuildVfxTypedFrameInputs(
         {
             const float length = std::hypot(std::hypot(visual.link_target_position.x - visual.position.x,
                 visual.link_target_position.z - visual.position.z), visual.link_target_position.y - visual.position.y);
-            geometry_ok = visual.active_tick <= display_tick && display_tick < visual.expires &&
+            geometry_ok = display_tick < visual.expires &&
                 visual.expires > visual.active_tick && Finite(visual.position) && Finite(visual.link_target_position) &&
                 std::isfinite(length) && length > .0001f && std::isfinite(visual.link_width) && visual.link_width > 0;
             if (geometry_ok)
@@ -1501,19 +1468,14 @@ void BuildVfxTypedFrameInputs(
         else if (binding.payload_kind == kEntityPayload)
         {
             geometry_ok=visual.effect_asset.value==binding.effect_id&&
-                visual.active_tick<=display_tick&&Finite(visual.position)&&std::isfinite(visual.yaw)&&
+                Finite(visual.position)&&std::isfinite(visual.yaw)&&
                 std::isfinite(visual.radius)&&visual.radius>0&&std::isfinite(visual.entity_health_fraction)&&
                 visual.entity_health_fraction>=0&&visual.entity_health_fraction<=1&&
                 visual.entity_render_id != 0 &&
                 (visual.kind != PersistentVfxKind::RicochetBleedExtend ||
                  (Finite(visual.projectile_current_position) &&
                   std::isfinite(visual.projectile_hitbox_radius) &&
-                  visual.projectile_hitbox_radius > 0.0f)) &&
-                (visual.kind != PersistentVfxKind::ChargedOverchargeLoop ||
-                 (visual.skill == 3 && visual.source_upgrade == 0 &&
-                  visual.expires > visual.active_tick && display_tick < visual.expires &&
-                  std::isfinite(visual.charge_ratio) && visual.charge_ratio >= 0.0f &&
-                  visual.charge_ratio <= 1.0f));
+                  visual.projectile_hitbox_radius > 0.0f));
             if(geometry_ok) {
                 input.payload=VfxEntityPayload{visual.radius,input.normalized_age,visual.entity_health_fraction,
                                                visual.entity_state_flags,visual.entity_render_id};

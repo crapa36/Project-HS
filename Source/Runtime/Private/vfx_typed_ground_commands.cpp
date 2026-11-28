@@ -176,11 +176,8 @@ void AppendSourceOutputs(const VfxImage &image, std::span<const VfxGroundRecipe>
             ? std::sqrt(owner.line_half_width * owner.line_half_width +
                         owner.line_half_length * owner.line_half_length)
             : (owner.is_cone ? owner.cone_range + width : (owner.ring_gaps ? owner.ring_gaps->outer_radius : owner.circle.radius) + width);
-        if (!std::isfinite(size)) continue;
         const Float4 color{recipe.hdr_rgb.x, recipe.hdr_rgb.y,
                            recipe.hdr_rgb.z, recipe.alpha * owner.alpha};
-        if ((owner.ring_gaps || owner.is_circle_preview) &&
-            (!Finite({color.x, color.y, color.z}) || !std::isfinite(color.w))) continue;
         if (birth_facts)
         {
             if (owner.is_line && border)
@@ -311,7 +308,6 @@ void AppendExpandingRingOutputs(const VfxEventInput &input, float age, float env
         if (!std::isfinite(radius) || !std::isfinite(size) || radius <= 0.0f) continue;
         const Float4 color{recipe.hdr_rgb.x, recipe.hdr_rgb.y,
                            recipe.hdr_rgb.z, recipe.alpha * envelope};
-        if (!Finite({color.x, color.y, color.z}) || !std::isfinite(color.w)) continue;
         if (birth_facts)
         {
             birth_facts->ground_ring = true;
@@ -407,7 +403,7 @@ void AppendHexConstellationOutputs(const VfxImage &image, const VfxEventInput &i
         command.sequence = item.stable_id ^ input.event_tick ^
             (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
         command.tick = input.event_tick;
-        command.position = {anchor.x, 0.025f, anchor.z};
+        command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
         command.shape = ParticleShape::Point;
         command.velocity_mode = ParticleVelocity::Direction;
         command.facing = ParticleFacing::Ground;
@@ -420,8 +416,6 @@ void AppendHexConstellationOutputs(const VfxImage &image, const VfxEventInput &i
         command.start_color = command.end_color = {
             recipe.hdr_rgb.x, recipe.hdr_rgb.y,
             recipe.hdr_rgb.z, recipe.alpha * envelope};
-        if (!Finite({command.start_color.x, command.start_color.y, command.start_color.z}) ||
-            !std::isfinite(command.start_color.w)) continue;
         command.seed = input.stable_seed;
         result.Push(std::move(item));
     }
@@ -481,7 +475,7 @@ void AppendBossSignatureOutputs(const VfxEventInput &input, float age, float env
         command.sequence = item.stable_id ^ input.event_tick ^
             (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
         command.tick = input.event_tick;
-        command.position = {anchor.x, 0.025f, anchor.z};
+        command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
         command.direction = cone ? geometry.direction : Float3{0.0f, 1.0f, 0.0f};
         command.shape = ParticleShape::Point;
         command.velocity_mode = ParticleVelocity::Direction;
@@ -495,8 +489,6 @@ void AppendBossSignatureOutputs(const VfxEventInput &input, float age, float env
         command.start_color = command.end_color = {
             recipe.hdr_rgb.x, recipe.hdr_rgb.y,
             recipe.hdr_rgb.z, recipe.alpha * envelope};
-        if (!Finite({command.start_color.x, command.start_color.y, command.start_color.z}) ||
-            !std::isfinite(command.start_color.w)) continue;
         command.seed = input.stable_seed;
         result.Push(std::move(item));
     }
@@ -577,7 +569,7 @@ void AppendRemainingEventGroundOutputs(const VfxEventInput &input, float age, fl
         command.sequence = item.stable_id ^ input.event_tick ^
             (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
         command.tick = input.event_tick;
-        command.position = {anchor.x, 0.025f, anchor.z};
+        command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
         command.direction = projectile ? direction : Float3{0.0f, 1.0f, 0.0f};
         command.shape = ParticleShape::Point;
         command.velocity_mode = ParticleVelocity::Direction;
@@ -591,8 +583,6 @@ void AppendRemainingEventGroundOutputs(const VfxEventInput &input, float age, fl
         command.start_color = command.end_color = {
             recipe.hdr_rgb.x, recipe.hdr_rgb.y,
             recipe.hdr_rgb.z, recipe.alpha * envelope};
-        if (!Finite({command.start_color.x, command.start_color.y, command.start_color.z}) ||
-            !std::isfinite(command.start_color.w)) continue;
         command.seed = input.stable_seed;
         result.Push(std::move(item));
     }
@@ -630,9 +620,6 @@ std::size_t EvaluateChargedPulseOutputs(const VfxEventInput &input, const VfxCon
         float envelope{};
         if (!SourceEnvelope(recipe.knot_count, recipe.knots, age, envelope)) continue;
         const float extent = kCosmeticRadius + (ring ? value : 0.0f);
-        const Float4 color{recipe.hdr_rgb.x, recipe.hdr_rgb.y,
-                           recipe.hdr_rgb.z, recipe.alpha * envelope};
-        if (!Finite({color.x, color.y, color.z}) || !std::isfinite(color.w)) return 0;
         outputs[output_count++] = {&recipe, ring, envelope, extent};
     }
     return output_count;
@@ -690,7 +677,7 @@ void AppendChargedPulseGroundOutputs(const VfxEventInput &input, const VfxContex
         command.sequence = context.owner_id ^ input.event_tick ^
             (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
         command.tick = input.event_tick;
-        command.position = {center.x, kGroundHeight, center.z};
+        command.position = {center.x, center.y + kGroundHeight, center.z};
         command.shape = ParticleShape::Point;
         command.velocity_mode = ParticleVelocity::Direction;
         command.facing = ParticleFacing::Ground;
@@ -798,7 +785,7 @@ void AppendPersistentEntityGroundOutputs(const VfxImage &image,
                     (static_cast<std::uint64_t>(input.effect_handle) << 32) ^
                     recipe.output_index;
                 command.tick = current_tick;
-                command.position = {anchor.x, 0.025f, anchor.z};
+                command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
                 command.shape = ParticleShape::Point;
                 command.velocity_mode = ParticleVelocity::Direction;
                 command.facing = ParticleFacing::Ground;
@@ -847,7 +834,7 @@ void AppendPersistentEntityGroundOutputs(const VfxImage &image,
                 command.sequence = input.stable_id ^ current_tick ^
                     (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
                 command.tick = current_tick;
-                command.position = {anchor.x, 0.025f, anchor.z};
+                command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
                 command.shape = ParticleShape::Point;
                 command.velocity_mode = ParticleVelocity::Direction;
                 command.facing = ParticleFacing::Ground;
@@ -892,7 +879,7 @@ void AppendPersistentEntityGroundOutputs(const VfxImage &image,
             command.sequence = input.stable_id ^ current_tick ^
                 (static_cast<std::uint64_t>(input.effect_handle) << 32) ^ recipe.output_index;
             command.tick = current_tick;
-            command.position = {anchor.x, 0.025f, anchor.z};
+            command.position = {anchor.x, anchor.y + 0.025f, anchor.z};
             command.shape = ParticleShape::Point;
             command.velocity_mode = ParticleVelocity::Direction;
             command.facing = ParticleFacing::Ground;
@@ -949,7 +936,8 @@ void AppendPersistentChevronOutputs(std::span<const VfxGroundRecipe> recipes,
         command.sequence = owner.stable_id ^ owner.command_tick ^
             (static_cast<std::uint64_t>(owner.effect_handle) << 32) ^ recipe.output_index;
         command.tick = owner.command_tick;
-        command.position = {(owner.line.start.x + owner.line.end.x) * 0.5f, 0.025f,
+        command.position = {(owner.line.start.x + owner.line.end.x) * 0.5f,
+                            (owner.line.start.y + owner.line.end.y) * 0.5f,
                             (owner.line.start.z + owner.line.end.z) * 0.5f};
         command.direction = owner.line.direction;
         command.shape = ParticleShape::Point;

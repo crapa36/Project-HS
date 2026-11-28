@@ -162,7 +162,7 @@ void PrepareVfxOutputProfiles(VfxProgramView program, std::vector<std::uint32_t>
 
 } // namespace
 
-void PrepareVfxMoteRecipes(VfxImageData &image)
+static void PrepareVfxMoteRecipes(VfxImageData &image)
 {
     const auto p = image.program.View();
     auto &sources = image.mote_source_recipes;

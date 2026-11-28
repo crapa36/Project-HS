@@ -67,11 +67,9 @@ class RenderSnapshotExchange
     RenderSnapshotExchange(std::size_t instance_capacity, std::size_t pose_capacity,
                            std::size_t light_capacity, std::size_t ui_capacity);
 
-    [[nodiscard]] std::optional<WriteSlot> TryBeginWrite() noexcept;
     // Preserves slot arrays for CopyRetainedDynamicFrom; the caller still updates
-    // the current sample before Publish. Normal writers receive cleared storage.
+    // the current sample before Publish.
     [[nodiscard]] std::optional<WriteSlot> TryBeginRetainedWrite() noexcept;
-    [[nodiscard]] std::uint64_t DroppedPublishes() const noexcept;
 
   private:
     enum class SlotState : std::uint8_t
@@ -95,13 +93,11 @@ class RenderSnapshotExchange
         RenderSnapshotStorage previous;
         std::shared_ptr<const UiFrame> ui_frame;
         bool has_previous{};
-        bool retained_write{};
         std::atomic<SlotState> state{SlotState::Free};
         std::atomic<Sequence> publish_sequence{};
     };
 
     [[nodiscard]] std::optional<std::size_t> AcquireNewestReady() noexcept;
-    [[nodiscard]] std::optional<WriteSlot> AcquireWriteSlot(bool retained) noexcept;
     void PublishSlot(std::size_t index, Sequence publish_sequence,
                      const RenderSnapshot *previous_sample,
                      std::shared_ptr<const UiFrame> ui_frame);
@@ -109,7 +105,6 @@ class RenderSnapshotExchange
     void ReleaseRead(std::optional<std::size_t> &index) noexcept;
 
     std::array<Slot, 3> slots_;
-    std::atomic<std::uint64_t> dropped_publishes_{};
 
     friend class Consumer;
 };

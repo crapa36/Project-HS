@@ -58,17 +58,7 @@ RenderSnapshotExchange::RenderSnapshotExchange(std::size_t instance_capacity,
 {
 }
 
-std::optional<RenderSnapshotExchange::WriteSlot> RenderSnapshotExchange::TryBeginWrite() noexcept
-{
-    return AcquireWriteSlot(false);
-}
-
 std::optional<RenderSnapshotExchange::WriteSlot> RenderSnapshotExchange::TryBeginRetainedWrite() noexcept
-{
-    return AcquireWriteSlot(true);
-}
-
-std::optional<RenderSnapshotExchange::WriteSlot> RenderSnapshotExchange::AcquireWriteSlot(bool retained) noexcept
 {
     for (std::size_t index = 0; index < slots_.size(); ++index)
     {
@@ -76,8 +66,6 @@ std::optional<RenderSnapshotExchange::WriteSlot> RenderSnapshotExchange::Acquire
         if (slots_[index].state.compare_exchange_strong(expected, SlotState::Writing,
                                                         std::memory_order_acquire))
         {
-            if (!retained) slots_[index].storage.Clear();
-            slots_[index].retained_write = retained;
             slots_[index].ui_frame.reset();
             return WriteSlot(this, index);
         }
@@ -104,14 +92,11 @@ std::optional<RenderSnapshotExchange::WriteSlot> RenderSnapshotExchange::Acquire
         if (slots_[*oldest].state.compare_exchange_strong(expected, SlotState::Writing,
                                                           std::memory_order_acquire))
         {
-            if (!retained) slots_[*oldest].storage.Clear();
-            slots_[*oldest].retained_write = retained;
             slots_[*oldest].ui_frame.reset();
             return WriteSlot(this, *oldest);
         }
     }
 
-    dropped_publishes_.fetch_add(1, std::memory_order_relaxed);
     return std::nullopt;
 }
 
@@ -125,11 +110,7 @@ void RenderSnapshotExchange::PublishSlot(std::size_t index, Sequence publish_seq
         previous_sample->header.session_id == current.session_id &&
         previous_sample->header.tick < current.tick &&
         current.tick - previous_sample->header.tick == 1;
-    if (packet.has_previous)
-    {
-        if (packet.retained_write) (void)packet.previous.CopyRetainedDynamicFrom(*previous_sample);
-        else packet.previous.CopyDynamicFrom(*previous_sample);
-    }
+    if (packet.has_previous) (void)packet.previous.CopyRetainedDynamicFrom(*previous_sample);
     else packet.previous.Clear();
     packet.ui_frame = std::move(ui_frame);
     slots_[index].publish_sequence.store(publish_sequence, std::memory_order_relaxed);
@@ -140,11 +121,6 @@ void RenderSnapshotExchange::AbandonSlot(std::size_t index) noexcept
 {
     slots_[index].ui_frame.reset();
     slots_[index].state.store(SlotState::Free, std::memory_order_release);
-}
-
-std::uint64_t RenderSnapshotExchange::DroppedPublishes() const noexcept
-{
-    return dropped_publishes_.load(std::memory_order_relaxed);
 }
 
 std::optional<std::size_t> RenderSnapshotExchange::AcquireNewestReady() noexcept

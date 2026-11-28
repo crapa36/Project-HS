@@ -130,7 +130,6 @@ struct SimulationPorts
     std::atomic<std::shared_ptr<const GraphicsSettingsUiModel>> &presentation_graphics_ui;
     std::atomic<bool> &ui_input_rejected;
     std::atomic<std::uint64_t> &current_session_id;
-    std::atomic<std::uint64_t> &stale_ui_action_drops;
 #if defined(HS_DEVELOPMENT_TOOLS)
     std::atomic<std::shared_ptr<const MeadowGroundQuery>> &room_ground;
 #endif
@@ -222,7 +221,6 @@ struct RuntimeChannels
     BoundedSpscQueue<runtime_detail::UiActionEnvelope, 64> ui_actions;
     BoundedSpscQueue<UiCommand, 64> ui_commands;
     std::uint64_t rejected_ui_commands{}; // Main-thread admission counter.
-    std::atomic<std::uint64_t> stale_ui_action_drops{};
     std::atomic<bool> ui_input_rejected{};
     BoundedSpscQueue<NativeWindowMessage, 256> window_messages;
     BoundedSpscQueue<DebugCommand, 64> debug_commands;
@@ -286,7 +284,7 @@ struct RuntimeChannels
                 pending_rebind_slot, best_level, completed_run_kills,
                 completed_run_wins, dropped_presentation_events,
                 settings_group, settings_page, character_details_page, presentation_graphics_ui,
-                ui_input_rejected, current_session_id, stale_ui_action_drops,
+                ui_input_rejected, current_session_id,
 #if defined(HS_DEVELOPMENT_TOOLS)
                 room_ground,
 #endif
