@@ -1174,8 +1174,9 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
 
 Result D3D12Renderer::SetFrameGenerationAllowed(bool allowed)
 {
-    if (!impl_->initialized || impl_->native_input_phase == 1 || impl_->native_input_phase == 2 ||
-        (allowed && impl_->native_input_phase))
+    if (!impl_->initialized || impl_->native_input_phase == NativeInputPhase::InputBegun ||
+        impl_->native_input_phase == NativeInputPhase::InputSampled ||
+        (allowed && impl_->native_input_phase != NativeInputPhase::Idle))
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Frame generation policy changes require an input boundary or a completed simulation disabling FG.");
     if (impl_->config.frame_generation_allowed == allowed) return Result::Success();
@@ -1197,7 +1198,7 @@ Result D3D12Renderer::SetFrameGenerationAllowed(bool allowed)
 Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
 {
     identity = 0;
-    if (!impl_->initialized || impl_->native_input_phase)
+    if (!impl_->initialized || impl_->native_input_phase != NativeInputPhase::Idle)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Input requires an initialized renderer with no outstanding frame token.");
     auto &main_view = *impl_->owned_views.at(kMainRenderViewId.value);
     const bool track_auto_fg_cadence = impl_->config.frame_generation_allowed &&
@@ -1260,25 +1261,25 @@ Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
     main_view.sdk_frame_identity = {impl_->render_package_id + 1, impl_->render_package_id + 1, 0};
     if (auto slept = impl_->sdk_presentation.InputSleep(main_view.sdk_frame_identity); !slept) return slept;
     if (auto marked = impl_->sdk_presentation.Marker(main_view.sdk_frame_identity, SdkLatencyMarker::SimulationStart); !marked) return marked;
-    impl_->native_input_phase = 1; identity = main_view.sdk_frame_identity.render_id;
+    impl_->native_input_phase = NativeInputPhase::InputBegun; identity = main_view.sdk_frame_identity.render_id;
     return Result::Success();
 }
 Result D3D12Renderer::InputSampled(std::uint64_t identity)
 {
     auto &main_view = *impl_->owned_views.at(kMainRenderViewId.value);
-    if (!identity || impl_->native_input_phase != 1 || main_view.sdk_frame_identity.render_id != identity)
+    if (!identity || impl_->native_input_phase != NativeInputPhase::InputBegun || main_view.sdk_frame_identity.render_id != identity)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Sampled input token does not match the pending native frame.");
     if (auto marked = impl_->sdk_presentation.Marker(main_view.sdk_frame_identity, SdkLatencyMarker::InputSample); !marked) return marked;
-    impl_->native_input_phase = 2;
+    impl_->native_input_phase = NativeInputPhase::InputSampled;
     return Result::Success();
 }
 Result D3D12Renderer::SimulationCompleted(std::uint64_t identity)
 {
     auto &main_view = *impl_->owned_views.at(kMainRenderViewId.value);
-    if (!identity || impl_->native_input_phase != 2 || main_view.sdk_frame_identity.render_id != identity)
+    if (!identity || impl_->native_input_phase != NativeInputPhase::InputSampled || main_view.sdk_frame_identity.render_id != identity)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Simulation token does not match the sampled native frame.");
     if (auto marked = impl_->sdk_presentation.Marker(main_view.sdk_frame_identity, SdkLatencyMarker::SimulationEnd); !marked) return marked;
-    impl_->native_input_phase = 3;
+    impl_->native_input_phase = NativeInputPhase::SimulationCompleted;
     return Result::Success();
 }
 bool D3D12Renderer::UsesNativeFrameLimiter() const noexcept
@@ -1487,7 +1488,7 @@ Result D3D12Renderer::Shutdown()
     if (auto destroyed = impl_->sdk_presentation.DestroyAfterGpuCompletion(true); !destroyed) return destroyed;
     if (auto cleared = impl_->presentation_guides.ResetAfterCompletion(
             impl_->graph_queue_executor.Completed()); !cleared) return cleared;
-    impl_->native_input_phase = 0;
+    impl_->native_input_phase = NativeInputPhase::Idle;
     if (impl_->fsr_session)
         if (auto closed = impl_->fsr_session->ShutdownAfterCompletion(true); !closed) return closed;
     if (impl_->streamline_session)
