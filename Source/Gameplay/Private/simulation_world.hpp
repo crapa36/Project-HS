@@ -194,9 +194,9 @@ struct AreaActor
     std::uint8_t upgrade_mask{};
     EffectOrigin origin{EffectOrigin::Original};
     std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoTelemetrySource};
-    std::uint8_t source_relic{kNoTelemetrySource};
-    std::uint8_t source_enemy{kNoTelemetrySource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
+    std::uint8_t source_enemy{kNoSource};
     float slow_reduction{};
     Tick slow_duration{};
     std::uint8_t trigger_count{};
@@ -232,8 +232,8 @@ struct ScheduledAction
     std::uint8_t upgrade_mask{};
     EffectOrigin origin{EffectOrigin::Derived};
     std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoTelemetrySource};
-    std::uint8_t source_relic{kNoTelemetrySource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
     // Cosmetic schedule identity, excluded from the deterministic checksum.
     std::uint64_t visual_owner_id{};
     Tick visual_started{};
@@ -574,32 +574,32 @@ struct GameSimulation::SimulationWorld
     void CommitDelayedEnemySpawns();
     void SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value,
                      bool guaranteed = false);
-    std::optional<ProjectileRow> FireProjectile(SkillKind skill, Float2 position, Float2 direction,
+    ProjectileRow FireProjectile(SkillKind skill, Float2 position, Float2 direction,
                                     float coefficient, EffectOrigin origin,
                                     std::uint64_t cast_id,
                                     std::uint8_t applied_upgrade_mask,
                                     bool player_owned = true,
-                                    std::uint8_t source_upgrade = kNoTelemetrySource,
-                                    std::uint8_t source_relic = kNoTelemetrySource,
-                                    std::uint8_t source_enemy = kNoTelemetrySource,
+                                    std::uint8_t source_upgrade = kNoSource,
+                                    std::uint8_t source_relic = kNoSource,
+                                    std::uint8_t source_enemy = kNoSource,
                                     std::uint64_t source_entity_id = 0);
-    AreaActor *SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
+    AreaActor &SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
                          float coefficient, float duration, float activation_delay,
                          EffectOrigin origin, std::uint64_t cast_id,
                          std::uint8_t applied_upgrade_mask,
                          float slow_reduction = 0.0f, float slow_duration = 0.0f,
                          float effect_radius = 0.0f, bool applies_burn = false,
-                         std::uint8_t source_upgrade = kNoTelemetrySource,
-                         std::uint8_t source_relic = kNoTelemetrySource,
-                         std::uint8_t source_enemy = kNoTelemetrySource);
+                         std::uint8_t source_upgrade = kNoSource,
+                         std::uint8_t source_relic = kNoSource,
+                         std::uint8_t source_enemy = kNoSource);
     void ScheduleAction(const ScheduledAction &action);
     void QueueDamage(std::uint64_t target, std::int32_t amount, SkillKind skill,
                     EffectOrigin origin, std::uint64_t cast_id,
                     std::uint8_t bleed = 0, bool burn = false,
                     float slow = 0.0f, Tick slow_duration = 0,
-                    std::uint8_t source_upgrade = kNoTelemetrySource,
-                    std::uint8_t source_relic = kNoTelemetrySource,
-                    std::uint8_t source_enemy = kNoTelemetrySource,
+                    std::uint8_t source_upgrade = kNoSource,
+                    std::uint8_t source_relic = kNoSource,
+                    std::uint8_t source_enemy = kNoSource,
                     std::uint64_t originating_area_id = 0,
                     Float2 incoming_direction = {}, bool shockwave_contact = false,
                     Float2 impact_position = {});
@@ -607,8 +607,8 @@ struct GameSimulation::SimulationWorld
                     EffectOrigin origin, std::uint64_t cast_id,
                     std::uint8_t bleed = 0, bool burn = false,
                     float slow = 0.0f, Tick slow_duration = 0,
-                    std::uint8_t source_upgrade = kNoTelemetrySource,
-                    std::uint8_t source_relic = kNoTelemetrySource,
+                    std::uint8_t source_upgrade = kNoSource,
+                    std::uint8_t source_relic = kNoSource,
                     std::uint64_t originating_area_id = 0);
     void StartSession();
     bool ProcessInput();
@@ -641,13 +641,13 @@ struct GameSimulation::SimulationWorld
     void CollisionHitPhase();
     void ApplyBleed(EnemyRow enemy, float attack, std::uint8_t stacks,
                     SkillKind source_skill = SkillKind::BasicAttack,
-                    std::uint8_t source_upgrade = kNoTelemetrySource,
-                    std::uint8_t source_relic = kNoTelemetrySource);
+                    std::uint8_t source_upgrade = kNoSource,
+                    std::uint8_t source_relic = kNoSource);
     void ApplyBurn(EnemyRow enemy, float attack, bool propagated = false,
                    Tick duration = 240,
                    SkillKind source_skill = SkillKind::BasicAttack,
-                   std::uint8_t source_upgrade = kNoTelemetrySource,
-                   std::uint8_t source_relic = kNoTelemetrySource);
+                   std::uint8_t source_upgrade = kNoSource,
+                   std::uint8_t source_relic = kNoSource);
     void DamageStatusPhase();
     std::uint64_t Heal(std::int32_t amount, bool emit_signal = true);
     void CancelChargedShot(bool released = false) noexcept;
