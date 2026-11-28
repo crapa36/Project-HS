@@ -18,6 +18,9 @@ namespace hs
 enum class SurfaceFrontend : std::uint8_t;
 enum class GeometryFrontend : std::uint8_t;
 
+// Unset value of the index-valued preview/capture options below.
+inline constexpr std::uint32_t kNoConfigIndex = 0xFFFFFFFFu;
+
 struct ApplicationTimelineAction
 {
     Sequence sequence{};
@@ -47,8 +50,8 @@ struct ApplicationConfig
     bool borderless{};
     bool character_preview{};
     bool mute_audio{};
-    std::uint32_t monster_preview_asset{0xFFFFFFFFu};
-    std::uint32_t boss_vfx_capture{0xFFFFFFFFu};
+    std::uint32_t monster_preview_asset{kNoConfigIndex};
+    std::uint32_t boss_vfx_capture{kNoConfigIndex};
     bool boss_phase2_capture{};
     std::uint32_t slime_family_preview_count{};
     bool environment_preview{};
@@ -60,7 +63,7 @@ struct ApplicationConfig
     float preview_camera_distance{8.0f};
     std::optional<Float3> preview_camera_target;
     bool vfx_showcase{};
-    std::uint32_t skill_vfx_capture{0xFFFFFFFFu};
+    std::uint32_t skill_vfx_capture{kNoConfigIndex};
     std::uint32_t skill_vfx_upgrade_mask{0xFFu};
     Float2 skill_vfx_aim{0.0f, 9.0f};
     bool capture_diagnostics{}; // Opt in to full performance CSV/NDJSON; ordinary play writes no detailed logs.

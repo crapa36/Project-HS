@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hs/runtime/application.hpp>
+#include <hs/game_domain/game_types.hpp>
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <hs/render_data/devtools_frame_data.hpp>
 #include <algorithm>
@@ -26,7 +27,7 @@ struct PreviewScene
     static CameraView Camera(const ApplicationConfig &config, const PreviewEditValues &edit, CameraView camera)
     {
         const bool family = config.slime_family_preview_count != 0;
-        const bool monster = config.monster_preview_asset < 6 || family;
+        const bool monster = config.monster_preview_asset < kEnemyArchetypeCount || family;
         if (config.environment_preview)
         {
             camera.target = {0, 1, 0};
@@ -46,7 +47,7 @@ struct PreviewScene
         {
             if (edit.enabled) { camera.yaw_degrees = edit.yaw; camera.pitch_degrees = edit.pitch; }
             if (family) camera.distance = std::max(10.0f, std::sqrt(config.slime_family_preview_count * 3.0f) * 1.9f);
-            else if (monster) camera.distance = config.monster_preview_asset >= 3 ? 18.0f : 8.0f;
+            else if (monster) camera.distance = config.monster_preview_asset >= kNormalEnemyKindCount ? 18.0f : 8.0f;
             else if (edit.enabled) camera.distance = edit.distance;
         }
         return camera;
@@ -55,7 +56,7 @@ struct PreviewScene
     void Prepare(const ApplicationConfig &config, const PreviewEditValues &edit, RenderSnapshotPair &pair)
     {
         const auto count = config.slime_family_preview_count;
-        if (!count && config.monster_preview_asset >= 6 && !config.environment_preview)
+        if (!count && config.monster_preview_asset >= kEnemyArchetypeCount && !config.environment_preview)
         {
             if (edit.enabled && edit.pose_override)
             {
@@ -119,7 +120,7 @@ struct PreviewScene
                 }
             }
         }
-        else if (config.monster_preview_asset < 6)
+        else if (config.monster_preview_asset < kEnemyArchetypeCount)
         {
             const auto mesh = static_cast<RenderMesh>(static_cast<std::uint32_t>(RenderMesh::MonsterMelee) + config.monster_preview_asset);
             const auto found = std::ranges::find(pair.current.instances, mesh, &RenderInstance::mesh);

@@ -315,9 +315,9 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     if (config.test_room || config.test_room_capture || config.smoke || config.smoke_render_lockstep || config.capture_diagnostics ||
         config.capture_translucency_diagnostics || config.diagnostic_enemy_count || config.record_playtest ||
         config.replay_compare || !config.replay_directory.empty() || config.resize_test ||
-        config.monster_preview_asset != 0xFFFFFFFFu || config.boss_vfx_capture != 0xFFFFFFFFu ||
+        config.monster_preview_asset != kNoConfigIndex || config.boss_vfx_capture != kNoConfigIndex ||
         config.boss_phase2_capture || config.slime_family_preview_count || config.environment_preview ||
-        config.character_preview || config.vfx_showcase || config.skill_vfx_capture != 0xFFFFFFFFu ||
+        config.character_preview || config.vfx_showcase || config.skill_vfx_capture != kNoConfigIndex ||
         config.preview_camera_override ||
         !config.timeline_actions.empty())
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
@@ -326,8 +326,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #ifdef HS_DEVELOPMENT_TOOLS
     if (config.test_room && ((config.smoke && !config.test_room_capture) || config.record_playtest || config.replay_compare ||
         !config.replay_directory.empty() || config.skill_vfx_capture < kCombatSkillCount ||
-        config.monster_preview_asset < 6 || config.environment_preview || config.character_preview ||
-        config.vfx_showcase || config.slime_family_preview_count || config.boss_vfx_capture < 3 ||
+        config.monster_preview_asset < kEnemyArchetypeCount || config.environment_preview || config.character_preview ||
+        config.vfx_showcase || config.slime_family_preview_count || config.boss_vfx_capture < kBossKindCount ||
         config.boss_phase2_capture))
         return {Result::Failure(ErrorCode::InvalidArgument, "hs_runtime",
             "The asset test room cannot be combined with replay or another preview mode; smoke requires a capture target.")};
@@ -337,8 +337,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     if (config.diagnostic_enemy_count &&
         (!config.smoke || !config.capture_diagnostics || config.diagnostic_enemy_count > 10'000 ||
          config.record_playtest || config.replay_compare || !config.replay_directory.empty() ||
-         config.skill_vfx_capture < kCombatSkillCount || config.monster_preview_asset < 6 ||
-         config.boss_vfx_capture < 3 || config.boss_phase2_capture))
+         config.skill_vfx_capture < kCombatSkillCount || config.monster_preview_asset < kEnemyArchetypeCount ||
+         config.boss_vfx_capture < kBossKindCount || config.boss_phase2_capture))
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
             "Diagnostic enemy fixture requires smoke + diagnostics, at most 10000 enemies, and no replay, recording or preview.")};
     if (config.translucency_diagnostics_mode > TranslucencyDiagnosticsMode::CoverageOnly ||
@@ -2634,7 +2634,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     render_input.vfx.decals = {};
                 }
                 std::vector<VfxEntitySurfaceCommand> preview_surfaces;
-                if (config.slime_family_preview_count || config.monster_preview_asset < 6 || config.environment_preview)
+                if (config.slime_family_preview_count || config.monster_preview_asset < kEnemyArchetypeCount || config.environment_preview)
                 {
                     for (const auto &surface : typed_surfaces)
                         if (std::ranges::any_of(package_snapshots.current.instances, [&](const auto &instance) {
@@ -3207,12 +3207,12 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 }
             }
         }
-        if (config.monster_preview_asset < 6)
+        if (config.monster_preview_asset < kEnemyArchetypeCount)
         {
-            const auto boss = config.monster_preview_asset >= 3;
+            const auto boss = config.monster_preview_asset >= kNormalEnemyKindCount;
             if (auto spawned = simulation.ApplyDebugCommand(
                     {boss ? DebugCommandKind::SpawnBoss : DebugCommandKind::SpawnEnemy,
-                     boss ? config.monster_preview_asset - 3 : config.monster_preview_asset,
+                     boss ? config.monster_preview_asset - static_cast<std::uint32_t>(kNormalEnemyKindCount) : config.monster_preview_asset,
                      0, {0.0f, 0.0f}});
                 !spawned)
             {
@@ -3221,7 +3221,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 return;
             }
         }
-        if (config.boss_phase2_capture || config.boss_vfx_capture < 3)
+        if (config.boss_phase2_capture || config.boss_vfx_capture < kBossKindCount)
         {
             if (auto spawned = simulation.ApplyDebugCommand(
                     {DebugCommandKind::SpawnBoss,

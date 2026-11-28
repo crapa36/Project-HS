@@ -16,7 +16,10 @@ inline constexpr std::size_t kCombatSkillCount = 9;
 inline constexpr std::size_t kUpgradeCount = 8;
 inline constexpr std::size_t kRelicCount = 20;
 inline constexpr std::size_t kStatCount = 6;
-inline constexpr std::size_t kEnemyArchetypeCount = 6;
+inline constexpr std::size_t kNormalEnemyKindCount = 3; // EnemyKind
+inline constexpr std::size_t kBossKindCount = 3;        // BossKind
+// Normal enemies followed by bosses.
+inline constexpr std::size_t kEnemyArchetypeCount = kNormalEnemyKindCount + kBossKindCount;
 inline constexpr std::size_t kPickupKindCount = 4;
 inline constexpr std::uint32_t kSimulationVersion = 6;
 inline constexpr std::uint32_t kGameplayHashVersion = 8;
@@ -161,6 +164,8 @@ enum class BossKind : std::uint8_t
     TenMinute,
     Final,
 };
+static_assert(static_cast<std::size_t>(EnemyKind::Suicide) + 1 == kNormalEnemyKindCount);
+static_assert(static_cast<std::size_t>(BossKind::Final) + 1 == kBossKindCount);
 
 enum class PickupKind : std::uint8_t
 {
