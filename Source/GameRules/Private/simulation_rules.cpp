@@ -663,11 +663,11 @@ SimulationRules SimulationRules::Defaults() noexcept
 
     data.enemies = {
         EnemyDefinition{15, 1.445f, 10, 1.0f, 21, 72, 0.0f, 0.0f, 0.45f, 0.0f,
-                        0.0f, 0.0f, 0.0f},
+                        0.0f, 0.0f},
         EnemyDefinition{12, 1.19f, 8, 12.0f, 30, 147, 6.875f, 18.0f, 0.45f,
-                        0.25f, 0.25f, 0.0f, 0.0f},
+                        0.25f, 0.0f, 0.0f},
         EnemyDefinition{13, 3.825f, 25, 2.2f, 48, 0, 0.0f, 3.0f, 0.45f, 0.0f,
-                        0.0f, 2.2f, 3.0f},
+                        2.2f, 3.0f},
     };
 
     data.bosses[0].health = 600;
@@ -1100,7 +1100,6 @@ std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept
         output.Add(enemy.projectile_range);
         output.Add(enemy.collision_radius);
         output.Add(enemy.projectile_collision_radius);
-        output.Add(enemy.ranged_projectile_radius);
         output.Add(enemy.suicide_stop_distance);
         output.Add(enemy.suicide_explosion_radius);
     });

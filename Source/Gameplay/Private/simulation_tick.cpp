@@ -1796,7 +1796,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                 enemy.action.warning_sequence = PendingSimulationSequence(event_sequence);
                 DomainSignalGeometry geometry{};
                 geometry.kind = DomainSignalGeometryKind::Line;
-                geometry.width = 2.0f * definition.ranged_projectile_radius;
+                geometry.width = 2.0f * definition.projectile_collision_radius;
                 geometry.range = definition.projectile_range;
                 geometry.start_tick = tick;
                 geometry.end_tick = enemy.action.attack_resolve;
