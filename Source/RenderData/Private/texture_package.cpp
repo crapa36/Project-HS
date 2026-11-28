@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -24,22 +25,16 @@ void Require(bool ok, std::string_view message)
     if (!ok) throw std::runtime_error("texture package: " + std::string(message));
 }
 
-void Put(std::span<std::byte> bytes, std::size_t offset,
-         std::uint64_t value, std::size_t size)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && size <= bytes.size() - offset, "write bounds");
-    for (std::size_t i = 0; i < size; ++i)
-        bytes[offset + i] = std::byte((value >> (8 * i)) & 0xff);
+    detail::PutLe(bytes, offset, value, width);
 }
 
 std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
-                  std::size_t size)
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && size <= bytes.size() - offset, "read bounds");
-    std::uint64_t value = 0;
-    for (std::size_t i = 0; i < size; ++i)
-        value |= std::uint64_t(std::to_integer<unsigned>(bytes[offset + i])) << (8 * i);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
 
 struct LayoutRecord

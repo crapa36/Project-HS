@@ -6,6 +6,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -17,27 +18,18 @@ void Require(bool condition, std::string_view message)
 {
     if (!condition) throw std::runtime_error("lighting probe: " + std::string(message));
 }
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t count)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && count <= bytes.size() - offset, "write bounds");
-    for (std::size_t i = 0; i < count; ++i) bytes[offset + i] = std::byte((value >> (8 * i)) & 255);
+    detail::PutLe(bytes, offset, value, width);
 }
-std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset, std::size_t count)
+std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && count <= bytes.size() - offset, "read bounds");
-    std::uint64_t value = 0;
-    for (std::size_t i = 0; i < count; ++i)
-        value |= std::uint64_t(std::to_integer<unsigned>(bytes[offset + i])) << (8 * i);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
-void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value)
-{
-    Put(bytes, offset, std::bit_cast<std::uint32_t>(value), 4);
-}
-float GetFloat(std::span<const std::byte> bytes, std::size_t offset)
-{
-    return std::bit_cast<float>(static_cast<std::uint32_t>(Get(bytes, offset, 4)));
-}
+using detail::PutFloat;
+using detail::GetFloat;
 std::uint32_t MipCount(LightingProbeDescription description)
 {
     Require(description.edge >= 16 && description.edge <= 256 &&

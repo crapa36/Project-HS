@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -35,22 +36,18 @@ std::uint64_t Mul(std::uint64_t a, std::uint64_t b)
 {
     Require(!b || a <= kMaximumBytes / b, "package count/stride overflow"); return a * b;
 }
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t count)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && count <= bytes.size() - offset, "write bounds");
-    for (std::size_t i = 0; i < count; ++i) bytes[offset+i] = std::byte((value >> (8*i)) & 255);
+    detail::PutLe(bytes, offset, value, width);
 }
-std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset, std::size_t count)
+std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && count <= bytes.size() - offset, "read bounds");
-    std::uint64_t value = 0;
-    for (std::size_t i = 0; i < count; ++i) value |= std::uint64_t(std::to_integer<unsigned>(bytes[offset+i])) << (8*i);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
-void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value)
-{ Put(bytes, offset, std::bit_cast<std::uint32_t>(value), 4); }
-float GetFloat(std::span<const std::byte> bytes, std::size_t offset)
-{ return std::bit_cast<float>(static_cast<std::uint32_t>(Get(bytes, offset, 4))); }
+using detail::PutFloat;
+using detail::GetFloat;
 bool Finite(Float3 a) { return std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z); }
 bool Contains(Float3 low, Float3 high, Float3 p)
 { return low.x <= p.x && low.y <= p.y && low.z <= p.z && high.x >= p.x && high.y >= p.y && high.z >= p.z; }

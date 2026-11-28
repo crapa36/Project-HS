@@ -7,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -18,18 +19,15 @@ void Require(bool valid, std::string_view reason)
 {
     if (!valid) throw std::runtime_error("terrain surface: " + std::string(reason));
 }
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint32_t value)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "write bounds");
-    for (std::size_t i = 0; i < 4; ++i) bytes[offset + i] = std::byte((value >> (8 * i)) & 255u);
+    detail::PutLe(bytes, offset, value, width);
 }
-std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset)
+std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "read bounds");
-    std::uint32_t value{};
-    for (std::size_t i = 0; i < 4; ++i)
-        value |= std::uint32_t(std::to_integer<unsigned>(bytes[offset + i])) << (8 * i);
-    return value;
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
 }
 void ValidateSection(const TerrainSurfaceSection &s)
 {
