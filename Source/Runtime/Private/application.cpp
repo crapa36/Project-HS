@@ -177,19 +177,14 @@ void SetThreadName(const wchar_t *name) noexcept
     SetThreadDescription(GetCurrentThread(), name);
 }
 
+#ifdef HS_DEVELOPMENT_TOOLS
+// Best-effort diagnostic artifact; only development captures write files.
 void WriteText(const std::filesystem::path &path, std::string_view text)
 {
-#ifdef HS_DEVELOPMENT_TOOLS
     std::ofstream stream(path, std::ios::trunc);
     stream << text;
-#else
-    (void)path;
-    (void)text;
-#endif
 }
 
-
-#ifdef HS_DEVELOPMENT_TOOLS
 Result WriteRendererStartup(const std::filesystem::path &path, double initialize_us, double audio_startup_us,
     bool succeeded, const RendererStartupTimings &timings,
     const RendererPsoCacheStats &cache)
