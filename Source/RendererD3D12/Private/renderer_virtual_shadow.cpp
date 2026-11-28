@@ -204,6 +204,7 @@ struct VirtualShadowTargets
     {
         AllocationResource upload, metadata, casters, receivers, pages, requests, draws;
         AllocationResource indexed, mesh, counts, clear, page_draw_counts;
+        std::byte *mapped{};
         CompletionSet completion;
         std::uint64_t stable_revision{}, pending_stable_revision{};
         std::vector<VirtualShadowDrawBatch> batches;
@@ -234,6 +235,11 @@ struct VirtualShadowTargets
     ComPtr<ID3D12CommandSignature> clear_signature;
     CompletionSet lease;
     bool banks_initialized{};
+    ~VirtualShadowTargets()
+    {
+        for (auto &f : frames)
+            if (f.mapped && f.upload.resource) f.upload.resource->Unmap(0, nullptr);
+    }
 };
 
 namespace
@@ -435,6 +441,7 @@ struct VirtualShadowSystem::Impl
     std::shared_ptr<const StaticRenderScene> qualified_scene;
     bool qualified_layout{};
     std::uint64_t stable_revision{}, stable_bounds_revision{};
+    std::size_t stable_bounds_size{}, stable_bounds_groups{};
     std::vector<GpuCaster> stable_words;
     std::uint64_t stable_demand_revision{};
     std::size_t stable_demand_size{};
@@ -752,6 +759,11 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     for (auto &f : t->frames)
     {
         if (auto result = Allocate(*t, f.upload, Buffer(t->upload_bytes), true); !result) return result;
+        void *mapped{};
+        const D3D12_RANGE no_read{};
+        if (const auto hr = f.upload.resource->Map(0, &no_read, &mapped); FAILED(hr))
+            return HResultFailure("Map virtual shadow frame upload buffer", hr);
+        f.mapped = static_cast<std::byte *>(mapped);
         if (auto result = Allocate(*t, f.metadata, Buffer(kSegmentMetadataOffset+segment_bytes)); !result) return result;
         if (auto result = Allocate(*t, f.casters, Buffer(UINT64(profile.max_casters)*sizeof(GpuCaster))); !result) return result;
         if (auto result = Allocate(*t, f.receivers, Buffer(UINT64(profile.max_receivers)*sizeof(VirtualShadowReceiver))); !result) return result;
@@ -812,6 +824,8 @@ Result VirtualShadowSystem::Commit(VirtualShadowCandidate &&candidate, const Com
     }
     impl_->active = std::move(candidate.targets_);
     impl_->stable_root_valid=false; impl_->stable_demand_valid=false;
+    impl_->stable_revision=0; impl_->stable_bounds_revision=0;
+    impl_->stable_bounds_size=0; impl_->stable_bounds_groups=0;
     BeginFramePolicy();
     impl_->qualified_scene.reset(); impl_->qualified_layout=false; impl_->has_success = false; impl_->faulted = false;
     impl_->successful = {}; impl_->pending = {}; impl_->last_guarantee = {}; return Result::Success();
@@ -906,6 +920,8 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     return Result::Success();
     };
     if(!in.stable_caster_revision || impl_->stable_bounds_revision!=in.stable_caster_revision ||
+        impl_->stable_bounds_size!=in.casters.stable.size() ||
+        impl_->stable_bounds_groups!=in.draw_groups.size() ||
         !Same(impl_->stable_forward,constants.light_forward))
     {
         double low=std::numeric_limits<double>::infinity(),high=-low;
@@ -913,6 +929,8 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         impl_->stable_minimum=low; impl_->stable_maximum=high;
         impl_->stable_forward=constants.light_forward;
         impl_->stable_bounds_revision=in.stable_caster_revision;
+        impl_->stable_bounds_size=in.casters.stable.size();
+        impl_->stable_bounds_groups=in.draw_groups.size();
     }
     minimum=std::min(minimum,impl_->stable_minimum); maximum=std::max(maximum,impl_->stable_maximum);
     if(auto result=qualify(in.casters.dynamic,minimum,maximum);!result) return result;
@@ -1027,7 +1045,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
             for(const auto &caster:casters)
             {
                 if(!caster.present || caster.baked_source)continue;
-                if(caster.draw_group>=in.draw_groups.size() || root_caster_count>=t->profile.max_casters)return false;
+                if(root_caster_count>=t->profile.max_casters)return false;
                 ++root_caster_count;
                 if(!ShadowRootContainsCaster({caster.current_bounds.x,caster.current_bounds.y,
                     caster.current_bounds.z,caster.current_bounds.w},domain))return false;
@@ -1146,20 +1164,8 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         expected[count++]=154;expected[count++]=155;
         if(count!=retained->pass_count)return Invalid("Virtual shadow retained pass count changed.");
         for(UINT index=0;index<count;++index)
-            if(retained->passes[index].id!=expected[index]||
-                !graph.BindPass(retained->passes[index].declaration_index,expected[index]))
+            if(retained->passes[index].id!=expected[index])
                 return Invalid("Virtual shadow retained pass order changed.");
-        for(UINT index=0;index<retained->imports.size();++index)
-        {
-            const bool used=index!=12||retained->baked_present;
-            const bool root_static_used=index!=13||retained->root_static_present;
-            const bool root_dynamic_used=index!=14||retained->root_dynamic_present;
-            const auto handle=retained->imports[index];
-            if(used&&root_static_used&&root_dynamic_used&&
-                (!handle||handle.value>graph.ResourceCount()||
-                    handle.kind!=(index>=13?ResourceKind::Texture:ResourceKind::Buffer)))
-                return Invalid("Virtual shadow retained import slot changed.");
-        }
     }
     if(layout)
     {
@@ -1191,10 +1197,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     const bool reset = constants.options.x != 0;
     const auto rounded_width = UINT64((in.render_active.width+7u)&~7u);
     const auto feedback_rows = std::max<UINT64>(in.render_active.height, (in.receivers.size()+rounded_width-1)/rounded_width);
-    void *mapped{}; const D3D12_RANGE no_read{};
-    const auto mapped_hr = f.upload.resource->Map(0, &no_read, &mapped);
-    if (FAILED(mapped_hr)) return HResultFailure("Map immutable virtual shadow frame snapshot", mapped_hr);
-    auto *bytes = static_cast<std::byte *>(mapped);
+    auto *bytes = f.mapped;
     const auto pack = [](const VirtualShadowCaster &c,std::size_t i,std::uint32_t &head) {
         const bool is_static = c.immutable_source && !c.skin && !c.wind;
         const bool was_static = c.previous_immutable_source && !c.previous_skin && !c.previous_wind;
@@ -1281,7 +1284,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         }
         assert(draw_cursor==draw_count);
     }
-    const D3D12_RANGE written{0, static_cast<SIZE_T>(t->upload_bytes)}; f.upload.resource->Unmap(0, &written);
     f.batches.clear();
     for (std::uint32_t layer = 0; layer < 2; ++layer)
     {
@@ -1481,7 +1483,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     out.metadata = metadata; out.page_table = pages; out.draw_records = draws;
-    out.indexed_commands = indexed; out.mesh_commands = mesh; out.command_counts = counts;
     out.resources = {f.metadata.resource.Get(), f.pages.resource.Get(), t->static_bank.resource.Get(),
         t->dynamic_bank.resource.Get(), f.draws.resource.Get(),t->root_static.resource.Get(),
         plan.fixed_root?t->root_dynamic.resource.Get():nullptr};
@@ -1577,17 +1578,10 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         if(root_dynamic.resource)pass.Read(root_dynamic,Access::ShaderRead);
         pass.SetExecute([](RenderPassContext &) {});
     }
-    out.page_table = pages; out.static_bank = static_bank; out.dynamic_bank = dynamic_bank;
-    out.metadata=metadata; out.page_table=pages; out.draw_records=draws;
-    out.indexed_commands=indexed; out.mesh_commands=mesh; out.command_counts=counts;
+    out.metadata=metadata; out.page_table=pages; out.static_bank=static_bank;
+    out.dynamic_bank=dynamic_bank; out.draw_records=draws;
     out.root_static=root_static; out.root_dynamic=root_dynamic;
-    if(layout)
-    {
-        layout->pass_count=pass_cursor;
-        layout->outputs={out.metadata,out.page_table,out.static_bank,out.dynamic_bank,
-            out.draw_records,out.indexed_commands,out.mesh_commands,out.command_counts,
-            out.root_static,out.root_dynamic};
-    }
+    if(layout) layout->pass_count=pass_cursor;
     impl_->pending_graph = &graph; impl_->pending_slot = in.frame_slot; impl_->pending = constants;
     return Result::Success();
 }

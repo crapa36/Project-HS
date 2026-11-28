@@ -150,6 +150,7 @@ struct LightingProbeStorage
     std::uint64_t generation{};
     std::uint32_t descriptor_stride{};
     DirectX::XMFLOAT4 options{};
+    DirectX::XMFLOAT3 ambient_radiance{0.10f,0.14f,0.20f};
     CompletionSet completion,upload_completion;
     bool uploaded{},usable{true};
     D3D12_CPU_DESCRIPTOR_HANDLE Srv(std::uint32_t index) const
@@ -178,6 +179,10 @@ DirectX::XMFLOAT4 LightingProbeSystem::FrameOptions() const noexcept
 {
     return impl_->storage && impl_->storage->usable?impl_->storage->options:DirectX::XMFLOAT4{};
 }
+DirectX::XMFLOAT3 LightingProbeSystem::AmbientRadiance() const noexcept
+{
+    return impl_->storage && impl_->storage->usable?impl_->storage->ambient_radiance:DirectX::XMFLOAT3{0.10f,0.14f,0.20f};
+}
 
 Result LightingProbeSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *allocator,
     std::span<const std::byte> bytes,LightingProbeCandidate &candidate) const
@@ -190,6 +195,11 @@ Result LightingProbeSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *all
         DXGI_FORMAT cube_format;
         if(auto result=SelectProbeCubeStorage(device,package.max_radiance,cube_format);!result) return result;
         auto storage=std::make_shared<LightingProbeStorage>(); storage->device=device; storage->allocator=allocator;
+        constexpr float kIsoBasis=0.0897935610625833f;
+        storage->ambient_radiance={
+            std::max(package.irradiance[0].x*kIsoBasis,0.0f),
+            std::max(package.irradiance[0].y*kIsoBasis,0.0f),
+            std::max(package.irradiance[0].z*kIsoBasis,0.0f)};
         const auto rawDescription=CubeDescription(package.radiance.description,cube_format);
         const auto ggxDescription=CubeDescription(package.prefiltered.description,cube_format);
         if(auto result=Allocate(allocator,D3D12_HEAP_TYPE_DEFAULT,rawDescription,D3D12_RESOURCE_STATE_COMMON,storage->radiance);!result) return result;

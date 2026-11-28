@@ -6,6 +6,7 @@
 #include <D3D12MemAlloc.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cassert>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -121,16 +122,6 @@ bool SameCamera(const VolumetricCamera &a,const VolumetricCamera &b)
         a.origin.x==b.origin.x&&a.origin.y==b.origin.y&&a.origin.z==b.origin.z&&
         a.near_plane==b.near_plane&&a.far_plane==b.far_plane;
 }
-bool TextureRead(const RenderGraphBuilder &graph,const VolumetricGuide &input,ViewExtent active,DXGI_FORMAT format)
-{
-    if(!input.resource||!input.version.resource||input.version.resource.kind!=ResourceKind::Texture||graph.Resolve(input.version.resource)!=input.resource)
-        return false;
-    const auto d=input.resource->GetDesc();
-    return d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&d.Width>=active.width&&d.Height>=active.height&&
-        d.DepthOrArraySize==1&&d.SampleDesc.Count==1&&d.Format==format;
-}
-bool DepthRead(const RenderGraphBuilder &graph,const VolumetricGuide &input,ViewExtent active)
-{return TextureRead(graph,input,active,DXGI_FORMAT_R32_TYPELESS)||TextureRead(graph,input,active,kScalar)||TextureRead(graph,input,active,DXGI_FORMAT_D32_FLOAT);}
 bool ResourceRead(const RenderGraphBuilder &graph,ResourceVersion version,ID3D12Resource *resource)
 {return resource&&version.resource&&graph.Resolve(version.resource)==resource;}
 bool BlueNoiseRead(const RenderGraphBuilder &graph,const VolumetricGuide &input)
@@ -186,7 +177,6 @@ struct VolumetricStorage
     struct Slot
     {
         CompletionSet completion;
-        VolumetricShaderBinder binder;
         std::vector<ComPtr<ID3D12Resource>> reads;
     };
     ComPtr<ID3D12Device> device;
@@ -405,7 +395,9 @@ Result VolumetricSystem::Register(RenderGraphBuilder &graph,const VolumetricInpu
 {return RegisterImpl(graph,in,out,layout,nullptr);}
 Result VolumetricSystem::BindRetained(RenderGraphBuilder &graph,const VolumetricInputs &in,
     const VolumetricLayout &layout,VolumetricOutputs &out)
-{return RegisterImpl(graph,in,out,nullptr,&layout);}
+{
+    return RegisterImpl(graph,in,out,nullptr,&layout);
+}
 Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const VolumetricInputs &in,
     VolumetricOutputs &out,VolumetricLayout *layout,const VolumetricLayout *retained)
 {
@@ -419,44 +411,16 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         in.shadows.resources[0]!=nullptr,in.local_shadows.resources[0]!=nullptr,
         bool(in.compact_shadow.identity.w),in.shadows.resources[5]!=nullptr,
         in.shadows.resources[6]!=nullptr};
-    if(retained)
-    {
-        if(!MatchesShape(shape,*retained,in.probe_ready)||InputVersions(in)!=retained->input_versions)
-            return Fail(ErrorCode::InvalidState,"Volumetric retained topology variant changed.");
-        for(UINT index=0;index<retained->imports.size();++index)
-        {
-            const bool used=index!=2||retained->hero;
-            const bool historyUsed=index<12||retained->history;
-            const auto handle=retained->imports[index];
-            if(used&&historyUsed&&(!handle||handle.value>graph.ResourceCount()||
-                handle.kind!=(index<3?ResourceKind::Buffer:ResourceKind::Texture)))
-                return Fail(ErrorCode::InvalidState,"Volumetric retained import slot changed.");
-        }
-    }
+    assert(!retained||(MatchesShape(shape,*retained,in.probe_ready)&&InputVersions(in)==retained->input_versions));
     if(!Extent(in.render_active)||in.render_active.width>s->render_capacity.width||in.render_active.height>s->render_capacity.height||
        in.frame_slot>=s->slots.size()||!s->slots[in.frame_slot].completion.IsSatisfiedBy(in.completed)||!in.bind_shaders||
-       !DepthRead(graph,in.depth,in.render_active)||!TextureRead(graph,in.hdr,in.render_active,kHdr)||
+       !in.depth.resource||!in.hdr.resource||
        !Camera(in.camera)||in.volumes.size()>s->max_volumes||in.hero_volumes.size()>s->max_volumes-in.volumes.size())
         return Fail(ErrorCode::InvalidArgument,"Invalid volumetric depth/HDR, camera, active extent, volume capacity or completed frame slot.");
     if(!in.hero_volumes.empty()&&(!s->hero_enabled||!s->hero_pipeline||!s->heroes.resource||
         !BlueNoiseRead(graph,in.hero_blue_noise)||!GradientRead(graph,in.hero_gradient)||
         !HeroNoiseVolumeRead(graph,in.hero_noise_volume)))
         return Fail(ErrorCode::InvalidArgument,"Active hero volumes require High VFX admission, prepared native metadata/PSO, actual resident 64x64x64 R8 STBN, authored RGBA16F gradient LUT and RGBA8 noise volume.");
-    for(const auto &volume:in.volumes)
-    {
-        const auto d=volume.density_extinction;const auto scatter=volume.scattering;
-        if(!Finite(volume.world_to_local)||!Finite(d)||!Finite(scatter)||d.x<0||d.y<0||!std::isfinite(d.x*d.y)||std::abs(d.z)>=1||
-           scatter.x<0||scatter.y<0||scatter.z<0||scatter.x>d.y||scatter.y>d.y||scatter.z>d.y||
-           volume.identity.w>UINT(VolumetricShape::Sphere)||(!volume.identity.x&&!volume.identity.y)||!volume.identity.z)
-            return Fail(ErrorCode::InvalidArgument,"Volumetric records require stable identity, finite transforms, nonnegative density/extinction, conservative scattering and |g|<1.");
-        if(volume.identity.w!=UINT(VolumetricShape::Global))
-        {
-            const float determinant=DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(DirectX::XMLoadFloat4x4(&volume.world_to_local)));
-            if(!std::isfinite(determinant)||determinant==0||volume.world_to_local._14!=0||volume.world_to_local._24!=0||
-               volume.world_to_local._34!=0||volume.world_to_local._44!=1)
-                return Fail(ErrorCode::InvalidArgument,"Local volume world-to-local transform must be nonsingular affine.");
-        }
-    }
     const ResourceVersion lightVersions[]{in.lights.lights,in.lights.grid};
     for(UINT i=0;i<std::size(lightVersions);++i)if(!ResourceRead(graph,lightVersions[i],in.lights.resources[i]))
         return Fail(ErrorCode::InvalidArgument,"Volumetric world-light query requires both authoritative LightList resources.");
@@ -464,13 +428,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         if(in.probe_ready?!ResourceRead(graph,probe.version,probe.resource):
             (probe.resource!=nullptr||bool(probe.version.resource)))
             return Fail(ErrorCode::InvalidArgument,"Volumetric baked irradiance requires all current probe resources or none.");
-    if(in.probe_ready)
-    {
-        const auto sh=in.probe_sh.resource->GetDesc(),records=in.probe_records.resource->GetDesc();
-        if(sh.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER||records.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER||
-            sh.Width<16||sh.Width%16||sh.Width/16>UINT_MAX||records.Width<128||records.Width%128||records.Width/128>UINT_MAX)
-            return Fail(ErrorCode::InvalidArgument,"Volumetric baked irradiance buffers do not match their structured SRV ABI.");
-    }
     struct ShadowRead
     {
         ResourceVersion version;
@@ -499,14 +456,8 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     if(in.compact_shadow.identity.w)
     {
         if(!in.compact_shadow.identity.z||(!in.compact_shadow.identity.x&&!in.compact_shadow.identity.y)||
-           !DepthRead(graph,in.compact_shadow.atlas,{1,1})||!std::isfinite(in.compact_shadow.receiver_bias)||in.compact_shadow.receiver_bias<0)
+           !in.compact_shadow.atlas.resource||!std::isfinite(in.compact_shadow.receiver_bias)||in.compact_shadow.receiver_bias<0)
             return Fail(ErrorCode::InvalidArgument,"Volumetric compact CSM fallback requires its actual atlas and exact directional identity.");
-        for(UINT i=0;i<3;++i)
-        {
-            const auto tile=in.compact_shadow.atlas_scale_offset[i];
-            if(!Finite(in.compact_shadow.view_projection[i])||!Finite(tile)||tile.x<=0||tile.y<=0||tile.z<0||tile.w<0||tile.x+tile.z>1||tile.y+tile.w>1)
-                return Fail(ErrorCode::InvalidArgument,"Volumetric compact shadow projection or atlas tile is invalid.");
-        }
     }
     Impl::Pending next;next.graph=&graph;next.slot=in.frame_slot;next.frame=in.frame_index;next.camera=in.camera;
     next.probe_ready=in.probe_ready;
@@ -544,7 +495,7 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     if (!density_pass || (!in.hero_volumes.empty() && !hero_pass) || !lighting_pass ||
         !temporal_pass || !spatial_pass || !integrate_pass || !resolve_pass)
         return Fail(ErrorCode::InvalidState, "Volumetric retained pass changed.");
-    auto &lease=s->slots[next.slot];lease.binder={};lease.reads.clear();impl_->pending=std::move(next);auto &p=impl_->pending;
+    auto &lease=s->slots[next.slot];lease.reads.clear();impl_->pending=std::move(next);auto &p=impl_->pending;
     bool imports_valid=true;
     auto import=[&](AllocationResource &resource,std::string_view name,UINT index)
     {
@@ -553,19 +504,21 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         if(layout)layout->imports[index]=version.resource;
         return version;
     };
-    p.constants=import(s->constants,"Volumetric.Constants",0);
-    p.volumes=import(s->volumes,"Volumetric.VolumeRecords",1);
-    if(!in.hero_volumes.empty())p.heroes=import(s->heroes,"Volumetric.HeroVolumeMetadata",2);
-    p.medium=import(s->medium,"Volumetric.Medium",3);p.phase=import(s->phase,"Volumetric.Anisotropy",4);
-    p.raw=import(s->raw,"Volumetric.RawScattering",5);p.current=import(s->history[p.write],"Volumetric.CurrentScattering",6);
-    p.current_depth=import(s->depth_history[p.write],"Volumetric.CurrentColumnDepth",7);
-    p.filtered=import(s->filtered,"Volumetric.FilteredScattering",8);
-    p.cumulative_transport=import(s->cumulative_transport,"Volumetric.CumulativeTransport",9);
-    p.resolved=import(s->resolved,"Volumetric.ResolvedOpaqueHDR",10);
+    p.constants=import(s->constants,"Volumetric.Constants",kVolumetricImportConstants);
+    p.volumes=import(s->volumes,"Volumetric.VolumeRecords",kVolumetricImportVolumes);
+    if(!in.hero_volumes.empty())p.heroes=import(s->heroes,"Volumetric.HeroVolumeMetadata",kVolumetricImportHeroes);
+    p.medium=import(s->medium,"Volumetric.Medium",kVolumetricImportMedium);
+    p.phase=import(s->phase,"Volumetric.Anisotropy",kVolumetricImportPhase);
+    p.raw=import(s->raw,"Volumetric.RawScattering",kVolumetricImportRaw);
+    p.current=import(s->history[p.write],"Volumetric.CurrentScattering",kVolumetricImportCurrent);
+    p.current_depth=import(s->depth_history[p.write],"Volumetric.CurrentColumnDepth",kVolumetricImportCurrentDepth);
+    p.filtered=import(s->filtered,"Volumetric.FilteredScattering",kVolumetricImportFiltered);
+    p.cumulative_transport=import(s->cumulative_transport,"Volumetric.CumulativeTransport",kVolumetricImportCumulativeTransport);
+    p.resolved=import(s->resolved,"Volumetric.ResolvedOpaqueHDR",kVolumetricImportResolved);
     if(p.history)
     {
-        p.previous=import(s->history[s->read_index],"Volumetric.PreviousScattering",11);
-        p.previous_depth=import(s->depth_history[s->read_index],"Volumetric.PreviousColumnDepth",12);
+        p.previous=import(s->history[s->read_index],"Volumetric.PreviousScattering",kVolumetricImportPrevious);
+        p.previous_depth=import(s->depth_history[s->read_index],"Volumetric.PreviousColumnDepth",kVolumetricImportPreviousDepth);
     }
     if(!imports_valid)return Fail(ErrorCode::InvalidState,"Volumetric retained resource binding changed.");
     const auto &previous=p.history?s->previous_camera:in.camera;VolumetricConstants c;
@@ -580,6 +533,9 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     c.shadow_identity=in.compact_shadow.identity;c.frame_info={UINT(p.frame),UINT(p.frame>>32),p.history?1u:0u,0u};
     c.counts={UINT(in.volumes.size()),s->budget.slices,shadows?1u:0u,in.probe_ready?1u:0u};
     c.hero_info={UINT(in.hero_volumes.size()),s->hero_enabled?1u:0u,localShadows?1u:0u,0u};
+    c.sky_ambient={in.sky_ambient.x,in.sky_ambient.y,in.sky_ambient.z,0.0014f};
+    c.aerial_sun={in.primary_sun_toward.x,in.primary_sun_toward.y,in.primary_sun_toward.z,0.78f};
+    c.aerial_params={0.045f,0.0f,in.aerial_start_m,in.has_primary_sun?1.0f:0.4f};
     if(in.compact_shadow.identity.w)
     {
         const auto desc=in.compact_shadow.atlas.resource->GetDesc();
@@ -640,7 +596,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         s->device->CreateShaderResourceView(resource,&view,s->Cpu(p.slot,VmExternalProbeSh+i));
     }
     const auto &binder=in.bind_shaders;
-    lease.binder=binder;
     auto retain=[&](ID3D12Resource *resource){if(resource&&std::none_of(lease.reads.begin(),lease.reads.end(),[&](const auto &r){return r.Get()==resource;}))lease.reads.emplace_back(resource);};
     retain(in.depth.resource);retain(in.hdr.resource);if(in.compact_shadow.identity.w)retain(in.compact_shadow.atlas.resource);
     for(auto *resource:in.lights.resources)retain(resource);

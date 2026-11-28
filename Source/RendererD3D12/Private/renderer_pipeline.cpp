@@ -408,7 +408,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -1302,14 +1302,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     if (auto created = create_post_pipeline(ui_draw_ps, ui_draw_pipeline.ReleaseAndGetAddressOf()); !created)
         return created;
 
-    D3D12_INDIRECT_ARGUMENT_DESC argument{};
-    argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
     D3D12_COMMAND_SIGNATURE_DESC signature{};
-    signature.ByteStride = sizeof(D3D12_DRAW_ARGUMENTS);
-    signature.NumArgumentDescs = 1;
-    signature.pArgumentDescs = &argument;
-    result = device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&draw_signature));
-    if (FAILED(result)) return HResultFailure("CreateCommandSignature", result);
     std::array<D3D12_INDIRECT_ARGUMENT_DESC, 2> geometry_arguments{};
     geometry_arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
     geometry_arguments[0].Constant = {6, 0, 1};

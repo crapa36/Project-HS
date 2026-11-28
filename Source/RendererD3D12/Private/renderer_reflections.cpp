@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -51,29 +52,6 @@ ViewExtent TraceExtent(ViewExtent render, const render_data::QualityProfile &pro
 DirectX::XMFLOAT4 SizeConstants(ViewExtent extent)
 {
     return {float(extent.width), float(extent.height), 1.0f / float(extent.width), 1.0f / float(extent.height)};
-}
-bool FitsTexture(const RenderGraphBuilder &graph, const ScreenReflectionResource &input, ViewExtent active, DXGI_FORMAT format)
-{
-    if (!input.resource || !input.version.resource || input.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(input.version.resource) != input.resource) return false;
-    const auto d = graph.ResourceDescription(input.version.resource);
-    return d && d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d->DepthOrArraySize == 1 &&
-        d->SampleDesc.Count == 1 && d->Width >= active.width && d->Height >= active.height && d->Format == format;
-}
-bool FitsDepth(const RenderGraphBuilder &graph, const ScreenReflectionResource &input, ViewExtent active)
-{
-    if (!input.resource || !input.version.resource || input.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(input.version.resource) != input.resource) return false;
-    const auto d = graph.ResourceDescription(input.version.resource);
-    return d && d->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d->DepthOrArraySize == 1 &&
-        d->SampleDesc.Count == 1 && d->Width >= active.width && d->Height >= active.height &&
-        (d->Format == DXGI_FORMAT_R32_TYPELESS || d->Format == DXGI_FORMAT_D32_FLOAT || d->Format == DXGI_FORMAT_R32_FLOAT);
-}
-bool FiniteMatrix(const DirectX::XMFLOAT4X4 &matrix)
-{
-    for (const auto &row : matrix.m)
-        for (float value : row) if (!std::isfinite(value)) return false;
-    return true;
 }
 Result CheckFormat(ID3D12Device *device, DXGI_FORMAT format, bool load)
 {
@@ -333,6 +311,7 @@ bool ScreenReflectionsSystem::MatchesLayout(const ScreenReflectionsInputs &input
 Result ScreenReflectionsSystem::BindRetained(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
     ScreenReflectionsConstants constants, const ScreenReflectionsLayout &layout, ScreenReflectionsOutputs &outputs)
 {
+    assert(MatchesLayout(inputs, layout));
     return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
 }
 Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
@@ -345,8 +324,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     if (!storage) return ReflectionFailure(ErrorCode::InvalidState, "Prepare and commit reflection targets before registration.");
     const bool active_path = storage->quality != GraphicsOptionalQuality::Off;
     const bool historyValid = storage->history_valid && !inputs.reset_history && inputs.frame_index == storage->previous_frame + 1;
-    if (retained && !MatchesLayout(inputs,*retained))
-        return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained topology has changed.");
+    (void)retained;
     if (capture)
     {
         capture->active = active_path; capture->history = historyValid;
@@ -361,51 +339,22 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     if (!ValidExtent(active) || active.width > storage->render_capacity.width || active.height > storage->render_capacity.height ||
         inputs.frame_slot >= storage->frame_slot_count || !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed))
         return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection active extent or completed frame slot.");
-    if (!FitsDepth(graph, inputs.depth, active) || !FitsTexture(graph, inputs.base, active, DXGI_FORMAT_R8G8B8A8_UNORM) ||
-        !FitsTexture(graph, inputs.normal, active, DXGI_FORMAT_R16G16_SNORM) || !FitsTexture(graph, inputs.metadata, active, DXGI_FORMAT_R32_UINT) ||
-        !FitsTexture(graph, inputs.material, active, DXGI_FORMAT_R8G8B8A8_UNORM) || !FitsTexture(graph, inputs.motion, active, DXGI_FORMAT_R16G16_FLOAT) ||
-        !FitsTexture(graph, inputs.surface_history, active, DXGI_FORMAT_R32G32_FLOAT) ||
-        !FitsTexture(graph, inputs.opaque_hdr, active, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
-        !FitsTexture(graph, inputs.environment_specular, active, DXGI_FORMAT_R16G16B16A16_FLOAT) ||
-        inputs.sidecar_plane_count > inputs.sidecars.size())
-        return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection compact-surface or radiance input.");
+    if (inputs.sidecar_plane_count > inputs.sidecars.size())
+        return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection sidecar plane count.");
     const auto guides = ReflectionGuides(inputs);
     if (capture) capture->guides = guides;
+    std::array<DXGI_FORMAT, 2> sidecarFormats{DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_UINT};
     for (std::uint32_t index = 0; index < inputs.sidecar_plane_count; ++index)
     {
-        const auto &sidecar = inputs.sidecars[index];
-        const auto desc = sidecar.version.resource ? graph.ResourceDescription(sidecar.version.resource) : std::nullopt;
-        if (!desc || !sidecar.resource || sidecar.version.resource.kind != ResourceKind::Texture ||
-            graph.Resolve(sidecar.version.resource) != sidecar.resource || desc->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-            desc->DepthOrArraySize != 1 || desc->SampleDesc.Count != 1 || desc->Width < active.width || desc->Height < active.height ||
-            (desc->Format != DXGI_FORMAT_R32_UINT && desc->Format != DXGI_FORMAT_R32G32_UINT &&
-                desc->Format != DXGI_FORMAT_R32G32B32A32_UINT))
+        const auto desc = inputs.sidecars[index].version.resource ? graph.ResourceDescription(inputs.sidecars[index].version.resource) : std::nullopt;
+        if (!desc || !inputs.sidecars[index].resource)
             return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection sidecar input.");
+        sidecarFormats[index] = desc->Format;
     }
-    if (inputs.ambient_visibility_enabled && !FitsTexture(graph, inputs.ambient_visibility, active, DXGI_FORMAT_R16_FLOAT))
-        return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection ambient visibility input.");
     const auto parameterDescription = inputs.material_parameters.version.resource ?
         graph.ResourceDescription(inputs.material_parameters.version.resource) : std::nullopt;
-    if (!inputs.material_parameters.resource || !inputs.material_parameters.version.resource ||
-        inputs.material_parameters.version.resource.kind != ResourceKind::Buffer ||
-        graph.Resolve(inputs.material_parameters.version.resource) != inputs.material_parameters.resource || !parameterDescription ||
-        parameterDescription->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER ||
-        parameterDescription->Width < sizeof(DirectX::XMUINT4) ||
-        parameterDescription->Width / sizeof(DirectX::XMUINT4) > UINT32_MAX ||
-        !inputs.frame_constants_address || inputs.frame_constants_address % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT)
-        return ReflectionFailure(ErrorCode::InvalidArgument, "Reflection requires material parameter buffer and aligned live frame constants.");
-    if (!FiniteMatrix(constants.inverse_view_projection) || !FiniteMatrix(constants.world_to_view) || !FiniteMatrix(constants.projection) ||
-        !std::isfinite(constants.jitter_uv.x) || !std::isfinite(constants.jitter_uv.y) ||
-        std::abs(constants.jitter_uv.x * float(active.width)) > 0.5f || std::abs(constants.jitter_uv.y * float(active.height)) > 0.5f ||
-        !std::isfinite(constants.trace_parameters.x) || constants.trace_parameters.x <= 0.0f ||
-        !std::isfinite(constants.trace_parameters.y) || constants.trace_parameters.y <= 0.0f ||
-        !std::isfinite(constants.trace_parameters.z) || constants.trace_parameters.z < 0.0f ||
-        !std::isfinite(constants.trace_parameters.w) || constants.trace_parameters.w <= 0.0f || constants.trace_parameters.w > 1.0f ||
-        !std::isfinite(constants.filter_parameters.x) || constants.filter_parameters.x <= 0.0f ||
-        !std::isfinite(constants.filter_parameters.y) || constants.filter_parameters.y < -1.0f || constants.filter_parameters.y > 1.0f ||
-        !std::isfinite(constants.filter_parameters.z) || constants.filter_parameters.z < 0.0f || constants.filter_parameters.z > 1.0f ||
-        !std::isfinite(constants.filter_parameters.w) || constants.filter_parameters.w < 0.0f || constants.filter_parameters.w > 1.0f)
-        return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection transforms, jitter or physical tracing parameters.");
+    if (!inputs.material_parameters.resource || !parameterDescription || !inputs.frame_constants_address)
+        return ReflectionFailure(ErrorCode::InvalidArgument, "Reflection requires material parameter buffer and live frame constants.");
     const auto traceActive = TraceExtent(active, storage->profile);
     const auto writeIndex = 1u - storage->read_index;
     constants.render_size = SizeConstants(active); constants.trace_size = SizeConstants(traceActive);
@@ -427,9 +376,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
         return index < inputs.sidecar_plane_count ? inputs.sidecars[index].resource : nullptr;
     };
     const auto sidecar_format = [&](std::size_t index) {
-        const auto description = index < inputs.sidecar_plane_count
-            ? graph.ResourceDescription(inputs.sidecars[index].version.resource) : std::nullopt;
-        return description ? description->Format : DXGI_FORMAT_R32G32B32A32_UINT;
+        return index < inputs.sidecar_plane_count ? sidecarFormats[index] : DXGI_FORMAT_R32G32B32A32_UINT;
     };
 #define HS_SSR_WRITE_SRV_Texture(name,resource,format) storage->Srv(inputs.frame_slot, SsrSrv##name, resource, format);
 #define HS_SSR_WRITE_SRV_Buffer(name,resource,format) storage->device->CreateShaderResourceView(resource, &parameterView, storage->Cpu(inputs.frame_slot, SsrSrv##name));
@@ -448,8 +395,9 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_WRITE_UAV
 #undef HS_SSR_WRITE_UAV_Texture
 #undef HS_SSR_WRITE_UAV_Buffer
-    Impl::Pending pending;
-    pending.graph = &graph; pending.targets = storage; pending.active = traceActive;
+    auto &pending = impl_->pending;
+    pending.imports.clear();
+    pending.active = traceActive;
     pending.slot = inputs.frame_slot; pending.write_index = writeIndex; pending.frame = inputs.frame_index;
     pending.jitter = {constants.jitter_uv.x, constants.jitter_uv.y};
     pending.depth_parameters = {constants.projection._33, constants.projection._34, constants.projection._43, constants.projection._44};
@@ -482,20 +430,21 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     auto current = import(storage->history[writeIndex], "SSR.CurrentRadiance");
     auto validation = import(storage->validation_history[writeIndex], "SSR.CurrentValidation");
     auto composed = import(storage->composed, "SSR.ComposedOpaqueHDR");
-    if (!binding_result) return binding_result;
+    if (!binding_result) { pending.imports.clear(); return binding_result; }
     const std::array<ResourceVersion *, SsrUavCount> graphUavs{{
 #define HS_SSR_UAV_VERSION(kind,name,slot,type,shader,version,resource,format) &version,
         HS_SSR_UAVS(HS_SSR_UAV_VERSION)
 #undef HS_SSR_UAV_VERSION
     }};
-    auto execute = [storage, inputs, hierarchyHandle = hierarchy.resource](std::uint32_t pipeline, ViewExtent extent) {
-        return [storage, inputs, hierarchyHandle, pipeline, extent](RenderPassContext &context) -> Result {
+    auto *storage_ptr = storage.get();
+    auto execute = [storage_ptr, inputs, hierarchyHandle = hierarchy.resource](std::uint32_t pipeline, ViewExtent extent) {
+        return [storage_ptr, inputs, hierarchyHandle, pipeline, extent](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
-            commands->SetComputeRootSignature(storage->root.Get());
-            commands->SetComputeRootConstantBufferView(SsrRootConstants, storage->constants.resource->GetGPUVirtualAddress() + UINT64(inputs.frame_slot) * kConstantStride);
-            commands->SetComputeRootDescriptorTable(SsrRootSrvs, storage->Gpu(inputs.frame_slot, 0));
-            commands->SetComputeRootDescriptorTable(SsrRootUavs, storage->Gpu(inputs.frame_slot, kSrvCount));
+            ID3D12DescriptorHeap *heaps[]{storage_ptr->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
+            commands->SetComputeRootSignature(storage_ptr->root.Get());
+            commands->SetComputeRootConstantBufferView(SsrRootConstants, storage_ptr->constants.resource->GetGPUVirtualAddress() + UINT64(inputs.frame_slot) * kConstantStride);
+            commands->SetComputeRootDescriptorTable(SsrRootSrvs, storage_ptr->Gpu(inputs.frame_slot, 0));
+            commands->SetComputeRootDescriptorTable(SsrRootUavs, storage_ptr->Gpu(inputs.frame_slot, kSrvCount));
             commands->SetComputeRootConstantBufferView(SsrRootFrame, inputs.frame_constants_address);
             commands->SetComputeRootShaderResourceView(SsrRootMaterial, inputs.material_parameters.resource->GetGPUVirtualAddress());
             const SsrPassConstants pass{0, inputs.ambient_visibility_enabled ? 1u : 0u, inputs.sidecar_plane_count, 0};
@@ -504,25 +453,24 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             {
                 // The reflection pyramid is closest-depth MAX in reversed Z,
                 // rebuilt after the complete opaque surface, unlike culling HZB.
-                commands->SetPipelineState(storage->pipelines[0].Get());
+                commands->SetPipelineState(storage_ptr->pipelines[0].Get());
                 commands->Dispatch((inputs.render_active.width + 7) / 8, (inputs.render_active.height + 7) / 8, 1);
                 context.UavBarrier(hierarchyHandle);
                 // Each group reduces three levels without cross-group reads of its new outputs.
-                for (std::uint32_t level = 1; level < storage->hierarchy_count; level += 3)
+                for (std::uint32_t level = 1; level < storage_ptr->hierarchy_count; level += 3)
                 {
                     const auto scale = 1u << level;
                     const ViewExtent levelActive{(inputs.render_active.width + scale - 1) / scale,
                                                  (inputs.render_active.height + scale - 1) / scale};
                     commands->SetComputeRoot32BitConstant(SsrRootPass, level, SsrPassHierarchyLevel);
-                    commands->SetPipelineState(storage->pipelines[1].Get());
+                    commands->SetPipelineState(storage_ptr->pipelines[1].Get());
                     commands->Dispatch((levelActive.width + 7) / 8, (levelActive.height + 7) / 8, 1);
                     context.UavBarrier(hierarchyHandle);
                 }
                 commands->SetComputeRoot32BitConstant(SsrRootPass, 0, SsrPassHierarchyLevel);
             }
-            commands->SetPipelineState(storage->pipelines[pipeline].Get());
+            commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
             commands->Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
-            return Result::Success();
         };
     };
     auto readMaterial = [&](PassBuilder &pass) {
@@ -540,8 +488,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     auto traceBinding = pass_binding(0,70,"SSRTrace");
     if (!traceBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained trace pass is missing.");
     auto &trace = *traceBinding;
-    if (retained) { hierarchy = retained->hierarchy; raw = retained->raw; validation = retained->validation; }
-    else
+    if (!retained)
     {
 #define HS_SSR_READ(name) trace.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = trace.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
@@ -551,12 +498,11 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_READ
 #undef HS_SSR_WRITE
     }
-    trace.SetExecuteChecked(execute(2, traceActive));
+    trace.SetExecute(execute(2, traceActive));
     auto temporalBinding = pass_binding(1,71,"SSRTemporal");
     if (!temporalBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained temporal pass is missing.");
     auto &temporal = *temporalBinding;
-    if (retained) current = retained->current;
-    else
+    if (!retained)
     {
 #define HS_SSR_READ(name) temporal.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) temporal.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
@@ -568,7 +514,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
     }
-    temporal.SetExecuteChecked(execute(3, traceActive));
+    temporal.SetExecute(execute(3, traceActive));
     auto spatialBinding = pass_binding(2,72,"SSRSpatialCompose");
     if (!spatialBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained spatial pass is missing.");
     auto &spatial = *spatialBinding;
@@ -586,14 +532,14 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
         graph.SetFinalAccess(current, Access::UnorderedRead); graph.SetFinalAccess(validation, Access::UnorderedRead);
         graph.SetFinalAccess(composed, Access::ComputeRead);
     }
-    spatial.SetExecuteChecked(execute(4, active));
+    spatial.SetExecute(execute(4, active));
     outputs = {composed, storage->composed.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart()};
-    impl_->pending = std::move(pending);
+    pending.graph = &graph;
+    pending.targets = std::move(storage);
     if (capture)
     {
-        capture->hierarchy = hierarchy; capture->raw = raw; capture->current = current;
-        capture->validation = validation; capture->composed = composed; capture->valid = true;
+        capture->composed = composed; capture->valid = true;
     }
     return Result::Success();
 }
@@ -630,7 +576,9 @@ Result ScreenReflectionsSystem::CompleteSubmission(const RenderGraphBuilder &gra
     {
         storage->history_valid = false; storage->usable = false;
     }
-    pending = {};
+    pending.graph = nullptr;
+    pending.targets.reset();
+    pending.imports.clear();
     return Result::Success();
 }
 void ScreenReflectionsSystem::ResetHistory() noexcept

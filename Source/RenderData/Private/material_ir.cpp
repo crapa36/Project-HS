@@ -785,7 +785,7 @@ float3 HsMaterialNormalRnm(float3 normal, float3 detail)
 }
 float3 HsMaterialDetailFade(float3 detail, float eye_distance)
 {
-    return normalize(lerp(float3(0.0, 0.0, 1.0), detail, 1.0 - smoothstep(35.0, 55.0, eye_distance)));
+    return normalize(lerp(float3(0.0, 0.0, 1.0), detail, 1.0 - smoothstep(28.0, 48.0, eye_distance)));
 }
 float3 HsMaterialTangentToWorld(float3 normal, float3 shading_normal, float4 tangent)
 {

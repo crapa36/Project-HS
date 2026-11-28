@@ -121,21 +121,13 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
             SsrClosestDepth[SsrDepthIndex(p, level + 2u)] = reduced;
     }
 }
-uint SsrHash(uint value)
-{
-    value ^= value >> 16; value *= 0x7feb352du; value ^= value >> 15;
-    value *= 0x846ca68bu; return value ^ (value >> 16);
-}
 float SsrRandom(uint2 pixel, uint sample, uint dimension)
 {
-    uint seed = SsrHash(pixel.x ^ SsrHash(pixel.y) ^ SsrHash(SsrFrameInfo.y) ^
-                        SsrHash(sample * 17u + dimension * 0x9e3779b9u));
-    return float(seed & 0x00ffffffu) / 16777216.0;
-}
-float SsrViewDepth(float deviceDepth, float4 parameters)
-{
-    float denominator = deviceDepth * parameters.y - parameters.x;
-    return abs(denominator) > 1e-8 ? (parameters.z - deviceDepth * parameters.w) / denominator : 0.0;
+    const float ign = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
+    // Advance by the per-frame sample count so frames never reuse indices; the
+    // floor of 2 keeps the established 1- and 2-sample sequences.
+    const float r2 = frac(ign + float(SsrFrameInfo.y * max(SsrBudget.x, 2u) + sample) * (dimension == 0u ? 0.7548776662 : (dimension == 1u ? 0.5698402910 : 0.4301597090)));
+    return r2;
 }
 float4 SsrCurrentDepthParameters()
 {
@@ -161,18 +153,24 @@ struct SsrGuide
     float3 relative, normal;
     uint2 metadata;
     bool valid;
+    HsSurfaceClosure closure; // Decoded once by SsrLoadGuide.
 };
 HsSurfaceClosure SsrLoadClosure(SsrGuide g)
 {
     const int3 pixel = int3(g.pixel, 0);
-    return HsReflectionLoadClosure(uint2(g.pixel), g.metadata,
-        GBufferBase.Load(pixel), GBufferNormal.Load(pixel).xy, GBufferMaterial.Load(pixel));
+    const float4 material = GBufferMaterial.Load(pixel);
+    HsSurfaceClosure closure = HsReflectionLoadClosure(uint2(g.pixel), g.metadata,
+        GBufferBase.Load(pixel), GBufferNormal.Load(pixel).xy, material);
+    if (material.a > 0.001 && !closure.unlit && HsBsdfThinTransmissionWeight(closure) <= 0.0)
+        HsApplyWetSurface(closure, saturate(material.a));
+    return closure;
 }
-SsrGuide SsrLoadGuide(int2 pixel)
+SsrGuide SsrLoadGuide(int2 pixel, bool hasMinDepth = false, float minDepth = 0.0)
 {
     SsrGuide g = (SsrGuide)0;
     g.pixel = clamp(pixel, int2(0, 0), int2(SsrRenderSize.xy) - 1);
     g.depth = SurfaceDepth.Load(int3(g.pixel, 0));
+    if (hasMinDepth && g.depth <= minDepth) return g;
     g.metadata = HsUnpackSurfaceMetadata(GBufferMetadata.Load(int3(g.pixel, 0)));
     g.valid = HsSurfaceValid(g.depth, g.metadata);
     if (g.valid)
@@ -183,12 +181,12 @@ SsrGuide SsrLoadGuide(int2 pixel)
     }
     if (g.valid)
     {
-        HsSurfaceClosure closure = SsrLoadClosure(g);
+        g.closure = SsrLoadClosure(g);
         g.relative = SsrRelativePosition(g.pixel, g.depth);
         g.view_depth = mul(float4(g.relative, 0.0), SsrWorldToView).z;
-        g.normal = normalize(closure.normal);
-        g.roughness = SsrReflectionRoughness(closure);
-        g.valid = !closure.unlit && all(isfinite(g.relative)) && g.view_depth > 0.0;
+        g.normal = normalize(g.closure.normal);
+        g.roughness = SsrReflectionRoughness(g.closure);
+        g.valid = !g.closure.unlit && all(isfinite(g.relative)) && g.view_depth > 0.0;
     }
     return g;
 }
@@ -204,7 +202,7 @@ SsrGuide SsrGuideForTrace(uint2 tracePixel)
         [unroll] for (int x = 0; x < 2; ++x)
         {
             if (x == 0 && y == 0) continue;
-            SsrGuide candidate = SsrLoadGuide(first + int2(x, y));
+            SsrGuide candidate = SsrLoadGuide(first + int2(x, y), result.valid, result.depth);
             if (candidate.valid && (!result.valid || candidate.depth > result.depth))
                 result = candidate;
         }
@@ -221,14 +219,16 @@ float3 SsrUnpackNormal(uint packed)
     return HsDecodeSurfaceNormal(float2(packed & 1023u, (packed >> 10u) & 1023u) / 1023.0 * 2.0 - 1.0);
 }
 float SsrUnpackRoughness(uint packed) { return float(packed >> 20u) / 4095.0; }
-bool SsrCompatible(uint4 validation, SsrGuide g, float expectedDepth)
+bool SsrCompatiblePacked(uint4 validation, float3 normal, float roughness, uint packedMetadata,
+    float expectedDepth, float depthTolerance, out float ndotg)
 {
-    float previousDepth = asfloat(validation.x);
-    return g.valid && expectedDepth > 0.0 && previousDepth > 0.0 &&
-        validation.z == HsPackSurfaceMetadata(g.metadata) &&
-        abs(previousDepth - expectedDepth) <= max(0.01, expectedDepth * SsrFilterParameters.x) &&
-        dot(SsrUnpackNormal(validation.y), g.normal) >= SsrFilterParameters.y &&
-        abs(SsrUnpackRoughness(validation.y) - g.roughness) <= SsrFilterParameters.w;
+    ndotg = 0.0;
+    const float previousDepth = asfloat(validation.x);
+    if (expectedDepth <= 0.0 || previousDepth <= 0.0 || validation.z != packedMetadata) return false;
+    if (abs(previousDepth - expectedDepth) > depthTolerance) return false;
+    if (abs(SsrUnpackRoughness(validation.y) - roughness) > SsrFilterParameters.w) return false;
+    ndotg = dot(SsrUnpackNormal(validation.y), normal);
+    return ndotg >= SsrFilterParameters.y;
 }
 
 // Projection maps a 3D line to a line in UV and device depth. Walking that
@@ -243,10 +243,11 @@ float SsrBoundExit(float start, float delta)
 bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out float confidence)
 {
     hitPixel = 0; confidence = 0.0;
+    const float4 depthParams = SsrCurrentDepthParameters();
     float3 start = mul(float4(source.relative + source.normal * SsrTraceParameters.z, 0.0), SsrWorldToView).xyz;
     float3 direction = normalize(mul(float4(directionWorld, 0.0), SsrWorldToView).xyz);
     float distance = SsrTraceParameters.x;
-    float nearDepth = max(SsrViewDepth(1.0, SsrCurrentDepthParameters()), 1e-4);
+    float nearDepth = max(HsDeviceToViewDepth(1.0, depthParams), 1e-4);
     if (direction.z < 0.0) distance = min(distance, (start.z - nearDepth * 1.001) / -direction.z);
     if (distance <= 0.0) return false;
     float4 startClip = mul(float4(start, 1.0), SsrProjection);
@@ -264,6 +265,11 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
     float epsilon = 1e-3 / max(pixelSpan, 1.0);
     float cursor = epsilon;
     uint maximumLevel = min(SsrBudget.w, SsrFrameInfo.z - 1u);
+    const bool validDeltaX = abs(delta.x) > 1e-8;
+    const bool validDeltaY = abs(delta.y) > 1e-8;
+    const float invDeltaX = validDeltaX ? rcp(delta.x) : 0.0;
+    const float invDeltaY = validDeltaY ? rcp(delta.y) : 0.0;
+    const float2 boundaryStep = float2(delta.x >= 0.0 ? 1.0 : 0.0, delta.y >= 0.0 ? 1.0 : 0.0);
     uint level = 0;
     [loop] for (uint iteration = 0; iteration < SsrBudget.y && cursor < exit; ++iteration)
     {
@@ -273,10 +279,9 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         float2 cells = sample_position.xy * SsrRenderSize.xy / cellScale;
         uint2 cell = uint2(floor(cells));
         if (any(cell >= SsrLevelActive(level))) break;
-        float2 boundary = (float2(cell) + float2(delta.x >= 0.0 ? 1.0 : 0.0, delta.y >= 0.0 ? 1.0 : 0.0)) *
-                          cellScale * SsrRenderSize.zw;
-        float nextX = abs(delta.x) > 1e-8 ? (boundary.x - a.x) / delta.x : exit;
-        float nextY = abs(delta.y) > 1e-8 ? (boundary.y - a.y) / delta.y : exit;
+        float2 boundary = (float2(cell) + boundaryStep) * cellScale * SsrRenderSize.zw;
+        float nextX = validDeltaX ? (boundary.x - a.x) * invDeltaX : exit;
+        float nextY = validDeltaY ? (boundary.y - a.y) * invDeltaY : exit;
         float next = min(exit, min(nextX, nextY));
         next = max(next, cursor + epsilon);
         float nearest = SsrClosestDepth[SsrDepthIndex(cell, level)];
@@ -291,11 +296,12 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         if (!inFront)
         {
             float sample = abs(delta.z) > 1e-8 ? clamp((nearest - a.z) / delta.z, cursor, min(next, exit)) : cursor;
-            float rayDepth = SsrViewDepth(a.z + delta.z * sample, SsrCurrentDepthParameters());
-            float sceneDepth = SsrViewDepth(nearest, SsrCurrentDepthParameters());
+            float rayDepth = HsDeviceToViewDepth(a.z + delta.z * sample, depthParams);
+            float sceneDepth = HsDeviceToViewDepth(nearest, depthParams);
             float gap = rayDepth - sceneDepth;
             int2 pixel = int2(cell);
-            if (any(pixel != source.pixel) && gap >= -1e-4 && gap <= SsrTraceParameters.y)
+            const float thickness = max(SsrTraceParameters.y, sceneDepth * 0.025);
+            if (any(pixel != source.pixel) && gap >= -1e-4 && gap <= thickness)
             {
                 float2 uv = (float2(pixel) + 0.5) * SsrRenderSize.zw;
                 float3 hitNormal = HsDecodeSurfaceNormal(GBufferNormal.Load(int3(pixel, 0)));
@@ -303,7 +309,7 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
                 if ((hitMetadata & HsSurfaceMetadataMaterialMask) != 0u && dot(hitNormal, -directionWorld) > 0.0)
                 {
                     float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-                    confidence = saturate(edge / 0.05) * (1.0 - smoothstep(SsrTraceParameters.y * 0.5, SsrTraceParameters.y, max(gap, 0.0)));
+                    confidence = saturate(edge / 0.05) * (1.0 - smoothstep(thickness * 0.5, thickness, max(gap, 0.0)));
                     hitPixel = pixel;
                     return confidence > 0.0;
                 }
@@ -327,17 +333,17 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
     float4 accumulated = 0.0;
     if (g.valid && g.roughness < SsrTraceParameters.w)
     {
-        HsSurfaceClosure closure = SsrLoadClosure(g);
         float3 view = normalize(-g.relative);
-        closure = HsBsdfOrientThinSurface(closure, view);
+        const HsSurfaceClosure closure = HsBsdfOrientThinSurface(g.closure, view);
         g.normal = normalize(closure.normal);
-        float ambient = SsrAmbientVisibilityEnabled != 0u ? SsrAmbientVisibility.Load(int3(g.pixel, 0)) : 1.0;
-        float visibility = saturate(closure.ao * ambient);
+        const float ao = SsrAmbientVisibilityEnabled != 0u ? SsrAmbientVisibility.Load(int3(g.pixel, 0)).x : 1.0;
+        const float effective_ao = saturate(closure.ao * ao);
+        const float no_v = max(dot(g.normal, view), 1e-4);
+        const float visibility = saturate(pow(max(no_v + effective_ao, 1e-4), exp2(-16.0 * g.roughness - 1.0)) - 1.0 + effective_ao);
         uint samples = max(SsrBudget.x, 1u);
-        const HsBsdfSamplingContext sampling = HsBsdfPrepareSampling(closure, view);
         [loop] for (uint sampleIndex = 0; sampleIndex < samples; ++sampleIndex)
         {
-            HsBsdfSampleResult sample = HsBsdfSamplePrepared(closure, view, sampling,
+            HsBsdfSampleResult sample = HsBsdfSampleSpecularPrepared(closure, view,
                 SsrRandom(dispatch.xy, sampleIndex, 0),
                 float2(SsrRandom(dispatch.xy, sampleIndex, 1), SsrRandom(dispatch.xy, sampleIndex, 2)));
             float cosine = dot(g.normal, sample.wi);
@@ -391,7 +397,9 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
         const HsSurfaceClosure closure = SsrLoadClosure(g);
         g.normal = normalize(closure.normal);
         g.roughness = SsrReflectionRoughness(closure);
-        float expectedDepth = SsrViewDepth(surfaceHistory.x, SsrPreviousDepthParameters);
+        const uint packedMetadata = selected.z;
+        float expectedDepth = HsDeviceToViewDepth(surfaceHistory.x, SsrPreviousDepthParameters);
+        const float expectedTolerance = max(0.01, expectedDepth * SsrFilterParameters.x);
         float2 previousPixel = previousUv * SsrPreviousTraceSize.xy - 0.5;
         int2 first = int2(floor(previousPixel));
         float2 fraction = frac(previousPixel);
@@ -401,13 +409,16 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
         {
             int2 p = first + int2(x, y);
             if (any(p < 0) || any(p >= int2(SsrPreviousTraceSize.xy))) continue;
-            if (!SsrCompatible(SsrPreviousValidation[p], g, expectedDepth)) continue;
+            float ndotg;
+            if (!SsrCompatiblePacked(SsrPreviousValidation[p], g.normal, g.roughness, packedMetadata,
+                    expectedDepth, expectedTolerance, ndotg)) continue;
             float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) * (y == 0 ? 1.0 - fraction.y : fraction.y);
             history += SsrPreviousRadiance[p] * weight; weightSum += weight;
         }
         if (weightSum > 1e-5)
         {
             float3 lo = current.rgb, hi = current.rgb;
+            const float currentTolerance = max(0.01, g.view_depth * SsrFilterParameters.x);
             [unroll] for (int y = -1; y <= 1; ++y)
             [unroll] for (int x = -1; x <= 1; ++x)
             {
@@ -421,7 +432,9 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
                 {
                     // Use the same packed guide contract as history/spatial;
                     // do not decode material closures for every neighbor.
-                    if (!SsrCompatible(SsrCurrentValidation[p], g, g.view_depth)) continue;
+                    float ndotg;
+                    if (!SsrCompatiblePacked(SsrCurrentValidation[p], g.normal, g.roughness, packedMetadata,
+                            g.view_depth, currentTolerance, ndotg)) continue;
                     value = SsrRawOutput[p].rgb;
                 }
                 lo = min(lo, value); hi = max(hi, value);
@@ -429,8 +442,8 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
             history /= weightSum; history.rgb = clamp(history.rgb, lo, hi);
             float blend = saturate(SsrFilterParameters.z * surfaceHistory.y * weightSum);
             result = lerp(current, history, blend);
-            // New offscreen/disoccluded misses immediately restore environment.
-            result = HsSsrLimitHistory(result, current.a);
+            if (current.a <= 0.0)
+                result *= 0.75;
         }
     }
     SsrCurrentRadiance[pixel] = result;
@@ -441,29 +454,43 @@ void ScreenReflectionSpatialCS(uint3 dispatch : SV_DispatchThreadID)
     if (any(dispatch.xy >= uint2(SsrRenderSize.xy))) return;
     SsrGuide g = SsrLoadGuide(int2(dispatch.xy));
     float4 sum = 0.0; float weightSum = 0.0;
-    if (g.valid)
+    if (g.valid && g.roughness < SsrTraceParameters.w + SsrFilterParameters.w + 1e-3)
     {
         float2 samplePixel = ((float2(dispatch.xy) + 0.5) * SsrRenderSize.zw - SsrJitterUv.xy) * SsrTraceSize.xy - 0.5;
         int2 center = int2(floor(samplePixel + 0.5));
         int radius = int(SsrBudget.z);
+        const uint packedMetadata = HsPackSurfaceMetadata(g.metadata);
+        const float depthTolerance = max(0.01, g.view_depth * SsrFilterParameters.x);
+        const float invDepthTolerance = rcp(depthTolerance);
+        const float inv_sigma2 = lerp(6.0, 0.55, saturate(g.roughness * 1.6));
         [loop] for (int y = -radius; y <= radius; ++y)
         [loop] for (int x = -radius; x <= radius; ++x)
         {
             int2 p = center + int2(x, y);
             if (any(p < 0) || any(p >= int2(SsrTraceSize.xy))) continue;
             uint4 guide = SsrCurrentValidation[p];
-            if (!SsrCompatible(guide, g, g.view_depth)) continue;
+            float ndotg;
+            if (!SsrCompatiblePacked(guide, g.normal, g.roughness, packedMetadata,
+                    g.view_depth, depthTolerance, ndotg)) continue;
             float2 delta = float2(p) - samplePixel;
-            float depthWeight = exp2(-abs(asfloat(guide.x) - g.view_depth) / max(0.01, g.view_depth * SsrFilterParameters.x));
-            float normalWeight = pow(saturate(dot(SsrUnpackNormal(guide.y), g.normal)), 16.0);
-            float weight = exp2(-0.75 * dot(delta, delta)) * depthWeight * normalWeight;
+            float depthWeight = exp2(-abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance);
+            float n = saturate(ndotg);
+            float n2 = n * n;
+            float n4 = n2 * n2;
+            float n8 = n4 * n4;
+            float normalWeight = n8 * n8;
+            float weight = exp2(-inv_sigma2 * dot(delta, delta)) * depthWeight * normalWeight;
             sum += SsrCurrentRadiance[p] * weight; weightSum += weight;
         }
     }
-    const float4 reflection = weightSum > 1e-5 ? sum / weightSum : float4(0, 0, 0, 0);
     int3 pixel = int3(dispatch.xy, 0);
     float4 opaque = SsrOpaqueHDR.Load(pixel);
-    float3 environment = SsrEnvironmentSpecular.Load(pixel).rgb;
-    float3 replaced = HsSsrCompose(opaque.rgb, environment, reflection);
+    float3 replaced = opaque.rgb;
+    if (weightSum > 1e-5)
+    {
+        const float4 reflection = sum / weightSum;
+        float3 environment = SsrEnvironmentSpecular.Load(pixel).rgb;
+        replaced = HsSsrCompose(opaque.rgb, environment, reflection);
+    }
     SsrComposed[dispatch.xy] = float4(clamp(replaced, 0.0, 65000.0), opaque.a);
 }

@@ -168,6 +168,17 @@ struct LogicalResource
     bool certified{};
 };
 
+void AdoptExternal(LogicalResource &resource, const ExternalResource &external, Access initial) noexcept
+{
+    resource.native = external.native_resource;
+    resource.initial = resource.current = initial;
+    resource.initial_queue = resource.final_queue = external.initial_queue;
+    resource.imported_completion = external.completion;
+    resource.imported_external_completion = external.external_completion;
+    resource.certified = external.contract != nullptr;
+    if (external.contract) resource.native_contract = *external.contract;
+}
+
 [[nodiscard]] D3D12_HEAP_TYPE FixedBufferHeap(const LogicalResource &resource) noexcept
 {
     return resource.fixed_buffer_heap;
@@ -905,7 +916,6 @@ struct TransientResourcePool::Impl
         Access state{Access::Common};
         QueueHint queue{QueueHint::Direct};
         bool claimed{};
-        std::uint32_t active_members{};
         std::uint64_t size{};
         std::uint64_t alignment{};
         D3D12_HEAP_FLAGS heap_flags{D3D12_HEAP_FLAG_NONE};
@@ -970,15 +980,6 @@ Result TransientResourcePool::ReserveTexture(const TextureDesc &description)
     impl_->entries.push_back(std::move(entry));
     return Result::Success();
 }
-void TransientResourcePool::ResetClaims() noexcept
-{
-    for (auto &entry : impl_->entries)
-    {
-        if (entry.completion.direct || entry.completion.compute || entry.completion.copy) continue;
-        entry.claimed = false;
-        entry.active_members = 0;
-    }
-}
 void TransientResourcePool::SetClaimCompletion(const CompletionSet &completion) noexcept
 {
     for (auto &entry : impl_->entries)
@@ -990,7 +991,6 @@ void TransientResourcePool::ResetCompletedClaims(const CompletionSet &completed)
     {
         if (!entry.claimed || !entry.completion.IsSatisfiedBy(completed)) continue;
         entry.claimed = false;
-        entry.active_members = 0;
         entry.completion = {};
     }
 }
@@ -2378,11 +2378,8 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                     entry.state = barriers == BarrierMode::Legacy && BufferDecays(resource)
                         ? Access::Common : physical;
                     entry.queue = batch.queue;
-                    if (resource.pool_view_index < entry.active_view_states.size())
-                    {
-                        entry.active_view_states[resource.pool_view_index] = entry.state;
-                        entry.active_view_queues[resource.pool_view_index] = batch.queue;
-                    }
+                    entry.active_view_states[resource.pool_view_index] = entry.state;
+                    entry.active_view_queues[resource.pool_view_index] = batch.queue;
                 }
             }
         }
@@ -2769,13 +2766,7 @@ bool RenderGraphBuilder::BindTexture(TextureHandle slot, const ExternalTexture &
         impl_->binding_failed = true;
         return false;
     }
-    resource->native = texture.native_resource;
-    resource->initial = resource->current = initial;
-    resource->initial_queue = resource->final_queue = texture.initial_queue;
-    resource->imported_completion = texture.completion;
-    resource->imported_external_completion = texture.external_completion;
-    resource->certified = texture.contract != nullptr;
-    if (texture.contract) resource->native_contract = *texture.contract;
+    AdoptExternal(*resource, texture, initial);
     return true;
 }
 
@@ -2787,13 +2778,7 @@ bool RenderGraphBuilder::BindBuffer(BufferHandle slot, const ExternalBuffer &buf
         impl_->binding_failed = true;
         return false;
     }
-    resource->native = buffer.native_resource;
-    resource->initial = resource->current = initial;
-    resource->initial_queue = resource->final_queue = buffer.initial_queue;
-    resource->imported_completion = buffer.completion;
-    resource->imported_external_completion = buffer.external_completion;
-    resource->certified = buffer.contract != nullptr;
-    if (buffer.contract) resource->native_contract = *buffer.contract;
+    AdoptExternal(*resource, buffer, initial);
     return true;
 }
 
@@ -2847,12 +2832,7 @@ TextureHandle RenderGraphBuilder::ImportTexture(const ExternalTexture &texture, 
     impl_->state = Preparation::Building;
     impl_->resources.push_back({std::string(name), ResourceKind::Texture, texture.native_resource,
                                 initial, initial, initial, true});
-    impl_->resources.back().imported_completion = texture.completion;
-    impl_->resources.back().imported_external_completion = texture.external_completion;
-    impl_->resources.back().certified = texture.contract != nullptr;
-    if (texture.contract) impl_->resources.back().native_contract = *texture.contract;
-    impl_->resources.back().initial_queue = texture.initial_queue;
-    impl_->resources.back().final_queue = texture.initial_queue;
+    AdoptExternal(impl_->resources.back(), texture, initial);
     return {static_cast<std::uint32_t>(impl_->resources.size()), ResourceKind::Texture};
 }
 
@@ -2862,12 +2842,7 @@ BufferHandle RenderGraphBuilder::ImportBuffer(const ExternalBuffer &buffer, Acce
     impl_->state = Preparation::Building;
     impl_->resources.push_back({std::string(name), ResourceKind::Buffer, buffer.native_resource,
                                 initial, initial, initial, true});
-    impl_->resources.back().imported_completion = buffer.completion;
-    impl_->resources.back().imported_external_completion = buffer.external_completion;
-    impl_->resources.back().certified = buffer.contract != nullptr;
-    if (buffer.contract) impl_->resources.back().native_contract = *buffer.contract;
-    impl_->resources.back().initial_queue = buffer.initial_queue;
-    impl_->resources.back().final_queue = buffer.initial_queue;
+    AdoptExternal(impl_->resources.back(), buffer, initial);
     return {static_cast<std::uint32_t>(impl_->resources.size()), ResourceKind::Buffer};
 }
 
@@ -3257,7 +3232,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
                     const bool common_boundary = resource && (resource->kind == ResourceKind::Buffer ||
                         pass.queue == QueueHint::Copy || (native_flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
                     if (!resource || !compatible(*resource, boundary.incoming) || !compatible(*resource, boundary.outgoing) ||
-                        (resource->imported && !SameDevice(static_cast<ID3D12Resource *>(resource->native), pool.impl_->device.Get())) ||
                         !QueueAccessCompatible(pass.queue, boundary.incoming) ||
                         !QueueAccessCompatible(pass.queue, boundary.outgoing) ||
                         boundary.incoming == Access::Present || boundary.outgoing == Access::Present ||
@@ -3364,7 +3338,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         {
             const auto index = impl_->resources[impl_->alias_plan.groups[group_index].resources.front()].pool_index;
             entries[index].claimed = false;
-            entries[index].active_members = 0;
             entries[index].active_views.clear();
             entries[index].active_view_descs.clear();
             entries[index].active_view_states.clear();
@@ -3420,7 +3393,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         // The prepared prefix already records every claim, including a failed first view.
         impl_->resources[group.resources.front()].pool_index = pool_index;
         ++claimed_group_count;
-        found->active_members = static_cast<std::uint32_t>(group.resources.size());
         const bool alias_group = impl_->alias_plan.resource_groups[group.resources.front()] != render_graph::AliasPlan::kExcluded;
         // A previous export or partial submission can leave a view owned by a
         // different queue in a non-COMMON state. The block is completed here;
@@ -3443,11 +3415,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             found->active_view_descs.clear();
             found->active_view_states.clear();
             found->active_view_queues.clear();
-        }
-        else
-        {
-            found->active_view_states.resize(member_resources.size(), Access::Common);
-            found->active_view_queues.resize(member_resources.size(), QueueHint::Direct);
         }
         for (std::size_t member = 0; member < member_resources.size(); ++member)
         {
@@ -3480,11 +3447,9 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             }
             else
             {
-                r.initial = found->active_view_states.empty() ? found->state
-                                                               : found->active_view_states[member];
+                r.initial = found->active_view_states[member];
                 r.current = r.initial;
-                r.initial_queue = found->active_view_queues.empty() ? found->queue
-                                                                      : found->active_view_queues[member];
+                r.initial_queue = found->active_view_queues[member];
             }
             r.final_queue = r.initial_queue;
         }

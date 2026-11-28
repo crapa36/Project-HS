@@ -39,17 +39,6 @@ float3 HsPqEncodeNits(float3 nits)
     return pow((c1 + c2 * power) / (1.0 + c3 * power), m2);
 }
 
-float3 HsPqDecodeNits(float3 encoded)
-{
-    const float m1 = 2610.0 / 16384.0;
-    const float m2 = 2523.0 / 4096.0 * 128.0;
-    const float c1 = 3424.0 / 4096.0;
-    const float c2 = 2413.0 / 4096.0 * 32.0;
-    const float c3 = 2392.0 / 4096.0 * 32.0;
-    float3 power = pow(saturate(encoded), 1.0 / m2);
-    return 10000.0 * pow(max(power - c1, 0.0) / (c2 - c3 * power), 1.0 / m1);
-}
-
 float3 HsDisplayToneMapSdr(float3 scene)
 {
     // Anchor metered 18% grey at display-linear 18%; the unscaled fit lifts it to 26.7%.

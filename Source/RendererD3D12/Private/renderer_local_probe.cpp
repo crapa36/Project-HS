@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #if defined(HS_OFFLINE_PROBE_BAKER)
 #include <hs/render_data/scene_probe_grid_bake.hpp>
@@ -778,7 +779,10 @@ bool LocalProbeSystem::MatchesLayout(const LocalProbeInputs &in,const LocalProbe
 }
 Result LocalProbeSystem::BindRetained(RenderGraphBuilder &graph,const LocalProbeInputs &in,
     const LocalProbeFramePlan &plan,const LocalProbeLayout &layout,LocalProbeOutputs &out)
-{return RegisterImpl(graph,in,plan,out,nullptr,&layout);}
+{
+    assert(MatchesLayout(in, plan, layout));
+    return RegisterImpl(graph,in,plan,out,nullptr,&layout);
+}
 Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbeInputs &in,
     const LocalProbeFramePlan &plan,LocalProbeOutputs &out,LocalProbeLayout *layout,
     const LocalProbeLayout *retained)
@@ -811,8 +815,6 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
 #endif
     if(retained)
     {
-        if(!MatchesLayout(in,plan,*retained))
-            return Failure(ErrorCode::InvalidState,"Local probe retained topology changed.");
         std::array<UINT,9> ids{};UINT count{};
         if(plan.upload)ids[count++]=186;
         for(UINT i=0;i<plan.capture_count;++i)ids[count++]=180+i;

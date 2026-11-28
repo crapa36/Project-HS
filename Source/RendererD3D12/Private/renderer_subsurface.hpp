@@ -50,7 +50,7 @@ struct SubsurfaceLayout
     ViewExtent capacity{};
     std::array<ResourceVersion, 6> guides{};
     std::array<TextureHandle, 2> textures{};
-    std::array<ResourceVersion, 2> written{};
+    ResourceVersion corrected{};
     std::array<std::uint32_t, 2> passes{};
 };
 struct SubsurfaceTargets;

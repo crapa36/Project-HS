@@ -37,10 +37,12 @@ struct CascadedShadowViewFacts
     std::array<DirectX::XMFLOAT4,3> bounds{}; // Light-view XY minimum and maximum.
     std::array<float,3> texels{};
 };
+inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f, 64.0f / 160.0f, 1.0f};
 [[nodiscard]] inline bool PrepareCascadedShadowViewFacts(DirectX::XMFLOAT3 direction,
     DirectX::XMFLOAT3 target,float distance,std::uint32_t resolution,CascadedShadowViewFacts &facts) noexcept
 {
-    const std::array extents{distance*(18.0f/160.0f),distance*(48.0f/160.0f),distance};
+    const std::array extents{distance * kShadowCascadeExtentRatios[0],
+        distance * kShadowCascadeExtentRatios[1], distance * kShadowCascadeExtentRatios[2]};
     const auto light_direction=DirectX::XMVector3Normalize(DirectX::XMVectorSet(direction.x,direction.y,direction.z,0));
     const auto light_up=std::abs(DirectX::XMVectorGetY(light_direction))>0.99f
         ? DirectX::XMVectorSet(0,0,1,0) : DirectX::XMVectorSet(0,1,0,0);
@@ -241,7 +243,6 @@ struct VirtualShadowDrawBatch
 struct VirtualShadowOutputs
 {
     ResourceVersion metadata, page_table, static_bank, dynamic_bank, draw_records, root_static, root_dynamic;
-    ResourceVersion indexed_commands, mesh_commands, command_counts;
     std::array<ID3D12Resource *,7> resources{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,7> srvs{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,3> depth_views{};
@@ -319,7 +320,6 @@ struct VirtualShadowLayout
     struct Pass { std::uint32_t declaration_index{}, id{}; };
     std::uint64_t target_generation{};
     std::array<ResourceHandle,17> imports{};
-    std::array<ResourceVersion,10> outputs{};
     std::array<Pass,16> passes{};
     std::uint32_t pass_count{};
     ResourceVersion depth{};

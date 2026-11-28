@@ -100,6 +100,12 @@ struct VolumetricInputs
     const LocalShadowOutputs &local_shadows;
     VolumetricGuide probe_sh, probe_records;
     bool probe_ready{};
+    DirectX::XMFLOAT3 sky_ambient{0.10f, 0.14f, 0.20f};
+    DirectX::XMFLOAT3 primary_sun_toward{0.35f, 0.80f, 0.45f};
+    bool has_primary_sun{};
+    // View depth where analytic aerial perspective begins. The caller keeps the
+    // camera focus clear so zooming out does not wash the play area.
+    float aerial_start_m{18.0f};
     VolumetricCompactShadow compact_shadow;
     std::span<const VolumetricVolume> volumes;
     std::span<const VolumetricHeroState> hero_volumes;
@@ -137,13 +143,27 @@ struct VolumetricOutputs
     ViewExtent froxel_active,froxel_capacity;
     std::uint32_t slices{};
 };
+inline constexpr std::uint32_t kVolumetricImportConstants = 0;
+inline constexpr std::uint32_t kVolumetricImportVolumes = 1;
+inline constexpr std::uint32_t kVolumetricImportHeroes = 2;
+inline constexpr std::uint32_t kVolumetricImportMedium = 3;
+inline constexpr std::uint32_t kVolumetricImportPhase = 4;
+inline constexpr std::uint32_t kVolumetricImportRaw = 5;
+inline constexpr std::uint32_t kVolumetricImportCurrent = 6;
+inline constexpr std::uint32_t kVolumetricImportCurrentDepth = 7;
+inline constexpr std::uint32_t kVolumetricImportFiltered = 8;
+inline constexpr std::uint32_t kVolumetricImportCumulativeTransport = 9;
+inline constexpr std::uint32_t kVolumetricImportResolved = 10;
+inline constexpr std::uint32_t kVolumetricImportPrevious = 11;
+inline constexpr std::uint32_t kVolumetricImportPreviousDepth = 12;
+inline constexpr std::uint32_t kVolumetricImportCount = 13;
 struct VolumetricLayout
 {
     // Immutable graph declarations only. Native owners, descriptors and callbacks
     // are supplied afresh for each submission.
     std::uint64_t storage_generation{};
     std::array<ResourceVersion, 19> input_versions{};
-    std::array<ResourceHandle, 13> imports{};
+    std::array<ResourceHandle, kVolumetricImportCount> imports{};
     std::array<ResourceVersion, 5> output_versions{};
     std::uint32_t first_pass{};
     bool history{}, hero{}, shadows{}, local_shadows{}, compact_shadow{};

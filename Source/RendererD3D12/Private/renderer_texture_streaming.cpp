@@ -25,6 +25,18 @@ Result NativeFailure(const char *operation, HRESULT hr)
 {
     return Failure(std::string(operation) + " (HRESULT " + std::to_string(hr) + ").");
 }
+// Local VRAM pressure keeps 10% budget headroom over observed usage plus native growth.
+struct LocalPressure
+{
+    std::uint64_t limit{}, usage{};
+};
+LocalPressure LocalPressureOf(const ResidencyGpuPressureFacts &pressure) noexcept
+{
+    const auto &observed = pressure.budget;
+    return {observed.local_budget - observed.local_budget / 10u,
+        observed.local_usage > UINT64_MAX - pressure.local_growth_since_snapshot
+            ? UINT64_MAX : observed.local_usage + pressure.local_growth_since_snapshot};
+}
 D3D12_RESOURCE_DESC Description(const TextureStreamRegistration &registration,
                                std::uint32_t first_mip)
 {
@@ -1259,9 +1271,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             observed.unified_memory == impl_->settled_unified_memory &&
             host.host_budget_valid && host.host_fresh && host.host_staging_budget == impl_->settled_host_budget)
         {
-            const auto limit = observed.local_budget - observed.local_budget / 10u;
-            const auto usage = observed.local_usage > UINT64_MAX - pressure.local_growth_since_snapshot
-                ? UINT64_MAX : observed.local_usage + pressure.local_growth_since_snapshot;
+            const auto [limit, usage] = LocalPressureOf(pressure);
             if (usage <= limit)
             {
                 const auto extra = limit - usage;
@@ -1445,9 +1455,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
     bool global_pressure{};
     if (observed.valid && observed.local_budget)
     {
-        const auto limit = observed.local_budget - observed.local_budget / 10u;
-        const auto usage = observed.local_usage > UINT64_MAX - pressure.local_growth_since_snapshot
-            ? UINT64_MAX : observed.local_usage + pressure.local_growth_since_snapshot;
+        const auto [limit, usage] = LocalPressureOf(pressure);
         global_pressure = usage > limit;
         // Upload heaps are nonlocal on discrete adapters, so they cannot fund local detail.
         const auto physical = impl_->PhysicalBytes(observed.unified_memory);

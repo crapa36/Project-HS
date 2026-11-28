@@ -73,6 +73,7 @@ class LightingProbeSystem
         const CompletionSet &completion,bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] DirectX::XMFLOAT4 FrameOptions() const noexcept;
+    [[nodiscard]] DirectX::XMFLOAT3 AmbientRadiance() const noexcept;
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     // Called only after all old submissions have reliably completed.
   private:

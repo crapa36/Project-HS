@@ -27,13 +27,6 @@ SamplerState FoliageClamp : register(s4);
 uint EnvHash(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ (x >> 16); }
 float EnvRandom(uint x) { return (EnvHash(x) & 0xffffff) / 16777216.0; }
 uint EnvCell(float2 p, uint seed) { return EnvHash(asuint((int)p.x) ^ EnvHash(asuint((int)p.y)) ^ seed); }
-float EnvNoise(float2 p, uint seed)
-{
-    float2 i=floor(p), f=frac(p); float2 u=f*f*f*(f*(f*6-15)+10);
-    return lerp(lerp(EnvRandom(EnvCell(i,seed)),EnvRandom(EnvCell(i+float2(1,0),seed)),u.x),
-      lerp(EnvRandom(EnvCell(i+float2(0,1),seed)),EnvRandom(EnvCell(i+1,seed)),u.x),u.y)*2-1;
-}
-float2 EnvRotate(float2 p,uint r) { return r==0?p:r==1?float2(-p.y,p.x):r==2?-p:float2(p.y,-p.x); }
 float3 EnvDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float3 EnvRNM(float3 n,float3 d) { float3 t=n+float3(0,0,1),u=d*float3(-1,-1,1); return normalize(t*dot(t,u)/max(t.z,0.001)-u); }
 struct EnvMaterial { float3 color; float3 normal; float3 detail; float roughness; float ao; float height; };
@@ -142,16 +135,6 @@ uint FoliageEntry(uint mesh,uint seed,uint card)
     uint species=EnvHash(seed)%3;
     return species==0?MapleEntries[h%3]:species==1?OakEntries[h%4]:OvalEntries[h%11];
 }
-float3 FoliageUv(uint mesh,uint entry,float2 uv)
-{
-    float4 rect=mesh==19?GrassRects[entry]:LeafRects[entry];
-    return float3((rect.xy+saturate(uv)*rect.zw)/2048.0,mesh==19?GrassPages[entry]:LeafPages[entry]);
-}
-float4 FoliageColor(uint mesh,uint entry,float2 uv)
-{
-    float3 p=FoliageUv(mesh,entry,uv);
-    return mesh==19?GrassBase.Sample(FoliageClamp,p):LeafBase.Sample(FoliageClamp,p);
-}
 void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,uint seed,out uint entry)
 {
     uint mesh=instance.Mesh&255;entry=0;
@@ -176,13 +159,28 @@ void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,
     input.Normal=float3(-sin(angle),0,cos(angle)); input.Tangent=float4(tangent,-1);
     input.Uv=float2(uv.x,1-uv.y);
 }
-Texture2D<float> SceneAmbientOcclusion : register(t5, space9);
+Texture2D<float4> SceneAmbientOcclusion : register(t5, space9);
 Texture2D<float> SceneContactShadow : register(t6, space9);
 
+float HsSpecularOcclusion(float no_v, float ao, float roughness)
+{
+    return saturate(pow(max(no_v + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+float3 HsMultiBounceAo(float ao, float3 albedo)
+{
+    const float3 a = 2.0404 * albedo - 0.3324;
+    const float3 b = -4.7951 * albedo + 0.6417;
+    const float3 c = 2.7552 * albedo + 0.6903;
+    return max(ao.xxx, ((ao * a + b) * ao + c) * ao);
+}
+
+// The no-probe fallback is one linear hemispherical sky for every lobe.
+static const float3 HsFallbackSkyBottom=float3(0.055,0.065,0.045);
+static const float3 HsFallbackSkyTop=float3(0.24,0.31,0.42);
 float3 EnvironmentSkyRadiance(float3 direction)
 {
     return ProbeOptions.w>0.0 ? HsProbeRadiance(direction) :
-        lerp(float3(0.055,0.065,0.045),float3(0.24,0.31,0.42),saturate(direction.y*0.5+0.5));
+        lerp(HsFallbackSkyBottom,HsFallbackSkyTop,saturate(direction.y*0.5+0.5));
 }
 
 float3 HsSceneProbeRadiance(float3 world,float3 direction,HsLocalProbeBlend blend)
@@ -203,7 +201,7 @@ float3 HsSceneProbeIrradiance(float3 world,float3 normal)
 }
 void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world,
     float base_fresnel_override, bool indirect_diffuse_enabled, bool indirect_specular_enabled,
-    HsBsdfDirectView prepared,
+    HsBsdfDirectView prepared, float3 bent_normal,
     out float3 ambient_diffuse, out float3 ambient_specular)
 {
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
@@ -213,7 +211,10 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
 #endif
     float3 v=prepared.view;
     float3 n=prepared.normal,base=closure.base_color;
+    float3 irr_n=(dot(bent_normal,n)>0.0 && HsBsdfThinTransmissionWeight(closure)<=0.0) ? normalize(bent_normal) : n;
     float nv=prepared.no_v;
+    float ao=saturate(closure.ao);
+    float3 diffuse_ao=HsMultiBounceAo(ao,base);
     float metallic=saturate(closure.metallic),dielectric=1-metallic;
     float3 F0=prepared.f0;
     ambient_diffuse=0.0;
@@ -234,19 +235,27 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             prepared.f0,prepared.coat_entry,
             diffuse_factor,base_specular_factor,coat_specular_factor);
         const float3 kernel=diffuse_consumed?HsBsdfCoatedDiffuseKernel(closure.coat_weight):0.0;
-        const float3 sky_bottom=float3(.055,.065,.045),sky_top=float3(.24,.31,.42);
+        const float3 sky_bottom=HsFallbackSkyBottom,sky_top=HsFallbackSkyTop;
         const float3 reflected=reflect(-v,n);
         float3 base_sky,coat_sky,irradiance;
+        float sky_spec_occ=1.0;
         if(ProbeOptions.w>0.0)
         {
 #ifdef HS_LOCAL_PROBE_CAPTURE
             base_sky=HsProbePrefiltered(reflected,roughness);
             coat_sky=HsProbePrefiltered(reflected,coat_roughness);
             irradiance=0.0;
-            if(diffuse_consumed)irradiance=RenderOptions.w>0.0 ?
-                HsLocalProbeIrradiance(world,n,kernel) : HsProbeIrradiance(n,kernel);
+            if(diffuse_consumed)
+            {
+                irradiance=RenderOptions.w>0.0 ?
+                    HsLocalProbeIrradiance(world,irr_n,kernel) : HsProbeIrradiance(irr_n,kernel);
+                if(RenderOptions.w>0.0)
+                    sky_spec_occ=lerp(1.0,saturate(HsBsdfLuminance(irradiance)/max(HsBsdfLuminance(HsProbeIrradiance(irr_n,kernel)),1e-4)),0.85);
+            }
+            base_sky*=sky_spec_occ;
+            coat_sky*=sky_spec_occ;
 #else
-            HsLocalProbeEvaluateIbl(world,n,reflected,float2(roughness,coat_roughness),
+            HsLocalProbeEvaluateIbl(world,irr_n,reflected,float2(roughness,coat_roughness),
                 coat_specular_factor>0.0,diffuse_consumed,indirect_specular_enabled,indirect_diffuse_enabled,kernel,
                 base_sky,coat_sky,irradiance);
 #endif
@@ -257,10 +266,13 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             const float sky_t=saturate(reflected.y*.5+.5);
             base_sky=lerp(sky_bottom,sky_top,lerp(sky_t,.5,roughness*roughness));
             coat_sky=lerp(sky_bottom,sky_top,lerp(sky_t,.5,coat_roughness*coat_roughness));
-            irradiance=(sky_bottom+sky_top)*(.5*kernel.x)+(sky_top-sky_bottom)*(n.y*kernel.y/3.0);
+            irradiance=(sky_bottom+sky_top)*(.5*kernel.x)+(sky_top-sky_bottom)*(irr_n.y*kernel.y/3.0);
         }
-        if(diffuse_consumed)ambient_diffuse=diffuse_factor*irradiance*saturate(closure.ao);
-        ambient_specular=(base_specular_factor*base_sky+coat_specular_factor*coat_sky)*saturate(closure.ao);
+        const float bent_align=lerp(0.65,1.0,saturate(dot(reflected,irr_n)*0.5+0.5));
+        const float spec_ao_base=HsSpecularOcclusion(nv,ao,roughness)*bent_align;
+        const float spec_ao_coat=HsSpecularOcclusion(nv,ao,coat_roughness)*bent_align;
+        if(diffuse_consumed)ambient_diffuse=diffuse_factor*irradiance*diffuse_ao;
+        ambient_specular=base_specular_factor*base_sky*spec_ao_base+coat_specular_factor*coat_sky*spec_ao_coat;
         return;
     }
     if(closure.coat_weight>0.0 || closure.anisotropy!=0.0 ||
@@ -281,7 +293,7 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         const bool local_diffuse=ProbeOptions.w>0.0 && diffuse_consumed && indirect_diffuse_enabled;
         const bool local_specular=ProbeOptions.w>0.0 && indirect_specular_enabled;
         const bool baseline_needed=!local_specular || (diffuse_consumed && !local_diffuse);
-        const float3 diffuse_field=local_diffuse?HsSceneProbeIrradiance(world,n)*HsBsdfInvPi:0;
+        const float3 diffuse_field=local_diffuse?HsSceneProbeIrradiance(world,irr_n)*HsBsdfInvPi:0;
         const HsBsdfSamplingContext bsdf_sampling=HsBsdfPrepareSampling(closure,v);
         [loop] for(uint index=0u;index<sample_count;++index)
         {
@@ -312,9 +324,9 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         HsTranslucencyDiagnosticsAdd(22u,valid_work_samples);
         HsTranslucencyDiagnosticsAdd(23u,sample_count-valid_work_samples);
 #endif
-        float normalization=saturate(closure.ao)/float(sample_count);
-        ambient_diffuse*=normalization;
-        ambient_specular*=normalization;
+        const float inv_samples=rcp(float(sample_count));
+        ambient_diffuse*=diffuse_ao*inv_samples;
+        ambient_specular*=HsSpecularOcclusion(nv,ao,saturate(closure.roughness))*inv_samples;
         return;
     }
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
@@ -330,33 +342,40 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
     if(paired_irradiance)
         HsLocalProbeIrradiancePair(basic_probe_cell,n,front_irradiance,back_irradiance);
 #endif
+    float sky_spec_occ=1.0;
     if(diffuse_consumed)
     {
         const float3 irradiance=ProbeOptions.w>0.0 ?
 #ifdef HS_LOCAL_PROBE_CAPTURE
-            HsSceneProbeIrradiance(world,n)*HsBsdfInvPi :
+            HsSceneProbeIrradiance(world,irr_n)*HsBsdfInvPi :
 #else
-            (indirect_diffuse_enabled ? (paired_irradiance ? front_irradiance : HsLocalProbeIrradiance(basic_probe_cell,n,1.0.xxx)) : HsProbeIrradiance(n))*HsBsdfInvPi :
+            (indirect_diffuse_enabled ? (paired_irradiance ? front_irradiance : HsLocalProbeIrradiance(basic_probe_cell,irr_n,1.0.xxx)) : HsProbeIrradiance(irr_n))*HsBsdfInvPi :
 #endif
-            lerp(float3(0.07,0.08,0.055),float3(0.22,0.28,0.36),n.y*0.5+0.5);
+            (HsFallbackSkyBottom+HsFallbackSkyTop)*0.5+(HsFallbackSkyTop-HsFallbackSkyBottom)*irr_n.y/3.0;
+        if(ProbeOptions.w>0.0)
+        {
+#ifdef HS_LOCAL_PROBE_CAPTURE
+            if(RenderOptions.w>0.0)
+                sky_spec_occ=lerp(1.0,saturate(HsBsdfLuminance(irradiance)/max(HsBsdfLuminance(HsProbeIrradiance(irr_n)*HsBsdfInvPi),1e-4)),0.85);
+#endif
+        }
         // Entry/exit Schlick transmission, with cosine exit average20/21.
         const float3 albedo=base*(1-HsBsdfSchlickFresnel(F0,nv))*(1-F0)*(20.0/21.0)*dielectric;
-        ambient_diffuse=albedo*irradiance*saturate(closure.ao);
+        ambient_diffuse=albedo*irradiance*diffuse_ao;
     }
     if(diffuse_consumed && thinWeight>0.0)
     {
         // A linear hemispherical sky integrates exactly over a cosine sheet
         // lobe: E[wi.y] = -2*n.y/3. Dense vegetation needs no sample loop.
-        float3 skyBottom=float3(0.055,0.065,0.045),skyTop=float3(0.24,0.31,0.42);
         float3 backSky=ProbeOptions.w>0.0 ?
 #ifdef HS_LOCAL_PROBE_CAPTURE
             HsSceneProbeIrradiance(world,-n)*HsBsdfInvPi :
 #else
             (indirect_diffuse_enabled ? back_irradiance : HsProbeIrradiance(-n))*HsBsdfInvPi :
 #endif
-            (skyBottom+skyTop)*0.5-(skyTop-skyBottom)*n.y/3.0;
+            (HsFallbackSkyBottom+HsFallbackSkyTop)*0.5-(HsFallbackSkyTop-HsFallbackSkyBottom)*n.y/3.0;
         ambient_diffuse=ambient_diffuse*(1.0-thinWeight)+HsBsdfThinTransmissionColor(closure)*
-            thinWeight*backSky*saturate(closure.ao);
+            thinWeight*backSky*diffuse_ao;
     }
     // The basic lobe uses the same sampled DFG as the authored GGX cube mips.
     float2 AB=EnvironmentBrdfLut.SampleLevel(LinearClamp,
@@ -364,42 +383,24 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
     float3 reflected=reflect(-v,n);float skyT=lerp(saturate(reflected.y*0.5+0.5),0.5,closure.roughness*closure.roughness);
     float3 sky=ProbeOptions.w>0.0 ?
 #ifdef HS_LOCAL_PROBE_CAPTURE
-        HsProbePrefiltered(reflected,saturate(closure.roughness)) :
+        HsProbePrefiltered(reflected,saturate(closure.roughness))*sky_spec_occ :
 #else
-        (indirect_specular_enabled ? HsLocalProbePrefiltered(world,basic_probe_cell,reflected,saturate(closure.roughness)) :
+        (indirect_specular_enabled ? HsLocalProbePrefiltered(world,basic_probe_cell,reflected,saturate(closure.roughness))*sky_spec_occ :
             HsProbePrefiltered(reflected,saturate(closure.roughness))) :
 #endif
-        lerp(float3(0.055,0.065,0.045),float3(0.24,0.31,0.42),skyT);
+        lerp(HsFallbackSkyBottom,HsFallbackSkyTop,skyT);
     const float3 integrated_fresnel=base_fresnel_override>=0.0 ?
         lerp(F0*AB.x+AB.y,saturate(base_fresnel_override).xxx*(AB.x+AB.y),saturate(closure.solid_transmission_weight)) :
         F0*AB.x+AB.y;
-    ambient_specular=sky*integrated_fresnel*saturate(closure.ao)*(1.0-thinWeight);
-}
-
-void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world, float3 view_direction,
-    float base_fresnel_override, bool indirect_diffuse_enabled, bool indirect_specular_enabled,
-    out float3 ambient_diffuse, out float3 ambient_specular)
-{
-    const float3 normalized_view=normalize(view_direction);
-    const HsSurfaceClosure oriented=HsBsdfOrientThinSurface(closure,normalized_view);
-    const HsBsdfDirectView prepared=HsBsdfPrepareDirectView(oriented,normalized_view,normalize(oriented.normal));
-    EnvironmentIndirectLightingComponents(diffuse_consumed,oriented,world,base_fresnel_override,
-        indirect_diffuse_enabled,indirect_specular_enabled,prepared,ambient_diffuse,ambient_specular);
-}
-
-void EnvironmentIndirectLightingComponents(HsSurfaceClosure closure,float3 world,float3 view_direction,
-    float base_fresnel_override,bool indirect_diffuse_enabled,bool indirect_specular_enabled,
-    out float3 ambient_diffuse,out float3 ambient_specular)
-{
-    EnvironmentIndirectLightingComponents(true,closure,world,view_direction,base_fresnel_override,
-        indirect_diffuse_enabled,indirect_specular_enabled,ambient_diffuse,ambient_specular);
+    const float spec_ao=HsSpecularOcclusion(nv,ao,saturate(closure.roughness))*lerp(0.65,1.0,saturate(dot(reflected,irr_n)*0.5+0.5));
+    ambient_specular=sky*integrated_fresnel*spec_ao*(1.0-thinWeight);
 }
 
 // The closure is already oriented to prepared.view at the shading entry point.
 void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world,
     uint direct_light_mask, float visibility,
-    float base_fresnel_override, HsBsdfDirectView prepared, out float3 diffuse, out float3 specular, out float3 ambient_specular,
-    out float3 ambient_diffuse)
+    float base_fresnel_override, HsBsdfDirectView prepared, float3 bent_normal,
+    out float3 diffuse, out float3 specular, out float3 ambient_specular, out float3 ambient_diffuse)
 {
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
     HsTranslucencyDiagnosticsAdd(25u);
@@ -407,9 +408,30 @@ void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closur
     HsLightListEvaluateComponentsForView(closure,world,visibility,
         direct_light_mask,false,base_fresnel_override,prepared,diffuse,specular);
     EnvironmentIndirectLightingComponents(diffuse_consumed,closure,world,base_fresnel_override,
-        LightingOptions.z>0.0,LightingOptions.w>0.0,prepared,ambient_diffuse,ambient_specular);
+        LightingOptions.z>0.0,LightingOptions.w>0.0,prepared,bent_normal,ambient_diffuse,ambient_specular);
     diffuse+=ambient_diffuse;
     specular+=ambient_specular;
+}
+
+void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world,
+    uint direct_light_mask, float visibility,
+    float base_fresnel_override, HsBsdfDirectView prepared, out float3 diffuse, out float3 specular, out float3 ambient_specular,
+    out float3 ambient_diffuse)
+{
+    EnvironmentLightingComponents(diffuse_consumed,closure,world,direct_light_mask,visibility,
+        base_fresnel_override,prepared,prepared.normal,diffuse,specular,ambient_specular,ambient_diffuse);
+}
+
+void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world, float3 v,
+    uint direct_light_mask, float visibility,
+    float base_fresnel_override, float3 bent_normal,
+    out float3 diffuse, out float3 specular, out float3 ambient_specular, out float3 ambient_diffuse)
+{
+    const float3 normalized_view=normalize(v);
+    const HsSurfaceClosure oriented=HsBsdfOrientThinSurface(closure,normalized_view);
+    const HsBsdfDirectView prepared=HsBsdfPrepareDirectView(oriented,normalized_view,normalize(oriented.normal));
+    EnvironmentLightingComponents(diffuse_consumed,oriented,world,direct_light_mask,visibility,
+        base_fresnel_override,prepared,bent_normal,diffuse,specular,ambient_specular,ambient_diffuse);
 }
 
 void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world, float3 v,
@@ -417,11 +439,8 @@ void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closur
     float base_fresnel_override, out float3 diffuse, out float3 specular, out float3 ambient_specular,
     out float3 ambient_diffuse)
 {
-    const float3 normalized_view=normalize(v);
-    const HsSurfaceClosure oriented=HsBsdfOrientThinSurface(closure,normalized_view);
-    const HsBsdfDirectView prepared=HsBsdfPrepareDirectView(oriented,normalized_view,normalize(oriented.normal));
-    EnvironmentLightingComponents(diffuse_consumed,oriented,world,direct_light_mask,visibility,
-        base_fresnel_override,prepared,diffuse,specular,ambient_specular,ambient_diffuse);
+    EnvironmentLightingComponents(diffuse_consumed,closure,world,v,direct_light_mask,visibility,
+        base_fresnel_override,closure.normal,diffuse,specular,ambient_specular,ambient_diffuse);
 }
 
 void EnvironmentLightingComponents(HsSurfaceClosure closure,float3 world,float visibility,
@@ -431,25 +450,4 @@ void EnvironmentLightingComponents(HsSurfaceClosure closure,float3 world,float v
     EnvironmentLightingComponents(true,closure,world,normalize(CameraTime.xyz-world),
         HsLightDirectionalMask,visibility,base_fresnel_override,
         diffuse,specular,ambient_specular,ambient_diffuse);
-}
-
-void EnvironmentLightingComponents(HsSurfaceClosure closure, float3 world, float visibility,
-    float base_fresnel_override, out float3 diffuse, out float3 specular, out float3 ambient_specular)
-{
-    float3 ambient_diffuse;
-    EnvironmentLightingComponents(closure,world,visibility,base_fresnel_override,
-        diffuse,specular,ambient_specular,ambient_diffuse);
-}
-
-void EnvironmentLightingComponents(HsSurfaceClosure closure,float3 world,float visibility,
-    out float3 diffuse,out float3 specular,out float3 ambient_specular)
-{
-    EnvironmentLightingComponents(closure,world,visibility,-1.0,diffuse,specular,ambient_specular);
-}
-
-float3 EnvironmentLighting(HsSurfaceClosure closure,float3 world,float visibility)
-{
-    float3 diffuse,specular,ambient_specular;
-    EnvironmentLightingComponents(closure,world,visibility,diffuse,specular,ambient_specular);
-    return diffuse+specular+closure.emission;
 }

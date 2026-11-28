@@ -235,109 +235,6 @@ HsVisibilityOutput CharacterVisibilityPS(SceneOutput input, bool front : SV_IsFr
 
 #include "visibility_classification.hlsli"
 
-HsSceneVertexContext HsResolveVertexContext(HsRasterRecord record,
-                                            GeometryDrawRecord geometry,
-                                            StaticDrawRef draw,
-                                            uint rasterRecordId,
-                                            uint4 sceneHeader1, uint4 sceneHeader2, uint4 sceneHeader3)
-{
-    HsSceneVertexContext context = (HsSceneVertexContext)0;
-    context.draw = draw;
-    context.instanceKey = uint2(draw.InstanceIndex + 1u, draw.InstanceGeneration);
-    context.skinSlot = 0xffffffffu;
-    context.gpuSceneRefs = true;
-#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
-    context.cachedSkin = false;
-    context.cachedSkinHistory = false;
-#else
-    context.cachedSkin = (draw.MeshFlags & 0x40000u) != 0u;
-    context.cachedSkinHistory = (draw.MeshFlags & 0x80000u) != 0u;
-#endif
-    const bool staticSource = HsRasterSourceIsStatic(record.refSource);
-    if (staticSource)
-        context.instance = HsLoadGpuSceneInstance(HsStaticScene, draw.InstanceIndex,
-            sceneHeader1, sceneHeader2, sceneHeader3);
-    else
-        context.instance = HsLoadGpuSceneInstance(HsDynamicScene, draw.InstanceIndex,
-            sceneHeader1, sceneHeader2, sceneHeader3);
-#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (context.cachedSkin)
-    {
-        uint4 skin;
-        if (staticSource)
-            skin = HsLoadGpuSceneSkin(HsStaticScene, draw.InstanceIndex,
-                sceneHeader1, sceneHeader2, sceneHeader3, context.skinVertexStrides);
-        else
-            skin = HsLoadGpuSceneSkin(draw.InstanceIndex, context.skinVertexStrides);
-        context.skinSlot = skin.x;
-        context.skinVertexOffsets = skin.zw;
-    }
-#endif
-    context.instance.Mesh |= draw.MeshFlags;
-    const uint resolvedMesh = context.instance.Mesh & 0xffu;
-    if (resolvedMesh >= 10u && resolvedMesh <= 15u)
-        context.instance.Padding = draw.LodThreshold;
-    else
-        context.instance.Scale.w = draw.LodThreshold;
-    context.geometry = geometry;
-    context.geometryValid = true;
-    context.rasterRecordId = rasterRecordId;
-    return context;
-}
-
-bool HsLoadResolveTriangle(uint2 pixel, uint2 visibility,
-                           HsRasterRecord record, GeometryDrawRecord geometry,
-                           StaticDrawRef draw, uint expectedVariant,
-                           out SceneOutput vertex0,
-                           out SceneOutput vertex1, out SceneOutput vertex2,
-                           out HsTriangleSample sample)
-{
-    vertex0 = (SceneOutput)0;
-    vertex1 = (SceneOutput)0;
-    vertex2 = (SceneOutput)0;
-    sample = (HsTriangleSample)0;
-    uint4 sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3;
-    bool sceneSlotValid;
-    if (HsRasterSourceIsStatic(record.refSource))
-        sceneSlotValid = HsGpuSceneSlotValid(HsStaticScene, draw.InstanceIndex,
-                                             sceneHeader0, sceneHeader1,
-                                             sceneHeader2, sceneHeader3);
-    else
-        sceneSlotValid = HsGpuSceneSlotValid(HsDynamicScene, draw.InstanceIndex,
-                                             sceneHeader0, sceneHeader1,
-                                             sceneHeader2, sceneHeader3);
-    if (!sceneSlotValid)
-        return false;
-
-    const uint descriptors = 1u + geometry.PageSlot * 4u;
-    const uint indexByteOffset = visibility.y * 12u;
-    const uint3 indices = GeometryBuffers[NonUniformResourceIndex(descriptors + 1u)]
-        .Load3(indexByteOffset);
-    const SceneInput input0 = LoadGeometryVertex(descriptors, indices.x);
-    uint classifiedVariant;
-    uint2 material_bindings;
-    if (!HsClassifiedMaterialVariant(record, geometry, input0.Material, classifiedVariant, material_bindings) ||
-        classifiedVariant != expectedVariant)
-        return false;
-    const SceneInput input1 = LoadGeometryVertex(descriptors, indices.y);
-    const SceneInput input2 = LoadGeometryVertex(descriptors, indices.z);
-    const HsSceneVertexContext context =
-        HsResolveVertexContext(record, geometry, draw, visibility.x,
-            sceneHeader1, sceneHeader2, sceneHeader3);
-    // Flat material identity belongs to the provoking vertex, not the interpolated corners.
-    vertex0 = EvaluateSceneVertexWithMaterialBindings(input0, context, indices.x, material_bindings, true);
-    vertex1 = EvaluateSceneVertexWithMaterialBindings(input1, context, indices.y, material_bindings, true);
-    vertex2 = EvaluateSceneVertexWithMaterialBindings(input2, context, indices.z, material_bindings, true);
-    const float2 extent = ScreenSize.xy;
-    const float2 pixelCenter = (float2)pixel + 0.5;
-    const float2 sampleNdc = float2(
-        pixelCenter.x * (2.0 / extent.x) - 1.0,
-        1.0 - pixelCenter.y * (2.0 / extent.y));
-    sample = HsSampleTriangle(vertex0.Position, vertex1.Position,
-                              vertex2.Position, sampleNdc, extent);
-    return sample.valid;
-}
-
 float3 HsInterpolate3(float3 a, float3 b, float3 c, float3 barycentric)
 {
     return a * barycentric.x + b * barycentric.y + c * barycentric.z;
@@ -407,76 +304,152 @@ uint HsResolveVaryingDemand(uint variant, uint mesh)
 #endif
 }
 
-SceneOutput HsInterpolateSceneOutput(SceneOutput a, SceneOutput b, SceneOutput c,
-                                     HsTriangleSample sample, uint2 pixel, uint demand)
+struct HsResolveCorner
 {
-    SceneOutput output = (SceneOutput)0;
-    output.Position = float4((float2)pixel + 0.5,
-        SurfaceDepth.Load(int3(pixel, 0)), rcp(sample.clipW));
-    // Match raster interpolation; material evaluation normalizes the normal.
-    output.WorldNormal = HsInterpolate3(a.WorldNormal, b.WorldNormal,
-                                      c.WorldNormal, sample.barycentric);
-    if ((demand & HsResolveWorld) != 0u)
-        output.WorldPosition = HsInterpolate3(a.WorldPosition, b.WorldPosition,
-                                               c.WorldPosition, sample.barycentric);
-    output.PreviousUnjitteredClipPosition = a.PreviousUnjitteredClipPosition * sample.barycentric.x +
-        b.PreviousUnjitteredClipPosition * sample.barycentric.y + c.PreviousUnjitteredClipPosition * sample.barycentric.z;
-    if ((demand & HsResolveColor) != 0u)
-        output.Color = a.Color * sample.barycentric.x + b.Color * sample.barycentric.y +
-                       c.Color * sample.barycentric.z;
-    if ((demand & HsResolveUv) != 0u)
-        output.Uv = HsInterpolate2(a.Uv, b.Uv, c.Uv, sample.barycentric);
-    output.WorldTangent = a.WorldTangent * sample.barycentric.x +
-                          b.WorldTangent * sample.barycentric.y +
-                          c.WorldTangent * sample.barycentric.z;
-    if ((demand & HsResolveStable) != 0u)
-        output.EnvironmentStableWorld = HsInterpolate3(a.EnvironmentStableWorld,
-            b.EnvironmentStableWorld, c.EnvironmentStableWorld, sample.barycentric);
-    output.Mesh = a.Mesh;
-    output.Material = a.Material;
-    output.Charge = a.Charge;
-    output.EnvironmentSeed = a.EnvironmentSeed;
-    output.EnvironmentFade = a.EnvironmentFade;
-    output.EnvironmentFlags = a.EnvironmentFlags;
-    output.AnimationClip = a.AnimationClip;
-    output.AnimationProgress = a.AnimationProgress;
-    output.MaterialId = a.MaterialId;
-    output.SurfaceFlags = a.SurfaceFlags;
-    output.HistoryConfidence = a.HistoryConfidence;
-    output.RasterDrawRecordId = a.RasterDrawRecordId;
-    output.InstanceKey = a.InstanceKey;
-    output.OpticalComponentId = a.OpticalComponentId;
-    output.MaterialBindings = a.MaterialBindings;
-    return output;
-}
+    float4 clipPosition;
+    float3 worldPosition;
+    float3 worldNormal;
+    float4 worldTangent;
+    float3 stableWorld;
+    float2 uv;
+    float4 previousClipPosition;
+    uint material;
+};
 
-HsSceneGradients HsInterpolateSceneGradients(SceneOutput a, SceneOutput b,
-                                             SceneOutput c,
-                                             HsTriangleSample sample, uint demand)
+struct HsResolveInstanceParams
 {
-    HsSceneGradients gradients = (HsSceneGradients)0;
-    if ((demand & HsResolveUv) != 0u)
+    InstanceData instance;
+    InstanceData previousInstance;
+    GeometryDrawRecord geometry;
+    uint drawInstanceIndex;
+    uint skinSlot;
+    uint2 skinVertexOffsets;
+    uint2 skinVertexStrides;
+    uint environmentSeed;
+    uint mesh;
+    uint demand;
+    float sineYaw;
+    float cosineYaw;
+    float prevSineYaw;
+    float prevCosineYaw;
+    float3 invNormalScale;
+    float handednessScale;
+    bool cachedSkin;
+    bool cachedSkinHistory;
+    bool windDeformed;
+    bool canopyDeformed;
+    bool grassHistory;
+    bool canopyHistory;
+    bool previousDynamicGrass;
+    bool previousStaticInstance;
+    bool deformedHistory;
+    bool computePerVertexHistory;
+};
+
+HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsResolveInstanceParams p)
+{
+    HsResolveCorner corner = (HsResolveCorner)0;
+    const InstanceData instance = p.instance;
+    uint environment_entry = 0u;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    EnvironmentVertex(input, instance, vertex_id, p.environmentSeed, environment_entry);
+    corner.material = (p.mesh == 17u || p.mesh == 19u) ? environment_entry : input.Material;
+#else
+    corner.material = input.Material;
+#endif
+    float3 local_position = input.Position;
+    float3 local_normal = input.Normal;
+    float3 local_tangent = input.Tangent.xyz;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    if (p.cachedSkin)
     {
-        gradients.uvDx = HsGradient2(a.Uv, b.Uv, c.Uv, sample.dx);
-        gradients.uvDy = HsGradient2(a.Uv, b.Uv, c.Uv, sample.dy);
+        const uint cached_vertex = p.skinVertexOffsets.x + vertex_id;
+        const uint cached_offset = cached_vertex * p.skinVertexStrides.x;
+        local_position = asfloat(SkinCurrentVertices.Load3(cached_offset));
+        local_normal = asfloat(SkinCurrentVertices.Load3(cached_offset + 12u));
+        local_tangent = asfloat(SkinCurrentVertices.Load3(cached_offset + 24u));
     }
-    if ((demand & HsResolveWorldGradients) != 0u)
+#endif
+    const float3 stable_world = InstanceWorldPositionPrecomputed(instance, local_position, p.sineYaw, p.cosineYaw);
+    float3 world = stable_world;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    const float grass_height = local_position.y + ((instance.Mesh & 0x10000u) != 0u ? 0.0 : 0.5);
+    HsGrassDeformation grass_deformation = (HsGrassDeformation)0;
+    if (p.windDeformed)
     {
-        gradients.worldDx = HsGradient3(a.WorldPosition, b.WorldPosition,
-                                         c.WorldPosition, sample.dx);
-        gradients.worldDy = HsGradient3(a.WorldPosition, b.WorldPosition,
-                                         c.WorldPosition, sample.dy);
+        const uint bender_total = GrassBenderCount.y > 0u ? GrassBenderCount.y : GrassBenderCount.x;
+        grass_deformation = HsDeformGrass(stable_world, grass_height,
+            instance.Scale.y, CameraTime.w, GrassBenders, bender_total,
+            GrassBenderGrid, GrassBenderMasks, true);
+        world = grass_deformation.position;
     }
-    if ((demand & HsResolveStableGradients) != 0u)
+    else if (p.canopyDeformed)
     {
-        gradients.stableDx = HsGradient3(a.EnvironmentStableWorld,
-                                         b.EnvironmentStableWorld,
-                                         c.EnvironmentStableWorld, sample.dx);
-        gradients.stableDy = HsGradient3(a.EnvironmentStableWorld,
-                                         b.EnvironmentStableWorld,
-                                         c.EnvironmentStableWorld, sample.dy);
+        const float canopy_flex = p.mesh == 17u
+            ? saturate(1.0 - input.BoneWeights.x)
+            : saturate((local_position.y - 1.5) * 0.16);
+        world = HsDeformTreeCanopy(stable_world, canopy_flex, CameraTime.w);
     }
-    return gradients;
+#endif
+    local_normal *= p.invNormalScale;
+    local_tangent *= instance.Scale.xyz;
+    float3 normal = normalize(float3(
+        local_normal.x * p.cosineYaw + local_normal.z * p.sineYaw,
+        local_normal.y,
+        -local_normal.x * p.sineYaw + local_normal.z * p.cosineYaw));
+    float3 tangent = normalize(float3(
+        local_tangent.x * p.cosineYaw + local_tangent.z * p.sineYaw,
+        local_tangent.y,
+        -local_tangent.x * p.sineYaw + local_tangent.z * p.cosineYaw));
+    float tangent_handedness = input.Tangent.w * p.handednessScale;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    if (p.windDeformed)
+        HsGrassDeformFrame(grass_deformation, normal, tangent, tangent_handedness);
+#endif
+    corner.clipPosition = mul(float4(world, 1.0), ViewProjection);
+    corner.worldPosition = world;
+    corner.worldNormal = normal;
+    corner.worldTangent = float4(tangent, tangent_handedness);
+    if ((p.demand & (HsResolveStable | HsResolveStableGradients)) != 0u)
+        corner.stableWorld = stable_world;
+    if ((p.demand & HsResolveUv) != 0u)
+        corner.uv = input.Uv;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    if (p.computePerVertexHistory)
+    {
+        float3 previous_world = world;
+        if (p.grassHistory)
+        {
+            float3 previous_stable = stable_world;
+            float previous_scale = instance.Scale.y;
+            if (p.previousDynamicGrass)
+            {
+                previous_stable = InstanceWorldPositionPrecomputed(p.previousInstance, local_position, p.prevSineYaw, p.prevCosineYaw);
+                previous_scale = p.previousInstance.Scale.y;
+            }
+            previous_world = HsDeformGrass(previous_stable, grass_height,
+                previous_scale, PreviousGrassState.x, PreviousGrassBenders,
+                (uint)PreviousGrassState.y, PreviousGrassBenderGrid,
+                PreviousGrassBenderMasks, false).position;
+        }
+        else if (p.canopyHistory)
+        {
+            const float canopy_flex = p.mesh == 17u
+                ? saturate(1.0 - input.BoneWeights.x)
+                : saturate((local_position.y - 1.5) * 0.16);
+            previous_world = HsDeformTreeCanopy(stable_world, canopy_flex, PreviousGrassState.x);
+        }
+        if (p.cachedSkinHistory)
+        {
+            const uint previous_vertex = p.skinVertexOffsets.y + vertex_id;
+            const float3 previous_local = asfloat(
+                SkinPreviousVertices.Load3(previous_vertex * p.skinVertexStrides.y));
+            previous_world = InstanceWorldPositionPrecomputed(p.previousInstance, previous_local, p.prevSineYaw, p.prevCosineYaw);
+        }
+        corner.previousClipPosition = mul(float4(previous_world, 1.0), PreviousInstanceUnjitteredViewProjection);
+    }
+#endif
+    return corner;
 }
 
 void HsSurfaceResolveImpl(uint3 groupId, uint lane)
@@ -508,16 +481,206 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     if (draw.InstanceIndex != record.instanceIndex ||
         draw.InstanceGeneration != record.instanceGeneration)
         return;
-    SceneOutput vertex0, vertex1, vertex2;
-    HsTriangleSample sample;
-    if (!HsLoadResolveTriangle(pixel, visibility, record, geometry, draw, variant,
-                               vertex0, vertex1, vertex2, sample))
+
+    uint4 sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3;
+    const bool staticSource = HsRasterSourceIsStatic(record.refSource);
+    bool sceneSlotValid;
+    if (staticSource)
+        sceneSlotValid = HsGpuSceneSlotValid(HsStaticScene, draw.InstanceIndex, sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3);
+    else
+        sceneSlotValid = HsGpuSceneSlotValid(HsDynamicScene, draw.InstanceIndex, sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3);
+    if (!sceneSlotValid)
         return;
-    const uint demand = HsResolveVaryingDemand(variant, vertex0.Mesh);
-    SceneOutput input = HsInterpolateSceneOutput(vertex0, vertex1, vertex2,
-                                                 sample, pixel, demand);
-    const HsSceneGradients gradients = HsInterpolateSceneGradients(
-        vertex0, vertex1, vertex2, sample, demand);
+
+    const uint descriptors = 1u + geometry.PageSlot * 4u;
+    const uint indexByteOffset = visibility.y * 12u;
+    const uint3 indices = GeometryBuffers[NonUniformResourceIndex(descriptors + 1u)].Load3(indexByteOffset);
+    const SceneInput input0 = LoadGeometryVertex(descriptors, indices.x);
+    uint classifiedVariant;
+    uint2 material_bindings;
+    if (!HsClassifiedMaterialVariant(record, geometry, input0.Material, classifiedVariant, material_bindings) ||
+        classifiedVariant != variant)
+        return;
+    const SceneInput input1 = LoadGeometryVertex(descriptors, indices.y);
+    const SceneInput input2 = LoadGeometryVertex(descriptors, indices.z);
+
+    HsResolveInstanceParams p = (HsResolveInstanceParams)0;
+    p.geometry = geometry;
+    p.drawInstanceIndex = draw.InstanceIndex;
+    if (staticSource)
+        p.instance = HsLoadGpuSceneInstance(HsStaticScene, draw.InstanceIndex, sceneHeader1, sceneHeader2, sceneHeader3);
+    else
+        p.instance = HsLoadGpuSceneInstance(HsDynamicScene, draw.InstanceIndex, sceneHeader1, sceneHeader2, sceneHeader3);
+    p.skinSlot = 0xffffffffu;
+#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
+    p.cachedSkin = false;
+    p.cachedSkinHistory = false;
+#else
+    p.cachedSkin = (draw.MeshFlags & 0x40000u) != 0u;
+    p.cachedSkinHistory = (draw.MeshFlags & 0x80000u) != 0u;
+    if (p.cachedSkin)
+    {
+        uint4 skin;
+        if (staticSource)
+            skin = HsLoadGpuSceneSkin(HsStaticScene, draw.InstanceIndex, sceneHeader1, sceneHeader2, sceneHeader3, p.skinVertexStrides);
+        else
+            skin = HsLoadGpuSceneSkin(draw.InstanceIndex, p.skinVertexStrides);
+        p.skinSlot = skin.x;
+        p.skinVertexOffsets = skin.zw;
+    }
+#endif
+    p.instance.Mesh |= draw.MeshFlags;
+    p.mesh = p.instance.Mesh & 0xffu;
+    if (p.mesh >= 10u && p.mesh <= 15u)
+        p.instance.Padding = draw.LodThreshold;
+    else
+        p.instance.Scale.w = draw.LodThreshold;
+
+#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
+    p.environmentSeed = asuint(p.instance.Padding);
+    p.windDeformed = false;
+    p.canopyDeformed = false;
+#else
+    p.environmentSeed = (p.mesh == 9u || p.mesh == 20u || p.mesh == 22u)
+        ? asuint(p.instance.Padding) : EnvCell(floor(p.instance.Position.xz * 16.0), 71u);
+    p.windDeformed = HsEnvironmentWind(p.instance.Mesh);
+    p.canopyDeformed = HsCanopyWind(p.instance.Mesh);
+#endif
+    p.demand = HsResolveVaryingDemand(variant, p.mesh);
+    sincos(p.instance.Yaw, p.sineYaw, p.cosineYaw);
+    const float3 scale_sign = float3(
+        p.instance.Scale.x < 0.0 ? -1.0 : 1.0,
+        p.instance.Scale.y < 0.0 ? -1.0 : 1.0,
+        p.instance.Scale.z < 0.0 ? -1.0 : 1.0);
+    p.invNormalScale = rcp(scale_sign * max(abs(p.instance.Scale.xyz), 0.0001));
+    p.handednessScale = scale_sign.x * scale_sign.y * scale_sign.z;
+
+    const bool environment = p.mesh == 9u || p.mesh == 20u || ((p.mesh >= 16u && p.mesh <= 19u) || p.mesh == 21u || p.mesh == 22u);
+    const bool previous_static_grass = (geometry.Flags & 12u) == 12u;
+    p.previousStaticInstance = previous_static_grass && PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5;
+#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
+    p.previousDynamicGrass = false;
+    p.grassHistory = false;
+    p.canopyHistory = false;
+#else
+    p.previousDynamicGrass = (geometry.Flags & 8u) != 0u && (draw.MeshFlags & 0x200000u) != 0u;
+    p.grassHistory = p.windDeformed && PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5 &&
+        (previous_static_grass || p.previousDynamicGrass);
+    p.canopyHistory = p.canopyDeformed && PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5 && previous_static_grass;
+#endif
+    float historyConfidence = (p.cachedSkinHistory || p.grassHistory || p.canopyHistory) ? 1.0 : 0.0;
+    if (environment && !p.windDeformed && !p.canopyDeformed && p.previousStaticInstance)
+        historyConfidence = 1.0;
+    if ((draw.MeshFlags & 0x100000u) != 0u)
+        historyConfidence = 0.0;
+    if ((geometry.Flags & 4u) != 0u && HsHlodHistoryFlags(draw.InstanceIndex, draw.InstanceGeneration) != 0u)
+        historyConfidence = 0.0;
+
+    p.deformedHistory = p.grassHistory || p.canopyHistory || p.cachedSkinHistory;
+    p.computePerVertexHistory = p.deformedHistory && historyConfidence > 0.0 && SurfaceViewOrigin.w > 0.5;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    if (p.computePerVertexHistory && (p.previousDynamicGrass || p.cachedSkinHistory))
+    {
+        p.previousInstance = HsLoadGpuSceneInstance(HsPreviousSceneTables,
+            p.cachedSkinHistory ? p.skinSlot : draw.InstanceIndex);
+        sincos(p.previousInstance.Yaw, p.prevSineYaw, p.prevCosineYaw);
+    }
+#endif
+
+    const HsResolveCorner c0 = HsEvaluateResolveCorner(input0, indices.x, p);
+    const HsResolveCorner c1 = HsEvaluateResolveCorner(input1, indices.y, p);
+    const HsResolveCorner c2 = HsEvaluateResolveCorner(input2, indices.z, p);
+
+    const float2 extent = ScreenSize.xy;
+    const float2 sampleNdc = float2(
+        ((float)pixel.x + 0.5) * (2.0 / extent.x) - 1.0,
+        1.0 - ((float)pixel.y + 0.5) * (2.0 / extent.y));
+    const HsTriangleSample sample = HsSampleTriangle(
+        c0.clipPosition, c1.clipPosition, c2.clipPosition, sampleNdc, extent);
+    if (!sample.valid)
+        return;
+
+    SceneOutput input = (SceneOutput)0;
+    input.Position = float4((float2)pixel + 0.5,
+        SurfaceDepth.Load(int3(pixel, 0)), rcp(sample.clipW));
+    input.WorldNormal = HsInterpolate3(c0.worldNormal, c1.worldNormal, c2.worldNormal, sample.barycentric);
+    const float3 interpolatedWorld = HsInterpolate3(c0.worldPosition, c1.worldPosition, c2.worldPosition, sample.barycentric);
+    if ((p.demand & HsResolveWorld) != 0u)
+        input.WorldPosition = interpolatedWorld;
+    if (historyConfidence > 0.0 && SurfaceViewOrigin.w > 0.5)
+    {
+        if (p.deformedHistory)
+            input.PreviousUnjitteredClipPosition = c0.previousClipPosition * sample.barycentric.x +
+                c1.previousClipPosition * sample.barycentric.y + c2.previousClipPosition * sample.barycentric.z;
+        else
+            input.PreviousUnjitteredClipPosition = mul(float4(interpolatedWorld, 1.0),
+                p.previousStaticInstance ? PreviousInstanceUnjitteredViewProjection : PreviousUnjitteredViewProjection);
+    }
+    if ((p.demand & HsResolveColor) != 0u)
+    {
+        input.Color = UnpackColor(p.instance.Color);
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+        if (p.mesh == 17u && (p.instance.Mesh & 0x10000u) != 0u)
+        {
+            const float bw = input0.BoneWeights.x * sample.barycentric.x +
+                input1.BoneWeights.x * sample.barycentric.y +
+                input2.BoneWeights.x * sample.barycentric.z;
+            input.Color.a = 1.0 - bw;
+        }
+#endif
+    }
+    if ((p.demand & HsResolveUv) != 0u)
+        input.Uv = HsInterpolate2(c0.uv, c1.uv, c2.uv, sample.barycentric);
+    input.WorldTangent = c0.worldTangent * sample.barycentric.x +
+        c1.worldTangent * sample.barycentric.y + c2.worldTangent * sample.barycentric.z;
+    if ((p.demand & HsResolveStable) != 0u)
+        input.EnvironmentStableWorld = HsInterpolate3(c0.stableWorld, c1.stableWorld, c2.stableWorld, sample.barycentric);
+
+    input.Mesh = p.mesh;
+    input.Material = c0.material;
+    input.Charge = p.mesh == 12u && ((p.instance.Mesh >> 8) & 0xffu) == 2u
+        ? saturate(p.instance.Padding) : 0.0;
+    input.EnvironmentSeed = p.environmentSeed;
+    input.EnvironmentFade = p.instance.Scale.w;
+    input.EnvironmentFlags = p.instance.Mesh & 0x30000u;
+    input.AnimationClip = (p.instance.Mesh >> 8) & 0xffu;
+    input.AnimationProgress = saturate(p.instance.Padding);
+    const uint model = environment ? HsSurfaceModelEnvironment :
+        (p.mesh >= 10u && p.mesh <= 12u ? HsSurfaceModelJelly : HsSurfaceModelCel);
+    const uint foliage = (p.mesh == 17u || (p.mesh == 21u && (input.AnimationClip <= 3u || input.AnimationClip == 7u || input.AnimationClip == 26u || input.AnimationClip == 27u)))
+        ? HsSurfaceFoliageLeaf : (p.mesh == 19u ? HsSurfaceFoliageGrass : 0u);
+    input.SurfaceFlags = HsPackSurfaceFlags(model, foliage, p.mesh == 0u ? 1u : 0u);
+    uint materialId = (p.mesh == 9u || p.mesh == 20u) ? 0x1000000eu : 0x30000000u + p.mesh;
+    if ((geometry.Flags & 16u) == 0u)
+        materialId = HsCharacterOpaqueOrdinalValid(material_bindings.x)
+            ? HsCharacterMaterialIdBase + material_bindings.x
+            : environment ? 0x10000000u + HsEnvironmentMaterialOrdinal(geometry.PageSlot / HsEnvironmentGeometryLodCount)
+            : 0x20000000u + (geometry.PageSlot << 16u) + input0.Material;
+    if ((geometry.Flags & 32u) != 0u)
+        materialId = geometry.Lod;
+    input.MaterialId = materialId;
+    input.HistoryConfidence = historyConfidence;
+    input.RasterDrawRecordId = visibility.x;
+    input.InstanceKey = uint2(draw.InstanceIndex + 1u, draw.InstanceGeneration);
+    input.OpticalComponentId = input0.OpticalComponentId;
+    input.MaterialBindings = material_bindings;
+
+    HsSceneGradients gradients = (HsSceneGradients)0;
+    if ((p.demand & HsResolveUv) != 0u)
+    {
+        gradients.uvDx = HsGradient2(c0.uv, c1.uv, c2.uv, sample.dx);
+        gradients.uvDy = HsGradient2(c0.uv, c1.uv, c2.uv, sample.dy);
+    }
+    if ((p.demand & HsResolveWorldGradients) != 0u)
+    {
+        gradients.worldDx = HsGradient3(c0.worldPosition, c1.worldPosition, c2.worldPosition, sample.dx);
+        gradients.worldDy = HsGradient3(c0.worldPosition, c1.worldPosition, c2.worldPosition, sample.dy);
+    }
+    if ((p.demand & HsResolveStableGradients) != 0u)
+    {
+        gradients.stableDx = HsGradient3(c0.stableWorld, c1.stableWorld, c2.stableWorld, sample.dx);
+        gradients.stableDy = HsGradient3(c0.stableWorld, c1.stableWorld, c2.stableWorld, sample.dy);
+    }
     const bool front = HsFrontFace[pixel] != 0u;
 #ifdef HS_GENERATED_CHARACTER_MATERIAL
     if (variant < HsCharacterVisibilityVariantBegin || !HsCharacterOpaqueOrdinalValid(variant - HsCharacterVisibilityVariantBegin) ||

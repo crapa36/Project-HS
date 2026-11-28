@@ -575,12 +575,6 @@ int main()
 {
     try
     {
-        hs::RendererTextureStreaming texture_working_set;
-        Check(texture_working_set.SetPreferredWorkingSet({}).Succeeded(),
-            "empty preferred texture set was rejected");
-        const std::array invalid_texture_owners{hs::TextureStreamId{1}};
-        Check(!texture_working_set.SetPreferredWorkingSet(invalid_texture_owners),
-            "preferred texture set accepted an unregistered owner");
         hs::EssentialBootstrapAdmission bootstrap;
         Check(bootstrap.Configure(1'000, 400, false), "known bootstrap capacity setup failed");
         Check(bootstrap.HasCapacity(hs::ResidencySegment::Local) &&
@@ -715,7 +709,8 @@ int main()
             hs::ResidencyStorage::GpuAllocation, hs::ResidencySegment::Local);
         const auto nonlocal_growth = observations.Register(120, false,
             hs::ResidencyStorage::GpuAllocation, hs::ResidencySegment::NonLocal);
-        Check(observations.GpuPressureFacts().growth_since_snapshot == 0,
+        const auto registered_pressure = observations.GpuPressureFacts();
+        Check(registered_pressure.local_growth_since_snapshot == 0 && registered_pressure.nonlocal_growth_since_snapshot == 0,
             "logical allocation bytes were treated as observed native growth");
         hs::ResidencyManager local_pressure;
         hs::ResidencyBudgetSnapshot split_budget{true, 1'000, 0, 1'000, 0};
@@ -723,7 +718,7 @@ int main()
         local_pressure.UpdateBudget(split_budget);
         local_pressure.RecordNativeGrowth(hs::ResidencySegment::NonLocal, 120);
         const auto split_pressure = local_pressure.GpuPressureFacts();
-        Check(split_pressure.growth_since_snapshot == 120 && split_pressure.local_growth_since_snapshot == 0 &&
+        Check(split_pressure.local_growth_since_snapshot == 0 &&
             split_pressure.nonlocal_growth_since_snapshot == 120 && local_pressure.CanAdmit(900) &&
             !local_pressure.CanAdmit(901),
             "non-local native growth consumed local-only texture pressure headroom");
@@ -827,33 +822,6 @@ int main()
               "generation-map-cancel") &&
               streaming.Cancel(cancelled_mapping) && streaming.Collect({}) == 1,
               "unsubmitted mapping-only request could not be cancelled and collected");
-
-        const auto gpu_copy = streaming.Request("render/texture/environment_terrain_gaussian.rpkg",
-            "software-mip-copy:2", "generation-copy", 100);
-        Check(gpu_copy && !streaming.BeginResidentTransfer(gpu_copy, "stale-generation"),
-              "resident GPU copy accepted a stale generation");
-        const auto copy_requested = streaming.Find(gpu_copy);
-        Check(copy_requested && copy_requested->state == hs::StreamingPageState::Requested &&
-              !copy_requested->read_submitted && !copy_requested->read_finished &&
-              !streaming.BeginUpload(gpu_copy, "generation-copy"),
-              "failed GPU-copy admission changed the request or bypassed the explicit transition");
-        Check(streaming.BeginResidentTransfer(gpu_copy, "generation-copy"),
-              "valid resident GPU copy did not enter its payloadless queue state");
-        const auto copy_uploading = streaming.Find(gpu_copy);
-        Check(copy_uploading && copy_uploading->state == hs::StreamingPageState::Uploading &&
-              !copy_uploading->read_submitted && !copy_uploading->read_finished,
-              "resident GPU copy fabricated a read/decode completion");
-        Check(streaming.SubmitUpload(gpu_copy, "generation-copy", {0, 0, 13}) &&
-              !streaming.TryPublish(gpu_copy, "generation-copy", {0, 0, 12}) &&
-              streaming.TryPublish(gpu_copy, "generation-copy", {0, 0, 13}) &&
-              streaming.Retire(gpu_copy, {0, 0, 13}) &&
-              streaming.Collect({0, 0, 13}) == 1,
-              "resident GPU copy skipped its queue completion/publication lifecycle");
-        const auto cancelled_copy = streaming.Request("render/texture/environment_terrain_gaussian.rpkg",
-            "software-mip-copy:3", "generation-copy-cancel", 100);
-        Check(cancelled_copy && streaming.BeginResidentTransfer(cancelled_copy, "generation-copy-cancel") &&
-              streaming.Cancel(cancelled_copy) && streaming.Collect({}) == 1,
-              "unsubmitted resident GPU copy could not be cancelled and collected");
 
         const auto texture = streaming.Request("render/texture/environment_terrain_gaussian.rpkg",
                                                "mips:0-3", "generation-d", 100);

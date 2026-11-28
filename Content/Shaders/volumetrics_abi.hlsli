@@ -31,7 +31,9 @@
  X(Float4,previous_origin_near,VmPreviousOriginNear,Zero) X(Float4,depth_range,VmDepthRange,Zero) \
  X(Float4,filter_parameters,VmFilterParameters,Filter) X(Float4,shadow_parameters,VmShadowParameters,Zero) \
  X(Uint4,shadow_identity,VmShadowIdentity,Zero) X(Uint4,frame_info,VmFrameInfo,Zero) \
- X(Uint4,counts,VmCounts,Zero) X(Uint4,hero_info,VmHeroInfo,Zero)
+ X(Uint4,counts,VmCounts,Zero) X(Uint4,hero_info,VmHeroInfo,Zero) \
+ X(Float4,sky_ambient,VmSkyAmbient,Zero) X(Float4,aerial_sun,VmAerialSun,Zero) \
+ X(Float4,aerial_params,VmAerialParams,Zero)
 
 // Slot, descriptor offset, shader type/name, graph version, native resource, format.
 #define HS_VM_LOCAL_SRVS(X) \
@@ -113,7 +115,7 @@ enum VolumetricExternalOffset : unsigned {
  HS_VM_EXTERNAL_RANGES(HS_VM_RANGE)
 #undef HS_VM_RANGE
 };
-static_assert(sizeof(VolumetricConstants)==720);
+static_assert(sizeof(VolumetricConstants)==768);
 static_assert(offsetof(VolumetricConstants,render_size)==496);
 #else
 #define HS_VM_HLSL_Matrix(n) row_major float4x4 n;

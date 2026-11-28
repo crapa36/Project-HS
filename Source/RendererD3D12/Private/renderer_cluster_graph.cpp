@@ -18,36 +18,6 @@ void DispatchCluster(ID3D12GraphicsCommandList *list, std::uint32_t elements)
     list->Dispatch(static_cast<UINT>(std::min<std::uint64_t>(groups, 65535u)),
         static_cast<UINT>((groups + 65534u) / 65535u), 1u);
 }
-
-template<class F> void VisitClusterVersions(ClusterFrameGraph &state,F &&visit)
-{
-    for(auto *buffer:{&state.groups,&state.children,&state.clusters,&state.representation_pages,&state.pages,&state.refs})
-        visit(buffer->version);
-    for(auto &page:state.geometry) visit(page.buffer.version);
-    for(auto &cut:state.cuts)
-        for(auto *buffer:{&cut.counts,&cut.offsets,&cut.block_sums,&cut.block_offsets,
-            &cut.demand,&cut.status,&cut.draw_commands,&cut.mesh_commands,&cut.command_counts,&cut.readback,
-            &cut.history_bits,&cut.history_generations,&cut.selected_bounds,&cut.previous_rejected,
-            &cut.retest_draw_commands,&cut.retest_mesh_commands,&cut.previous_bits,&cut.previous_generations,
-            &cut.previous_pages,&cut.previous_status}) visit(buffer->version);
-    visit(state.geometry_records);visit(state.raster_records);
-}
-
-void SaveClusterVersions(ClusterFrameGraph &state,ClusterGraphLayout &layout)
-{
-    layout.versions.clear();
-    VisitClusterVersions(state,[&](ResourceVersion &version){layout.versions.push_back(version);});
-}
-
-bool RestoreClusterVersions(ClusterFrameGraph &state,const ClusterGraphLayout &layout)
-{
-    std::size_t cursor{};
-    VisitClusterVersions(state,[&](ResourceVersion &version){
-        if(cursor<layout.versions.size()) version=layout.versions[cursor];
-        ++cursor;
-    });
-    return cursor==layout.versions.size();
-}
 }
 
 ClusterFrameRecordData D3D12Renderer::Impl::PrepareClusterFrameRecordData(
@@ -206,11 +176,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             native.cuts[ordinal].output_capacity!=record.output_capacities[ordinal] ||
             native.cuts[ordinal].geometry_frontend_flags!=record.frontend_flags[ordinal])
             return GraphFailure("Cluster cut changed after topology preflight.");
-    for(std::size_t index=0;index<state.geometry.size();++index)
-        if(state.geometry[index].logical_slot!=record.pages[index].logical_slot ||
-            state.geometry[index].resident!=record.pages[index].resident ||
-            state.geometry[index].upload!=record.pages[index].upload)
-            return GraphFailure("Cluster page set changed after topology preflight.");
     const auto make_pass=[&](std::uint32_t id,std::string_view name,QueueHint queue,
         std::uint32_t *capture_index,std::uint32_t retained_index) -> std::optional<PassBuilder> {
         if(retained) return graph.BindPass(retained_index,id);
@@ -495,12 +460,19 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
     }
     if(retained)
     {
-        if(!RestoreClusterVersions(state,*retained))
+        if(!retained->geometry_records.resource ||
+            (visibility_raster_records && !retained->raster_records.resource))
             return GraphFailure("Cluster retained output version inventory changed.");
+        state.geometry_records=retained->geometry_records;
+        state.raster_records=retained->raster_records;
         geometry_records=state.geometry_records;
         if(visibility_raster_records) *visibility_raster_records=state.raster_records;
     }
-    if(capture) SaveClusterVersions(state,*capture);
+    if(capture)
+    {
+        capture->geometry_records=state.geometry_records;
+        capture->raster_records=state.raster_records;
+    }
     state.prepared = true;
     return Result::Success();
 }
@@ -557,7 +529,6 @@ Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint3
                 graph.SetFinalAccess(cut.command_counts.version, Access::UnorderedWrite);
             }
         }
-        if(capture) SaveClusterVersions(state,*capture);
     }
     pass->SetExecute([this, frame_slot, &state, retest](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());

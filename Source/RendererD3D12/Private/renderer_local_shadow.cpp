@@ -448,7 +448,10 @@ Result LocalShadowSystem::Register(RenderGraphBuilder &graph,const LocalShadowGr
 {return RegisterImpl(graph,in,plan,out,layout,nullptr);}
 Result LocalShadowSystem::BindRetained(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
     LocalShadowFramePlan &plan,const LocalShadowLayout &layout,LocalShadowOutputs &out)
-{return RegisterImpl(graph,in,plan,out,nullptr,&layout);}
+{
+    assert(MatchesLayout(in, plan, layout));
+    return RegisterImpl(graph,in,plan,out,nullptr,&layout);
+}
 bool LocalShadowSystem::MatchesLayout(const LocalShadowGraphInputs &in,
     const LocalShadowFramePlan &plan,const LocalShadowLayout &layout) const noexcept
 {
@@ -486,16 +489,6 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
         return Failure(ErrorCode::InvalidState,"Local shadow frame record plan changed or is already used.");
     const UINT slot=data->frame_slot;
     auto &frame=s->frames[slot];
-    if(retained)
-    {
-        if(!MatchesLayout(in,plan,*retained))
-            return Failure(ErrorCode::InvalidState,"Local shadow retained topology changed.");
-        for(UINT index=0;index<retained->imports.size();++index)
-            if(!retained->imports[index]||
-                retained->imports[index].value>graph.ResourceCount()||
-                retained->imports[index].kind!=(index<6?ResourceKind::Buffer:ResourceKind::Texture))
-                return Failure(ErrorCode::InvalidState,"Local shadow retained import slot changed.");
-    }
     for(const auto &read:in.native_reads)if(!read.version.resource||!graph.Resolve(read.version.resource))
         return Failure(ErrorCode::InvalidArgument,"Local shadow canonical geometry/material graph read is missing.");
     for(auto *resource:{&frame.upload,&frame.metadata,

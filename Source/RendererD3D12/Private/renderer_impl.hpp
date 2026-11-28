@@ -125,6 +125,9 @@ namespace renderer_detail
 using Microsoft::WRL::ComPtr;
 
 constexpr std::uint32_t kFrameCount = 3;
+// Square CSM cascade tile; the shadow atlas holds 2x2 tiles.
+[[nodiscard]] constexpr std::uint32_t CsmShadowResolution(std::uint32_t requested) noexcept
+{ return std::clamp(requested, 1024u, 2048u); }
 constexpr auto &kEnvironmentMaterialNames = render_data::kEnvironmentMaterialNames;
 constexpr auto &kAuthoredMaterialNames = render_data::kAuthoredMaterialNames;
 constexpr auto &kCharacterMaterialNames = render_data::kCharacterMaterialNames;
@@ -811,7 +814,8 @@ struct SurfacePassGraphLayout
 {
     std::uint32_t pass_index{};
     std::array<ResourceVersion, 10> versions{};
-    std::vector<ResourceVersion> sidecars;
+    std::array<ResourceVersion, 2> sidecars{};
+    std::uint32_t sidecar_count{};
 };
 
 struct FrameGraphLayout
@@ -831,13 +835,9 @@ struct FrameGraphLayout
     };
     struct ImportSlot
     {
-        std::string name;
+        std::uint64_t name_hash{};
         ResourceHandle handle;
-        D3D12_RESOURCE_DESC description{};
-        D3D12_HEAP_TYPE buffer_heap{D3D12_HEAP_TYPE_DEFAULT};
-        bool certified{};
     };
-    struct PassSlot { std::uint32_t id{}, declaration_index{}; };
     // Fast rejection only; helper variants, import descriptors and use ranges must also match.
     struct EarlyKey
     {
@@ -872,7 +872,6 @@ struct FrameGraphLayout
     std::vector<std::uint32_t> geometry_page_slots;
     std::vector<ResourceShape> direct_import_shapes;
     std::vector<ImportSlot> imports;
-    std::vector<PassSlot> passes;
     bool output_closure_cached{};
     std::vector<std::uint32_t> output_closure_slots;
     TextureStreamingLayout texture_streaming;
@@ -1101,14 +1100,15 @@ struct D3D12Renderer::Impl
         ClusterViewRuntime cluster_view;
         std::shared_ptr<CanonicalSkinFrame> previous_skin_deformation;
         std::shared_ptr<SubmittedInstanceFrame> previous_instances;
-        RenderSnapshotHeader last_rendered_sample;
-        bool has_rendered_sample{};
         std::array<DirectX::XMFLOAT4, 32> previous_grass_benders{};
         DirectX::XMFLOAT4 previous_grass_state{};
+        std::array<DirectX::XMFLOAT4, 8> grass_wake_trail{};
+        std::uint32_t grass_wake_count{};
+        DirectX::XMFLOAT3 last_player_wake_pos{};
+        bool has_player_wake_pos{};
         std::shared_ptr<const StaticRenderScene> scene_lease;
         std::uint64_t view_session_id{};
         GpuLodStateBuffer dynamic_lod_states;
-        GpuLodStateBuffer static_lod_states;
         std::uint32_t lod_session_epoch{};
         VolumetricCamera previous_volumetric_camera;
         ShadowCasterMap previous_shadow_casters;
@@ -1432,6 +1432,8 @@ struct D3D12Renderer::Impl
     struct VolumetricMediaData
     {
         std::vector<VolumetricVolume> volumes;
+        // World AABBs of the non-Global volumes, fixed at decode for shadow receivers.
+        std::vector<VirtualShadowReceiver> receiver_bounds;
         std::uint64_t revision{};
     };
     struct VolumetricPrepared
@@ -1739,7 +1741,6 @@ struct D3D12Renderer::Impl
 #endif
     ComPtr<ID3D12PipelineState> hero_scene_pipeline, hero_visibility_pipeline, hero_shadow_pipeline;
     ComPtr<ID3D12PipelineState> character_resolve_pipeline, hero_translucent_pipeline;
-    AllocationResource environment_brdf_candidate;
     AllocationResource environment_brdf_init_upload;
     ComPtr<ID3D12Device5> environment_brdf_init_device;
     bool environment_brdf_init_pending{};
@@ -2053,7 +2054,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> tone_map_pipeline;
     ComPtr<ID3D12PipelineState> fxaa_pipeline;
     ComPtr<ID3D12PipelineState> ui_pipeline;
-    ComPtr<ID3D12CommandSignature> draw_signature;
     ComPtr<ID3D12CommandSignature> indexed_geometry_signature;
     std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_indexed_pipelines;
     std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_mesh_pipelines;

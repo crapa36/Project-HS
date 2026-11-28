@@ -4,6 +4,7 @@
 #include <D3D12MemAlloc.h>
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <string>
 #include <tuple>
@@ -295,7 +296,10 @@ Result PresentationGuides::Register(RenderGraphBuilder &graph, const Presentatio
 {return RegisterImpl(graph,input,output,colorPassId,guidePassId,devtoolsPassId,layout,nullptr);}
 Result PresentationGuides::BindRetained(RenderGraphBuilder &graph,const PresentationGuidesInputs &input,
     PresentationGuidesOutputs &output,const PresentationGuidesLayout &layout)
-{return RegisterImpl(graph,input,output,layout.pass_ids[1],layout.pass_ids[2],layout.pass_ids[0],nullptr,&layout);}
+{
+    assert(MatchesLayout(input, layout.pass_ids[1], layout.pass_ids[2], layout.pass_ids[0], layout));
+    return RegisterImpl(graph,input,output,layout.pass_ids[1],layout.pass_ids[2],layout.pass_ids[0],nullptr,&layout);
+}
 Result PresentationGuides::RegisterImpl(RenderGraphBuilder &graph, const PresentationGuidesInputs &input,
     PresentationGuidesOutputs &output, std::uint32_t colorPassId, std::uint32_t guidePassId,
     std::uint32_t devtoolsPassId,PresentationGuidesLayout *layout,
@@ -313,8 +317,6 @@ Result PresentationGuides::RegisterImpl(RenderGraphBuilder &graph, const Present
             input.transparent_classification.version,input.transparent_metadata.version};}
     if(retained)
     {
-        if(!MatchesLayout(input,colorPassId,guidePassId,devtoolsPassId,*retained))
-            return Failure(ErrorCode::InvalidState,"Presentation retained topology changed.");
         for(UINT i=0;i<6;++i)
             if(!retained->imports[i]||retained->imports[i].kind!=ResourceKind::Texture||
                 retained->imports[i].value>graph.ResourceCount())

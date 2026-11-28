@@ -82,7 +82,6 @@ void ResidencyManager::Reset() noexcept
     next_ticket_ = 1;
     retiring_count_ = 0;
     reclaimed_total_ = 0;
-    gpu_growth_since_snapshot_ = 0;
     segment_growth_since_snapshot_ = {};
     allocator_stats_ = {};
     has_allocator_stats_ = false;
@@ -114,16 +113,12 @@ void ResidencyManager::UpdateBudget(ResidencyBudgetSnapshot snapshot) noexcept
         budget_.host_staging_budget = snapshot.host_staging_budget;
     }
     budget_.host_fresh = snapshot.host_fresh || snapshot.host_budget_valid;
-    gpu_growth_since_snapshot_ = segment_growth_since_snapshot_[0] > UINT64_MAX - segment_growth_since_snapshot_[1]
-        ? UINT64_MAX : segment_growth_since_snapshot_[0] + segment_growth_since_snapshot_[1];
 }
 
 void ResidencyManager::RecordNativeGrowth(ResidencySegment segment, std::uint64_t bytes) noexcept
 {
     auto &growth = segment_growth_since_snapshot_[static_cast<std::size_t>(segment)];
     growth = bytes > UINT64_MAX - growth ? UINT64_MAX : growth + bytes;
-    gpu_growth_since_snapshot_ = growth > UINT64_MAX - segment_growth_since_snapshot_[1u - static_cast<std::size_t>(segment)]
-        ? UINT64_MAX : growth + segment_growth_since_snapshot_[1u - static_cast<std::size_t>(segment)];
 }
 
 void ResidencyManager::SampleAllocatorStats(D3D12MA::Allocator *allocator,

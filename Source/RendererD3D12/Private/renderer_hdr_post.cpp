@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -50,24 +51,6 @@ bool GeometryEffects(const HdrPostSettings &settings)
     return settings.motion_blur != GraphicsMotionBlur::Off || settings.depth_of_field;
 }
 bool Enabled(const HdrPostSettings &settings) { return GeometryEffects(settings) || settings.color_grading; }
-bool Fits(const RenderGraphBuilder &graph, const HdrPostResource &input, ViewExtent active, DXGI_FORMAT format)
-{
-    if (!input.resource || !input.version.resource || input.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(input.version.resource) != input.resource) return false;
-    const auto desc = graph.ResourceDescription(input.version.resource);
-    if (!desc) return false;
-    return desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->DepthOrArraySize == 1 &&
-        desc->SampleDesc.Count == 1 && desc->Width >= active.width && desc->Height >= active.height && desc->Format == format;
-}
-bool FitsDepth(const RenderGraphBuilder &graph, const HdrPostResource &input, ViewExtent active)
-{
-    if (!input.resource || !input.version.resource || input.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(input.version.resource) != input.resource) return false;
-    const auto desc = graph.ResourceDescription(input.version.resource);
-    return desc && desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc->DepthOrArraySize == 1 &&
-        desc->SampleDesc.Count == 1 && desc->Width >= active.width && desc->Height >= active.height &&
-        (desc->Format == DXGI_FORMAT_R32_TYPELESS || desc->Format == DXGI_FORMAT_D32_FLOAT || desc->Format == DXGI_FORMAT_R32_FLOAT);
-}
 bool ValidGrade(const DirectX::XMFLOAT4 &value, bool positive, bool nonnegative)
 {
     for (const auto channel : {value.x, value.y, value.z})
@@ -202,9 +185,9 @@ struct HdrPostTargets
         for (std::uint32_t index = 0; index < kUavCount; ++index)
             Uav(outputs[index], outputFormats[index], index == 4, Cpu(inputs.frame_slot, phase, kSrvCount + index));
     }
-    auto Execute(std::uint32_t slot, std::uint32_t phase, ViewExtent active, std::shared_ptr<HdrPostTargets> lease)
+    auto Execute(std::uint32_t slot, std::uint32_t phase, ViewExtent active, const HdrPostTargets *lease)
     {
-        return [lease = std::move(lease), slot, phase, active](RenderPassContext &context) {
+        return [lease, slot, phase, active](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             ID3D12DescriptorHeap *heaps[]{lease->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
             commands->SetComputeRootSignature(lease->root.Get()); commands->SetPipelineState(lease->pipelines[phase].Get());
@@ -242,9 +225,9 @@ struct HdrPostSystem::Impl
             inputs.render_active.height > storage->render_capacity.height || !ValidExtent(inputs.output_active) ||
             inputs.output_active.width > storage->output_capacity.width || inputs.output_active.height > storage->output_capacity.height ||
             inputs.frame_slot >= storage->frame_slot_count || !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed) ||
-            !Fits(graph, inputs.hdr, inputs.output_active, kColor) || !std::isfinite(inputs.sharpening) ||
-            inputs.sharpening < 0 || inputs.sharpening > 1)
-            return Failure(ErrorCode::InvalidArgument, "HDR post extent, frame slot, completion or output-resolution HDR input is invalid.");
+            !std::isfinite(inputs.sharpening) || inputs.sharpening < 0 || inputs.sharpening > 1)
+            return Failure(ErrorCode::InvalidArgument, "HDR post extent, frame slot, completion or sharpening is invalid.");
+        assert(inputs.hdr.resource && inputs.hdr.version.resource);
         if (pending.graph)
         {
             if (pending.graph != &graph || pending.slot != inputs.frame_slot)
@@ -396,7 +379,10 @@ Result HdrPostSystem::RegisterMotionAndDoF(RenderGraphBuilder &graph, const HdrP
 {return RegisterMotionImpl(graph,inputs,constants,outputs,layout,nullptr);}
 Result HdrPostSystem::BindRetainedMotionAndDoF(RenderGraphBuilder &graph,const HdrPostInputs &inputs,
     HdrPostConstants constants,const HdrPostMotionLayout &layout,HdrPostOutputs &outputs)
-{return RegisterMotionImpl(graph,inputs,constants,outputs,nullptr,&layout);}
+{
+    assert(MatchesMotionLayout(inputs, layout));
+    return RegisterMotionImpl(graph,inputs,constants,outputs,nullptr,&layout);
+}
 Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
     HdrPostConstants constants, HdrPostOutputs &outputs,HdrPostMotionLayout *layout,
     const HdrPostMotionLayout *retained)
@@ -413,42 +399,15 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
             inputs.surface_history.version,inputs.normal.version,inputs.transparent_depth.version,
             inputs.transparent_motion.version,inputs.transparent_history.version,
             inputs.transparent_classification.version};}
-    if(retained&&!MatchesMotionLayout(inputs,*retained))
-        return Failure(ErrorCode::InvalidState,"HDR motion retained topology changed.");
     if (!GeometryEffects(storage->settings)) return Result::Success();
-    if(retained)
-    {
-        for(UINT index=0;index<TargetCount;++index)
-            if(storage->textures[index].resource&&
-                (!retained->imports[index]||retained->imports[index].kind!=ResourceKind::Texture||
-                    retained->imports[index].value>graph.ResourceCount()))
-                return Failure(ErrorCode::InvalidState,"HDR motion retained import slot changed.");
-    }
     if (impl_->pending.geometry_registered || impl_->pending.grade_registered)
         return Failure(ErrorCode::InvalidState, "Register HDR motion/DoF once, before grading.");
-    if (!FitsDepth(graph, inputs.depth, inputs.render_active) || !Fits(graph, inputs.motion, inputs.render_active, DXGI_FORMAT_R16G16_FLOAT) ||
-        !Fits(graph, inputs.surface_history, inputs.render_active, DXGI_FORMAT_R32G32_FLOAT) ||
-        (storage->settings.motion_blur != GraphicsMotionBlur::Off && !Fits(graph, inputs.normal, inputs.render_active, DXGI_FORMAT_R16G16_SNORM)) ||
-        (inputs.transparent_guides_enabled && (!FitsDepth(graph, inputs.transparent_depth, inputs.render_active) ||
-            !Fits(graph, inputs.transparent_motion, inputs.render_active, DXGI_FORMAT_R16G16_FLOAT) ||
-            !Fits(graph, inputs.transparent_history, inputs.render_active, DXGI_FORMAT_R32G32_FLOAT) ||
-            !Fits(graph, inputs.transparent_classification, inputs.render_active, kColor))))
-        return Failure(ErrorCode::InvalidArgument, "HDR post render/transparent deformation guides are invalid.");
-    for (const auto &row : constants.inverse_jittered_view_projection.m)
-        for (const auto value : row) if (!std::isfinite(value)) return Failure(ErrorCode::InvalidArgument, "HDR post inverse matrix is nonfinite.");
-    for (const auto &row : constants.previous_unjittered_view_projection.m)
-        for (const auto value : row) if (!std::isfinite(value)) return Failure(ErrorCode::InvalidArgument, "HDR post previous sky projection is nonfinite.");
-    for (const auto value : {constants.camera_relative_position.x, constants.camera_relative_position.y, constants.camera_relative_position.z,
-        constants.camera_forward.x, constants.camera_forward.y, constants.camera_forward.z, constants.jitter_uv.x, constants.jitter_uv.y,
-        constants.frame_parameters.x, constants.frame_parameters.y})
-        if (!std::isfinite(value)) return Failure(ErrorCode::InvalidArgument, "HDR post camera, jitter, render dt or history state is nonfinite.");
+    assert(inputs.depth.resource && inputs.motion.resource && inputs.surface_history.resource);
     const float forwardLength = std::sqrt(constants.camera_forward.x * constants.camera_forward.x +
         constants.camera_forward.y * constants.camera_forward.y + constants.camera_forward.z * constants.camera_forward.z);
     if (constants.frame_parameters.x < 0 || (constants.frame_parameters.y > 0 && constants.frame_parameters.x == 0) ||
         forwardLength <= 0 || !std::isfinite(forwardLength))
         return Failure(ErrorCode::InvalidArgument, "HDR post requires positive render dt for valid motion history and a finite camera forward direction.");
-    if (constants.frame_parameters.y > 0 && !std::isfinite((1.0f / 120.0f) / constants.frame_parameters.x))
-        return Failure(ErrorCode::InvalidArgument, "HDR post render dt produces a nonfinite shutter ratio.");
     if (storage->settings.depth_of_field && (!std::isfinite(constants.lens.x) ||
         constants.lens.x <= storage->settings.focal_length_m))
         return Failure(ErrorCode::InvalidArgument, "HDR post focus must lie beyond the lens focal length.");
@@ -480,7 +439,8 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
         pending.versions[Normal] = retained?retained->versions[Normal]:guide.Write(pending.versions[Normal], Access::UnorderedWrite);
     if (storage->settings.depth_of_field)
         pending.versions[CoC] = retained?retained->versions[CoC]:guide.Write(pending.versions[CoC], Access::UnorderedWrite);
-    guide.SetExecute(storage->Execute(inputs.frame_slot, 0, inputs.output_active, storage));
+    auto *storage_ptr = storage.get();
+    guide.SetExecute(storage->Execute(inputs.frame_slot, 0, inputs.output_active, storage_ptr));
     auto source = inputs.hdr.version; auto *sourceNative = inputs.hdr.resource;
     if (storage->settings.motion_blur != GraphicsMotionBlur::Off)
     {
@@ -489,7 +449,7 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
         if(!retained){pass.Read(source, Access::ComputeRead); pass.Read(pending.versions[Guide], Access::ComputeRead);
             pass.Read(pending.versions[Normal], Access::ComputeRead);}
         pending.versions[Motion] = retained?retained->versions[Motion]:pass.Write(pending.versions[Motion], Access::UnorderedWrite);
-        pass.SetExecute(storage->Execute(inputs.frame_slot, 1, inputs.output_active, storage));
+        pass.SetExecute(storage->Execute(inputs.frame_slot, 1, inputs.output_active, storage_ptr));
         source = pending.versions[Motion]; sourceNative = storage->textures[Motion].resource.Get();
         outputs = {source, sourceNative, storage->Export(0)};
     }
@@ -499,12 +459,12 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
         auto &dilate = *dilation_pass;
         if(!retained)dilate.Read(pending.versions[CoC], Access::ComputeRead);
         pending.versions[Dilated] = retained?retained->versions[Dilated]:dilate.Write(pending.versions[Dilated], Access::UnorderedWrite);
-        dilate.SetExecute(storage->Execute(inputs.frame_slot, 2, inputs.output_active, storage));
+        dilate.SetExecute(storage->Execute(inputs.frame_slot, 2, inputs.output_active, storage_ptr));
         storage->Table(inputs, constants, 3, sourceNative, storage->textures[DoF].resource.Get());
         auto &pass = *dof_pass;
         if(!retained)for (const auto version : {source, pending.versions[Guide], pending.versions[CoC], pending.versions[Dilated]}) pass.Read(version, Access::ComputeRead);
         pending.versions[DoF] = retained?retained->versions[DoF]:pass.Write(pending.versions[DoF], Access::UnorderedWrite);
-        pass.SetExecute(storage->Execute(inputs.frame_slot, 3, inputs.output_active, storage));
+        pass.SetExecute(storage->Execute(inputs.frame_slot, 3, inputs.output_active, storage_ptr));
         outputs = {pending.versions[DoF], storage->textures[DoF].resource.Get(), storage->Export(1)};
     }
     if(layout){layout->versions=pending.versions;layout->output=outputs.hdr;}
@@ -530,7 +490,10 @@ Result HdrPostSystem::RegisterGrade(RenderGraphBuilder &graph,const HdrPostInput
 {return RegisterGradeImpl(graph,inputs,outputs,layout,nullptr);}
 Result HdrPostSystem::BindRetainedGrade(RenderGraphBuilder &graph,const HdrPostInputs &inputs,
     const HdrPostGradeLayout &layout,HdrPostOutputs &outputs)
-{return RegisterGradeImpl(graph,inputs,outputs,nullptr,&layout);}
+{
+    assert(MatchesGradeLayout(inputs, layout, impl_->pending.geometry_registered));
+    return RegisterGradeImpl(graph,inputs,outputs,nullptr,&layout);
+}
 Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
     HdrPostOutputs &outputs,HdrPostGradeLayout *layout,const HdrPostGradeLayout *retained)
 {
@@ -542,20 +505,9 @@ Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPost
         layout->input=inputs.hdr.version;
         layout->initialize_lut=!storage->lut_initialized;
         layout->imports_in_grade=!impl_->pending.graph;}
-    if(retained&&!MatchesGradeLayout(inputs,*retained,impl_->pending.geometry_registered))
-        return Failure(ErrorCode::InvalidState,"HDR grade retained topology changed.");
     if (!storage->settings.color_grading) return Result::Success();
-    if(retained)
-    {
-        if(retained->imports_in_grade!=!impl_->pending.graph)
-            return Failure(ErrorCode::InvalidState,"HDR grade retained phase branch changed.");
-        if(retained->imports_in_grade)
-            for(UINT index=0;index<TargetCount;++index)
-                if(storage->textures[index].resource&&
-                    (!retained->imports[index]||retained->imports[index].kind!=ResourceKind::Texture||
-                        retained->imports[index].value>graph.ResourceCount()))
-                    return Failure(ErrorCode::InvalidState,"HDR grade retained import slot changed.");
-    }
+    if(retained && retained->imports_in_grade!=!impl_->pending.graph)
+        return Failure(ErrorCode::InvalidState,"HDR grade retained phase branch changed.");
     if (impl_->pending.grade_registered) return Failure(ErrorCode::InvalidState, "Register HDR grading once per graph.");
     std::optional<std::uint32_t> next_pass;
     if (retained) next_pass = retained->first_pass;
@@ -571,18 +523,19 @@ Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPost
     auto constants = pending.constants;
     // Grade-only registration has no camera/depth dependency or shutter division.
     PopulateConstants(constants, storage->settings, inputs);
+    auto *storage_ptr = storage.get();
     if (!storage->lut_initialized)
     {
         storage->Table(inputs, constants, 4, inputs.hdr.resource, nullptr);
         auto &init = *init_pass;
         pending.versions[Lut] = retained?retained->lut:init.Write(pending.versions[Lut], Access::UnorderedWrite);
-        init.SetExecute(storage->Execute(inputs.frame_slot, 4, inputs.output_active, storage)); pending.initializing_lut = true;
+        init.SetExecute(storage->Execute(inputs.frame_slot, 4, inputs.output_active, storage_ptr)); pending.initializing_lut = true;
     }
     storage->Table(inputs, constants, 5, inputs.hdr.resource, storage->textures[Grade].resource.Get());
     auto &grade = *grade_pass;
     if(!retained){grade.Read(inputs.hdr.version, Access::ComputeRead); grade.Read(pending.versions[Lut], Access::ComputeRead);}
     pending.versions[Grade] = retained?retained->output:grade.Write(pending.versions[Grade], Access::UnorderedWrite);
-    grade.SetExecute(storage->Execute(inputs.frame_slot, 5, inputs.output_active, storage));
+    grade.SetExecute(storage->Execute(inputs.frame_slot, 5, inputs.output_active, storage_ptr));
     outputs = {pending.versions[Grade], storage->textures[Grade].resource.Get(), storage->Export(2)};
     if(layout){layout->lut=pending.versions[Lut];layout->output=outputs.hdr;}
     return Result::Success();
@@ -606,7 +559,16 @@ Result HdrPostSystem::CompleteSubmission(const RenderGraphBuilder &graph, const 
     }
     if (success && pending.initializing_lut) storage->lut_initialized = true;
     if (!success) storage->usable = false;
-    pending = {}; return Result::Success();
+    pending.graph = nullptr;
+    pending.targets.reset();
+    pending.imports.clear();
+    pending.versions = {};
+    pending.constants = {};
+    pending.slot = 0;
+    pending.geometry_registered = false;
+    pending.grade_registered = false;
+    pending.initializing_lut = false;
+    return Result::Success();
 }
 Result HdrPostSystem::ResetAfterCompletion(const CompletionSet &completed)
 {

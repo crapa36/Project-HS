@@ -438,8 +438,7 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                 const bool dominated = earliest_consumer[before][queue] < queue_positions[after] ||
                     later_producer_consumer[before][queue] <= queue_positions[after];
                 if (dominated) continue;
-                schedule.cross_queue_dependencies.push_back(
-                    {before, after, passes[before].queue, passes[after].queue});
+                schedule.cross_queue_dependencies.push_back({before, after});
             }
     // Only surviving handoffs need execution ordering; most edges are dominated.
     std::sort(schedule.cross_queue_dependencies.begin(), schedule.cross_queue_dependencies.end(),
@@ -486,7 +485,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
     for (const auto &dependency : schedule.cross_queue_dependencies)
     {
         const auto before = dependency.producer, after = dependency.consumer;
-        if (before >= passes.size() || after >= passes.size() || before == after) continue;
         auto &latest = waits[after][static_cast<std::size_t>(passes[before].queue)];
         if (latest == UINT32_MAX || queue_position[latest] < queue_position[before]) latest = before;
     }

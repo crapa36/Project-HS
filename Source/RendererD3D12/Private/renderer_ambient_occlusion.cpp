@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -57,24 +58,6 @@ DirectX::XMFLOAT4 SizeConstants(ViewExtent extent)
 bool SupportsPreparedInverseW(const DirectX::XMFLOAT4 &view_depth) noexcept
 {
     return view_depth.x == 0.0f && view_depth.y > 0.0f;
-}
-bool FitsGuide(const RenderGraphBuilder &graph,const AmbientOcclusionGuide &guide, ViewExtent active, DXGI_FORMAT format)
-{
-    if (!guide.resource || !guide.version.resource || guide.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(guide.version.resource)!=guide.resource)
-        return false;
-    const auto d=graph.ResourceDescription(guide.version.resource);
-    return d&&d->Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&d->DepthOrArraySize==1&&
-        d->SampleDesc.Count==1&&d->Width>=active.width&&d->Height>=active.height&&d->Format==format;
-}
-bool FitsDepth(const RenderGraphBuilder &graph,const AmbientOcclusionGuide &guide, ViewExtent active)
-{
-    if(!guide.resource||!guide.version.resource||guide.version.resource.kind!=ResourceKind::Texture||
-        graph.Resolve(guide.version.resource)!=guide.resource)return false;
-    const auto d=graph.ResourceDescription(guide.version.resource);
-    return d&&d->Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&d->DepthOrArraySize==1&&d->SampleDesc.Count==1&&
-        d->Width>=active.width&&d->Height>=active.height&&
-        (d->Format==DXGI_FORMAT_R32_TYPELESS||d->Format==DXGI_FORMAT_D32_FLOAT||d->Format==DXGI_FORMAT_R32_FLOAT);
 }
 Result CheckUavFormat(ID3D12Device *device, DXGI_FORMAT format)
 {
@@ -213,10 +196,11 @@ Result AmbientOcclusionSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator 
     if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R16_FLOAT); !supported) return supported;
     if (aoEnabled)
     {
+        if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R8G8B8A8_UNORM); !supported) return supported;
         if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32G32B32A32_FLOAT); !supported) return supported;
         if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32_UINT); !supported) return supported;
         if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->raw); !created) return created;
-        if (auto created = CreateTexture(allocator, capacity, DXGI_FORMAT_R16_FLOAT, next->resolved); !created) return created;
+        if (auto created = CreateTexture(allocator, capacity, DXGI_FORMAT_R8G8B8A8_UNORM, next->resolved); !created) return created;
         for (std::uint32_t index = 0; index < 2; ++index)
         {
             if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->history[index]); !created) return created;
@@ -277,13 +261,14 @@ Result AmbientOcclusionSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator 
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->export_descriptors));
     if (FAILED(native)) return NativeFailure("Create AO export descriptors", native);
     D3D12_SHADER_RESOURCE_VIEW_DESC exportView{};
-    exportView.Format = DXGI_FORMAT_R16_FLOAT;
+    exportView.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     exportView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     exportView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     exportView.Texture2D.MipLevels = 1;
     auto exportHandle = next->export_descriptors->GetCPUDescriptorHandleForHeapStart();
     device->CreateShaderResourceView(next->resolved.resource.Get(), &exportView, exportHandle);
     exportHandle.ptr += next->descriptor_stride;
+    exportView.Format = DXGI_FORMAT_R16_FLOAT;
     device->CreateShaderResourceView(next->contact.resource.Get(), &exportView, exportHandle);
     D3D12MA::ALLOCATION_DESC uploadAllocation{}; uploadAllocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_RESOURCE_DESC upload{};
@@ -346,13 +331,6 @@ bool AmbientOcclusionSystem::MatchesShape(const AmbientOcclusionLayout &layout,
         SupportsPreparedInverseW(view_depth);
     return layout.prepared_inverse_w == prepared;
 }
-bool AmbientOcclusionSystem::MatchesLayout(const AmbientOcclusionInputs &inputs,const AmbientOcclusionLayout &layout)const noexcept
-{
-    return MatchesShape(layout, inputs.reset_history, inputs.queue) &&
-        ((!impl_->targets->ao_enabled && !impl_->targets->contact_enabled) ||
-         layout.guides==std::array{inputs.depth.version,inputs.normal.version,inputs.metadata.version,
-             inputs.motion.version,inputs.surface_history.version,inputs.adaptive_density.version});
-}
 bool AmbientOcclusionSystem::MatchesLayout(const AmbientOcclusionInputs &inputs,
     const AmbientOcclusionConstants &constants, const AmbientOcclusionLayout &layout) const noexcept
 {
@@ -365,6 +343,7 @@ bool AmbientOcclusionSystem::MatchesLayout(const AmbientOcclusionInputs &inputs,
 Result AmbientOcclusionSystem::BindRetained(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
     AmbientOcclusionConstants constants, const AmbientOcclusionLayout &layout, AmbientOcclusionOutputs &outputs)
 {
+    assert(MatchesLayout(inputs, constants, layout));
     return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
 }
 Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
@@ -395,31 +374,14 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         inputs.frame_slot >= storage->frame_slot_count ||
         !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed))
         return AoFailure(ErrorCode::InvalidArgument, "AO active extent or completed frame slot is invalid.");
-    if (!FitsDepth(graph,inputs.depth,active) || !FitsGuide(graph,inputs.normal,active,DXGI_FORMAT_R16G16_SNORM) ||
-        !FitsGuide(graph,inputs.metadata,active,DXGI_FORMAT_R32_UINT) ||
-        (storage->ao_enabled && (!FitsGuide(graph,inputs.motion,active,DXGI_FORMAT_R16G16_FLOAT) ||
-                                !FitsGuide(graph,inputs.surface_history,active,DXGI_FORMAT_R32G32_FLOAT))))
-        return AoFailure(ErrorCode::InvalidArgument, "AO guide resource, version, format or active extent is invalid.");
+    assert(inputs.depth.resource && inputs.normal.resource && inputs.metadata.resource);
     const std::array guides{inputs.depth.version, inputs.normal.version, inputs.metadata.version,
         inputs.motion.version, inputs.surface_history.version, inputs.adaptive_density.version};
     if (capture) capture->guides = guides;
-    const ViewExtent density_active{(active.width+7)/8,(active.height+7)/8};
-    if(storage->adaptive_compute&&!FitsGuide(graph,inputs.adaptive_density,density_active,DXGI_FORMAT_R8_UINT))
-        return AoFailure(ErrorCode::InvalidArgument,"Selected adaptive GTAO requires its actual current R8 tile8 density graph image.");
-    if (!std::isfinite(constants.gtao_parameters.x) || constants.gtao_parameters.x <= 0.0f ||
-        !std::isfinite(constants.gtao_parameters.y) || constants.gtao_parameters.y < 0.0f || constants.gtao_parameters.y > 1.0f ||
-        !std::isfinite(constants.contact_parameters.x) || constants.contact_parameters.x <= 0.0f ||
-        !std::isfinite(constants.contact_parameters.y) || constants.contact_parameters.y <= 0.0f ||
-        !std::isfinite(constants.contact_parameters.z) || constants.contact_parameters.z < 0.0f)
-        return AoFailure(ErrorCode::InvalidArgument, "AO physical radius, strength or contact parameters are invalid.");
-    // Engine cameras supply the coefficients for axis-aligned projection with clip jitter.
     const auto aoActive = AoExtent(active, storage->profile);
     const bool preparedInverseW = storage->ao_enabled && aoActive.width == active.width &&
         aoActive.height == active.height && SupportsPreparedInverseW(constants.view_depth);
     constants.gtao_parameters.w = preparedInverseW ? 2.0f : 1.0f;
-    if (retained && (!MatchesLayout(inputs, constants, *retained) ||
-                     retained->prepared_inverse_w != preparedInverseW))
-        return AoFailure(ErrorCode::InvalidState, "AO retained topology has changed.");
     if (capture) capture->prepared_inverse_w = preparedInverseW;
     const auto writeIndex = 1u - storage->read_index;
     constants.render_size = SizeConstants(active); constants.ao_size = SizeConstants(aoActive);
@@ -439,10 +401,11 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
     if (storage->adaptive_compute) { HS_AO_ADAPTIVE(HS_AO_WRITE_ADAPTIVE) }
 #undef HS_AO_WRITE_ADAPTIVE
 
-    Impl::Pending pending;
+    auto &pending = impl_->pending;
+    pending.imports.clear();
     pending.graph = &graph; pending.targets = storage; pending.active = aoActive;
     pending.slot = inputs.frame_slot; pending.write_index = writeIndex;
-    pending.adaptive=storage->adaptive_compute;
+    pending.adaptive = storage->adaptive_compute;
     std::size_t import_index{};
     bool bound = true;
     Result binding_result = Result::Success();
@@ -459,17 +422,18 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         pending.imports.push_back({&allocation, handle});
         return graph.Version(handle);
     };
-    auto execute = [storage, slot = inputs.frame_slot](std::uint32_t pipeline, ViewExtent extent) {
-        return [storage, slot, pipeline, extent](RenderPassContext &context) {
+    auto *storage_ptr = storage.get();
+    auto execute = [storage_ptr, slot = inputs.frame_slot](std::uint32_t pipeline, ViewExtent extent) {
+        return [storage_ptr, slot, pipeline, extent](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()};
+            ID3D12DescriptorHeap *heaps[]{storage_ptr->descriptors.Get()};
             commands->SetDescriptorHeaps(1, heaps);
-            commands->SetComputeRootSignature(storage->root.Get());
-            commands->SetPipelineState(storage->pipelines[pipeline].Get());
-            commands->SetComputeRootConstantBufferView(AoRootConstants, storage->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
-            commands->SetComputeRootDescriptorTable(AoRootSrvs, storage->Gpu(slot, 0));
-            commands->SetComputeRootDescriptorTable(AoRootUavs, storage->Gpu(slot, kSrvCount));
-            if (pipeline == 4) commands->SetComputeRootDescriptorTable(AoRootAdaptive, storage->Gpu(slot, kDescriptorCount));
+            commands->SetComputeRootSignature(storage_ptr->root.Get());
+            commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
+            commands->SetComputeRootConstantBufferView(AoRootConstants, storage_ptr->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
+            commands->SetComputeRootDescriptorTable(AoRootSrvs, storage_ptr->Gpu(slot, 0));
+            commands->SetComputeRootDescriptorTable(AoRootUavs, storage_ptr->Gpu(slot, kSrvCount));
+            if (pipeline == 4) commands->SetComputeRootDescriptorTable(AoRootAdaptive, storage_ptr->Gpu(slot, kDescriptorCount));
             commands->Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
         };
     };
@@ -521,18 +485,15 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         if(storage->adaptive_compute)
         {
             if (!retained) { HS_AO_HORIZON_ADAPTIVE(HS_AO_READ) HS_AO_HORIZON_WRITES(HS_AO_WRITE) }
-            else raw = retained->raw;
             horizon.SetExecute(execute(4,aoActive)); outputs.adaptive_density_used=true;
         }
-        else { if (retained) raw = retained->raw; else { HS_AO_HORIZON_WRITES(HS_AO_WRITE) } horizon.SetExecute(execute(0,aoActive)); }
+        else { if (!retained) { HS_AO_HORIZON_WRITES(HS_AO_WRITE) } horizon.SetExecute(execute(0,aoActive)); }
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-        if (capture) capture->raw = raw;
         auto temporalBinding = pass_binding(passOffset+1,46,"GTAOTemporal",inputs.queue);
         if (!temporalBinding) return AoFailure(ErrorCode::InvalidState, "AO retained temporal pass is missing.");
         auto &temporal = *temporalBinding;
-        if (retained) { history = retained->history_output; metadata = retained->metadata; }
-        else
+        if (!retained)
         {
 #define HS_AO_READ(name) temporal.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = temporal.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
@@ -542,7 +503,6 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
 #undef HS_AO_READ
 #undef HS_AO_WRITE
         }
-        if (capture) { capture->history_output = history; capture->metadata = metadata; }
         temporal.SetExecute(execute(1, aoActive));
         auto bilateralBinding = pass_binding(passOffset+2,47,"GTAOBilateral",inputs.queue);
         if (!bilateralBinding) return AoFailure(ErrorCode::InvalidState, "AO retained bilateral pass is missing.");
@@ -588,7 +548,6 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         outputs.contact_srv = storage->export_descriptors->GetCPUDescriptorHandleForHeapStart();
         outputs.contact_srv.ptr += storage->descriptor_stride;
     }
-    impl_->pending = std::move(pending);
     if (capture) capture->valid = true;
     return Result::Success();
 }
@@ -633,7 +592,13 @@ Result AmbientOcclusionSystem::CompleteSubmission(const RenderGraphBuilder &grap
         // reusable whole-frame contract. Retain leases/completion until drain.
         storage->history_valid = false; storage->usable = false;
     }
-    pending = {};
+    pending.graph = nullptr;
+    pending.targets.reset();
+    pending.imports.clear();
+    pending.active = {};
+    pending.slot = 0;
+    pending.write_index = 0;
+    pending.adaptive = false;
     return Result::Success();
 }
 

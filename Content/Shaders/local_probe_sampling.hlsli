@@ -8,12 +8,6 @@
 TextureCubeArray<float4> HsLocalProbeRawCube : register(t0, space23);
 TextureCubeArray<float4> HsLocalProbeGgxCube : register(t1, space23);
 
-uint HsLocalProbeCount()
-{
-    uint count,stride; HsLocalProbeRecords.GetDimensions(count,stride);
-    if(count==0 || stride!=128) return 0;
-    return min(count,(uint)HsLocalProbeRecords[0].parameters.w);
-}
 float HsLocalProbeWeight(HsLocalProbeRecord p,float3 world)
 {
     const float3 inside=min(world-p.influence_min_fade.xyz,p.influence_max_bias.xyz-world);
@@ -33,21 +27,29 @@ float3 HsLocalProbeProjectedDirection(HsLocalProbeRecord p,float3 worldPosition,
 }
 float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
 {
-    if(!c.inside) return HsProbeIrradiance(normal,kernel);
-    float basis[9]; HsProbeShBasis(normalize(normal),basis);
+    const float3 unit_n=normalize(normal);
+    const float3 global_irr=HsProbeIrradiance(unit_n,kernel);
+    if(!c.inside || c.border_fade<=0.0) return global_irr;
+    float basis[9]; HsProbeShBasis(unit_n,basis);
     [unroll] for(uint k=0;k<9;++k) basis[k]*=kernel[k==0?0:k<4?1:2];
-    return HsLocalProbeGridIrradiance(c,basis);
+    const float3 local=HsLocalProbeGridIrradiance(c,basis,unit_n);
+    return lerp(global_irr,local,c.border_fade);
 }
 void HsLocalProbeIrradiancePair(HsProbeGridCell c,float3 normal,out float3 front,out float3 back)
 {
-    if(!c.inside)
+    const float3 unit_n=normalize(normal);
+    const float3 global_front=HsProbeIrradiance(unit_n);
+    const float3 global_back=HsProbeIrradiance(-unit_n);
+    if(!c.inside || c.border_fade<=0.0)
     {
-        front=HsProbeIrradiance(normal);
-        back=HsProbeIrradiance(-normal);
+        front=global_front;
+        back=global_back;
         return;
     }
-    float basis[9]; HsProbeShBasis(normalize(normal),basis);
-    HsLocalProbeGridIrradiancePair(c,basis,front,back);
+    float basis[9]; HsProbeShBasis(unit_n,basis);
+    HsLocalProbeGridIrradiancePair(c,basis,unit_n,front,back);
+    front=lerp(global_front,front,c.border_fade);
+    back=lerp(global_back,back,c.border_fade);
 }
 float3 HsLocalProbeIrradiance(float3 world,float3 normal,float3 kernel)
 {

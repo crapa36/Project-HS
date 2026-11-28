@@ -81,11 +81,10 @@ void HsVirtualShadowRasterClip(float2 pixel, uint pass)
 
 static const uint HsShadowOutside = 0u, HsShadowMissing = 1u, HsShadowReady = 2u;
 uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
-    out float visibility, out float blend_weight, out float neighbor_weight)
+    out float visibility, out float blend_weight)
 {
     visibility = 1.0;
     blend_weight = 1.0;
-    neighbor_weight = 0.0;
     const float4 map = HsShadowClipmap(level);
     const float2 page_position = light.xy / map.x;
     const int2 key = int2(floor(page_position));
@@ -95,8 +94,9 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     const uint index = uint(window.w + cell.y * window.z + cell.x);
     const HsShadowPageEntry page = HsShadowPageTable[index];
     if (page.x != key.x || page.y != key.y || page.level != level ||
-        page.epoch != HsShadowMetadata.Load(300u)) return HsShadowMissing;
+        page.epoch != HsShadowMetadata.Load(300u) || (page.publication & 1u) == 0u) return HsShadowMissing;
     const float2 local = (light.xy - float2(key) * map.x) / map.y;
+    float neighbor_weight = 0.0;
     const uint neighbors = page.publication >> 1u;
     if (neighbors != 0u)
     {
@@ -114,7 +114,6 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
             neighbor_weight = 1.0 - smoothstep(0.0, band, distance);
         }
     }
-    if ((page.publication & 1u) == 0u) return HsShadowMissing;
     const float4 bank = HsShadowFloat4(112u);
     const float4 depth = HsShadowFloat4(128u);
     const float receiver = 1.0 - (light.z - depth.x) * depth.y;
@@ -125,7 +124,8 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     {
         const float2 window_position = page_position - float2(window.xy);
         const float2 edge = min(window_position, window.z - window_position);
-        blend_weight = min(smoothstep(0.0, 1.0, min(edge.x, edge.y)), 1.0 - neighbor_weight);
+        const float blend_pages = max(1.0, float(window.z) * 0.125);
+        blend_weight = min(smoothstep(0.0, blend_pages, min(edge.x, edge.y)), 1.0 - neighbor_weight);
     }
     const float2 position = float2(2.0 + local.x, 130.0 - local.y);
     const int2 center = origin + int2(floor(position));
@@ -192,87 +192,60 @@ bool HsVirtualShadowLookupRoot(float3 light, float2 depth_gradient, out float vi
     visibility=sum/float(samples);
     return true;
 }
-float HsFineShadowBoundaryWeight(float2 light_xy)
-{
-    const float page_size = HsShadowClipmap(0u).x;
-    const int4 window = HsShadowWindow(0u);
-    const float2 position = light_xy / page_size - float2(window.xy);
-    const float2 edge = min(position, window.z - position);
-    const float distance = abs(min(edge.x, edge.y)) * page_size;
-    return 1.0 - smoothstep(0.0, 3.0 * HsShadowClipmap(1u).y, distance);
-}
-bool HsVirtualShadowLookup(float3 world, uint2 stable_id, uint generation, float2 depth_gradient, out float visibility)
+// The per-pixel route reads the map bound for this frame; only callers holding
+// a separately published identity compare it.
+bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibility)
 {
     visibility = 1.0;
-    const uint4 identity = HsShadowMetadata.Load4(288u);
-    if (HsShadowMetadata.Load(324u) == 0u || any(identity.xy != stable_id) ||
-        identity.z != generation) return false;
+    if (HsShadowMetadata.Load(324u) == 0u) return false;
     const float3 light = HsShadowLightPosition(world);
     // The certified fixed root uses the coarse level's world texel grid.
     const uint paged_levels = HsShadowMetadata.Load(428u) != 0u ? 2u : 3u;
-    float fine_neighbor = 0.0;
     [unroll(3)] for (uint level = 0u; level < paged_levels; ++level)
     {
-        float value, weight, neighbor;
-        const uint state = HsVirtualShadowLookupLevel(light, level, depth_gradient, value, weight, neighbor);
-        if (level == 0u) fine_neighbor = neighbor;
+        float value, weight;
+        const uint state = HsVirtualShadowLookupLevel(light, level, depth_gradient, value, weight);
         if (state == HsShadowOutside) continue;
         if (state == HsShadowMissing)
         {
-            if(HsShadowMetadata.Load(344u)==0u) return false;
+            if (HsShadowMetadata.Load(344u) == 0u) return false;
             continue; // Baked mode reserves current coarse depth before fine.
         }
-        // The fine and middle grids can disagree on thin occluder coverage.
-        // Keep the fixed-root coverage along the fine window and any residency gaps.
-        const float boundary = paged_levels == 2u && (level > 0u || weight < 1.0)
-            ? max(fine_neighbor, HsFineShadowBoundaryWeight(light.xy)) : 0.0;
-        if (weight < 1.0 || boundary > 0.0)
+        if (weight < 1.0)
         {
             float coarser;
             bool available = false;
             float coarse_weight = 1.0;
-            float coarse_neighbor;
             if (level + 1u < paged_levels)
                 available = HsVirtualShadowLookupLevel(light, level + 1u, depth_gradient,
-                    coarser, coarse_weight, coarse_neighbor) == HsShadowReady;
+                    coarser, coarse_weight) == HsShadowReady;
             // Blend toward the same source that will serve the receiver outside this window.
-            if (paged_levels == 2u && (!available || coarse_weight < 1.0 || boundary > 0.0))
+            if (paged_levels == 2u && (!available || coarse_weight < 1.0))
             {
                 float root;
                 if (HsVirtualShadowLookupRoot(light, depth_gradient, root))
                 {
-                    if (available)
-                    {
-                        coarser = lerp(coarser, min(coarser, root), boundary);
-                        coarser = lerp(root, coarser, coarse_weight);
-                    }
-                    else
-                    {
-                        if (level == 1u) value = lerp(value, min(value, root), boundary);
-                        coarser = root;
-                    }
+                    coarser = available ? lerp(root, coarser, coarse_weight) : root;
                     available = true;
                 }
             }
             else if (!available && level == 0u && HsShadowMetadata.Load(344u) != 0u)
                 available = HsVirtualShadowLookupLevel(light, 2u, depth_gradient,
-                    coarser, coarse_weight, coarse_neighbor) == HsShadowReady;
+                    coarser, coarse_weight) == HsShadowReady;
             if (available)
                 value = lerp(coarser, value, weight);
         }
         visibility = value;
         return true;
     }
-    return HsVirtualShadowLookupRoot(light,depth_gradient,visibility);
+    return HsVirtualShadowLookupRoot(light, depth_gradient, visibility);
 }
 bool HsVirtualShadowLookup(float3 world, uint2 stable_id, uint generation, out float visibility)
 {
-    return HsVirtualShadowLookup(world,stable_id,generation,0.0.xx,visibility);
-}
-bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibility)
-{
+    visibility = 1.0;
     const uint4 identity = HsShadowMetadata.Load4(288u);
-    return HsVirtualShadowLookup(world,identity.xy,identity.z,depth_gradient,visibility);
+    if (any(identity.xy != stable_id) || identity.z != generation) return false;
+    return HsVirtualShadowLookup(world,0.0.xx,visibility);
 }
 #include "local_shadow.hlsli"
 // Shared geometry frontends retain the existing virtual route and add the

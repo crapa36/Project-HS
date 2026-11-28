@@ -100,10 +100,14 @@ float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool verti
         const int reach=int(min(ceil(9.0*radius/pixel_m),float(extent)));
         const int steps=min(int(max_half_samples),reach);
         if(steps==0) continue;
+        const float jitter=reach>steps
+            ? (frac(52.9829189*frac(dot(float2(pixel),float2(0.06711056,0.00583715))))-0.5)
+            : 0.0;
         float total=0.0,normalization=0.0;
         [loop] for(int index=-steps;index<=steps;++index)
         {
-            const int offset=int(round(float(index)*float(reach)/float(steps)));
+            const float sample_pos=index==0 ? 0.0 : (float(index)+jitter)*float(reach)/float(steps);
+            const int offset=int(round(sample_pos));
             const int2 neighbor_pixel=pixel+axis*offset;
             // The center guide is identical across the channel kernels.
             SssGuide neighbor=center;
@@ -134,25 +138,32 @@ void SubsurfaceHorizontalCS(uint3 dispatch : SV_DispatchThreadID)
 {
     const int2 pixel=int2(dispatch.xy);
     if(any(pixel>=int2(SssRenderSize.xy))) return;
-    const SssGuide guide=SssLoadGuide(pixel);
-    const HsSurfaceClosure profile=SssLoadProfile(guide.material);
-    float3 diffuse=SssOriginalDiffuse.Load(int3(pixel,0)).rgb;
-    if(guide.valid && SssProfileValid(profile)) diffuse=SssDiffuse(pixel,guide,profile,false);
-    SssHorizontalOutput[pixel]=float4(diffuse,1.0);
+    const float4 orig=SssOriginalDiffuse.Load(int3(pixel,0));
+    float3 diffuse=orig.rgb;
+    if(orig.a>0.0)
+    {
+        const SssGuide guide=SssLoadGuide(pixel);
+        const HsSurfaceClosure profile=SssLoadProfile(guide.material);
+        if(guide.valid && SssProfileValid(profile)) diffuse=SssDiffuse(pixel,guide,profile,false);
+    }
+    SssHorizontalOutput[pixel]=float4(diffuse,orig.a>0.0 ? 1.0 : 0.0);
 }
 [numthreads(8,8,1)]
 void SubsurfaceVerticalCS(uint3 dispatch : SV_DispatchThreadID)
 {
     const int2 pixel=int2(dispatch.xy);
     if(any(pixel>=int2(SssRenderSize.xy))) return;
-    const SssGuide guide=SssLoadGuide(pixel);
-    const HsSurfaceClosure profile=SssLoadProfile(guide.material);
+    const float4 orig=SssOriginalDiffuse.Load(int3(pixel,0));
     float4 hdr=SssHdr.Load(int3(pixel,0));
-    if(guide.valid && SssProfileValid(profile))
+    if(orig.a>0.0)
     {
-        const float3 original=SssOriginalDiffuse.Load(int3(pixel,0)).rgb;
-        const float3 blurred=SssDiffuse(pixel,guide,profile,true);
-        hdr.rgb+=saturate(profile.sss_weight)*(blurred-original);
+        const SssGuide guide=SssLoadGuide(pixel);
+        const HsSurfaceClosure profile=SssLoadProfile(guide.material);
+        if(guide.valid && SssProfileValid(profile))
+        {
+            const float3 blurred=SssDiffuse(pixel,guide,profile,true);
+            hdr.rgb+=saturate(profile.sss_weight)*(blurred-orig.rgb);
+        }
     }
     SssCorrectedOutput[pixel]=hdr;
 }

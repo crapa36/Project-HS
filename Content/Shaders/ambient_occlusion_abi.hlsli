@@ -39,7 +39,7 @@
 #define HS_AO_UAVS(X) \
  X(RawOutput,0,float4,AoRawOutput,storage->raw.resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
  X(HistoryOutput,1,float4,AoHistoryOutput,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(ResolvedOutput,2,float,AoResolvedOutput,storage->resolved.resource.Get(),DXGI_FORMAT_R16_FLOAT) \
+ X(ResolvedOutput,2,float4,AoResolvedOutput,storage->resolved.resource.Get(),DXGI_FORMAT_R8G8B8A8_UNORM) \
  X(ContactOutput,3,float,AoContactOutput,storage->contact.resource.Get(),DXGI_FORMAT_R16_FLOAT) \
  X(MetadataOutput,4,uint,AoMetadataOutput,storage->metadata_history[writeIndex].resource.Get(),DXGI_FORMAT_R32_UINT)
 #define HS_AO_ADAPTIVE(X) X(Adaptive,6,33,uint,AdGtaoDensity,inputs.adaptive_density.resource,DXGI_FORMAT_R8_UINT)

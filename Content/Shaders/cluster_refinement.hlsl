@@ -236,14 +236,14 @@ uint Projection(ClusterGroup group, ClusterCandidate candidate, InstanceData ins
         priority = MaximumPriority; return mask;
     }
     const float error = group.MinimumError.w * scale;
-    const float3 relative = center - CameraOriginNear.xyz;
-    const float3 view_center = float3(dot(relative, ViewRight.xyz), dot(relative, ViewUp.xyz), dot(relative, ViewForward.xyz));
     [unroll] for (uint view = 0u; view < 4u; ++view)
     {
         if ((mask & (1u << view)) == 0u) continue;
         float projected;
         if (view == 0u)
         {
+            const float3 relative = center - CameraOriginNear.xyz;
+            const float3 view_center = float3(dot(relative, ViewRight.xyz), dot(relative, ViewUp.xyz), dot(relative, ViewForward.xyz));
             const float distance = view_center.z - radius - error;
             if (distance <= CameraOriginNear.w) { priority = MaximumPriority; continue; }
             const float rho = length(abs(view_center.xy) + radius + error) / distance;
@@ -394,30 +394,33 @@ void PrefixCuts(uint3 dispatch : SV_DispatchThreadID, uint3 group_id : SV_GroupI
     if (thread_index == 0u) Fault(FailureCatalog);
 }
 
-bool SameSelectedHistory(uint cluster_id, ClusterRecord cluster, ClusterCandidate candidate, ClusterPage page)
+bool CandidateHistoryValid(ClusterCandidate candidate)
 {
     if (PreviousHistoryValid == 0u || candidate.InstanceIndex >= PreviousHistoryInstanceCapacity) return false;
     const uint4 stamp = PreviousCutStatus.Load4(32u);
     const uint previous_low = FrameIdLow - 1u;
     const uint previous_high = FrameIdHigh - (FrameIdLow == 0u ? 1u : 0u);
-    if (PreviousCutStatus.Load(16u) != 0u || stamp.x != previous_low || stamp.y != previous_high ||
-        stamp.z != ContentGeneration || stamp.w != candidate.CatalogIndex ||
-        PreviousHistoryGenerations[candidate.InstanceIndex] != candidate.InstanceGeneration) return false;
-    const uint local_cluster = cluster_id - CatalogClusterBase;
-    const uint word = candidate.InstanceIndex * HistoryWordsPerInstance + local_cluster / 32u;
-    if ((PreviousHistoryBits[word] & (1u << (local_cluster % 32u))) == 0u) return false;
+    return PreviousCutStatus.Load(16u) == 0u && stamp.x == previous_low && stamp.y == previous_high &&
+        stamp.z == ContentGeneration && stamp.w == candidate.CatalogIndex &&
+        PreviousHistoryGenerations[candidate.InstanceIndex] == candidate.InstanceGeneration;
+}
+
+bool SameSelectedHistory(bool candidate_history_valid, uint history_word_base,
+    uint local_cluster, ClusterRecord cluster, ClusterPage page)
+{
+    if (!candidate_history_valid) return false;
+    const uint word = history_word_base + (local_cluster >> 5u);
+    if ((PreviousHistoryBits[word] & (1u << (local_cluster & 31u))) == 0u) return false;
     const ClusterPage previous_page = PreviousPages[cluster.PageSlot];
     return previous_page.Generation == ContentGeneration && previous_page.Resident == 1u &&
         previous_page.PhysicalPageSlot == page.PhysicalPageSlot && previous_page.PageVersion == page.PageVersion;
 }
 
 void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup group,
-    ClusterRecord cluster, ClusterCandidate candidate, float4 sphere, uint mask)
+    ClusterRecord cluster, ClusterCandidate candidate, float4 sphere, uint mask,
+    bool candidate_history_valid, uint history_word_base,
+    inout uint pending_history_word, inout uint pending_history_mask)
 {
-    if (selection >= CutStatus.Load(20u) || selection >= OutputCapacity)
-    {
-        Fault(FailureCapacity); return;
-    }
     const ClusterPage page = Pages[cluster.PageSlot];
     const uint record_id = GeometryDrawBase + selection;
     const uint address = record_id * 64u;
@@ -428,20 +431,32 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
     GeometryDrawRecords.Store4(address + 16u, uint4(cluster.MeshletCount, visible_ref, 1u, flags));
     GeometryDrawRecords.Store4(address + 32u, uint4(page.TriangleOffset, page.RemapOffset, page.PageVersion, 0x10000000u + group.MaterialPartition));
     GeometryDrawRecords.Store4(address + 48u, uint4(candidate.MeshId, asuint(group.MinimumError.w), 6u, raster_id));
+    const uint local_cluster = cluster_id - CatalogClusterBase;
     ClusterInstanceRef reference;
     reference.InstanceIndex = candidate.InstanceIndex;
     reference.MeshFlags = (candidate.MeshFlags & ~0x100000u) |
-        (SameSelectedHistory(cluster_id, cluster, candidate, page) ? 0u : 0x100000u);
+        (SameSelectedHistory(candidate_history_valid, history_word_base, local_cluster, cluster, page) ? 0u : 0x100000u);
     reference.LodThreshold = 1.0; reference.InstanceGeneration = candidate.InstanceGeneration;
     CutRefs[visible_ref] = reference;
     SelectedBounds[selection] = sphere;
     // Membership belongs to the complete transaction. A concurrent Emit fault
     // invalidates its status, so none of these bits can qualify the next frame.
-    const uint local_cluster = cluster_id - CatalogClusterBase;
-    const uint word = candidate.InstanceIndex * HistoryWordsPerInstance + local_cluster / 32u;
-    uint ignored;
-    InterlockedOr(HistoryBits[word], 1u << (local_cluster % 32u), ignored);
-    InterlockedExchange(HistoryGenerations[candidate.InstanceIndex], candidate.InstanceGeneration, ignored);
+    const uint word = history_word_base + (local_cluster >> 5u);
+    const uint bit = 1u << (local_cluster & 31u);
+    if (word == pending_history_word)
+    {
+        pending_history_mask |= bit;
+    }
+    else
+    {
+        if (pending_history_mask != 0u)
+        {
+            uint ignored;
+            InterlockedOr(HistoryBits[pending_history_word], pending_history_mask, ignored);
+        }
+        pending_history_word = word;
+        pending_history_mask = bit;
+    }
     if (raster_id != Invalid)
     {
         RasterRecords.Store4(raster_id * 32u, uint4(record_id, visible_ref, 6u, MaterialWord));
@@ -479,7 +494,9 @@ void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
     InstanceData instance;
     if (!CandidateValid(candidate, instance)) return;
     const uint2 base = CutOffsets[candidate_index];
-    if (base.y != 0u) { Fault(FailureCapacity); return; }
+    const uint committed = min(CutStatus.Load(20u), OutputCapacity);
+    if (base.y != 0u || (expected.x > 0u && (base.x >= committed || expected.x > committed - base.x)))
+    { Fault(FailureCapacity); return; }
     const float scale = max(abs(instance.Scale.x), max(abs(instance.Scale.y), abs(instance.Scale.z)));
     float sine_yaw, cosine_yaw;
     sincos(instance.Yaw, sine_yaw, cosine_yaw);
@@ -493,6 +510,15 @@ void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
     const uint2 selected = CutCounts[CandidateCount + candidate_index];
     if (expected.y != 0u || selected.x != expected.x || selected.y == 0u || selected.y > cache_stride)
     { Fault(FailureCatalog); return; }
+    const uint history_word_base = candidate.InstanceIndex * HistoryWordsPerInstance;
+    const bool candidate_history_valid = CandidateHistoryValid(candidate);
+    if (expected.x > 0u)
+    {
+        uint ignored;
+        InterlockedExchange(HistoryGenerations[candidate.InstanceIndex], candidate.InstanceGeneration, ignored);
+    }
+    uint pending_history_word = Invalid;
+    uint pending_history_mask = 0u;
     uint count = 0u;
     uint3 cascade_suffix = uint3(0u, 0u, 0u);
     for (uint selected_index = 0u; selected_index < selected.y; ++selected_index)
@@ -509,13 +535,19 @@ void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
         {
             const uint cluster_id = group.FirstCluster + cluster_offset;
             const ClusterRecord cluster = Clusters[cluster_id];
-            EmitCluster(base.x + count, cluster_id, id, group, cluster, candidate, sphere, mask);
+            EmitCluster(base.x + count, cluster_id, id, group, cluster, candidate, sphere, mask,
+                candidate_history_valid, history_word_base, pending_history_word, pending_history_mask);
             ++count;
         }
         const uint end = base.x + count;
         if ((mask & 2u) != 0u) cascade_suffix.x = max(cascade_suffix.x, end);
         if ((mask & 4u) != 0u) cascade_suffix.y = max(cascade_suffix.y, end);
         if ((mask & 8u) != 0u) cascade_suffix.z = max(cascade_suffix.z, end);
+    }
+    if (pending_history_mask != 0u)
+    {
+        uint ignored;
+        InterlockedOr(HistoryBits[pending_history_word], pending_history_mask, ignored);
     }
     if (expected.y != 0u || count != expected.x)
     {
@@ -549,13 +581,14 @@ bool SphereOccluded(float4 sphere, float4x4 view_projection)
     const float3 w_axis = float3(view_projection._14, view_projection._24, view_projection._34);
     if (!all(isfinite(clip)) || !all(isfinite(x_axis)) || !all(isfinite(y_axis)) ||
         !all(isfinite(z_axis)) || !all(isfinite(w_axis))) return false;
-    const float minimum_w = clip.w - sphere.w * length(w_axis);
+    const float w_len = length(w_axis);
+    const float minimum_w = clip.w - sphere.w * w_len;
     // Perspective clip.w is view depth. Any near-plane intersection, including
     // the actual physical near distance in a reversed projection, stays visible.
     if (!isfinite(minimum_w) || minimum_w <= OcclusionExtentNearFar.z) return false;
     const float2 uv = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     const float2 uv_radius = 0.5 * sphere.w *
-        (float2(length(x_axis), length(y_axis)) + abs(clip.xy / clip.w) * length(w_axis)) / minimum_w;
+        (float2(length(x_axis), length(y_axis)) + abs(clip.xy / clip.w) * w_len) / minimum_w;
     const float2 uv_min = uv - uv_radius - 1.0 / OcclusionExtentNearFar.xy;
     const float2 uv_max = uv + uv_radius + 1.0 / OcclusionExtentNearFar.xy;
     if (!all(isfinite(uv_min)) || !all(isfinite(uv_max)) ||
@@ -585,7 +618,7 @@ bool SphereOccluded(float4 sphere, float4x4 view_projection)
     // remains conservative without reconstructing a different near/far matrix.
     const float center_depth = clip.z / clip.w;
     const float nearest_depth = center_depth + sphere.w *
-        (length(z_axis) + abs(center_depth) * length(w_axis)) / minimum_w;
+        (length(z_axis) + abs(center_depth) * w_len) / minimum_w;
     return isfinite(nearest_depth) && nearest_depth >= 0.0 && nearest_depth + 0.0005 < region_farthest;
 }
 
@@ -593,10 +626,10 @@ bool SphereOccluded(float4 sphere, float4x4 view_projection)
 void CullClusters(uint3 dispatch : SV_DispatchThreadID)
 {
     const uint selection = LinearThread(dispatch);
+    const uint failure = CutStatus.Load(16u);
+    const uint committed = CutStatus.Load(20u);
     if (selection == 0u)
     {
-        const uint failure = CutStatus.Load(16u);
-        const uint committed = CutStatus.Load(20u);
         const uint3 cascade_suffix = CommandCounts.Load3(20u);
         // This pass follows every Emit. Keep holes and command order, trimming
         // only empty cascade suffixes even when camera HZB/history is disabled.
@@ -606,27 +639,39 @@ void CullClusters(uint3 dispatch : SV_DispatchThreadID)
             CommandCounts.Store3(4u, cascade_suffix);
         // An unexpected scratch bound leaves the original full prefix intact.
     }
-    if (selection >= OutputCapacity || selection >= CutStatus.Load(20u) || CutStatus.Load(16u) != 0u) return;
-    PreviousRejected[selection] = 0u;
-    const uint address = selection * 24u; // Only main-camera commands.
-    const uint2 draw = GeometryFrontendFlags == 0u ? IndexedCommands.Load2(address + 4u)
-        : MeshCommands.Load2(selection * 16u + 4u);
-    const ClusterInstanceRef reference = CutRefs[ClusterRefBase + selection];
-    // Newly selected clusters, reused instance slots and new page versions
-    // carry history-reset membership and cannot trust previous depth.
-    if (draw.x == 0u || draw.y == 0u) return;
-    if ((reference.MeshFlags & 0x100000u) == 0u && OcclusionPhase == 0u &&
-        SphereOccluded(SelectedBounds[selection], OcclusionPreviousViewProjection))
+    uint live_end = 0u;
+    if (selection < OutputCapacity && selection < committed && failure == 0u)
     {
-        PreviousRejected[selection] = 1u;
-        if (GeometryFrontendFlags == 0u) IndexedCommands.Store2(address + 4u, uint2(0u, 0u));
-        else MeshCommands.Store3(selection * 16u + 4u, uint3(0u, 1u, 1u));
-        return;
+        PreviousRejected[selection] = 0u;
+        const uint address = selection * 24u; // Only main-camera commands.
+        const uint2 draw = GeometryFrontendFlags == 0u ? IndexedCommands.Load2(address + 4u)
+            : MeshCommands.Load2(selection * 16u + 4u);
+        // Newly selected clusters, reused instance slots and new page versions
+        // carry history-reset membership and cannot trust previous depth.
+        if (draw.x != 0u && draw.y != 0u)
+        {
+            const ClusterInstanceRef reference = CutRefs[ClusterRefBase + selection];
+            if ((reference.MeshFlags & 0x100000u) == 0u && OcclusionPhase == 0u &&
+                SphereOccluded(SelectedBounds[selection], OcclusionPreviousViewProjection))
+            {
+                PreviousRejected[selection] = 1u;
+                if (GeometryFrontendFlags == 0u) IndexedCommands.Store2(address + 4u, uint2(0u, 0u));
+                else MeshCommands.Store3(selection * 16u + 4u, uint3(0u, 1u, 1u));
+            }
+            else
+            {
+                live_end = selection + 1u;
+            }
+        }
     }
     // Prefix1 cleared this count before Emit/Cull. No Fault writer remains;
     // preserve every surviving command, including history-disabled/new cuts.
-    uint ignored;
-    CommandCounts.InterlockedMax(0u, selection + 1u, ignored);
+    const uint wave_end = WaveActiveMax(live_end);
+    if (WaveIsFirstLane() && wave_end != 0u)
+    {
+        uint ignored;
+        CommandCounts.InterlockedMax(0u, wave_end, ignored);
+    }
 }
 
 [numthreads(64, 1, 1)]
@@ -634,28 +679,33 @@ void RetestClusters(uint3 dispatch : SV_DispatchThreadID)
 {
     const uint selection = LinearThread(dispatch);
     const uint committed = CutStatus.Load(16u) == 0u ? min(CutStatus.Load(20u), OutputCapacity) : 0u;
-    if (selection >= committed) return;
-    const uint record_id = GeometryDrawBase + selection;
-    const uint address = record_id * 64u;
-    const bool visible = PreviousRejected[selection] != 0u &&
-        (OcclusionPhase != 1u || !SphereOccluded(SelectedBounds[selection], OcclusionCurrentViewProjection));
-    if (GeometryFrontendFlags == 0u)
+    uint live_end = 0u;
+    if (selection < committed)
     {
-        const uint index_count = visible ? GeometryDrawRecords.Load(address + 8u) : 0u;
-        RetestIndexedCommands.Store4(selection * 24u, uint4(record_id << 2u, index_count, visible ? 1u : 0u, 0u));
-        RetestIndexedCommands.Store2(selection * 24u + 16u, uint2(0u, 0u));
-    }
-    else
-    {
-        const uint meshlet_count = visible ? GeometryDrawRecords.Load(address + 16u) : 0u;
-        const uint x = min(meshlet_count, 65535u);
-        const uint y = visible ? meshlet_count / 65535u + (meshlet_count % 65535u != 0u ? 1u : 0u) : 1u;
-        RetestMeshCommands.Store4(selection * 16u, uint4(record_id << 2u, x, y, 1u));
+        const uint record_id = GeometryDrawBase + selection;
+        const uint address = record_id * 64u;
+        const bool visible = PreviousRejected[selection] != 0u &&
+            (OcclusionPhase != 1u || !SphereOccluded(SelectedBounds[selection], OcclusionCurrentViewProjection));
+        if (GeometryFrontendFlags == 0u)
+        {
+            const uint index_count = visible ? GeometryDrawRecords.Load(address + 8u) : 0u;
+            RetestIndexedCommands.Store4(selection * 24u, uint4(record_id << 2u, index_count, visible ? 1u : 0u, 0u));
+            RetestIndexedCommands.Store2(selection * 24u + 16u, uint2(0u, 0u));
+        }
+        else
+        {
+            const uint meshlet_count = visible ? GeometryDrawRecords.Load(address + 16u) : 0u;
+            const uint x = min(meshlet_count, 65535u);
+            const uint y = visible ? meshlet_count / 65535u + (meshlet_count % 65535u != 0u ? 1u : 0u) : 1u;
+            RetestMeshCommands.Store4(selection * 16u, uint4(record_id << 2u, x, y, 1u));
+        }
+        if (visible) live_end = selection + 1u;
     }
     // Count cleared this word; preserve every live draw and omit only an empty suffix.
-    if (visible)
+    const uint wave_end = WaveActiveMax(live_end);
+    if (WaveIsFirstLane() && wave_end != 0u)
     {
         uint ignored;
-        CommandCounts.InterlockedMax(16u, selection + 1u, ignored);
+        CommandCounts.InterlockedMax(16u, wave_end, ignored);
     }
 }

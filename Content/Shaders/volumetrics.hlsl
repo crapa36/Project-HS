@@ -40,11 +40,6 @@ float3 VmFroxelWorld(uint3 froxel)
     const float depth=VmBoundaryDepth(float(froxel.z)+0.5);
     return VmRelativeAtDepth(uv,depth)+VmOriginNear.xyz;
 }
-float VmPhaseFunction(float cosine,float g)
-{
-    const float denominator=1.0+g*g-2.0*g*clamp(cosine,-1.0,1.0);
-    return (1.0-g*g)/(12.566370614359172*denominator*sqrt(denominator));
-}
 float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
 {
     if(light.identity.w!=0u || light.metadata.z==0u) return 1.0;
@@ -55,9 +50,10 @@ float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
     [unroll] for(int cascade=2;cascade>=0;--cascade)
     {
         float4 projected=mul(float4(world,1.0),VmShadowViewProjection[cascade]);
+        if(!(projected.w>0.0)) continue;
         projected.xyz/=projected.w;
         const float2 uv=projected.xy*float2(0.5,-0.5)+0.5;
-        if(any(uv<0.0)||any(uv>1.0)||projected.z<0.0||projected.z>1.0) continue;
+        if(!(all(uv>=0.0)&&all(uv<=1.0)&&projected.z>=0.0&&projected.z<=1.0)) continue;
         const float4 tile=VmShadowAtlasScaleOffset[cascade];
         const float2 atlas_uv=uv*tile.xy+tile.zw;
         const int2 lower=int2(ceil(tile.zw/VmShadowParameters.xy));
@@ -156,8 +152,9 @@ float VmHeroCellAverage(VmHeroVolume volume,uint3 cell)
 {
     const float2 uv=(float2(cell.xy)+0.5)*VmFroxelSize.zw;
     const float near_depth=VmOriginNear.w,far_depth=VmDepthRange.x;
-    const float3 near_world=VmRelativeAtDepth(uv,near_depth)+VmOriginNear.xyz;
-    const float3 far_world=VmRelativeAtDepth(uv,far_depth)+VmOriginNear.xyz;
+    const VmRay ray=VmPrepareRay(uv);
+    const float3 near_world=VmRayAtDepth(ray,near_depth)+VmOriginNear.xyz;
+    const float3 far_world=VmRayAtDepth(ray,far_depth)+VmOriginNear.xyz;
     float2 interval;if(!VmHeroIntersection(volume,near_world,far_world,interval))return 0.0;
     const float depth_span=far_depth-near_depth;
     const float opaque_fraction=(VmColumnDepth.Load(int3(cell.xy,0))-near_depth)/depth_span;
@@ -194,7 +191,12 @@ float VmHeroGradientAlpha(VmHeroVolume volume)
 void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    const float3 world=VmFroxelWorld(p);
+    const float depth=VmBoundaryDepth(float(p.z)+0.5);
+    const float3 world=VmRelativeAtDepth((float2(p.xy)+0.5)*VmFroxelSize.zw,depth)+VmOriginNear.xyz;
+    // Like a fog start distance: media fade in only around the aerial start (the camera
+    // focus), so zooming out does not fill the camera-to-ground column with haze.
+    const float start=VmAerialParams.z;
+    const float fog_start=saturate((depth-0.8*start)/max(0.2*start,1e-3));
     float4 medium=0.0; float phase=0.0,phase_weight=0.0;
     [loop] for(uint i=0u;i<VmCounts.x;++i)
     {
@@ -202,7 +204,9 @@ void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
         const float3 local=mul(float4(world,1.0),volume.world_to_local).xyz;
         if(volume.identity.w==1u && any(abs(local)>1.0)) continue;
         if(volume.identity.w==2u && dot(local,local)>1.0) continue;
-        const float density=volume.density_extinction.x;
+        const float falloff=volume.density_extinction.w>0.0
+            ? exp(-max(world.y-volume.scattering.w,0.0)*volume.density_extinction.w) : 1.0;
+        const float density=volume.density_extinction.x*falloff*fog_start;
         const float3 scattering=volume.scattering.xyz*density;
         medium+=float4(scattering,volume.density_extinction.y*density);
         const float weight=volume.density_extinction.y*density;
@@ -249,17 +253,18 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
         return;
     }
     const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
-    const float3 world=VmFroxelWorld(p);
-    const float3 view=normalize(VmRelativeAtDepth(uv,VmOriginNear.w)-VmRelativeAtDepth(uv,VmDepthRange.x));
-    const float g=VmPhase.Load(int4(p,0)); float3 lighting=0.0;
+    const VmRay ray=VmPrepareRay(uv);
+    const float3 world=VmRayAtDepth(ray,VmBoundaryDepth(float(p.z)+0.5))+VmOriginNear.xyz;
+    const float3 view=normalize(VmRayAtDepth(ray,VmOriginNear.w)-VmRayAtDepth(ray,VmDepthRange.x));
+    const float g=VmPhase.Load(int4(p,0)); float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
     {
         const HsProbeGridCell cell=HsLocateProbeCell(world);
-        if(cell.inside)
+        if(cell.inside && cell.border_fade>0.0)
         {
             // Cosine-convolved SH L0 times Y00/pi is mean radiance; isotropic phase integrates to one.
             float basis[9]={HsLocalProbeIsotropicBasis(),0,0,0,0,0,0,0,0};
-            lighting+=HsLocalProbeGridIrradiance(cell,basis);
+            lighting=lerp(lighting,HsLocalProbeGridIrradiance(cell,basis),cell.border_fade);
         }
     }
     HsLightQuery query=HsBeginLightQuery(world,HsLightAllMask,false); uint index;
@@ -270,7 +275,11 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
         if(!HsLightIncident(index,world,direction,incident)) continue;
         const float visibility=light.identity.w==0u?VmDirectionalVisibility(light,world):
             (VmHeroInfo.z!=0u?HsLocalShadowVisibility(light,world,0.0.xxx):1.0);
-        lighting+=incident*VmPhaseFunction(dot(-direction,view),g)*visibility;
+        const float cos_theta=dot(-direction,view);
+        const float phase=light.identity.w==0u
+            ? lerp(VmRayleighPhase(cos_theta),VmPhaseFunction(cos_theta,max(g,VmAerialSun.w)),0.45)
+            : VmPhaseFunction(cos_theta,g);
+        lighting+=incident*phase*visibility;
     }
     VmRawOutput[p]=float4(medium.xyz*lighting+emission,medium.w);
 }

@@ -111,14 +111,26 @@ void StoreGeometryArguments(VisibilityRange range, uint bucket, uint view, uint 
     }
 }
 
-groupshared uint visible_flags[64];
-groupshared uint rejected_flags[64];
-groupshared uint visible_count;
-groupshared uint rejected_count;
-groupshared uint family_visible_flags[3][64];
-groupshared uint family_rejected_flags[3][64];
-groupshared uint family_visible_count[3];
-groupshared uint family_rejected_count[3];
+// Four ring slots x six channels x two 32-bit halves let each chunk run with one sync.
+groupshared uint compact_masks[4][6][2];
+
+void AccumulateCompactMask(uint slot, uint channel, bool flag, uint half_index, uint lane_bit)
+{
+    const uint wave_lo = WaveActiveBitOr((flag && half_index == 0u) ? lane_bit : 0u);
+    const uint wave_hi = WaveActiveBitOr((flag && half_index == 1u) ? lane_bit : 0u);
+    if (WaveIsFirstLane())
+    {
+        if (wave_lo != 0u) InterlockedOr(compact_masks[slot][channel][0u], wave_lo);
+        if (wave_hi != 0u) InterlockedOr(compact_masks[slot][channel][1u], wave_hi);
+    }
+}
+
+uint PrefixBitCount(uint lo, uint hi, uint half_index, uint lower_mask)
+{
+    return half_index == 0u
+        ? countbits(lo & lower_mask)
+        : (countbits(lo) + countbits(hi & lower_mask));
+}
 
 struct LodPage
 {
@@ -149,22 +161,22 @@ uint CanonicalLodBucket(uint bucket, LodPage pages[3])
     return bucket;
 }
 
-uint FinestLodBucket(LodPage pages[3])
+uint FinestLodBucket(LodPage pages[3], uint canonical[3])
 {
     uint finest = 0u;
     [unroll] for (uint bucket = 1; bucket < 3u; ++bucket)
-        if (CanonicalLodBucket(bucket, pages) == bucket &&
+        if (canonical[bucket] == bucket &&
             pages[bucket].PhysicalLod < pages[finest].PhysicalLod)
             finest = bucket;
     return finest;
 }
 
-uint SelectLodBucket(LodPage pages[3], float errors[3], float tolerance,
-                     uint finest)
+uint SelectLodBucket(LodPage pages[3], uint canonical[3], float errors[3],
+                     float tolerance, uint finest)
 {
     uint selected = finest;
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-        if (CanonicalLodBucket(bucket, pages) == bucket &&
+        if (canonical[bucket] == bucket &&
             errors[bucket] <= tolerance &&
             pages[bucket].PhysicalLod >= pages[selected].PhysicalLod)
             selected = bucket;
@@ -174,10 +186,10 @@ uint SelectLodBucket(LodPage pages[3], float errors[3], float tolerance,
 // Each persistent scene slot owns one state per view. Only the first bucket in
 // its family evaluates the unique input span and writes these states.
 uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
+                      uint canonical[3], uint finest, uint epoch,
                       InstanceData instance, float3 center, float radius,
                       StaticDrawRef source, out StaticDrawRef selected[3])
 {
-    const uint finest = FinestLodBucket(pages);
     const float world_scale = max(abs(instance.Scale.x),
         max(abs(instance.Scale.y), abs(instance.Scale.z)));
     const float3 camera_relative = center - CameraTime.xyz;
@@ -210,17 +222,16 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     }
 
     const uint address = (source.InstanceIndex * 4u + view) * 32u;
-    const uint epoch = range.Reserved ^ LodClock.y;
     const uint4 identity = LodStates.Load4(address);
     const uint4 temporal = LodStates.Load4(address + 16u);
     bool valid = LodClock.z != 0u && identity.x == source.InstanceGeneration &&
         identity.y == epoch && identity.z < 3u && identity.w < 3u;
     if (valid)
-        valid = CanonicalLodBucket(identity.z, pages) == identity.z &&
-            CanonicalLodBucket(identity.w, pages) == identity.w;
+        valid = canonical[identity.z] == identity.z &&
+            canonical[identity.w] == identity.w;
 
     uint desired = near_bound ? finest :
-        SelectLodBucket(pages, errors, LodOptions.x, finest);
+        SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
     uint current = valid ? identity.z : desired;
     uint target = valid ? identity.w : desired;
     float progress = valid ? saturate(asfloat(temporal.x)) : 1.0;
@@ -233,7 +244,7 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
         {
             if (pages[desired].PhysicalLod > pages[target].PhysicalLod)
             {
-                const uint coarse = SelectLodBucket(pages, errors,
+                const uint coarse = SelectLodBucket(pages, canonical, errors,
                     LodOptions.x * (1.0 - LodOptions.y), finest);
                 desired = pages[coarse].PhysicalLod > pages[target].PhysicalLod
                     ? coarse : target;
@@ -298,7 +309,13 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     return (1u << current) | (1u << target);
 }
 
-bool SphereInFrustum(float3 center, float radius, float4x4 view_projection, uint view)
+struct PreparedFrustum
+{
+    float4 planes[6];
+    float lengths[6];
+};
+
+PreparedFrustum PrepareFrustum(float4x4 view_projection, uint view)
 {
     // Row-vector clip coordinates: planes are c3 +/- c0, c3 +/- c1, c2, c3 - c2.
     const float4 c0 = float4(view_projection._11, view_projection._21,
@@ -309,12 +326,24 @@ bool SphereInFrustum(float3 center, float radius, float4x4 view_projection, uint
                              view_projection._33, view_projection._43);
     const float4 c3 = float4(view_projection._14, view_projection._24,
                              view_projection._34, view_projection._44);
-    const float4 planes[6] = {c3 + c0, c3 - c0, c3 + c1, c3 - c1, c2,
-                              view == 0u ? c3 - c2 : float4(0, 0, 0, 1)};
+    PreparedFrustum frustum;
+    frustum.planes[0] = c3 + c0;
+    frustum.planes[1] = c3 - c0;
+    frustum.planes[2] = c3 + c1;
+    frustum.planes[3] = c3 - c1;
+    frustum.planes[4] = c2;
+    frustum.planes[5] = view == 0u ? c3 - c2 : float4(0, 0, 0, 1);
+    [unroll] for (uint index = 0; index < 6; ++index)
+        frustum.lengths[index] = length(frustum.planes[index].xyz);
+    return frustum;
+}
+
+bool SphereInPreparedFrustum(float3 center, float radius, PreparedFrustum frustum)
+{
     [unroll]
     for (uint index = 0; index < 6; ++index)
-        if (dot(float4(center, 1.0), planes[index]) <
-            -radius * length(planes[index].xyz))
+        if (dot(float4(center, 1.0), frustum.planes[index]) <
+            -radius * frustum.lengths[index])
             return false;
     return true;
 }
@@ -344,47 +373,79 @@ void ResolveVisibilitySphere(InstanceData instance, StaticDrawRef draw,
         radius += abs(GrassDeformationRadius);
 }
 
-bool SphereOccludedByHzb(float3 center, float radius, float4x4 view_projection)
+struct PreparedHzb
 {
+    bool enabled;
+    float2 len_xy;
+    float len_w;
+    float min_w_limit;
+    uint2 extent;
+    uint level_count;
+    uint element_count;
+    float projection_a;
+    float projection_b;
+    float far_z;
+};
+
+PreparedHzb PrepareHzb(float4x4 view_projection, bool active)
+{
+    PreparedHzb hzb = (PreparedHzb)0;
     // A negative deformation radius is the explicit conservative-disable mode
     // used when previous HZB history is invalid or for paths that do not yet
     // participate in occlusion history.
-    if (!isfinite(GrassDeformationRadius) || GrassDeformationRadius < 0.0 ||
-        !all(isfinite(center)) || !isfinite(radius) || radius < 0.0 ||
-        !all(isfinite(TemporalOptions.zw))) return false;
-    const float4 clip = mul(float4(center, 1.0), view_projection);
+    hzb.enabled = active && isfinite(GrassDeformationRadius) &&
+        GrassDeformationRadius >= 0.0 && all(isfinite(TemporalOptions.zw));
+    if (!hzb.enabled) return hzb;
+
     const float3 clip_x_axis = float3(view_projection._11,
         view_projection._21, view_projection._31);
     const float3 clip_y_axis = float3(view_projection._12,
         view_projection._22, view_projection._32);
     const float3 clip_w_axis = float3(view_projection._14,
         view_projection._24, view_projection._34);
-    const float w_radius = radius * length(clip_w_axis);
+    hzb.len_xy = float2(length(clip_x_axis), length(clip_y_axis));
+    hzb.len_w = length(clip_w_axis);
+    hzb.min_w_limit = max(TemporalOptions.w, 0.0001);
+
+    // The trailing range-sized record carries producer layout metadata without
+    // increasing the already-full 64-DWORD root signature or changing record stride.
+    const VisibilityRange layout = Ranges[Ranges[0].ArgumentStride];
+    hzb.extent = uint2(layout.Begin, layout.Count);
+    hzb.level_count = layout.IndexCount;
+    hzb.element_count = layout.ArgumentStride;
+
+    const float near_z = max(TemporalOptions.z, TemporalOptions.w + 0.0001);
+    hzb.far_z = max(TemporalOptions.w, 0.0001);
+    hzb.projection_a = hzb.far_z / (hzb.far_z - near_z);
+    hzb.projection_b = -near_z * hzb.far_z / (hzb.far_z - near_z);
+    return hzb;
+}
+
+bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_projection, PreparedHzb hzb)
+{
+    if (!hzb.enabled || !all(isfinite(center)) || !isfinite(radius) || radius < 0.0) return false;
+    const float4 clip = mul(float4(center, 1.0), view_projection);
+    const float w_radius = radius * hzb.len_w;
     const float minimum_w = clip.w - w_radius;
     if (!all(isfinite(clip)) || !isfinite(minimum_w) ||
-        minimum_w <= max(TemporalOptions.w, 0.0001)) return false;
+        minimum_w <= hzb.min_w_limit) return false;
     const float2 uv = float2(clip.x / clip.w * 0.5 + 0.5,
                              0.5 - clip.y / clip.w * 0.5);
     // Bound (X+dX)/(W+dW)-X/W over the entire world-space sphere.
     // Projection diagonals alone omit camera rotation and the denominator's
     // variation, underestimating the HZB rectangle near/off the view axis.
     const float2 uv_radius = 0.5 * radius *
-        (float2(length(clip_x_axis), length(clip_y_axis)) +
-         abs(clip.xy / clip.w) * length(clip_w_axis)) / minimum_w;
+        (hzb.len_xy + abs(clip.xy / clip.w) * hzb.len_w) / minimum_w;
     const float2 uv_min = uv - uv_radius;
     const float2 uv_max = uv + uv_radius;
     // Near-screen-edge bounds are uncertain and must stay visible.
     if (!all(isfinite(uv_min)) || !all(isfinite(uv_max)) ||
         any(uv_min <= 0.0) || any(uv_max >= 1.0)) return false;
 
-    // The trailing range-sized record carries producer layout metadata without
-    // increasing the already-full 64-DWORD root signature or changing record stride.
-    const VisibilityRange layout = Ranges[Ranges[0].ArgumentStride];
-    const uint2 extent = uint2(layout.Begin, layout.Count);
-    const uint2 base_min = (uint2)floor(uv_min * float2(extent));
-    const uint2 base_max = (uint2)floor(uv_max * float2(extent));
+    const uint2 base_min = (uint2)floor(uv_min * float2(hzb.extent));
+    const uint2 base_max = (uint2)floor(uv_max * float2(hzb.extent));
     HsHzbRegion region;
-    if (!HsFindHzbRegion(extent.x, extent.y, layout.IndexCount, layout.ArgumentStride,
+    if (!HsFindHzbRegion(hzb.extent.x, hzb.extent.y, hzb.level_count, hzb.element_count,
         base_min.x, base_min.y, base_max.x, base_max.y, region)) return false;
     const uint width = region.width, offset = region.offset;
     const uint2 minimum_coordinate = uint2(region.min_x, region.min_y);
@@ -410,13 +471,9 @@ bool SphereOccludedByHzb(float3 center, float radius, float4x4 view_projection)
     // TemporalOptions.zw. For a perspective projection clip.w is view Z, so the
     // sphere's nearest possible point is viewZ-radius. Projecting that value
     // gives a conservative maximum reversed-Z depth for the entire sphere.
-    const float near_z = max(TemporalOptions.z, TemporalOptions.w + 0.0001);
-    const float far_z = max(TemporalOptions.w, 0.0001);
-    const float projection_a = far_z / (far_z - near_z);
-    const float projection_b = -near_z * far_z / (far_z - near_z);
-    const float nearest_view_z = max(minimum_w, far_z);
+    const float nearest_view_z = max(minimum_w, hzb.far_z);
     const float conservative_nearest =
-        saturate(projection_a + projection_b / nearest_view_z);
+        saturate(hzb.projection_a + hzb.projection_b / nearest_view_z);
     return isfinite(conservative_nearest) && conservative_nearest + 0.0005 < region_farthest;
 }
 
@@ -425,24 +482,36 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
     VisibilityRange family_ranges[3];
     LodPage pages[3];
     uint output_begin[3];
+    uint running_visible[3] = {0u, 0u, 0u};
+    uint running_rejected[3] = {0u, 0u, 0u};
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
     {
         family_ranges[bucket] = Ranges[owner_bucket + bucket];
         pages[bucket] = LoadLodPage(family_ranges[bucket], view);
         output_begin[bucket] = GeometryDrawRecords.Load(
             (family_ranges[bucket].DrawRecordBase + view) * 64u + 20u);
-        if (thread_id == 0u)
-        {
-            family_visible_count[bucket] = 0u;
-            family_rejected_count[bucket] = 0u;
-        }
     }
-    float4x4 view_projection = ViewProjection;
-    if (view != 0u) view_projection = ShadowViewProjection[view - 1u];
-    GroupMemoryBarrierWithGroupSync();
+    uint canonical[3];
+    [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
+        canonical[bucket] = CanonicalLodBucket(bucket, pages);
+    const uint finest = FinestLodBucket(pages, canonical);
 
     const VisibilityRange input_range = family_ranges[0];
-    for (uint chunk = 0; chunk < input_range.Count; chunk += 64u)
+    const uint epoch = input_range.Reserved ^ LodClock.y;
+    const bool check_hlod_leaf =
+        (GeometryDrawRecords.Load(input_range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
+    const float4x4 view_projection = view == 0u ? ViewProjection : ShadowViewProjection[view - 1u];
+    const PreparedFrustum frustum = PrepareFrustum(view_projection, view);
+    const PreparedHzb hzb = PrepareHzb(PreviousViewProjection, view == 0u);
+    const uint half_index = thread_id >> 5u;
+    const uint lane_bit = 1u << (thread_id & 31u);
+    const uint lower_mask = lane_bit - 1u;
+
+    if (thread_id < 12u)
+        compact_masks[0u][thread_id >> 1u][thread_id & 1u] = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    for (uint chunk = 0u, iter = 0u; chunk < input_range.Count; chunk += 64u, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -458,68 +527,49 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            selected_mask = ResolveFamilyLod(input_range, view, pages,
+            selected_mask = ResolveFamilyLod(input_range, view, pages, canonical, finest, epoch,
                 instance, center, radius, draw, selected);
-            visible = SphereInFrustum(center, radius, view_projection, view) &&
-                ((GeometryDrawRecords.Load(input_range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
+            visible = SphereInPreparedFrustum(center, radius, frustum) &&
+                (!check_hlod_leaf ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) != 0u);
-            if (visible && view == 0u && GrassDeformationRadius >= 0.0)
+            if (visible && hzb.enabled)
             {
-                rejected = SphereOccludedByHzb(
-                    center, radius, PreviousViewProjection);
+                rejected = SphereOccludedByPreparedHzb(
+                    center, radius, PreviousViewProjection, hzb);
                 visible = !rejected;
             }
         }
-        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+        const uint cur = iter & 3u;
+        const uint nxt = (iter + 1u) & 3u;
+        if (thread_id < 12u)
+            compact_masks[nxt][thread_id >> 1u][thread_id & 1u] = 0u;
+        [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
         {
             const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
-            family_visible_flags[bucket][thread_id] = visible && selected_bucket ? 1u : 0u;
-            family_rejected_flags[bucket][thread_id] = rejected && selected_bucket ? 1u : 0u;
+            AccumulateCompactMask(cur, bucket, visible && selected_bucket, half_index, lane_bit);
+            if (hzb.enabled)
+                AccumulateCompactMask(cur, 3u + bucket, rejected && selected_bucket, half_index, lane_bit);
         }
         GroupMemoryBarrierWithGroupSync();
-        // Inclusive scan preserves source order across the whole group without
-        // assuming any mapping between group indices and hardware wave lanes.
-        [unroll] for (uint step = 1u; step < 64u; step <<= 1u)
-        {
-            uint visible_add[3], rejected_add[3];
-            [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-            {
-                visible_add[bucket] = 0u;
-                rejected_add[bucket] = 0u;
-                if (thread_id >= step)
-                {
-                    visible_add[bucket] = family_visible_flags[bucket][thread_id-step];
-                    rejected_add[bucket] = family_rejected_flags[bucket][thread_id-step];
-                }
-            }
-            GroupMemoryBarrierWithGroupSync();
-            [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-            {
-                family_visible_flags[bucket][thread_id] += visible_add[bucket];
-                family_rejected_flags[bucket][thread_id] += rejected_add[bucket];
-            }
-            GroupMemoryBarrierWithGroupSync();
-        }
-        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+        [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
         {
             const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
+            const uint vis_lo = compact_masks[cur][bucket][0u];
+            const uint vis_hi = compact_masks[cur][bucket][1u];
             if (visible && selected_bucket)
-                VisibleDraws[output_begin[bucket] +
-                    family_visible_count[bucket] + family_visible_flags[bucket][thread_id] - 1u] = selected[bucket];
-            if (rejected && selected_bucket)
-                RejectedDraws[output_begin[bucket] +
-                    family_rejected_count[bucket] + family_rejected_flags[bucket][thread_id] - 1u] = selected[bucket];
-        }
-        GroupMemoryBarrierWithGroupSync();
-        if (thread_id == 0u)
-        {
-            [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+                VisibleDraws[output_begin[bucket] + running_visible[bucket] +
+                    PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = selected[bucket];
+            running_visible[bucket] += countbits(vis_lo) + countbits(vis_hi);
+            if (hzb.enabled)
             {
-                family_visible_count[bucket] += family_visible_flags[bucket][63u];
-                family_rejected_count[bucket] += family_rejected_flags[bucket][63u];
+                const uint rej_lo = compact_masks[cur][3u + bucket][0u];
+                const uint rej_hi = compact_masks[cur][3u + bucket][1u];
+                if (rejected && selected_bucket)
+                    RejectedDraws[output_begin[bucket] + running_rejected[bucket] +
+                        PrefixBitCount(rej_lo, rej_hi, half_index, lower_mask)] = selected[bucket];
+                running_rejected[bucket] += countbits(rej_lo) + countbits(rej_hi);
             }
         }
-        GroupMemoryBarrierWithGroupSync();
     }
     if (thread_id == 0u)
     {
@@ -528,13 +578,13 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
         [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
         {
             StoreGeometryArguments(family_ranges[bucket], owner_bucket + bucket,
-                view, family_visible_count[bucket]);
+                view, running_visible[bucket]);
             if (view == 0u &&
                 (GeometryDrawRecords.Load(family_ranges[bucket].DrawRecordBase * 64u + 28u) & 4u) != 0u)
             {
                 RejectedArgs.Store4((owner_bucket + bucket) * 24u,
                     uint4(0u, family_ranges[bucket].IndexCount,
-                        family_rejected_count[bucket], 0u));
+                        running_rejected[bucket], 0u));
                 RejectedArgs.Store2((owner_bucket + bucket) * 24u + 16u,
                     uint2(0u, 0u));
             }
@@ -570,16 +620,25 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     }
     // Every light cascade owns its own compaction output. Camera visibility
     // cannot reject off-camera geometry that can cast into a light's view.
-    float4x4 view_projection = ViewProjection;
-    if (group_id.y != 0) view_projection = ShadowViewProjection[group_id.y - 1];
+    const float4x4 view_projection = group_id.y == 0u ? ViewProjection : ShadowViewProjection[group_id.y - 1u];
+    const PreparedFrustum frustum = PrepareFrustum(view_projection, group_id.y);
+    const PreparedHzb hzb = PrepareHzb(PreviousViewProjection, group_id.y == 0u);
+    const bool check_hlod_leaf =
+        (GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
     const uint output_begin = GeometryDrawRecords.Load(
         (range.DrawRecordBase + group_id.y) * 64u + 20u);
-    if (thread_id == 0) visible_count = 0;
-    if (thread_id == 0) rejected_count = 0;
+    uint running_visible = 0u;
+    uint running_rejected = 0u;
+    const uint half_index = thread_id >> 5u;
+    const uint lane_bit = 1u << (thread_id & 31u);
+    const uint lower_mask = lane_bit - 1u;
+
+    if (thread_id < 4u)
+        compact_masks[0u][thread_id >> 1u][thread_id & 1u] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
     // One group owns one bucket. Sequential chunks keep the input order stable.
-    for (uint chunk = 0; chunk < range.Count; chunk += 64)
+    for (uint chunk = 0u, iter = 0u; chunk < range.Count; chunk += 64u, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -595,56 +654,52 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
                 float3 center;
                 float radius;
                 ResolveVisibilitySphere(instance, draw, center, radius);
-                visible = SphereInFrustum(center, radius, view_projection, group_id.y) &&
-                    ((GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
+                visible = SphereInPreparedFrustum(center, radius, frustum) &&
+                    (!check_hlod_leaf ||
                     (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << group_id.y)) != 0u);
-                if (visible && group_id.y == 0 && GrassDeformationRadius >= 0.0)
+                if (visible && hzb.enabled)
                 {
-                    rejected = SphereOccludedByHzb(
-                        center, radius, PreviousViewProjection);
+                    rejected = SphereOccludedByPreparedHzb(
+                        center, radius, PreviousViewProjection, hzb);
                     visible = !rejected;
                 }
             }
         }
-        visible_flags[thread_id] = visible ? 1u : 0u;
-        rejected_flags[thread_id] = rejected ? 1u : 0u;
+        const uint cur = iter & 3u;
+        const uint nxt = (iter + 1u) & 3u;
+        if (thread_id < 4u)
+            compact_masks[nxt][thread_id >> 1u][thread_id & 1u] = 0u;
+        AccumulateCompactMask(cur, 0u, visible, half_index, lane_bit);
+        if (hzb.enabled)
+            AccumulateCompactMask(cur, 1u, rejected, half_index, lane_bit);
         GroupMemoryBarrierWithGroupSync();
-        [unroll] for (uint step = 1u; step < 64u; step <<= 1u)
-        {
-            uint visible_add = 0u, rejected_add = 0u;
-            if (thread_id >= step)
-            {
-                visible_add = visible_flags[thread_id-step];
-                rejected_add = rejected_flags[thread_id-step];
-            }
-            GroupMemoryBarrierWithGroupSync();
-            visible_flags[thread_id] += visible_add;
-            rejected_flags[thread_id] += rejected_add;
-            GroupMemoryBarrierWithGroupSync();
-        }
+        const uint vis_lo = compact_masks[cur][0u][0u];
+        const uint vis_hi = compact_masks[cur][0u][1u];
         if (visible)
-            VisibleDraws[output_begin + visible_count + visible_flags[thread_id] - 1u] = draw;
-        if (rejected)
-            RejectedDraws[output_begin + rejected_count + rejected_flags[thread_id] - 1u] = draw;
-        GroupMemoryBarrierWithGroupSync();
-        if (thread_id == 0)
+            VisibleDraws[output_begin + running_visible +
+                PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = draw;
+        running_visible += countbits(vis_lo) + countbits(vis_hi);
+        if (hzb.enabled)
         {
-            visible_count += visible_flags[63u];
-            rejected_count += rejected_flags[63u];
+            const uint rej_lo = compact_masks[cur][1u][0u];
+            const uint rej_hi = compact_masks[cur][1u][1u];
+            if (rejected)
+                RejectedDraws[output_begin + running_rejected +
+                    PrefixBitCount(rej_lo, rej_hi, half_index, lower_mask)] = draw;
+            running_rejected += countbits(rej_lo) + countbits(rej_hi);
         }
-        GroupMemoryBarrierWithGroupSync();
     }
     if (thread_id == 0)
     {
-        StoreGeometryArguments(range, group_id.x, group_id.y, visible_count);
+        StoreGeometryArguments(range, group_id.x, group_id.y, running_visible);
         if (group_id.y == 0)
         {
-            if ((GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u)
+            if (check_hlod_leaf)
             {
                 // Retest candidates keep their count at byte 8, independent
                 // of the native command type chosen for the raster output.
                 RejectedArgs.Store4(group_id.x * 24u,
-                    uint4(0u, range.IndexCount, rejected_count, 0u));
+                    uint4(0u, range.IndexCount, running_rejected, 0u));
                 RejectedArgs.Store2(group_id.x * 24u + 16u, uint2(0u, 0u));
             }
         }
@@ -667,10 +722,20 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     }
     const uint candidate_count = RejectedArgs.Load(group_id.x * 24u + 8u);
     const uint output_begin = GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 20u);
-    if (thread_id == 0) visible_count = 0;
+    const PreparedFrustum frustum = PrepareFrustum(ViewProjection, 0u);
+    const PreparedHzb hzb = PrepareHzb(ViewProjection, true);
+    const bool check_hlod_leaf =
+        (GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
+    uint running_visible = 0u;
+    const uint half_index = thread_id >> 5u;
+    const uint lane_bit = 1u << (thread_id & 31u);
+    const uint lower_mask = lane_bit - 1u;
+
+    if (thread_id < 2u)
+        compact_masks[0u][0u][thread_id] = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint chunk = 0; chunk < candidate_count; chunk += 64)
+    for (uint chunk = 0u, iter = 0u; chunk < candidate_count; chunk += 64u, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -682,30 +747,26 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            visible = ((GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) == 0u ||
+            visible = (!check_hlod_leaf ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & 1u) != 0u) &&
-                SphereInFrustum(center, radius, ViewProjection, 0u) &&
-                !SphereOccludedByHzb(center, radius, ViewProjection);
+                SphereInPreparedFrustum(center, radius, frustum) &&
+                !SphereOccludedByPreparedHzb(center, radius, ViewProjection, hzb);
         }
-        visible_flags[thread_id] = visible ? 1u : 0u;
+        const uint cur = iter & 3u;
+        const uint nxt = (iter + 1u) & 3u;
+        if (thread_id < 2u)
+            compact_masks[nxt][0u][thread_id] = 0u;
+        AccumulateCompactMask(cur, 0u, visible, half_index, lane_bit);
         GroupMemoryBarrierWithGroupSync();
-        uint prefix = 0;
-        for (uint preceding = 0; preceding < thread_id; ++preceding)
-            prefix += visible_flags[preceding];
+        const uint vis_lo = compact_masks[cur][0u][0u];
+        const uint vis_hi = compact_masks[cur][0u][1u];
         if (visible)
-            VisibleDraws[output_begin + visible_count + prefix] = draw;
-        GroupMemoryBarrierWithGroupSync();
-        if (thread_id == 0)
-        {
-            uint chunk_count = 0;
-            [unroll] for (uint index = 0; index < 64; ++index)
-                chunk_count += visible_flags[index];
-            visible_count += chunk_count;
-        }
-        GroupMemoryBarrierWithGroupSync();
+            VisibleDraws[output_begin + running_visible +
+                PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = draw;
+        running_visible += countbits(vis_lo) + countbits(vis_hi);
     }
     if (thread_id == 0)
     {
-        StoreGeometryArguments(range, group_id.x, 0u, visible_count);
+        StoreGeometryArguments(range, group_id.x, 0u, running_visible);
     }
 }
