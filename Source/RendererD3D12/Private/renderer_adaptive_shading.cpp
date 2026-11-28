@@ -14,7 +14,7 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr UINT kSrvCount=8,kDescriptorCount=10;
+constexpr UINT kSrvCount=AdSrvCount,kDescriptorCount=AdSrvCount+AdUavCount;
 Result Failure(ErrorCode code,std::string text){return Result::Failure(code,"hs_renderer_adaptive_shading",std::move(text));}
 Result Native(std::string_view operation,HRESULT hr)
 {return Failure(ErrorCode::TaskFailed,std::string(operation)+" failed (HRESULT "+std::to_string(std::int32_t(hr))+").");}
@@ -28,6 +28,12 @@ bool Guide(const RenderGraphBuilder &graph,AmbientOcclusionGuide g,ViewExtent e,
     if(!g.resource||!g.version.resource||g.version.resource.kind!=ResourceKind::Texture||graph.Resolve(g.version.resource)!=g.resource)return false;
     const auto d=graph.ResourceDescription(g.version.resource);return d&&d->Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&
         d->DepthOrArraySize==1&&d->MipLevels==1&&d->SampleDesc.Count==1&&d->Width>=e.width&&d->Height>=e.height&&d->Format==format;
+}
+std::array<ResourceVersion,AdSrvGuideCount> GuideVersions(const AdaptiveShadingInputs &in)noexcept
+{
+#define HS_AD_VERSION(name,slot,type,shader,input,format) in.input.version,
+    return {HS_AD_GUIDE_SRVS(HS_AD_VERSION)};
+#undef HS_AD_VERSION
 }
 bool DepthGuide(const RenderGraphBuilder &graph,AmbientOcclusionGuide g,ViewExtent e)
 {
@@ -143,18 +149,19 @@ Result AdaptiveShadingSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *a
     s->profile.raster_enabled=raster;s->profile.compute_enabled=compute;s->frames.resize(profile.frame_slots);
     for(auto &frame:s->frames)
     {
-        if(auto r=Allocate(*s,frame.upload,Buffer(256+UINT64(profile.maximum_materials)*8),true);!r)return r;
+        if(auto r=Allocate(*s,frame.upload,Buffer(kAdPolicyOffset+UINT64(profile.maximum_materials)*sizeof(AdaptiveShadingMaterialPolicy)),true);!r)return r;
         void *mapped{};D3D12_RANGE empty{};auto hr=frame.upload.resource->Map(0,&empty,&mapped);
         if(FAILED(hr))return Native("Map adaptive material policy",hr);frame.mapped=static_cast<std::byte *>(mapped);
         if(auto r=Image(*s,frame.density,Tiles(profile.render_capacity,kAdaptiveComputeTileSize));!r)return r;
         if(raster)if(auto r=Image(*s,frame.rate,Tiles(profile.render_capacity,hardware.vrs_tile_size));!r)return r;
     }
-    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kSrvCount,0,33,0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,2,0,33,0}};
-    D3D12_ROOT_PARAMETER parameters[3]{};parameters[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;parameters[0].Descriptor={0,33};
-    parameters[1].ParameterType=parameters[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[1].DescriptorTable={1,&ranges[0]};parameters[2].DescriptorTable={1,&ranges[1]};
-    D3D12_ROOT_SIGNATURE_DESC root{};root.NumParameters=3;root.pParameters=parameters;
+    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kSrvCount,0,kAdRegisterSpace,0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV,AdUavCount,0,kAdRegisterSpace,0}};
+    D3D12_ROOT_PARAMETER parameters[AdRootCount]{};parameters[AdRootConstants].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV;
+    parameters[AdRootConstants].Descriptor={kAdConstantsRegister,kAdRegisterSpace};
+    parameters[AdRootSrvs].ParameterType=parameters[AdRootUavs].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[AdRootSrvs].DescriptorTable={1,&ranges[0]};parameters[AdRootUavs].DescriptorTable={1,&ranges[1]};
+    D3D12_ROOT_SIGNATURE_DESC root{};root.NumParameters=AdRootCount;root.pParameters=parameters;
     ComPtr<ID3DBlob> serialized,diagnostics;auto hr=D3D12SerializeRootSignature(&root,D3D_ROOT_SIGNATURE_VERSION_1,&serialized,&diagnostics);
     if(FAILED(hr))return Native("Serialize adaptive root",hr);
     hr=device->CreateRootSignature(0,serialized->GetBufferPointer(),serialized->GetBufferSize(),IID_PPV_ARGS(&s->root));
@@ -175,11 +182,12 @@ Result AdaptiveShadingSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *a
     hr=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&s->descriptors));if(FAILED(hr))return Native("Create adaptive descriptors",hr);
     for(UINT slot=0;slot<profile.frame_slots;++slot)
     {
-        auto &f=s->frames[slot];s->Srv(slot,6,f.density.resource.Get(),DXGI_FORMAT_R8_UINT);
+        auto &f=s->frames[slot];s->Srv(slot,AdSrvDensity,f.density.resource.Get(),DXGI_FORMAT_R8_UINT);
         D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        d.Buffer.FirstElement=256/8;d.Buffer.NumElements=profile.maximum_materials;d.Buffer.StructureByteStride=8;
-        device->CreateShaderResourceView(f.upload.resource.Get(),&d,s->Cpu(slot,7));
-        s->Uav(slot,0,f.density.resource.Get());s->Uav(slot,1,f.rate.resource.Get());
+        d.Buffer.FirstElement=kAdPolicyOffset/sizeof(AdaptiveShadingMaterialPolicy);d.Buffer.NumElements=profile.maximum_materials;
+        d.Buffer.StructureByteStride=sizeof(AdaptiveShadingMaterialPolicy);
+        device->CreateShaderResourceView(f.upload.resource.Get(),&d,s->Cpu(slot,AdSrvPolicy));
+        s->Uav(slot,AdUavDensityOutput,f.density.resource.Get());s->Uav(slot,AdUavRateOutput,f.rate.resource.Get());
     }
     status.raster_ready=raster;status.compute_ready=compute;status.allocated_bytes=s->bytes;candidate.storage_=std::move(s);candidate.prepared_=true;return Result::Success();
 }
@@ -205,8 +213,7 @@ bool AdaptiveShadingSystem::MatchesShape(const AdaptiveShadingLayout &layout) co
 bool AdaptiveShadingSystem::MatchesLayout(const AdaptiveShadingInputs &in,const AdaptiveShadingLayout &layout)const noexcept
 {
     return MatchesShape(layout) && (!impl_->storage ||
-        layout.guides==std::array{in.depth.version,in.normal.version,in.base.version,
-            in.material.version,in.metadata.version,in.motion.version});
+        layout.guides==GuideVersions(in));
 }
 Result AdaptiveShadingSystem::BindRetained(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
     const AdaptiveShadingLayout &layout,AdaptiveShadingOutputs &out)
@@ -234,15 +241,11 @@ Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const Adap
     const AdaptiveShadingConstants constants{{in.render_active.width,in.render_active.height,kAdaptiveComputeTileSize,s->hardware.vrs_tile_size},
         in.depth_parameters,{UINT(in.material_policy.size()),s->profile.raster_enabled?1u:0u,s->profile.compute_enabled?1u:0u,in.force_full_rate?1u:0u}};
     std::memcpy(frame.mapped,&constants,sizeof(constants));if(!in.material_policy.empty())
-        std::memcpy(frame.mapped+256,in.material_policy.data(),in.material_policy.size_bytes());
-    const AmbientOcclusionGuide guides[]{in.depth,in.normal,in.base,in.material,in.metadata,in.motion};
-    for(std::size_t i=0;i<6;++i)
-    {
-        if(capture)capture->guides[i]=guides[i].version;
-    }
-    const DXGI_FORMAT formats[]{DXGI_FORMAT_R32_FLOAT,DXGI_FORMAT_R16G16_SNORM,DXGI_FORMAT_R8G8B8A8_UNORM,
-        DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R32_UINT,DXGI_FORMAT_R16G16_FLOAT};
-    for(UINT i=0;i<6;++i)s->Srv(in.frame_slot,i,guides[i].resource,formats[i]);
+        std::memcpy(frame.mapped+kAdPolicyOffset,in.material_policy.data(),in.material_policy.size_bytes());
+    if(capture)capture->guides=GuideVersions(in);
+#define HS_AD_WRITE_SRV(name,slot,type,shader,input,format) s->Srv(in.frame_slot,AdSrv##name,in.input.resource,format);
+    HS_AD_GUIDE_SRVS(HS_AD_WRITE_SRV)
+#undef HS_AD_WRITE_SRV
     Impl::Pending pending;pending.graph=&graph;pending.slot=in.frame_slot;
     std::size_t import_index{};bool bound=true;Result binding_result=Result::Success();
     auto import=[&](AllocationResource &r,std::string_view name)
@@ -263,14 +266,20 @@ Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const Adap
     if(!classifyBinding)return Failure(ErrorCode::InvalidState,"Adaptive retained classify pass is missing.");
     auto &classify=*classifyBinding;
     if(retained)density=retained->written[0];
-    else{for(const auto guide:guides)classify.Read(guide.version,Access::ComputeRead);density=classify.Write(density,Access::UnorderedWrite);}
+    else
+    {
+#define HS_AD_READ(name,slot,type,shader,input,format) classify.Read(in.input.version,Access::ComputeRead);
+        HS_AD_GUIDE_SRVS(HS_AD_READ)
+#undef HS_AD_READ
+        density=classify.Write(density,Access::UnorderedWrite);
+    }
     if(capture)capture->written[0]=density;
     auto execute=[s,slot=in.frame_slot](UINT pipeline,ViewExtent groups)
     {return [s,slot,pipeline,groups](RenderPassContext &context)
         {auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());ID3D12DescriptorHeap *heaps[]{s->descriptors.Get()};
             cmd->SetDescriptorHeaps(1,heaps);cmd->SetComputeRootSignature(s->root.Get());cmd->SetPipelineState(s->pipelines[pipeline].Get());
-            cmd->SetComputeRootConstantBufferView(0,s->frames[slot].upload.resource->GetGPUVirtualAddress());
-            cmd->SetComputeRootDescriptorTable(1,s->Gpu(slot,0));cmd->SetComputeRootDescriptorTable(2,s->Gpu(slot,kSrvCount));cmd->Dispatch(groups.width,groups.height,1);};};
+            cmd->SetComputeRootConstantBufferView(AdRootConstants,s->frames[slot].upload.resource->GetGPUVirtualAddress());
+            cmd->SetComputeRootDescriptorTable(AdRootSrvs,s->Gpu(slot,0));cmd->SetComputeRootDescriptorTable(AdRootUavs,s->Gpu(slot,kSrvCount));cmd->Dispatch(groups.width,groups.height,1);};};
     classify.SetExecute(execute(0,Tiles(s->profile.render_capacity,kAdaptiveComputeTileSize)));
     out.density={density,frame.density.resource.Get()};out.compute_ready=s->profile.compute_enabled;
     if(s->profile.raster_enabled)

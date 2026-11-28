@@ -1,21 +1,6 @@
 #include "surface_metadata.hlsli"
 
-cbuffer AdaptiveShadingConstants : register(b0,space33)
-{
-    uint4 AdExtent;
-    float4 AdDepthParameters;
-    uint4 AdPolicy;
-};
-Texture2D<float> AdDepth : register(t0,space33);
-Texture2D<float2> AdNormal : register(t1,space33);
-Texture2D<float4> AdBase : register(t2,space33);
-Texture2D<float4> AdMaterial : register(t3,space33);
-Texture2D<uint> AdMetadata : register(t4,space33);
-Texture2D<float2> AdMotion : register(t5,space33);
-Texture2D<uint> AdDensity : register(t6,space33);
-StructuredBuffer<uint2> AdMaterialPolicy : register(t7,space33);
-RWTexture2D<uint> AdDensityOutput : register(u0,space33);
-RWTexture2D<uint> AdRateOutput : register(u1,space33);
+#include "adaptive_shading_abi.hlsli"
 groupshared uint AdSensitive;
 bool AdEligible(uint material)
 {
