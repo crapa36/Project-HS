@@ -25,12 +25,15 @@ FixedStepClock::AdvanceResult FixedStepClock::Advance(Clock::time_point now)
     const auto available_ticks = static_cast<std::uint64_t>(accumulator_ / kFixedStep);
     const auto tick_count =
         static_cast<std::uint32_t>(std::min<std::uint64_t>(available_ticks, kMaxCatchUpTicks));
-    accumulator_ -= kFixedStep * tick_count;
+    // Time beyond the catch-up budget is dropped (a stall pauses the game)
+    // instead of being replayed over later frames.
+    accumulator_ = available_ticks > kMaxCatchUpTicks ? accumulator_ % kFixedStep
+                                                      : accumulator_ - kFixedStep * tick_count;
 
     const auto first_boundary = tick_count
         ? now - accumulator_ - kFixedStep * (tick_count - 1)
         : Clock::time_point{};
-    return {tick_count, accumulator_, first_boundary};
+    return {tick_count, first_boundary};
 }
 
 void FixedStepClock::Realign(Clock::time_point now) noexcept
