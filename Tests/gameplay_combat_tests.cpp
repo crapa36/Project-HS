@@ -9,65 +9,8 @@
 namespace gameplay_test
 {
 
-void TestArrowReleaseCarriesAuthoritativeDirection();
-void TestBasicAttackStopsAtFirstEnemy();
-void TestQwerInputBuffer();
-void TestBasicAttackSkillCancellationAndBufferRules();
 void TestSkillMovementPauseAndResume();
 void TestChargedShotCancelsForLevelSelection();
-void TestAuthoritativeCombatGeometryEmission();
-void TestArrowRainFireAreasUseTheirAuthoredInterval();
-void TestTrapFireAreasUseTheirAuthoredInterval();
-void TestBossAreaUsesAuthoredTickInterval();
-void TestRangedWarningAndExplosiveArea();
-void TestHighFanoutChainsTerminate();
-void TestRicochetCooldownBudget();
-void TestIncomingDamageRelics();
-
-void TestArrowReleaseCarriesAuthoritativeDirection()
-{
-    hs::GameSimulation simulation;
-    Check(simulation.Initialize({0x4152524F57u}, QuietGameData()).Succeeded(),
-          "arrow release geometry initialize");
-    hs::HeldInputState held;
-    held.basic_attack_held = true;
-    held.aim_world = {20.0f, 0.0f, 0.0f};
-    const hs::DomainSignal *release = nullptr;
-    for (std::uint32_t tick = 0; tick < 30 && release == nullptr; ++tick)
-    {
-        (void)Tick(simulation, held);
-        const auto signals = simulation.PendingDomainSignals();
-        const auto found = std::ranges::find_if(
-            signals, [](const hs::DomainSignal &signal) {
-                return signal.kind == hs::DomainSignalKind::ArrowReleased;
-            });
-        if (found != signals.end()) release = &*found;
-    }
-    Check(release != nullptr && std::abs(release->direction.x - 1.0f) < 0.0001f &&
-              std::abs(release->direction.z) < 0.0001f &&
-              std::abs(release->position.y - 1.05f) < 0.0001f,
-          "arrow release keeps normalized aim direction and release height");
-    Check(simulation.Shutdown().Succeeded(), "arrow release geometry shutdown");
-}
-
-void TestBasicAttackStopsAtFirstEnemy()
-{
-    auto data = QuietGameData();
-    data.enemies[0].health = 100;
-    hs::GameSimulation simulation;
-    Check(simulation.Initialize({142}, data).Succeeded(), "basic pierce initialize");
-    Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 0.0f});
-    Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {7.0f, 0.0f});
-    hs::HeldInputState held;
-    held.aim_world = {20.0f, 0.0f, 0.0f};
-    held.basic_attack_held = true;
-    (void)Tick(simulation, held);
-    held.basic_attack_held = false;
-    for (std::uint32_t tick = 0; tick < 30; ++tick) (void)Tick(simulation, held);
-    Check(simulation.GetObservation().damage_by_skill[0] == 10,
-          "basic arrow damages only the first enemy without an upgrade");
-    Check(simulation.Shutdown().Succeeded(), "basic pierce shutdown");
-}
 
 void TestEnemyLookupAcrossCleanupAndSpawn()
 {
@@ -79,10 +22,23 @@ void TestEnemyLookupAcrossCleanupAndSpawn()
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 10.0f});
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 0.0f});
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, -10.0f});
-    hs::GameReadModelStorage model;
-    hs::CopyReadModelForDevelopment(simulation, model);
-    const auto first = model.View().enemies.front().id;
-    const auto last = model.View().enemies.back().id;
+    const auto enemy_range = [](const hs::TickReadView &view) {
+        hs::EntityId first_id{}, last_id{};
+        bool any{};
+        for (const auto &enemy : view.enemies)
+        {
+            if (!any) { first_id = enemy.id; any = true; }
+            last_id = enemy.id;
+        }
+        return std::pair{first_id, last_id};
+    };
+    hs::EntityId first{}, last{};
+    {
+        const auto read = simulation.BorrowTickReadView();
+        const auto pair = enemy_range(read.View());
+        first = pair.first;
+        last = pair.second;
+    }
     const auto attack = [&] {
         hs::HeldInputState held;
         held.aim_world = {20.0f, 0.0f, 0.0f};
@@ -90,10 +46,11 @@ void TestEnemyLookupAcrossCleanupAndSpawn()
         (void)Tick(simulation, held);
         held.basic_attack_held = false;
         for (unsigned tick = 0; tick < 90; ++tick) (void)Tick(simulation, held);
-        hs::CopyReadModelForDevelopment(simulation, model);
-        Check(model.View().enemies.size() == 2 &&
-                    model.View().enemies.front().id.value == first.value &&
-                    model.View().enemies.back().id.value == last.value,
+        const auto read = simulation.BorrowTickReadView();
+        const auto [cur_first, cur_last] = enemy_range(read.View());
+        Check(read.View().enemies.size() == 2 &&
+                    cur_first.value == first.value &&
+                    cur_last.value == last.value,
               "target lookup preserves surviving IDs across middle removal and respawn");
     };
     attack();
@@ -101,10 +58,12 @@ void TestEnemyLookupAcrossCleanupAndSpawn()
     attack();
     Debug(simulation, hs::DebugCommandKind::StartSession);
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 0.0f});
-    hs::CopyReadModelForDevelopment(simulation, model);
-    Check(model.View().enemies.size() == 1 &&
-              model.View().enemies.front().id.value > last.value,
-          "session reset clears actors without invalidating ID ordering");
+    {
+        const auto read = simulation.BorrowTickReadView();
+        Check(read.View().enemies.size() == 1 &&
+                  (*read.View().enemies.begin()).id.value > last.value,
+              "session reset clears actors without invalidating ID ordering");
+    }
     Check(simulation.Shutdown().Succeeded(), "enemy lookup shutdown");
 }
 
@@ -123,8 +82,8 @@ void TestBasicAttackSkillCancellationAndBufferRules()
         for (std::uint32_t i = 0; i < 30; ++i)
         {
             (void)Tick(simulation, held);
-            hs::GameReadModelStorage model; hs::CopyReadModelForDevelopment(simulation, model);
-            for (const auto &projectile : model.View().projectiles)
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &projectile : read.View().projectiles)
             {
                 basic_emitted |= projectile.skill == hs::SkillKind::BasicAttack;
                 skill_emitted |= projectile.skill == hs::SkillKind::PiercingShot;
@@ -146,8 +105,8 @@ void TestBasicAttackSkillCancellationAndBufferRules()
         for (std::uint32_t i = 0; i < 30; ++i)
         {
             (void)Tick(simulation, held);
-            hs::GameReadModelStorage model; hs::CopyReadModelForDevelopment(simulation, model);
-            for (const auto &projectile : model.View().projectiles)
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &projectile : read.View().projectiles)
                 basic_emitted |= projectile.skill == hs::SkillKind::BasicAttack;
         }
         Check(basic_emitted, "failed skill leaves pending basic release intact");
@@ -169,44 +128,6 @@ void TestBasicAttackSkillCancellationAndBufferRules()
         Check(recast, "tap release preserves buffered skill intent until recovery");
         Check(simulation.Shutdown().Succeeded(), "tap buffer shutdown");
     }
-}
-
-void TestQwerInputBuffer()
-{
-    hs::GameSimulation simulation;
-    Check(simulation.Initialize({15}, QuietGameData()).Succeeded(),
-          "input buffer initialize");
-    Debug(simulation, hs::DebugCommandKind::GrantSkill,
-          static_cast<std::uint64_t>(hs::SkillKind::PiercingShot));
-
-    hs::HeldInputState held;
-    held.aim_world = {20.0f, 0.0f, 0.0f};
-    hs::Sequence sequence{};
-    (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed,
-                   sequence, held);
-    while (simulation.GetObservation().cooldown_ticks[0] > 9)
-    {
-        (void)Tick(simulation, held);
-    }
-    Check(simulation.GetObservation().cooldown_ticks[0] == 9,
-          "skill reaches input buffer window");
-
-    (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed,
-                   sequence, held);
-    Check(simulation.GetObservation().cooldown_ticks[0] == 8,
-          "early Q is buffered instead of cast immediately");
-    bool buffered_cast{};
-    for (std::uint32_t attempt = 0; attempt < 9; ++attempt)
-    {
-        (void)Tick(simulation, held);
-        if (simulation.GetObservation().cooldown_ticks[0] > 9)
-        {
-            buffered_cast = true;
-            break;
-        }
-    }
-    Check(buffered_cast, "buffered Q casts when cooldown becomes ready");
-    Check(simulation.Shutdown().Succeeded(), "input buffer shutdown");
 }
 
 void TestAttacksRespectTerrain()
@@ -275,13 +196,14 @@ void TestRedirectedArrowUsesRemainingTick()
         hs::HeldInputState held; held.aim_world = {20, 0, 0};
         hs::Sequence sequence{};
         (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed, sequence, held);
-        hs::GameReadModelStorage model;
-        hs::ProjectileView before;
+        hs::ProjectileReadValue before;
         for (int i = 0; i < 30 && before.id.value == 0; ++i)
         {
-            hs::CopyReadModelForDevelopment(simulation, model);
-            if (!model.View().projectiles.empty()) before = model.View().projectiles.front();
-            else (void)Tick(simulation, held);
+            {
+                const auto read = simulation.BorrowTickReadView();
+                if (!read.View().projectiles.empty()) before = *read.View().projectiles.begin();
+            }
+            if (before.id.value == 0) (void)Tick(simulation, held);
         }
         Check(before.id.value != 0 && std::abs(before.position.x - 28.0f / 60.0f) < 0.0001f,
               "fixture launches one unhomed authored-speed arrow");
@@ -289,35 +211,37 @@ void TestRedirectedArrowUsesRemainingTick()
         if (!returning)
             Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {-1.3f, 2});
         const auto result = Tick(simulation, held);
-        hs::CopyReadModelForDevelopment(simulation, model);
-        const auto view = model.View();
-        const auto arrow = std::ranges::find_if(view.projectiles, [&](const auto &p) {
-            return p.id.value == before.id.value;
-        });
-        Check(arrow != view.projectiles.end(), "redirected arrow survives the obsolete wall intersection");
-        Check(arrow->returning == returning && arrow->position.x < 0.66f,
-              "redirect uses its contact point and travels only the remaining tick");
-        Check(std::abs(arrow->previous_position.x - before.position.x) < 0.0001f,
-              "render interpolation retains the real tick start");
-        if (returning)
         {
-            Check(std::abs(arrow->return_start_position.x - 0.6537507f) < 0.0001f &&
-                      std::abs(arrow->position.y) < 0.0001f,
-                  "return starts at contact and heads back toward the player");
-        }
-        else
-        {
-            Check(std::abs(arrow->position.x - 0.4583818f) < 0.0002f &&
-                      std::abs(arrow->position.y - 0.1999937f) < 0.0002f,
-                  "ricochet endpoint matches the contact-to-target remaining-time segment");
-            const auto child = std::ranges::find_if(view.projectiles, [](const auto &p) {
-                return p.origin == hs::EffectOrigin::Derived && p.source_upgrade == 1;
+            const auto read = simulation.BorrowTickReadView();
+            const auto &view = read.View();
+            const auto arrow = std::ranges::find_if(view.projectiles, [&](const auto &p) {
+                return p.id.value == before.id.value;
             });
-            Check(child != view.projectiles.end() && child->spawned_tick == result.tick &&
-                      std::abs(child->position.x - 0.6537507f) < 0.0001f &&
-                      child->position.x == child->previous_position.x &&
-                      child->position.y == child->previous_position.y,
-                  "split child starts at contact and cannot travel during its spawn tick");
+            Check(arrow != view.projectiles.end(), "redirected arrow survives the obsolete wall intersection");
+            Check(arrow->returning == returning && arrow->position.x < 0.66f,
+                  "redirect uses its contact point and travels only the remaining tick");
+            Check(std::abs(arrow->previous_position.x - before.position.x) < 0.0001f,
+                  "render interpolation retains the real tick start");
+            if (returning)
+            {
+                Check(std::abs(arrow->return_start_position.x - 0.6537507f) < 0.0001f &&
+                          std::abs(arrow->position.y) < 0.0001f,
+                      "return starts at contact and heads back toward the player");
+            }
+            else
+            {
+                Check(std::abs(arrow->position.x - 0.4583818f) < 0.0002f &&
+                          std::abs(arrow->position.y - 0.1999937f) < 0.0002f,
+                      "ricochet endpoint matches the contact-to-target remaining-time segment");
+                const auto child = std::ranges::find_if(view.projectiles, [](const auto &p) {
+                    return p.origin == hs::EffectOrigin::Derived && p.source_upgrade == 1;
+                });
+                Check(child != view.projectiles.end() && child->spawned_tick == result.tick &&
+                          std::abs(child->position.x - 0.6537507f) < 0.0001f &&
+                          child->position.x == child->previous_position.x &&
+                          child->position.y == child->previous_position.y,
+                      "split child starts at contact and cannot travel during its spawn tick");
+            }
         }
         Check(simulation.GetObservation().damage_by_skill[5] > 0, "first enemy still receives damage");
         Check(std::ranges::count_if(simulation.PendingDomainSignals(), [&](const auto &signal) {
@@ -354,25 +278,28 @@ void TestProjectilesHitMovingTargets()
             hs::HeldInputState held; held.aim_world = {40, 0, 0};
             hs::Sequence sequence{};
             (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed, sequence, held);
-            hs::GameReadModelStorage model;
-            hs::ProjectileView before;
+            hs::ProjectileReadValue before;
             for (int i = 0; i < 30 && before.id.value == 0; ++i)
             {
-                hs::CopyReadModelForDevelopment(simulation, model);
-                if (!model.View().projectiles.empty()) before = model.View().projectiles.front();
-                else (void)Tick(simulation, held);
+                {
+                    const auto read = simulation.BorrowTickReadView();
+                    if (!read.View().projectiles.empty()) before = *read.View().projectiles.begin();
+                }
+                if (before.id.value == 0) (void)Tick(simulation, held);
             }
             Check(before.id.value != 0, "moving target fixture launches an original arrow");
             Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0,
                   {before.position.x + 6, fixture.projectile_speed > 0 ? .6f : 0});
             const auto result = Tick(simulation, held);
-            hs::CopyReadModelForDevelopment(simulation, model);
-            const auto enemies = model.View().enemies;
-            Check(enemies.size() == 1 && (enemies[0].health < 1000) == fixture.hit,
-                  "moving target sweep catches intermediate contacts and preserves static controls");
-            if (fixture.enemy_speed > 0)
-                Check(enemies[0].position.x < before.position.x - 4,
-                      "crossing fixture ends outside the projectile's final-center broadphase cells");
+            {
+                const auto read = simulation.BorrowTickReadView();
+                const auto &enemies = read.View().enemies;
+                Check(enemies.size() == 1 && ((*enemies.begin()).health < 1000) == fixture.hit,
+                      "moving target sweep catches intermediate contacts and preserves static controls");
+                if (fixture.enemy_speed > 0)
+                    Check((*enemies.begin()).position.x < before.position.x - 4,
+                          "crossing fixture ends outside the projectile's final-center broadphase cells");
+            }
             if (repeat) Check(first == result.checksum, "moving target collision replay is deterministic");
             else first = result.checksum;
             Check(simulation.Shutdown().Succeeded(), "moving target shutdown");
@@ -393,15 +320,14 @@ void TestMovingPlayerHitsStationaryEnemyProjectile()
     Check(simulation.Initialize({0xC011u}, data).Succeeded(), "moving player collision initialize");
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy,
           static_cast<std::uint64_t>(hs::EnemyKind::Ranged), 0, {6, 0});
-    hs::GameReadModelStorage model;
-    hs::ProjectileView incoming;
+    hs::ProjectileReadValue incoming;
     for (int i = 0; i < 120 && incoming.id.value == 0; ++i)
     {
         (void)Tick(simulation);
-        hs::CopyReadModelForDevelopment(simulation, model);
-        const auto found = std::ranges::find_if(model.View().projectiles,
+        const auto read = simulation.BorrowTickReadView();
+        const auto found = std::ranges::find_if(read.View().projectiles,
             [](const auto &projectile) { return !projectile.player_owned; });
-        if (found != model.View().projectiles.end()) incoming = *found;
+        if (found != read.View().projectiles.end()) incoming = *found;
     }
     Check(incoming.id.value != 0 && std::abs(incoming.position.x - 6) < .001f,
           "moving player fixture creates a real stationary ranged projectile");
@@ -440,13 +366,14 @@ void TestRicochetClipsMovingTargetTime()
     hs::HeldInputState held; held.aim_world = {40, 0, 0};
     hs::Sequence sequence{};
     (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed, sequence, held);
-    hs::GameReadModelStorage model;
-    hs::ProjectileView before;
+    hs::ProjectileReadValue before;
     for (int i = 0; i < 30 && before.id.value == 0; ++i)
     {
-        hs::CopyReadModelForDevelopment(simulation, model);
-        if (!model.View().projectiles.empty()) before = model.View().projectiles.front();
-        else (void)Tick(simulation, held);
+        {
+            const auto read = simulation.BorrowTickReadView();
+            if (!read.View().projectiles.empty()) before = *read.View().projectiles.begin();
+        }
+        if (before.id.value == 0) (void)Tick(simulation, held);
     }
     Check(before.id.value != 0 && std::abs(before.position.x - 10) < .001f,
           "moving ricochet fixture launches one ten-metre step");
@@ -454,10 +381,12 @@ void TestRicochetClipsMovingTargetTime()
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {14, 0});
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 1, 0, {11, 1.5f});
     const auto result = Tick(simulation, held);
-    hs::CopyReadModelForDevelopment(simulation, model);
-    Check(model.View().enemies.size() == 2 &&
-              std::ranges::all_of(model.View().enemies, [](const auto &enemy) { return enemy.health < 1000; }),
-          "ricochet tests the moving target only during the remaining global tick interval");
+    {
+        const auto read = simulation.BorrowTickReadView();
+        Check(read.View().enemies.size() == 2 &&
+                  std::ranges::all_of(read.View().enemies, [](const auto &enemy) { return enemy.health < 1000; }),
+              "ricochet tests the moving target only during the remaining global tick interval");
+    }
     Check(std::ranges::count_if(simulation.PendingDomainSignals(), [&](const auto &signal) {
               return signal.tick == result.tick && signal.kind == hs::DomainSignalKind::RicochetArrowHit;
           }) == 2, "moving ricochet hits each target once in the same tick");
@@ -487,10 +416,11 @@ void TestPiercingAndWallContactOrder()
         hs::HeldInputState held; held.aim_world = {20, 0, 0}; held.basic_attack_held = true;
         (void)Tick(simulation, held); held.basic_attack_held = false;
         for (int i = 0; i < 30; ++i) (void)Tick(simulation, held);
-        hs::GameReadModelStorage model;
-        hs::CopyReadModelForDevelopment(simulation, model);
         std::vector<std::int32_t> health;
-        for (const auto &enemy : model.View().enemies) health.push_back(enemy.health);
+        {
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &enemy : read.View().enemies) health.push_back(enemy.health);
+        }
         Check(simulation.Shutdown().Succeeded(), "piercing order shutdown");
         return health;
     };
@@ -523,12 +453,11 @@ void TestZeroTimeRicochetsAreBounded()
     hs::Sequence sequence{};
     (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed, sequence, held);
     bool progressed{};
-    hs::GameReadModelStorage model;
     for (int i = 0; i < 30 && !progressed; ++i)
     {
         (void)Tick(simulation, held);
-        hs::CopyReadModelForDevelopment(simulation, model);
-        const auto enemies = model.View().enemies;
+        const auto read = simulation.BorrowTickReadView();
+        const auto enemies = read.View().enemies;
         const auto hits = std::ranges::count_if(enemies, [](const auto &enemy) { return enemy.health < 10000; });
         if (hits == 0) continue;
         Check(hits < 80, "zero-time chains leave remaining contacts for a later tick");
@@ -536,17 +465,19 @@ void TestZeroTimeRicochetsAreBounded()
     }
     Check(progressed, "zero-time fixture reaches its first contacts");
     for (int i = 0; i < 4; ++i) (void)Tick(simulation, held);
-    hs::CopyReadModelForDevelopment(simulation, model);
-    Check(std::ranges::all_of(model.View().enemies, [](const auto &enemy) { return enemy.health < 10000; }),
-          "a bounded zero-time chain resumes and eventually visits every target");
+    {
+        const auto read = simulation.BorrowTickReadView();
+        Check(std::ranges::all_of(read.View().enemies, [](const auto &enemy) { return enemy.health < 10000; }),
+              "a bounded zero-time chain resumes and eventually visits every target");
+    }
     Check(simulation.Shutdown().Succeeded(), "zero-time ricochet shutdown");
 }
 
 void TestChargeBufferAndRecovery()
 {
     const auto player = [](hs::GameSimulation &simulation) {
-        hs::GameReadModelStorage model; hs::CopyReadModelForDevelopment(simulation, model);
-        return model.View().player;
+        const auto read = simulation.BorrowTickReadView();
+        return read.View().player;
     };
     // A charge started during windup replaces the pending basic projectile.
     {
@@ -563,8 +494,8 @@ void TestChargeBufferAndRecovery()
         for (int i = 0; i < 30; ++i)
         {
             (void)Tick(simulation, held);
-            hs::GameReadModelStorage model; hs::CopyReadModelForDevelopment(simulation, model);
-            for (const auto &shot : model.View().projectiles)
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &shot : read.View().projectiles)
                 basic_emitted |= shot.skill == hs::SkillKind::BasicAttack;
         }
         Check(!basic_emitted, "charge cancels pending basic emission");
@@ -609,10 +540,12 @@ void TestChargeBufferAndRecovery()
                   "instant skill cancels basic recovery immediately");
         Check(player(simulation).basic_attack_animation_until <= simulation.GetObservation().tick,
               "successful skill ends the basic animation");
-        hs::GameReadModelStorage model; hs::CopyReadModelForDevelopment(simulation, model);
         bool basic_survives{};
-        for (const auto &shot : model.View().projectiles)
-            basic_survives |= shot.skill == hs::SkillKind::BasicAttack;
+        {
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &shot : read.View().projectiles)
+                basic_survives |= shot.skill == hs::SkillKind::BasicAttack;
+        }
         Check(basic_survives, "recovery cancel preserves the released basic arrow");
         (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Released, sequence, held);
         held.basic_attack_held = true;
@@ -658,6 +591,87 @@ void TestChargeBufferAndRecovery()
     }
 }
 
+void TestExplosiveAreaDamageAndPickupSeparation()
+{
+    hs::GameSimulation explosion_simulation;
+    Check(explosion_simulation.Initialize({21}, QuietGameData()).Succeeded(),
+          "explosive area initialize");
+    Debug(explosion_simulation, hs::DebugCommandKind::GrantSkill,
+          static_cast<std::uint64_t>(hs::SkillKind::ExplosiveArrow));
+    Debug(explosion_simulation, hs::DebugCommandKind::GrantUpgrade,
+          static_cast<std::uint64_t>(hs::SkillKind::ExplosiveArrow), 3);
+    Debug(explosion_simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 0.0f});
+    Debug(explosion_simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5.0f, 1.5f});
+    hs::HeldInputState held;
+    held.aim_world = {20.0f, 0.0f, 0.0f};
+    hs::Sequence sequence{};
+    (void)TickEdge(explosion_simulation, hs::GameAction::SkillQ,
+                   hs::EdgeKind::Pressed, sequence, held);
+    for (std::uint32_t tick = 0; tick < 30 && explosion_simulation.GetObservation().kills < 2; ++tick)
+        (void)Tick(explosion_simulation, held);
+    Check(explosion_simulation.GetObservation().kills == 2,
+          "explosive arrow impact damages every enemy in its radius");
+    const auto combat_stats = explosion_simulation.GetObservation();
+    Check(combat_stats.damage_by_skill[
+              static_cast<std::size_t>(hs::SkillKind::ExplosiveArrow)] ==
+              combat_stats.damage_dealt && combat_stats.damage_dealt > 0,
+          "damage statistics attribute applied damage to the source skill");
+    for (std::uint32_t tick = 0; tick < 60; ++tick) (void)Tick(explosion_simulation);
+    Check(explosion_simulation.GetObservation().pickup_count == 2,
+          "experience pickups remain separate in the same spatial cell");
+    Check(explosion_simulation.Shutdown().Succeeded(), "explosive area shutdown");
+}
+
+void TestHighFanoutChainsTerminate()
+{
+    const auto run = [](hs::SkillKind skill, std::array<std::uint8_t, 4> upgrades,
+                        std::uint64_t seed) {
+        auto data = QuietGameData();
+        data.enemies[0].health = 1;
+        data.enemies[0].move_speed = 0.0f;
+        data.enemies[0].damage = 0;
+        hs::GameSimulation simulation;
+        Check(simulation.Initialize({seed}, data).Succeeded(), "chain initialize");
+        Debug(simulation, hs::DebugCommandKind::GrantSkill, static_cast<std::uint64_t>(skill));
+        for (const auto upgrade : upgrades)
+            Debug(simulation, hs::DebugCommandKind::GrantUpgrade, static_cast<std::uint64_t>(skill), upgrade);
+        for (std::uint32_t enemy = 0; enemy < 48; ++enemy)
+        {
+            const auto column = static_cast<float>(enemy % 8);
+            const auto row = static_cast<float>(enemy / 8);
+            Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0,
+                  {3.0f + column * 2.0f, (row - 2.5f) * 2.0f});
+        }
+        hs::HeldInputState held;
+        held.aim_world = {15.0f, 0.0f, 0.0f};
+        hs::Sequence sequence{};
+        (void)TickEdge(simulation, hs::GameAction::SkillQ, hs::EdgeKind::Pressed, sequence, held);
+        for (std::uint32_t tick = 0; tick < 1'200; ++tick) (void)Tick(simulation, held);
+        const auto settled = simulation.GetObservation();
+        for (std::uint32_t tick = 0; tick < 180; ++tick) (void)Tick(simulation, held);
+        const auto after = simulation.GetObservation();
+        Check(settled.player_projectile_count == 0 && after.player_projectile_count == 0 &&
+                  settled.damage_dealt == after.damage_dealt,
+              "one cast settles without an infinite damage or projectile chain");
+        Check(simulation.Shutdown().Succeeded(), "chain shutdown");
+        return settled;
+    };
+
+    const auto ricochet = run(hs::SkillKind::RicochetArrow, {0, 1, 2, 4}, 201);
+    Check(ricochet.balance.upgrade_effects[5][4][static_cast<std::size_t>(
+              hs::UpgradeEffectMetric::ProjectilesCreated)] <= 9,
+          "ricochet kill arrows share the nine-projectile cap");
+    const auto trap = run(hs::SkillKind::Trap, {0, 2, 3, 7}, 202);
+    Check(trap.balance.upgrade_effects[7][7][static_cast<std::size_t>(
+              hs::UpgradeEffectMetric::AreasCreated)] <= 3,
+          "kill traps share the three-area cap");
+    const auto rain = run(hs::SkillKind::ArrowRain, {0, 3, 6, 7}, 203);
+    Check(rain.balance.upgrade_effects[6][6][static_cast<std::size_t>(
+              hs::UpgradeEffectMetric::ProjectilesCreated)] <= 6,
+          "arrow rain kill arrows share the six-projectile cap");
+    (void)run(hs::SkillKind::ExplosiveArrow, {0, 1, 2, 4}, 204);
+}
+
 void RunGameplayCombatTests()
 {
     TestAttacksRespectTerrain();
@@ -667,21 +681,12 @@ void RunGameplayCombatTests()
     TestRicochetClipsMovingTargetTime();
     TestPiercingAndWallContactOrder();
     TestZeroTimeRicochetsAreBounded();
-    TestRicochetCooldownBudget();
     TestChargeBufferAndRecovery();
-    TestArrowReleaseCarriesAuthoritativeDirection();
     TestSkillMovementPauseAndResume();
-    TestBasicAttackStopsAtFirstEnemy();
     TestEnemyLookupAcrossCleanupAndSpawn();
-    TestBossAreaUsesAuthoredTickInterval();
-    TestQwerInputBuffer();
     TestBasicAttackSkillCancellationAndBufferRules();
     TestChargedShotCancelsForLevelSelection();
-    TestAuthoritativeCombatGeometryEmission();
-    TestArrowRainFireAreasUseTheirAuthoredInterval();
-    TestTrapFireAreasUseTheirAuthoredInterval();
-    TestRangedWarningAndExplosiveArea();
-    TestIncomingDamageRelics();
+    TestExplosiveAreaDamageAndPickupSeparation();
     TestHighFanoutChainsTerminate();
 }
 

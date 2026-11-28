@@ -69,14 +69,20 @@ struct CombatState
     std::vector<Float2> separation_positions;
     struct CollisionHit { std::size_t enemy; float time; };
     std::vector<CollisionHit> collision_hits;
+    struct PendingFireArea
+    {
+        Float2 position{};
+        std::uint64_t cast_id{};
+        SkillKind skill{};
+        std::uint8_t source_upgrade{};
+    };
+    std::vector<PendingFireArea> pending_fire_areas;
 };
 
 struct NavigationState
 {
-    NavigationGrid player_navigation;
     NavigationGrid enemy_navigation;
     NavigationGrid boss_navigation;
-    std::pair<int, int> player_navigation_target{-1, -1};
     std::pair<int, int> enemy_navigation_target{-1, -1};
 };
 

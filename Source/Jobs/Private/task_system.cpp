@@ -176,6 +176,7 @@ bool TaskSystem::Submit(std::shared_ptr<TaskGroup::State> state,
 {
     if (!task)
     {
+        state->SetFailure(ErrorCode::InvalidArgument, "Submit requires a callable.");
         return false;
     }
 
@@ -265,31 +266,14 @@ void TaskSystem::ParallelFor(std::shared_ptr<TaskGroup::State> state,
 
     try
     {
-        if (!impl_->executor)
-        {
-            for (std::size_t begin = 0; begin < count;)
-            {
-                const auto end = begin + std::min(grain, count - begin);
-                const auto submitted = Submit(state,
-                    [&task, begin, end](std::stop_token stop) {
-                        if (!stop.stop_requested()) task(begin, end);
-                    });
-                if (!submitted) break;
-                begin = end;
-            }
-            return;
-        }
-
+        // Submit runs each chunk inline without an executor and skips it once stop is requested.
         auto shared_task =
             std::make_shared<std::move_only_function<void(std::size_t, std::size_t)>>(std::move(task));
         for (std::size_t begin = 0; begin < count;)
         {
             const auto end = begin + std::min(grain, count - begin);
-            const auto submitted = Submit(state, [shared_task, begin, end](std::stop_token stop) {
-                if (!stop.stop_requested())
-                {
-                    (*shared_task)(begin, end);
-                }
+            const auto submitted = Submit(state, [shared_task, begin, end](std::stop_token) {
+                (*shared_task)(begin, end);
             });
             if (!submitted) break;
             begin = end;

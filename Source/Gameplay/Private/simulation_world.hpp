@@ -552,10 +552,6 @@ struct GameSimulation::SimulationWorld
     void StartSkillCooldown(SkillKind skill) noexcept;
     std::optional<EnemyRow> FindEnemy(std::uint64_t id) noexcept;
     std::optional<ConstEnemyRow> FindEnemy(std::uint64_t id) const noexcept;
-    bool IsBoss(ConstEnemyRow enemy) const noexcept;
-    std::uint32_t NormalEnemyCount() const noexcept;
-    std::uint32_t BossCount() const noexcept;
-    std::uint32_t ProjectileCount(bool player_owned) const noexcept;
     void EmitSignal(DomainSignalKind kind, Float2 position,
                     std::uint8_t context = 0);
     void EmitVfx(DomainSignalKind effect, Float2 position,
@@ -655,6 +651,7 @@ struct GameSimulation::SimulationWorld
     void DamageStatusPhase();
     std::uint64_t Heal(std::int32_t amount, bool emit_signal = true);
     void CancelChargedShot(bool released = false) noexcept;
+    void CancelPendingBasicAttack();
     [[nodiscard]] ChargeTickState ChargeTicks() const noexcept;
     std::uint32_t EnemyExperience(ConstEnemyRow enemy) const noexcept;
     void HandleEnemyDeath(EnemyRow enemy);
@@ -711,7 +708,7 @@ struct GameSimulation::SimulationWorld
     bool DispatchPlayerDeathRules();
     void SessionTimerPhase();
     const SpawnStage &CurrentSpawnStage() const noexcept;
-    Float2 SpawnPosition(std::uint64_t salt, bool &used_fallback) const noexcept;
+    Float2 SpawnPosition(std::uint64_t salt, float spawn_radius, bool &used_fallback) const noexcept;
     EnemyKind ChooseEnemyKind(std::uint64_t salt, const SpawnStage &stage) const noexcept;
     void SpawnPhase();
     float SlowMultiplier(ConstEnemyRow enemy) const;

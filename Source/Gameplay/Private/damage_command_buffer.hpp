@@ -39,39 +39,6 @@ struct DamageCommand
     bool shockwave_contact{};
 };
 
-enum class ProcPermission : std::uint8_t
-{
-    Damage = 1u << 0,
-    Status = 1u << 1,
-    ReactiveRule = 1u << 2,
-};
-
-struct ProcContext
-{
-    std::uint64_t root_cast{};
-    EffectOrigin origin{EffectOrigin::Original};
-    std::uint8_t permissions{};
-
-    [[nodiscard]] bool Allows(ProcPermission permission) const noexcept
-    {
-        return (permissions & static_cast<std::uint8_t>(permission)) != 0;
-    }
-};
-
-[[nodiscard]] inline ProcContext MakeProcContext(std::uint64_t cast_id,
-                                                  EffectOrigin origin) noexcept
-{
-    const auto damage = static_cast<std::uint8_t>(ProcPermission::Damage);
-    const auto status = static_cast<std::uint8_t>(ProcPermission::Status);
-    const auto reactive = static_cast<std::uint8_t>(ProcPermission::ReactiveRule);
-    return {cast_id, origin,
-            origin == EffectOrigin::Original
-                ? static_cast<std::uint8_t>(damage | status | reactive)
-                : origin == EffectOrigin::Derived
-                      ? static_cast<std::uint8_t>(damage | status)
-                      : damage};
-}
-
 struct DamageCommandBuffer
 {
     std::vector<DamageCommand> commands;

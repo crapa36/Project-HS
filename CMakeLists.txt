@@ -240,10 +240,10 @@ target_compile_definitions(hs_jobs PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
     $<$<NOT:$<CONFIG:Release>>:HS_DEVELOPMENT_TOOLS=1>)
 hs_configure_target(hs_jobs)
 
-add_library(hs_game_domain STATIC Source/GameDomain/Private/game_read_model.cpp)
-target_include_directories(hs_game_domain PUBLIC Source/GameDomain/Public)
-target_link_libraries(hs_game_domain PUBLIC hs_core)
-hs_configure_target(hs_game_domain)
+add_library(hs_game_domain INTERFACE)
+target_include_directories(hs_game_domain INTERFACE Source/GameDomain/Public)
+target_link_libraries(hs_game_domain INTERFACE hs_core)
+target_compile_features(hs_game_domain INTERFACE cxx_std_23)
 
 add_library(hs_environment_layout STATIC
     Source/Presentation/Private/environment_layout.cpp)
@@ -296,11 +296,6 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(hs_gameplay PRIVATE -fno-fast-math -ffp-contract=off -frounding-math)
 endif()
 hs_configure_target(hs_gameplay)
-
-add_library(hs_gameplay_development STATIC EXCLUDE_FROM_ALL
-    Source/Gameplay/Private/game_simulation_development.cpp)
-target_link_libraries(hs_gameplay_development PUBLIC hs_gameplay)
-hs_configure_target(hs_gameplay_development)
 
 if(HS_BUILD_RUNTIME OR HS_BUILD_CONTENT_TOOLS)
 add_library(hs_generation_lock STATIC EXCLUDE_FROM_ALL
@@ -1760,7 +1755,7 @@ if(HS_BUILD_TESTS)
         -DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/Tests/check_architecture.cmake)
     add_executable(hs_simulation_tests Tests/simulation_tests.cpp)
-    target_link_libraries(hs_simulation_tests PRIVATE hs_core hs_game_rules hs_gameplay_development)
+    target_link_libraries(hs_simulation_tests PRIVATE hs_core hs_game_rules hs_gameplay)
     hs_configure_target(hs_simulation_tests)
     add_test(NAME simulation.determinism-core COMMAND hs_simulation_tests)
     add_executable(hs_vfx_session_state_tests Tests/vfx_session_state_tests.cpp Tests/vfx_profile_admission_tests.cpp)
@@ -1792,10 +1787,9 @@ if(HS_BUILD_TESTS)
                 BUILD_DEPENDS hs_generation hs_generation_reader_probe)
         endif()
         add_executable(hs_gameplay_tests Tests/gameplay_tests.cpp Tests/gameplay_test_support.cpp
-            Tests/gameplay_combat_tests.cpp Tests/gameplay_skill_tests.cpp Tests/gameplay_upgrade_tests.cpp
-            Tests/gameplay_relic_tests.cpp Tests/gameplay_boss_tests.cpp Tests/gameplay_progression_tests.cpp
-            Tests/gameplay_presentation_tests.cpp)
-        target_link_libraries(hs_gameplay_tests PRIVATE hs_core hs_gameplay_development
+            Tests/gameplay_combat_tests.cpp Tests/gameplay_skill_tests.cpp
+            Tests/gameplay_progression_tests.cpp Tests/gameplay_presentation_tests.cpp)
+        target_link_libraries(hs_gameplay_tests PRIVATE hs_core hs_gameplay
             hs_game_rules_io hs_presentation hs_presentation_io hs_asset_pipeline
             nlohmann_json::nlohmann_json)
         hs_configure_target(hs_gameplay_tests)

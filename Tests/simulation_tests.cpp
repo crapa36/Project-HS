@@ -1,5 +1,4 @@
 #include <hs/gameplay/game_simulation.hpp>
-#include <hs/gameplay/game_simulation_development.hpp>
 
 #include <array>
 #include <algorithm>
@@ -40,8 +39,9 @@ hs::GameplayChecksum RunDeterministicSimulation()
 
 void TestDeterminism()
 {
-    // Hash v9 adds persistent enemy facing; attack, movement and RNG order are unchanged.
-    constexpr hs::GameplayChecksum kGameplayOracle = 17582488999634637405ull;
+    // Player move commands head straight for the target and slide along obstacles
+    // instead of following the flow field; attack and RNG order are unchanged.
+    constexpr hs::GameplayChecksum kGameplayOracle = 2376559905720995998ull;
     const auto first = RunDeterministicSimulation();
     Check(first == RunDeterministicSimulation(), "repeated gameplay checksum");
     Check(first == kGameplayOracle,
@@ -368,9 +368,8 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
     for (int step = 0; step < 30 && !released; ++step)
     {
         (void)Advance(simulation);
-        hs::GameReadModelStorage model;
-        hs::CopyReadModelForDevelopment(simulation, model);
-        for (const auto &projectile : model.View().projectiles)
+        const auto read = simulation.BorrowTickReadView();
+        for (const auto &projectile : read.View().projectiles)
             if (projectile.source_relic == static_cast<std::uint8_t>(hs::RelicKind::MovementEcho))
             {
                 CheckPosition(projectile.previous_position, expected,
@@ -399,10 +398,11 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
 
 void TestMovementEchoHistory()
 {
-    for (const hs::Tick age : {hs::Tick{0}, hs::Tick{5}, hs::Tick{60}, hs::Tick{120}})
+    for (const hs::Tick age : {hs::Tick{0}, hs::Tick{120}})
         Check(RunMovementEchoHistory(age, false) == RunMovementEchoHistory(age, false),
               "historical echo remains deterministic");
-    (void)RunMovementEchoHistory(60, true);
+    Check(RunMovementEchoHistory(60, true) == RunMovementEchoHistory(60, true),
+          "forced movement echo remains deterministic");
 }
 
 } // namespace

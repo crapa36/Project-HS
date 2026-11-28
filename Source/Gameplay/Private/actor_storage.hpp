@@ -97,6 +97,8 @@ struct ProjectileMotion
 {
     Float2 position{};
     Float2 previous_position{};
+    // Where the projectile was fired; presentation keeps its flight height from here.
+    Float2 launch_position{};
     Float2 velocity{};
     // Preserve the assigned magnitude instead of remeasuring rounded velocity during homing.
     float speed{};
