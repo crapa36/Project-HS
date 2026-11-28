@@ -19,6 +19,12 @@ float MaximumEnemyCollisionRadius(const SimulationRules &rules) noexcept
     return maximum;
 }
 
+float EnemyCollisionRadius(const SimulationRules &rules, const EnemyLife &life) noexcept
+{
+    return life.boss ? rules.boss_common.collision_radius
+                     : rules.enemies[static_cast<std::size_t>(life.kind)].collision_radius;
+}
+
 void BeginStatusEpisode(EnemyRow enemy, std::size_t index, Tick tick) noexcept
 {
     bool active=false;
@@ -292,26 +298,6 @@ std::optional<ConstEnemyRow> GameSimulation::SimulationWorld::FindEnemy(std::uin
     return store[static_cast<std::size_t>(found - store.ids.begin())];
 }
 
-std::uint32_t GameSimulation::SimulationWorld::NormalEnemyCount() const noexcept
-{
-    return static_cast<std::uint32_t>(std::ranges::count_if(
-        actors.enemies, [](ConstEnemyRow enemy) { return !enemy.life.boss && !enemy.life.dead; }));
-}
-
-std::uint32_t GameSimulation::SimulationWorld::BossCount() const noexcept
-{
-    return static_cast<std::uint32_t>(std::ranges::count_if(
-        actors.enemies, [](ConstEnemyRow enemy) { return enemy.life.boss && !enemy.life.dead; }));
-}
-
-std::uint32_t GameSimulation::SimulationWorld::ProjectileCount(bool player_owned) const noexcept
-{
-    return static_cast<std::uint32_t>(std::ranges::count_if(
-        actors.projectiles, [player_owned](ConstProjectileRow projectile) {
-            return projectile.combat.player_owned == player_owned && !projectile.combat.dead;
-        }));
-}
-
 std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(SkillKind skill, Float2 position, Float2 direction,
                                 float coefficient, EffectOrigin origin,
                                 std::uint64_t cast_id,
@@ -334,7 +320,8 @@ std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(Ski
     PreparedProjectile projectile;
     projectile.id = AllocateEntityId();
     projectile.combat.player_owned = player_owned;
-    projectile.motion.position = projectile.motion.previous_position = position;
+    projectile.motion.position = projectile.motion.previous_position =
+        projectile.motion.launch_position = position;
     projectile.combat.spawned_tick = tick;
     const auto normalized = Normalize(direction);
     projectile.motion.speed = player_owned ? projectile_speed
@@ -521,9 +508,7 @@ void GameSimulation::SimulationWorld::QueueDamage(std::uint64_t target, std::int
                           static_cast<std::uint64_t>(std::max(0, amount)));
         return;
     }
-    const auto proc = MakeProcContext(cast_id, origin);
-    if (!proc.Allows(ProcPermission::Damage)) return;
-    if (!proc.Allows(ProcPermission::Status))
+    if (origin == EffectOrigin::DamageOverTime)
     {
         bleed = 0;
         burn = false;
@@ -532,7 +517,7 @@ void GameSimulation::SimulationWorld::QueueDamage(std::uint64_t target, std::int
     }
     combat_state.combat.Enqueue({++damage_sequence, target,
                   std::max(rules.stats.combat.minimum_final_damage, amount), skill,
-                 origin, proc.root_cast, source_upgrade, source_relic, source_enemy,
+                 origin, cast_id, source_upgrade, source_relic, source_enemy,
                  bleed, burn, slow, slow_duration, {}, {}, 0,
                  originating_area_id, incoming_direction, impact_position,
                  shockwave_contact});
@@ -550,8 +535,7 @@ void GameSimulation::SimulationWorld::QueueAreaDamage(Float2 position, float rad
     for (const auto row : combat_state.area_query.rows)
     {
         const auto enemy = actors.enemies[row];
-        if (!enemy.life.dead && DistanceSquared(position, enemy.motion.position) <= radius * radius &&
-            SegmentClear2D(position, enemy.motion.position, 0.0f, rules.arena_boundary, ArenaObstacles()))
+        if (!enemy.life.dead && DistanceSquared(position, enemy.motion.position) <= radius * radius)
         {
             QueueDamage(enemy.id.value, damage, skill, origin, cast_id, bleed, burn,
                        slow, slow_duration, source_upgrade, source_relic,
@@ -734,7 +718,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
         if (HasUpgrade(mask, 1))
         {
             const auto &second_fan = multishot.delayed_second_fan;
-            ScheduleAction({tick + second_fan.delay_ticks, ScheduledKind::Volley,
+            ScheduleAction({tick + skill_release_ticks + second_fan.delay_ticks, ScheduledKind::Volley,
                       skill, actors.player.position, actors.player.aim,
                       second_fan.damage_multiplier_per_arrow, 0.0f, 0.0f,
                       static_cast<std::uint8_t>(second_fan.projectile_count),
@@ -1037,18 +1021,7 @@ bool GameSimulation::SimulationWorld::TryBeginSkill(SkillKind skill)
         {
             return false;
         }
-        if (actors.player.basic_attack_cast_id != 0 &&
-            tick < actors.player.basic_attack_release_tick)
-        {
-            const auto basic_cast = actors.player.basic_attack_cast_id;
-            std::erase_if(combat_state.scheduled_actions, [basic_cast](const auto &action) {
-                return action.cast_id == basic_cast;
-            });
-            if (combat_state.scheduled_actions.empty())
-                combat_state.next_scheduled_sequence = 0;
-            actors.player.basic_attack_cast_id = 0;
-            actors.player.basic_attack_release_tick = 0;
-        }
+        CancelPendingBasicAttack();
         actors.player.basic_attack_animation_until = tick;
         actors.player.charging = true;
         actors.player.charging_skill = skill;
@@ -1242,6 +1215,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                     shot->motion.speed = action.speed;
                     shot->motion.velocity = Multiply(Normalize(shot->motion.velocity), shot->motion.speed);
                     shot->motion.remaining_range = rules.boss_common.projectile_range;
+                    shot->motion.radius = rules.boss_common.projectile_collision_radius;
                 }
             }
         }
@@ -1378,13 +1352,8 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                                       UpgradeVisualStage::Spawn, projectile->motion.position,
                                       Normalize(projectile->motion.velocity), projectile->combat.cast_id,
                                       projectile->id.value);
-                if (action.source_upgrade == 0)
-                {
-                    ++actors.player.basic_sequence;
-                    if (Metrics().CapturesAttackCounts())
-                        ++Metrics().skill_uses[
-                            static_cast<std::size_t>(SkillKind::BasicAttack)];
-                }
+                // The cast already counted this attack; the delayed third arrow is a follow-up,
+                // not another cast, so it must not advance the cadence counter again.
                 ++actors.player.basic_arrow_sequence;
                 if (HasUpgrade(action.upgrade_mask, 4) &&
                     actors.player.basic_arrow_sequence %
@@ -1456,10 +1425,11 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                 EmitVfx(DomainSignalKind::MultiShotCast, action.position,
                         action.direction, 1.0f, 1.1f, 0, 0, geometry);
             }
-            const auto fan_angle = action.skill == SkillKind::MultiShot
-                                       ? rules.skills[static_cast<std::size_t>(
-                                             SkillKind::MultiShot)].fan_angle_degrees
-                                       : 0.0f;
+            const auto fan_angle =
+                action.skill != SkillKind::MultiShot ? 0.0f
+                : action.origin == EffectOrigin::Derived && action.source_upgrade == 0
+                    ? rules.upgrades.multishot.delayed_second_fan.fan_angle_degrees
+                    : rules.skills[static_cast<std::size_t>(SkillKind::MultiShot)].fan_angle_degrees;
             const auto fan_step = action.projectile_count > 1
                                        ? fan_angle /
                                              static_cast<float>(action.projectile_count - 1)
@@ -1558,6 +1528,9 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                    tick < actors.player.active_cast_tick;
     if (actors.player.retreat_landing_pending && tick >= actors.player.retreat_until)
     {
+        // Movement skills pass over obstacles; landing resolves to the nearest free edge.
+        actors.player.position = ProjectOutsideObstacles(
+            actors.player.position, rules.stats.player_collision_radius, ArenaObstacles());
         if (actors.player.forced_move_skill == SkillKind::RetreatShot)
             EmitVfx(DomainSignalKind::RetreatLanded, actors.player.position,
                     actors.player.facing,
@@ -1627,9 +1600,11 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                                 .delayed_second_retreat_and_arrow
                                                 .additional_move_distance),
                                   rules.stats.player_collision_radius,
-                                  rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
-            actors.player.position = ClampToArena(rules.arena_boundary, actors.player.position,
-                                                   rules.stats.player_collision_radius);
+                                  rules.arena_boundary, {}, &actors.player.tick_motion);
+            actors.player.position = ProjectOutsideObstacles(
+                ClampToArena(rules.arena_boundary, actors.player.position,
+                             rules.stats.player_collision_radius),
+                rules.stats.player_collision_radius, ArenaObstacles());
         }
         RecordUpgradeDisplacement(SkillKind::RetreatShot, 7, before,
                                   actors.player.position);
@@ -1673,24 +1648,12 @@ void GameSimulation::SimulationWorld::MovementPhase()
         actors.player.position = MoveDisc2D(actors.player.position,
                                      Multiply(actors.player.retreat_velocity, kTickSeconds),
                                      rules.stats.player_collision_radius,
-                                     rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
+                                     rules.arena_boundary, {}, &actors.player.tick_motion);
     }
     else if (!second_retreat && !config.scenario.player_stationary && actors.player.has_move_target && !stationary_attack)
     {
-        const auto direct_path = SegmentClear2D(actors.player.position, actors.player.move_target,
-                                                rules.stats.player_collision_radius,
-                                                rules.arena_boundary, ArenaObstacles());
-        const auto target_cell = navigation.player_navigation.Cell(actors.player.move_target);
-        if (!direct_path && target_cell != navigation.player_navigation_target)
-        {
-            navigation.player_navigation.RebuildFlow(actors.player.move_target);
-            navigation.player_navigation_target = target_cell;
-        }
-        const auto waypoint = direct_path
-                                  ? actors.player.move_target
-                                  : navigation.player_navigation.NextWaypoint(actors.player.position,
-                                                                   actors.player.move_target);
-        const auto delta = Subtract(waypoint, actors.player.position);
+        // Head straight for the target and slide along whatever obstacle is in the way.
+        const auto delta = Subtract(actors.player.move_target, actors.player.position);
         const auto charge_multiplier = actors.player.charging
                                            ? rules.skills[static_cast<std::size_t>(
                                                  SkillKind::ChargedShot)]
@@ -1699,11 +1662,16 @@ void GameSimulation::SimulationWorld::MovementPhase()
         const auto step = EffectiveMoveSpeed() * charge_multiplier * kTickSeconds;
         if (LengthSquared(delta) > step * step)
         {
+            const auto before = actors.player.position;
             actors.player.position = MoveDisc2D(actors.player.position,
                                          Multiply(Normalize(delta), step),
                                          rules.stats.player_collision_radius,
                                          rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
-            actors.player.facing = Normalize(delta, actors.player.facing);
+            const auto moved = Subtract(actors.player.position, before);
+            // Pressed into a pocket the slide cannot leave: stop instead of pushing in place.
+            if (LengthSquared(moved) < step * step * 0.01f)
+                actors.player.has_move_target = false;
+            actors.player.facing = Normalize(moved, Normalize(delta, actors.player.facing));
         }
         else
         {
@@ -1738,6 +1706,12 @@ void GameSimulation::SimulationWorld::MovementPhase()
     }
     const bool forced_motion = tick < actors.player.retreat_until;
     const bool locomotion_moving = !forced_motion && moved > 0.0f;
+    // Moving before the arrow leaves the bow cancels the motion and its shot.
+    if (locomotion_moving && tick < actors.player.basic_attack_release_tick)
+    {
+        CancelPendingBasicAttack();
+        actors.player.basic_attack_animation_until = tick;
+    }
     if (forced_motion || locomotion_moving)
         actors.player.movement_stopped_tick = 0;
     else if (actors.player.locomotion_moving)
@@ -1766,34 +1740,27 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                   UpgradeEffectMetric::EffectActiveTicks);
         }
         enemy.motion.previous_position = enemy.motion.position;
+        const auto enemy_radius = EnemyCollisionRadius(rules, enemy.life);
         if (enemy.motion.displacement_ticks > 0)
         {
             enemy.motion.velocity = Multiply(enemy.motion.displacement_per_tick, 1.0f / kTickSeconds);
-            const auto radius = enemy.life.boss ? rules.boss_common.collision_radius
-                                           : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
             enemy.motion.position = MoveDisc2D(enemy.motion.position, enemy.motion.displacement_per_tick,
-                                        radius, rules.arena_boundary, ArenaObstacles(), &enemy.motion.tick_motion);
+                                        enemy_radius, rules.arena_boundary, ArenaObstacles(), &enemy.motion.tick_motion);
             if (--enemy.motion.displacement_ticks == 0) enemy.motion.displacement_per_tick = {};
         }
         else
         {
-            const auto radius = enemy.life.boss ? rules.boss_common.collision_radius
-                                           : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
             enemy.motion.position = MoveDisc2D(enemy.motion.position,
-                                        Multiply(enemy.motion.velocity, kTickSeconds), radius,
+                                        Multiply(enemy.motion.velocity, kTickSeconds), enemy_radius,
                                         rules.arena_boundary, ArenaObstacles(), &enemy.motion.tick_motion);
         }
-        const auto enemy_radius = enemy.life.boss ? rules.boss_common.collision_radius
-                                             : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
         enemy.motion.position = ClampToArena(rules.arena_boundary, enemy.motion.position, enemy_radius);
         enemy.motion.tick_motion.final_position = enemy.motion.position;
         if (enemy.life.boss && tick < enemy.action.dash_until && !enemy.action.dash_hit &&
             SegmentCircle(enemy.motion.previous_position, enemy.motion.position,
                           actors.player.position,
                           rules.boss_common.collision_radius +
-                              rules.stats.player_collision_radius) &&
-            SegmentClear2D(enemy.motion.position, actors.player.position, 0.0f,
-                           rules.arena_boundary, ArenaObstacles()))
+                              rules.stats.player_collision_radius))
         {
             QueueDamage(0, enemy.action.dash_damage, SkillKind::Count,
                        EffectOrigin::Original, enemy.action.attack_cast_id, 0, false,
@@ -1801,24 +1768,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
                        static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
                        Normalize(Subtract(actors.player.position, enemy.motion.position)));
             enemy.action.dash_hit = true;
-        }
-        if (enemy.life.boss && enemy.action.attacking && tick >= enemy.action.attack_resolve)
-        {
-            const auto contact_radius =
-                rules.boss_common.collision_radius + rules.stats.player_collision_radius;
-            if (DistanceSquared(enemy.motion.position, actors.player.position) <=
-                contact_radius * contact_radius &&
-                SegmentClear2D(enemy.motion.position, actors.player.position, 0.0f,
-                               rules.arena_boundary, ArenaObstacles()))
-            {
-                QueueDamage(0, enemy.cold.damage, SkillKind::Count,
-                           EffectOrigin::Original, enemy.action.attack_cast_id, 0, false,
-                           0.0f, 0, kNoTelemetrySource, kNoTelemetrySource,
-                           static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
-                           Normalize(Subtract(actors.player.position, enemy.motion.position)));
-            }
-            enemy.action.attacking = false;
-            enemy.motion.velocity = {};
         }
     }
     for (auto projectile : actors.projectiles)
@@ -1874,11 +1823,14 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
         const auto delta = Subtract(positions[left], positions[right]);
         const auto distance_squared = LengthSquared(delta);
         if (distance_squared >= 0.64f) return;
-        const auto direction = distance_squared > 0.0000000001f ? Normalize(delta)
+        // One sqrt serves both the direction and the push; the branches match Normalize.
+        const auto distance = std::sqrt(distance_squared);
+        const auto direction = distance_squared > 0.0000000001f
+            ? (distance > 0.00001f ? Float2{delta.x / distance, delta.y / distance}
+                                   : Float2{0.0f, 1.0f})
             : Float2{actors.enemies[left].id.value < actors.enemies[right].id.value
                          ? -1.0f : 1.0f, 0.0f};
-        const auto push = Multiply(direction,
-                                   (0.8f - std::sqrt(distance_squared)) * 0.5f);
+        const auto push = Multiply(direction, (0.8f - distance) * 0.5f);
         positions[left] = Add(positions[left], push);
         positions[right] = Subtract(positions[right], push);
     };
@@ -1921,8 +1873,7 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
     {
         auto enemy = actors.enemies[index];
         enemy.motion.position = positions[index];
-        const auto radius = enemy.life.boss ? rules.boss_common.collision_radius
-                                       : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
+        const auto radius = EnemyCollisionRadius(rules, enemy.life);
         enemy.motion.position = ProjectOutsideObstacles(
             ClampToArena(rules.arena_boundary, enemy.motion.position, radius),
             radius, ArenaObstacles());
@@ -2007,8 +1958,6 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
     }
     auto bleed = projectile.combat.bleed_stacks;
     auto burn = projectile.combat.burn;
-    auto slow = 0.0f;
-    auto slow_duration = Tick{};
     auto damage_upgrade = projectile.combat.source_upgrade;
     if (damage_upgrade == kNoTelemetrySource &&
         projectile.combat.skill == SkillKind::BasicAttack &&
@@ -2058,7 +2007,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         bleed = std::max<std::uint8_t>(bleed, 1);
     }
     const auto multi_hit_limit = projectile.combat.skill == SkillKind::MultiShot
-        ? 2u
+        ? unsigned{rules.skills[static_cast<std::size_t>(SkillKind::MultiShot)].maximum_hits_per_target}
         : std::numeric_limits<unsigned>::max();
     if (cast_hit <= multi_hit_limit)
     {
@@ -2087,7 +2036,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
             projectile.combat.explosion_radius <= 0.0f)
         {
             QueueDamage(enemy.id.value, damage, projectile.combat.skill, projectile.combat.origin,
-                       projectile.combat.cast_id, bleed, burn, slow, slow_duration,
+                       projectile.combat.cast_id, bleed, burn, 0.0f, 0,
                        damage_upgrade, projectile.combat.source_relic);
             if (projectile.combat.skill == SkillKind::ChargedShot)
             {
@@ -2105,19 +2054,18 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                     event.amplified_damage[index] =
                         RoundFinalDamage(EffectiveAttack() * coefficient, rules);
                 };
-                const auto decay = 1.0f;
                 if (HasUpgrade(projectile.combat.upgrade_mask, 1))
                     add_amplifier(
                         0, (charge_upgrades.extended_full_charge_explosion
                                 .maximum_damage_multiplier -
                             charged.maximum_damage_multiplier) *
-                               projectile.combat.charge_ratio * decay);
+                               projectile.combat.charge_ratio);
                 if (HasUpgrade(projectile.combat.upgrade_mask, 3))
                     add_amplifier(2,
                                    (charge_upgrades.increase_minimum_charge_damage
                                         .minimum_damage_multiplier -
                                     charged.minimum_damage_multiplier) *
-                                      (1.0f - projectile.combat.charge_ratio) * decay);
+                                      (1.0f - projectile.combat.charge_ratio));
             }
         }
     }
@@ -2139,22 +2087,19 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         RecordUpgradeEffect(SkillKind::BasicAttack, 5,
                             UpgradeEffectMetric::SlowTargetTicks,
                              slow_rule.slow_duration_ticks);
-        const auto longest = std::ranges::max_element(actors.player.cooldowns);
-        if (longest != actors.player.cooldowns.end())
-        {
-            const auto before = *longest;
-            *longest = *longest > slow_rule.cooldown_reduction_ticks
-                           ? *longest - slow_rule.cooldown_reduction_ticks
-                           : 0;
-            RecordUpgradeEffect(SkillKind::BasicAttack, 5,
-                                UpgradeEffectMetric::CooldownTicksSaved,
-                                before - *longest);
-            if (before > *longest)
-                EmitUpgradeVisual(SkillKind::BasicAttack, 6,
-                                  UpgradeVisualStage::Spawn, actors.player.position,
-                                  actors.player.aim, projectile.combat.cast_id,
-                                  kPlayerRenderId);
-        }
+        auto &longest = *std::ranges::max_element(actors.player.cooldowns);
+        const auto before = longest;
+        longest = longest > slow_rule.cooldown_reduction_ticks
+                      ? longest - slow_rule.cooldown_reduction_ticks
+                      : 0;
+        RecordUpgradeEffect(SkillKind::BasicAttack, 5,
+                            UpgradeEffectMetric::CooldownTicksSaved,
+                            before - longest);
+        if (before > longest)
+            EmitUpgradeVisual(SkillKind::BasicAttack, 6,
+                              UpgradeVisualStage::Spawn, actors.player.position,
+                              actors.player.aim, projectile.combat.cast_id,
+                              kPlayerRenderId);
     }
     if (projectile.combat.skill == SkillKind::PiercingShot &&
         HasUpgrade(projectile.combat.upgrade_mask, 6) && !enemy.life.boss)
@@ -2166,7 +2111,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         QueueEnemyDisplacement(enemy, displacement);
         EmitVfx(DomainSignalKind::Push, before,
                 Normalize(projectile.motion.velocity), 1.0f,
-                enemy.life.boss ? 1.4f : 0.75f);
+                0.75f);
         EmitUpgradeVisual(SkillKind::PiercingShot, 6,
                           UpgradeVisualStage::Resolve, before,
                           Normalize(projectile.motion.velocity), projectile.combat.cast_id,
@@ -2664,9 +2609,7 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
         {
             if (!enemy.life.dead && !enemy.life.boss &&
                 DistanceSquared(projectile.motion.position, enemy.motion.position) <=
-                    pull.pull_radius * pull.pull_radius &&
-                    SegmentClear2D(projectile.motion.position, enemy.motion.position, 0.0f,
-                                   rules.arena_boundary, ArenaObstacles()))
+                    pull.pull_radius * pull.pull_radius)
             {
                 const auto before = enemy.motion.position;
                 const auto delta = Subtract(projectile.motion.position, enemy.motion.position);
@@ -2709,8 +2652,7 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
             {
                 const auto position = Add(projectile.motion.position, Multiply(
                     Rotate({0.0f, 1.0f}, index * satellite.angular_spacing), satellite.placement_radius));
-                if (!SegmentClear2D(projectile.motion.position, position, 0.0f,
-                                    rules.arena_boundary, ArenaObstacles()))
+                if (!ContainsArenaPoint(rules.arena_boundary, position, 0.0f))
                     continue;
                 ScheduleAction({tick + satellite.delay_ticks, ScheduledKind::Explosion, projectile.combat.skill,
                           position,
@@ -2771,9 +2713,7 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                 if (blood_explosions >= blood.maximum_explosions_per_cast) break;
                 if (!enemy.life.dead &&
                     DistanceSquared(projectile.motion.position, enemy.motion.position) <=
-                        blood.radius * blood.radius &&
-                    SegmentClear2D(projectile.motion.position, enemy.motion.position, 0.0f,
-                                   rules.arena_boundary, ArenaObstacles()))
+                        blood.radius * blood.radius)
                 {
                     if (enemy.status.bleed_count == 0)
                         ApplyBleed(enemy, EffectiveAttack(), static_cast<std::uint8_t>(blood.bleed_stacks),
@@ -2822,6 +2762,7 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
 void GameSimulation::SimulationWorld::CollisionHitPhase()
 {
     const auto initial_projectile_count = actors.projectiles.size();
+    const auto largest_enemy_radius = MaximumEnemyCollisionRadius(rules);
     for (std::size_t projectile_index = 0;
          projectile_index < initial_projectile_count; ++projectile_index)
     {
@@ -2835,25 +2776,16 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
         std::uint32_t redirects{};
         for (;;)
         {
-            const auto wall_time = FirstObstacleHitTime(segment_start,
-                segment_end, projectile.motion.radius, ArenaObstacles());
-            const auto reachable_end = wall_time <= 1.0f
-                ? Add(segment_start, Multiply(Subtract(segment_end, segment_start), wall_time))
-                : segment_end;
+            // Arena obstacles never stop attacks; projectiles fly over them.
             bool redirected{};
             if (projectile.combat.player_owned)
             {
-                const auto largest_enemy_radius = std::max(
-                    rules.boss_common.collision_radius,
-                    std::max(rules.enemies[static_cast<std::size_t>(EnemyKind::Melee)].collision_radius,
-                             std::max(rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)].collision_radius,
-                                      rules.enemies[static_cast<std::size_t>(EnemyKind::Suicide)].collision_radius)));
                 const auto margin = projectile.motion.radius + largest_enemy_radius;
                 CollectEnemies(
-                    {std::min(segment_start.x, reachable_end.x) - margin,
-                     std::min(segment_start.y, reachable_end.y) - margin},
-                    {std::max(segment_start.x, reachable_end.x) + margin,
-                     std::max(segment_start.y, reachable_end.y) + margin},
+                    {std::min(segment_start.x, segment_end.x) - margin,
+                     std::min(segment_start.y, segment_end.y) - margin},
+                    {std::max(segment_start.x, segment_end.x) + margin,
+                     std::max(segment_start.y, segment_end.y) + margin},
                     combat_state.collision_query,false);
                 const auto &candidates = combat_state.collision_query.rows;
                 auto &hits = combat_state.collision_hits;
@@ -2862,11 +2794,10 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 {
                     const auto enemy = actors.enemies[index];
                     if(enemy.life.dead||AlreadyHit(projectile,enemy.id.value)) continue;
-                    const auto radius = enemy.life.boss ? rules.boss_common.collision_radius
-                        : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
+                    const auto radius = EnemyCollisionRadius(rules, enemy.life);
                     const auto hit_time=MovingDiscHitTime(segment_start,segment_end,
                         enemy.motion.tick_motion,projectile.motion.radius+radius,elapsed_fraction);
-                    if(hit_time<=1.0f&&hit_time<wall_time) hits.push_back({index,hit_time});
+                    if(hit_time<=1.0f) hits.push_back({index,hit_time});
                 }
                 std::ranges::sort(hits, [&](const auto &left, const auto &right) {
                     if (left.time != right.time) return left.time < right.time;
@@ -2880,7 +2811,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     const auto actor_time = hit.time;
                     // A return clears hit_ids, but its departure contact is not a new hit.
                     if (actor_time == 0.0f && enemy.id.value == redirect_target) continue;
-                    if (actor_time <= 1.0f && actor_time < wall_time)
+                    if (actor_time <= 1.0f)
                     {
                         const auto contact_position = Add(
                             segment_start,
@@ -2906,7 +2837,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
             else if (const auto actor_time = MovingDiscHitTime(segment_start,
                      segment_end, actors.player.tick_motion,
                      projectile.motion.radius + rules.stats.player_collision_radius);
-                 actor_time <= 1.0f && actor_time < wall_time)
+                 actor_time <= 1.0f)
             {
                 const auto contact_position = Add(
                     segment_start,
@@ -2933,18 +2864,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 projectile.motion.remaining_range -= Length(step);
                 continue;
             }
-            projectile.motion.position = reachable_end;
-            if (wall_time <= 1.0f)
-            {
-                if (const auto impact = ProjectileImpactKind(projectile);
-                    impact != DomainSignalKind::Count)
-                    EmitVfx(impact, projectile.motion.position,
-                            {projectile.motion.velocity.x, projectile.motion.velocity.y}, 1.0f,
-                            projectile.combat.player_owned ? 1.05f : 0.45f, 0, 0,
-                            ProjectileImpactGeometry(projectile));
-                ExplodeProjectile(projectile);
-                projectile.combat.dead = true;
-            }
+            projectile.motion.position = segment_end;
             break;
         }
         if (projectile.combat.dead) continue;
@@ -3066,14 +2986,8 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
         }
     }
 
-    struct PendingFireArea
-    {
-        Float2 position{};
-        std::uint64_t cast_id{};
-        SkillKind skill{};
-        std::uint8_t source_upgrade{};
-    };
-    std::vector<PendingFireArea> pending_fire_areas;
+    auto &pending_fire_areas = combat_state.pending_fire_areas;
+    pending_fire_areas.clear();
     const auto initial_area_count = actors.areas.size();
     for (std::size_t area_index = 0; area_index < initial_area_count; ++area_index)
     {
@@ -3119,8 +3033,6 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 }
                 if (!safe &&
                     std::abs(Length(delta) - radius) <= area.ring_half_width &&
-                    SegmentClear2D(area.position, actors.player.position, 0.0f,
-                                   rules.arena_boundary, ArenaObstacles()) &&
                     IncrementAreaHit(area.id.value, 0) == 1)
                 {
                     QueueDamage(0, area.damage, SkillKind::Count,
@@ -3131,9 +3043,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 }
             }
             else if (DistanceSquared(area.position, actors.player.position) <=
-                     area.radius * area.radius &&
-                     SegmentClear2D(area.position, actors.player.position, 0.0f,
-                                    rules.arena_boundary, ArenaObstacles()))
+                     area.radius * area.radius)
             {
                 QueueDamage(0, area.damage, SkillKind::Count,
                            area.origin, area.cast_id, 0, false, 0.0f, 0,
@@ -3144,22 +3054,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
         }
         else if (area.kind == AreaKind::Trap)
         {
-            std::optional<EnemyRow> visible_target{};
-            auto nearest_distance = area.radius * area.radius;
-            CollectEnemies(area.position,area.radius,combat_state.area_query);
-            for (const auto row:combat_state.area_query.rows)
-            {
-                auto candidate=actors.enemies[row];
-                const auto distance = DistanceSquared(area.position, candidate.motion.position);
-                if (!candidate.life.dead && distance <= nearest_distance &&
-                    SegmentClear2D(area.position, candidate.motion.position, 0.0f,
-                                   rules.arena_boundary, ArenaObstacles()))
-                {
-                    visible_target.emplace(candidate);
-                    nearest_distance = distance;
-                }
-            }
-            if (auto target = visible_target)
+            if (auto target = NearestEnemy(area.position, area.radius))
             {
                 bool pull_displaced = false;
                 if (HasUpgrade(area.upgrade_mask, 6))
@@ -3172,9 +3067,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                         auto enemy=actors.enemies[row];
                         if (!enemy.life.dead && !enemy.life.boss &&
                             DistanceSquared(area.position, enemy.motion.position) <=
-                                area.effect_radius * area.effect_radius &&
-                            SegmentClear2D(area.position, enemy.motion.position, 0.0f,
-                                           rules.arena_boundary, ArenaObstacles()))
+                                area.effect_radius * area.effect_radius)
                         {
                             const auto delta = Subtract(area.position, enemy.motion.position);
                             const auto before = enemy.motion.position;
@@ -3284,29 +3177,15 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
             {
                 auto enemy=actors.enemies[row];
                 if (enemy.life.dead) continue;
-                Float2 visibility_origin = area.position;
                 bool inside = DistanceSquared(area.position, enemy.motion.position) <=
                               area.radius * area.radius;
                 if (area.half_length > 0.0f)
                 {
-                    const auto segment = Subtract(trail_to, trail_from);
-                    const auto offset = Subtract(enemy.motion.position, trail_from);
-                    const auto length_squared = LengthSquared(segment);
-                    const auto along = length_squared > 0.0f
-                        ? std::clamp((offset.x * segment.x + offset.y * segment.y) /
-                                         length_squared, 0.0f, 1.0f)
-                        : 0.0f;
-                    visibility_origin = Add(trail_from, Multiply(segment, along));
-                    const auto enemy_radius = enemy.life.boss
-                        ? rules.boss_common.collision_radius
-                        : rules.enemies[static_cast<std::size_t>(enemy.life.kind)]
-                              .collision_radius;
+                    const auto enemy_radius = EnemyCollisionRadius(rules, enemy.life);
                     inside = SegmentCircle(trail_from, trail_to, enemy.motion.position,
                                            area.radius + enemy_radius);
                 }
-                if (inside &&
-                    SegmentClear2D(visibility_origin, enemy.motion.position, 0.0f,
-                                   rules.arena_boundary, ArenaObstacles()))
+                if (inside)
                 {
                     BeginStatusEpisode(enemy, 2, tick);
                     enemy.status.slows.push_back(
@@ -3351,9 +3230,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 {
                     auto enemy=actors.enemies[row];
                     if (enemy.life.dead || DistanceSquared(area.position, enemy.motion.position) >
-                                          area.radius * area.radius ||
-                        !SegmentClear2D(area.position, enemy.motion.position, 0.0f,
-                                        rules.arena_boundary, ArenaObstacles()))
+                                          area.radius * area.radius)
                     {
                         continue;
                     }
@@ -3479,14 +3356,9 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     {
                         const auto enemy=actors.enemies[row];
                         if (enemy.life.dead) continue;
-                        const auto enemy_radius = enemy.life.boss
-                                                      ? rules.boss_common.collision_radius
-                                                      : rules.enemies[static_cast<std::size_t>(enemy.life.kind)]
-                                                            .collision_radius;
+                        const auto enemy_radius = EnemyCollisionRadius(rules, enemy.life);
                         if (SegmentCircle(from, to, enemy.motion.position,
-                                          area.radius + enemy_radius) &&
-                            SegmentClear2D(from, enemy.motion.position, 0.0f,
-                                           rules.arena_boundary, ArenaObstacles()))
+                                          area.radius + enemy_radius))
                         {
                             QueueDamage(enemy.id.value, area.damage, area.skill,
                                        area.origin, area.cast_id, 0,
@@ -3567,26 +3439,24 @@ void GameSimulation::SimulationWorld::ApplyBleed(EnemyRow enemy, float attack, s
                 std::uint8_t source_upgrade,
                 std::uint8_t source_relic)
 {
-    if (stacks != 0 && rules.statuses.bleed.maximum_stacks != 0) BeginStatusEpisode(enemy, 0, tick);
+    const auto maximum_stacks = std::min<std::size_t>(
+        rules.statuses.bleed.maximum_stacks, enemy.status.bleeds.size());
     if (stacks != 0)
     {
+        if (maximum_stacks != 0) BeginStatusEpisode(enemy, 0, tick);
         EmitVfx(DomainSignalKind::BleedApplied, enemy.motion.position);
-        if (rules.statuses.bleed.maximum_stacks != 0)
+        if (maximum_stacks != 0)
             BindStatusVisual(combat_state.domain_signals.back(), enemy,
                              source_skill, source_upgrade, 0);
     }
     RecordUpgradeEffect(source_skill, source_upgrade,
                         UpgradeEffectMetric::BleedStacksApplied, stacks);
+    if (maximum_stacks == 0) return;
+    const BleedEffect effect{attack, tick + rules.statuses.bleed.duration_ticks + 1,
+                             tick + rules.statuses.first_tick_delay_ticks, source_skill,
+                             source_upgrade, source_relic};
     for (std::uint8_t stack = 0; stack < stacks; ++stack)
-    {
-        BleedEffect effect{attack, tick + rules.statuses.bleed.duration_ticks + 1,
-                           tick + rules.statuses.first_tick_delay_ticks, source_skill,
-                           source_upgrade, source_relic};
-        const auto maximum_stacks = std::min<std::size_t>(
-            rules.statuses.bleed.maximum_stacks, enemy.status.bleeds.size());
-        if (maximum_stacks == 0) break;
         enemy.status.AddBleed(effect, maximum_stacks);
-    }
 }
 
 void GameSimulation::SimulationWorld::ApplyBurn(EnemyRow enemy, float attack, bool propagated,
@@ -3697,12 +3567,7 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
         if (event.target == 0)
         {
             event.amount = ApplyIncomingDamageRelics(event.amount);
-            auto source_enemy = event.source_enemy;
-            if (source_enemy == kNoTelemetrySource)
-            {
-                if (const auto source = FindEnemy(event.cast_id))
-                    source_enemy = static_cast<std::uint8_t>(EnemyTelemetryIndex(*source));
-            }
+            const auto source_enemy = event.source_enemy;
             const auto applied_damage = config.scenario.player_invulnerable
                 ? static_cast<std::uint64_t>(event.amount)
                 : static_cast<std::uint64_t>(
@@ -3981,6 +3846,21 @@ std::uint64_t GameSimulation::SimulationWorld::Heal(std::int32_t amount,
     if (applied != 0 && emit_signal)
         EmitVfx(DomainSignalKind::PlayerHealed, actors.player.position);
     return applied;
+}
+
+void GameSimulation::SimulationWorld::CancelPendingBasicAttack()
+{
+    if (actors.player.basic_attack_cast_id == 0 ||
+        tick >= actors.player.basic_attack_release_tick)
+        return;
+    const auto basic_cast = actors.player.basic_attack_cast_id;
+    std::erase_if(combat_state.scheduled_actions, [basic_cast](const auto &action) {
+        return action.cast_id == basic_cast;
+    });
+    if (combat_state.scheduled_actions.empty())
+        combat_state.next_scheduled_sequence = 0;
+    actors.player.basic_attack_cast_id = 0;
+    actors.player.basic_attack_release_tick = 0;
 }
 
 void GameSimulation::SimulationWorld::CancelChargedShot(bool released) noexcept
@@ -4514,9 +4394,6 @@ void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &
         const auto candidate = candidates.back();
         candidates.pop_back();
         const auto target = actors.enemies[query.rows[candidate.query_ordinal]];
-        if (!SegmentClear2D(actors.player.position, target.motion.position, 0.0f,
-                            rules.arena_boundary, ArenaObstacles()))
-            continue;
         ++accepted_count;
         QueueDamage(target.id.value,
                    RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),

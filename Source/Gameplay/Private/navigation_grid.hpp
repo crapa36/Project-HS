@@ -217,16 +217,6 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     return first;
 }
 
-inline float FirstObstacleHitTime(Float2 from, Float2 to, float radius,
-                                  std::span<const ArenaObstacle2D> obstacles) noexcept
-{
-    float first = 2.0f;
-    for (const auto &obstacle : obstacles)
-        first = std::min(first, SegmentDiscHitTime(from, to, obstacle.center,
-                                                 radius + obstacle.radius));
-    return first;
-}
-
 inline bool SegmentClear2D(Float2 from, Float2 to, float radius,
                            const ArenaBoundary &boundary,
                            std::span<const ArenaObstacle2D> obstacles) noexcept

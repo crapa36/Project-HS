@@ -2,7 +2,6 @@
 
 #include <hs/gameplay/game_simulation.hpp>
 #include <hs/render_data/render_snapshot_storage.hpp>
-#include <hs/gameplay/game_simulation_development.hpp>
 #include <hs/presentation/projector.hpp>
 
 #include <array>
@@ -32,7 +31,6 @@ void Debug(hs::GameSimulation &simulation, hs::DebugCommandKind kind,
            std::uint64_t value = 0, std::uint32_t secondary = 0,
            hs::Float2 position = {});
 
-bool WriteSnapshot(hs::GameSimulation &simulation, hs::RenderSnapshotStorage &snapshot);
 bool HasVfx(const hs::GameSimulation &simulation, hs::DomainSignalKind kind);
 hs::Float2 NormalizedCursor(float x, float y);
 

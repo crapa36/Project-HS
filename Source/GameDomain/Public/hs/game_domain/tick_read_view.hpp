@@ -36,6 +36,7 @@ struct ProjectileReadValue
     Float2 return_start_position{};
     std::uint8_t upgrade_mask{};
     std::span<const Tick> bleed_extend_ticks;
+    Float2 launch_position{};
 };
 
 // Concrete semantic readers use fixed accessors into Gameplay's actual private groups.
@@ -135,73 +136,4 @@ struct TickReadView
     std::span<const DomainSignal> domain_signals;
 };
 
-namespace development
-{
-// An existing owned-format fixture may feed the same synchronous projection kernel.
-// The fixture must remain alive and unchanged until that call finishes.
-inline TickReadView BorrowOwnedReadModel(const GameReadModel &model)
-{
-    TickRows<EnemyView> enemies(&model, model.enemies.size(), model.enemies.size(),
-        [](const void *source, std::size_t row, EnemyView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.enemies[row];
-            return true;
-        });
-    TickRows<ProjectileReadValue> projectiles(&model, model.projectiles.size(), model.projectiles.size(),
-        [](const void *source, std::size_t row, ProjectileReadValue &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            const auto &p = model.projectiles[row];
-            value = {p.id, p.player_owned, p.position, p.velocity, p.spawned_tick, p.skill, p.dead, p.radius, p.charge_ratio, p.origin, p.source_upgrade, p.previous_position, p.remaining_range, p.cast_id, p.source_relic, p.source_enemy, p.returning, p.homing, p.return_started_tick, p.return_start_position, p.upgrade_mask, p.bleed_extend_ticks};
-            return true;
-        });
-    TickRows<AreaView> areas(&model, model.areas.size(), model.areas.size(),
-        [](const void *source, std::size_t row, AreaView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.areas[row];
-            return true;
-        });
-    TickRows<PickupView> pickups(&model, model.pickups.size(), model.pickups.size(),
-        [](const void *source, std::size_t row, PickupView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.pickups[row];
-            return true;
-        });
-    TickRows<BossActionView> boss_actions(&model, model.boss_actions.size(), model.boss_actions.size(),
-        [](const void *source, std::size_t row, BossActionView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.boss_actions[row];
-            return true;
-        });
-    TickRows<MiniBombView> mini_bombs(&model, model.mini_bombs.size(), model.mini_bombs.size(),
-        [](const void *source, std::size_t row, MiniBombView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.mini_bombs[row];
-            return true;
-        });
-    TickRows<SpawnWarningView> spawn_warnings(&model, model.spawn_warnings.size(), model.spawn_warnings.size(),
-        [](const void *source, std::size_t row, SpawnWarningView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.spawn_warnings[row];
-            return true;
-        });
-    TickRows<ScheduledAreaDeliveryView> scheduled_area_deliveries(&model, model.scheduled_area_deliveries.size(), model.scheduled_area_deliveries.size(),
-        [](const void *source, std::size_t row, ScheduledAreaDeliveryView &value) {
-            const auto &model = *static_cast<const GameReadModel *>(source);
-            value = model.scheduled_area_deliveries[row];
-            return true;
-        });
-    return {model.tick, model.checksum, model.seed, model.session, model.player,
-        enemies, projectiles, areas, pickups, boss_actions,
-        model.effective_attack, model.effective_attack_speed, model.effective_move_speed, model.effective_magnet_radius,
-        model.arena_half_extent, model.arena_boundary, model.arena_obstacles,
-        model.charge_range, model.charge_radius, model.charge_normal_ready_tick, model.charge_ratio,
-        model.skills, model.waves,
-        {model.summary.direct_damage, model.summary.derived_damage, model.summary.damage_over_time,
-         model.summary.upgrade_damage, model.summary.relic_damage, model.summary.relic_triggers,
-         model.summary.relic_kills, model.summary.relic_effects},
-        model.session_id, mini_bombs, spawn_warnings, scheduled_area_deliveries,
-        model.boss_death_visuals, {}};
-}
-inline TickReadView BorrowOwnedReadModel(GameReadModel &&) = delete;
-} // namespace development
 } // namespace hs

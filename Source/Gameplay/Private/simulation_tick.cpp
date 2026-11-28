@@ -103,11 +103,6 @@ float GameSimulation::SimulationWorld::EffectiveMoveSpeed() const noexcept
            (1.0f + rules.stats.allocations[index].amount_per_point * actors.player.stats[index]);
 }
 
-bool GameSimulation::SimulationWorld::IsBoss(ConstEnemyRow enemy) const noexcept
-{
-    return enemy.life.boss.has_value();
-}
-
 void GameSimulation::SimulationWorld::EmitSignal(DomainSignalKind kind, Float2 position,
                                                  std::uint8_t context)
 {
@@ -196,7 +191,8 @@ void GameSimulation::SimulationWorld::SpawnEnemy(EnemyKind kind, Float2 position
 void GameSimulation::SimulationWorld::QueueEnemySpawn(EnemyKind kind, std::uint64_t random_key)
 {
     bool used_fallback{};
-    const auto position = SpawnPosition(random_key, used_fallback);
+    const auto position = SpawnPosition(
+        random_key, rules.enemies[static_cast<std::size_t>(kind)].collision_radius, used_fallback);
     if (!used_fallback)
     {
         SpawnEnemy(kind, position, random_key);
@@ -1225,7 +1221,8 @@ const SpawnStage &GameSimulation::SimulationWorld::CurrentSpawnStage() const noe
     return *selected;
 }
 
-Float2 GameSimulation::SimulationWorld::SpawnPosition(std::uint64_t salt, bool &used_fallback) const noexcept
+Float2 GameSimulation::SimulationWorld::SpawnPosition(std::uint64_t salt, float spawn_radius,
+                                                    bool &used_fallback) const noexcept
 {
     const auto &placement = rules.spawn_placement;
     constexpr std::uint32_t attempts = 32;
@@ -1241,7 +1238,6 @@ Float2 GameSimulation::SimulationWorld::SpawnPosition(std::uint64_t salt, bool &
                                   {std::cos(angle) * distance, std::sin(angle) * distance});
         if (placement.require_inside_arena && !ContainsArenaPoint(rules.arena_boundary, position, 1.0f))
             continue;
-        const auto spawn_radius = rules.enemies.front().collision_radius;
         if (std::ranges::any_of(ArenaObstacles(), [&](const ArenaObstacle2D &obstacle) {
                 const auto radius = obstacle.radius + spawn_radius;
                 return DistanceSquared(position, obstacle.center) < radius * radius;
@@ -1724,9 +1720,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                 const auto &definition = rules.enemies[static_cast<std::size_t>(enemy.life.kind)];
                 if (enemy.life.kind == EnemyKind::Melee)
                 {
-                    if (distance <= definition.attack_range &&
-                        SegmentClear2D(enemy.motion.position, actors.player.position, 0.0f,
-                                       rules.arena_boundary, ArenaObstacles()))
+                    if (distance <= definition.attack_range)
                     {
                         EmitVfx(DomainSignalKind::MeleeEnemyHit, actors.player.position,
                                 enemy.action.locked_aim, 1.0f, 0.1f);
@@ -1751,11 +1745,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                                                      EnemyTelemetryIndex(enemy)),
                                                  enemy.id.value);
                     if (shot)
-                    {
-                        shot->motion.speed = definition.projectile_speed;
                         shot->motion.velocity = Multiply(enemy.action.locked_aim, shot->motion.speed);
-                        shot->motion.remaining_range = definition.projectile_range;
-                    }
                 }
                 else if (distance <= definition.suicide_explosion_radius)
                 {
@@ -1765,9 +1755,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                     EmitVfx(DomainSignalKind::SuicideEnemyExploded,
                             enemy.motion.position, {}, 1.0f, 0.15f, 0, enemy.id.value,
                             explosion_geometry);
-                    if (SegmentClear2D(enemy.motion.position, actors.player.position, 0.0f,
-                                       rules.arena_boundary, ArenaObstacles()))
-                        QueueDamage(0, enemy.cold.damage, SkillKind::Count,
+                    QueueDamage(0, enemy.cold.damage, SkillKind::Count,
                                EffectOrigin::Original, enemy.action.attack_cast_id,
                                0, false, 0.0f, 0, kNoTelemetrySource,
                                kNoTelemetrySource,
@@ -1782,9 +1770,10 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
         }
         if (tick >= enemy.action.next_attack && distance <= enemy.cold.attack_range)
         {
-            const auto attack_direction = Normalize(Subtract(actors.player.position, enemy.motion.position));
-            if (LengthSquared(attack_direction) > 0.0001f)
-                enemy.action.facing = attack_direction;
+            const auto attack_direction = Normalize(
+                Subtract(actors.player.position, enemy.motion.position),
+                LengthSquared(enemy.action.facing) > 0.0f ? enemy.action.facing : Float2{0.0f, 1.0f});
+            enemy.action.facing = attack_direction;
             if (Metrics().CapturesAttackCounts())
                 ++Metrics().enemy_attack_attempts[EnemyTelemetryIndex(enemy)];
             enemy.action.attack_cast_id = TakeSimulationIdentity(next_enemy_attack_id);
@@ -1841,10 +1830,11 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                                                ? actors.player.position
                                                : navigation.enemy_navigation.NextWaypoint(enemy.motion.position,
                                                                                 actors.player.position);
-            const auto direction = Normalize(Subtract(navigation_target, enemy.motion.position));
+            const auto direction = Normalize(
+                Subtract(navigation_target, enemy.motion.position),
+                LengthSquared(enemy.action.facing) > 0.0f ? enemy.action.facing : Float2{0.0f, 1.0f});
             enemy.motion.velocity = direction;
-            if (LengthSquared(direction) > 0.0001f)
-                enemy.action.facing = direction;
+            enemy.action.facing = direction;
         }
         enemy.motion.velocity = Multiply(enemy.motion.velocity, enemy.cold.move_speed * SlowMultiplier(enemy));
     }

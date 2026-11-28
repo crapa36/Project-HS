@@ -101,13 +101,10 @@ GameSimulation::ScopedTickReadView GameSimulation::BorrowTickReadView() const
 void GameSimulation::SimulationWorld::RebuildNavigation()
 {
     const auto obstacles = ArenaObstacles();
-    navigation.player_navigation.Rebuild(rules.arena_boundary, obstacles,
-                                          rules.stats.player_collision_radius);
     navigation.enemy_navigation.Rebuild(rules.arena_boundary, obstacles,
                                          rules.enemies.front().collision_radius);
     navigation.boss_navigation.Rebuild(rules.arena_boundary, obstacles,
                                         rules.boss_common.collision_radius);
-    navigation.player_navigation_target = {-1, -1};
     navigation.enemy_navigation_target = {-1, -1};
 }
 
@@ -631,7 +628,8 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
                 p.combat.origin, p.combat.source_upgrade, p.motion.previous_position,
                 p.motion.remaining_range, p.combat.cast_id, p.combat.source_relic, p.combat.source_enemy,
                 p.combat.returning, p.combat.homing, p.episodes.return_started_tick,
-                p.episodes.return_start_position, p.combat.upgrade_mask, p.episodes.bleed_extend_ticks};
+                p.episodes.return_start_position, p.combat.upgrade_mask, p.episodes.bleed_extend_ticks,
+                p.motion.launch_position};
             return true;
         });
     TickRows<AreaView> areas(this, actors.areas.size(), f.areas,

@@ -110,14 +110,6 @@ void Debug(hs::GameSimulation &simulation, hs::DebugCommandKind kind,
     if (!result.Succeeded()) throw std::runtime_error(std::string(result.Message()));
 }
 
-bool WriteSnapshot(hs::GameSimulation &simulation, hs::RenderSnapshotStorage &snapshot)
-{
-    auto read = simulation.BorrowTickReadView();
-    static const hs::SettingsData settings;
-    return hs::ProjectTick(read.View(), DefaultPresentation(), {},
-        settings, snapshot, hs::ProcessSceneView(hs::BuildProcessSceneAtLaunch(read.View(), {}))).Succeeded();
-}
-
 bool HasVfx(const hs::GameSimulation &simulation, hs::DomainSignalKind kind)
 {
     return std::ranges::any_of(
