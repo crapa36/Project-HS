@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -24,24 +25,18 @@ void Require(bool value, const char *message)
 {
     if (!value) throw std::runtime_error(std::string("static shadow archive: ") + message);
 }
-void Put(std::span<std::byte> bytes, std::size_t at, std::uint64_t value, unsigned width = 4)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    for (unsigned i = 0; i < width; ++i) bytes[at + i] = std::byte((value >> (i * 8)) & 255);
+    detail::PutLe(bytes, offset, value, width);
 }
-std::uint64_t Get(std::span<const std::byte> bytes, std::size_t at, unsigned width = 4)
+std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    std::uint64_t value{};
-    for (unsigned i = 0; i < width; ++i) value |= std::uint64_t(std::to_integer<unsigned>(bytes[at + i])) << (i * 8);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
-void PutFloat(std::span<std::byte> bytes, std::size_t at, float value)
-{
-    Put(bytes, at, std::bit_cast<std::uint32_t>(value));
-}
-float GetFloat(std::span<const std::byte> bytes, std::size_t at)
-{
-    return std::bit_cast<float>(static_cast<std::uint32_t>(Get(bytes, at)));
-}
+using detail::PutFloat;
+using detail::GetFloat;
 bool Zero(std::span<const std::byte> bytes)
 {
     return std::ranges::all_of(bytes, [](std::byte value) { return value == std::byte{}; });

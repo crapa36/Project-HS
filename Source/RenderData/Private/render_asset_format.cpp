@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -61,21 +62,15 @@ std::uint64_t CheckedMul(std::uint64_t a, std::uint64_t b)
 }
 
 void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
-         std::size_t width)
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "write range");
-    for (std::size_t i = 0; i < width; ++i)
-        bytes[offset + i] = std::byte((value >> (i * 8)) & 0xff);
+    detail::PutLe(bytes, offset, value, width);
 }
 
-std::uint64_t Get(std::span<const std::byte> bytes, std::uint64_t offset,
-                  std::size_t width)
+std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "read range");
-    std::uint64_t value = 0;
-    for (std::size_t i = 0; i < width; ++i)
-        value |= std::uint64_t(std::to_integer<unsigned>(bytes[static_cast<std::size_t>(offset) + i])) << (i * 8);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
 
 void ValidateVertex(const ExpandedVertex &vertex, std::uint16_t wire_version = kExpandedVertexWireVersion)
