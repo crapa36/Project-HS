@@ -9,6 +9,7 @@
 #include <hs/asset_manifest/selected_generation.hpp>
 #endif
 #include <hs/presentation/projector.hpp>
+#include <hs/presentation/ui_layout.hpp>
 #include <hs/presentation/meadow_surface.hpp>
 #include <hs/presentation/process_scene.hpp>
 
@@ -386,11 +387,10 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             {
                 if (modal == GraphicsUiPhase::AwaitingDisplayConfirmation)
                 {
-                    const auto x = (cursor.x + 1.0f) * 960.0f;
-                    const auto y = (1.0f - cursor.y) * 540.0f;
-                    if (x >= 650 && x <= 910 && y >= 600 && y <= 664)
+                    const auto point = ToReferenceUiPixels(cursor);
+                    if (runtime_detail::kDisplayKeepButton.Contains(point))
                         display_confirm_clicked = true;
-                    else if (x >= 1010 && x <= 1270 && y >= 600 && y <= 664)
+                    else if (runtime_detail::kDisplayCancelButton.Contains(point))
                         display_cancel_clicked = true;
                 }
                 return;
@@ -501,25 +501,20 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             channels.session_phase.load(std::memory_order_acquire));
         const auto page = static_cast<UiPage>(
             channels.ui_page.load(std::memory_order_acquire));
-        const auto x = (cursor.x + 1.0f) * 960.0f;
-        const auto y = (1.0f - cursor.y) * 540.0f;
-        const auto inside = [&](float left, float top, float width, float height) {
-            return x >= left && x <= left + width && y >= top && y <= top + height;
-        };
-        if (phase == SessionPhase::MainMenu && page == UiPage::Root)
-        {
-            for (std::uint32_t i = 0; i < 4; ++i)
-                if (inside(760.0f, 270.0f + i * 150.0f, 400.0f, 92.0f)) { hover_target = i + 1; goto hover_done; }
-        }
-        if ((phase == SessionPhase::CardSelection || phase == SessionPhase::RelicSelection) &&
-            inside(760.0f, 790.0f, 400.0f, 72.0f)) { hover_target = 20; goto hover_done; }
-        if (phase == SessionPhase::Paused && page == UiPage::Root)
-        {
-            for (std::uint32_t i = 0; i < 3; ++i)
-                if (inside(760.0f, 420.0f + i * 100.0f, 400.0f, 72.0f)) { hover_target = 30 + i; goto hover_done; }
-        }
-        hover_target = 0;
-    hover_done:
+        const auto point = ToReferenceUiPixels(cursor);
+        // Nonzero ids name the hovered button; 0 is none.
+        hover_target = [&]() -> std::uint32_t {
+            if (phase == SessionPhase::MainMenu && page == UiPage::Root)
+                for (std::uint32_t i = 0; i < ui_layout::kMainMenuButtonCount; ++i)
+                    if (ui_layout::MainMenuButton(i).Contains(point)) return i + 1;
+            if ((phase == SessionPhase::CardSelection || phase == SessionPhase::RelicSelection) &&
+                ui_layout::kSelectionReroll.Contains(point))
+                return 20;
+            if (phase == SessionPhase::Paused && page == UiPage::Root)
+                for (std::uint32_t i = 0; i < ui_layout::kPauseButtonCount; ++i)
+                    if (ui_layout::PauseButton(i).Contains(point)) return 30 + i;
+            return 0;
+        }();
         if (hover_target != previous_hover_target)
         {
             previous_hover_target = hover_target;

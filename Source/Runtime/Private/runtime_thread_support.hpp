@@ -2,6 +2,7 @@
 
 #include <hs/core/result.hpp>
 #include <hs/core/types.hpp>
+#include <hs/presentation/ui_layout.hpp>
 #include <hs/render_data/render_snapshot_values.hpp>
 
 #include <Windows.h>
@@ -56,11 +57,15 @@ inline UiModel SettingsStatusText(std::string_view label, Float2 anchor,
     return model;
 }
 
-inline UiModel SettingsConfirmButton(std::string_view label, Float2 anchor)
+// Display-change confirmation modal buttons, shared by drawing and clicks.
+inline constexpr UiRect kDisplayKeepButton{650.0f, 600.0f, 260.0f, 64.0f};
+inline constexpr UiRect kDisplayCancelButton{1010.0f, 600.0f, 260.0f, 64.0f};
+
+inline UiModel SettingsConfirmButton(std::string_view label, const UiRect &rect)
 {
-    auto model = SettingsStatusText(label, anchor, 0xFFFFFFFFu);
+    auto model = SettingsStatusText(label, rect.Anchor(), 0xFFFFFFFFu);
     model.kind = UiModel::Kind::Button;
-    model.size_pixels = {260, 64};
+    model.size_pixels = rect.Size();
     model.color_rgba = 0xFF34495Eu;
     model.font_pixels = 25;
     return model;
