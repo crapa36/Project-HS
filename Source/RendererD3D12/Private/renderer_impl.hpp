@@ -237,6 +237,17 @@ constexpr std::uint32_t kLayeredTranslucencyDescriptorOffset = kDecalSurfaceDesc
 constexpr std::uint32_t kViewSkinDescriptorOffset = kLayeredTranslucencyDescriptorOffset + kLayeredTranslucencyDescriptorsPerFrame;
 constexpr std::uint32_t kTextureDescriptorCount = kViewSkinDescriptorOffset + 4;
 struct VolumetricFrameInputCopy { std::uint32_t target, source, count; };
+
+// Native latency token for the Main view, advanced in this order by
+// BeginInputFrame, InputSampled and SimulationCompleted; presenting Main or
+// shutting down returns it to Idle.
+enum class NativeInputPhase : std::uint8_t
+{
+    Idle,
+    InputBegun,
+    InputSampled,
+    SimulationCompleted,
+};
 constexpr std::array kVolumetricFrameInputCopies{
     VolumetricFrameInputCopy{kVolumetricGradientOffset, kPostTextureDescriptorCount + kCharacterDescriptorCount +
         kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount, VmExternalCountGradient},
@@ -1867,7 +1878,7 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12Device> streamline_device_proxy;
     ComPtr<ID3D12CommandQueue> streamline_queue_proxy;
     ComPtr<IDXGIFactory2> streamline_factory_proxy;
-    std::uint8_t native_input_phase{};
+    NativeInputPhase native_input_phase{NativeInputPhase::Idle};
     std::map<std::uint32_t, std::unique_ptr<OwnedView>> owned_views;
     std::vector<std::unique_ptr<OwnedView>> unresolved_view_candidates;
     ViewId active_view_id{kMainRenderViewId};

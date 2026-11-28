@@ -269,7 +269,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
 #endif
     if (impl_->sdk_presentation.LatencyOwner() != SdkLatencyOwner::None &&
         (main_only || std::ranges::any_of(views, [](const auto &v) { return v.id == kMainRenderViewId; })) &&
-        impl_->native_input_phase != 3)
+        impl_->native_input_phase != NativeInputPhase::SimulationCompleted)
         return FrameViewFailure("Native latency rendering requires acknowledged input sampling and simulation.");
     if (impl_->streamline_session && impl_->streamline_session->Initialized() && impl_->render_package_id >= UINT32_MAX)
         return FrameViewFailure("Native rendered-package identity is exhausted; reinitialize the renderer.");
@@ -466,7 +466,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     {
         const auto removed = impl_->device->GetDeviceRemovedReason();
         if (FAILED(removed)) return impl_->CheckDevice(removed, "Render view submission");
-        if (rendered_any && impl_->frame_submission_faulted) impl_->native_input_phase = 0;
+        if (rendered_any && impl_->frame_submission_faulted) impl_->native_input_phase = NativeInputPhase::Idle;
     }
     return result;
 }
@@ -779,7 +779,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (impl_->config.capture_timing_stream)
         cpu_timings.frame_slot_wait_end_qpc = RendererDiagnosticsCounter();
 #endif
-    if (presented_view && impl_->sdk_presentation.LatencyOwner() != SdkLatencyOwner::None && impl_->native_input_phase != 3)
+    if (presented_view && impl_->sdk_presentation.LatencyOwner() != SdkLatencyOwner::None && impl_->native_input_phase != NativeInputPhase::SimulationCompleted)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Native latency rendering requires acknowledged input sampling and simulation for this frame token.");
     if (presented_view && impl_->sdk_presentation.IsEnabled())
@@ -2841,7 +2841,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     sdk_camera.jitter_pixels[0] = constants->surface_jitter_uv.x * owned_view.render_width;
     sdk_camera.jitter_pixels[1] = constants->surface_jitter_uv.y * owned_view.render_height;
     sdk_camera.reversed_depth = true;
-    if (!presented_view || !impl_->native_input_phase)
+    if (!presented_view || impl_->native_input_phase == NativeInputPhase::Idle)
         owned_view.sdk_frame_identity = {impl_->active_render_package_id, impl_->active_render_package_id, impl_->active_native_viewport_id};
     DirectX::XMStoreFloat4(&constants->camera_time, eye);
     constants->camera_time.w =
@@ -10306,7 +10306,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         impl_->config.vsync ? 1 : 0,
         (!impl_->config.vsync && (impl_->swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING))
             ? DXGI_PRESENT_ALLOW_TEARING : 0, native_presented, present_observation) : Result::Success();
-    if (presented_view) impl_->native_input_phase = 0;
+    if (presented_view) impl_->native_input_phase = NativeInputPhase::Idle;
     if (native_presented)
         frame_result.presented_ui_packet_generation = frame_input.ui_packet_generation;
     if (!presented)
