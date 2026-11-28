@@ -126,9 +126,6 @@ struct EnemyDefinition
     float projectile_range{};
     float collision_radius{};
     float projectile_collision_radius{};
-    // Explicit authored fields; legacy range fields remain aliases until all
-    // gameplay call sites consume the typed values.
-    float ranged_projectile_radius{};
     float suicide_stop_distance{};
     float suicide_explosion_radius{};
 };

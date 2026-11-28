@@ -329,7 +329,7 @@ ProjectileRow GameSimulation::SimulationWorld::FireProjectile(SkillKind skill, F
     projectile.motion.velocity = Multiply(normalized, projectile.motion.speed);
     projectile.motion.remaining_range = player_owned ? definition.range : ranged.projectile_range;
     projectile.motion.radius =
-        player_owned ? definition.collision_radius : ranged.ranged_projectile_radius;
+        player_owned ? definition.collision_radius : ranged.projectile_collision_radius;
     projectile.combat.damage = player_owned ? RoundFinalDamage(EffectiveAttack() * coefficient, rules)
                                      : RoundFinalDamage(coefficient, rules);
     projectile.combat.skill = skill;

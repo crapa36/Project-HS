@@ -92,7 +92,6 @@ void VisitSimulationRuleFields(const EnemyDefinition &value, Visitor &&visit)
     visit("projectile_range", value.projectile_range);
     visit("collision_radius", value.collision_radius);
     visit("projectile_collision_radius", value.projectile_collision_radius);
-    visit("ranged_projectile_radius", value.ranged_projectile_radius);
     visit("suicide_stop_distance", value.suicide_stop_distance);
     visit("suicide_explosion_radius", value.suicide_explosion_radius);
 }
