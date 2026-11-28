@@ -18,6 +18,7 @@
 #include "asset_test_room.hpp"
 #endif
 #include "native_input_frame.hpp"
+#include "precise_sleep.hpp"
 #include "ui_command_admission.hpp"
 #include "runtime_diagnostics.hpp"
 #include "translucency_diagnostics_log.hpp"
@@ -1390,6 +1391,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             (void)failure;
 #endif
         };
+        runtime_detail::PreciseSleeper render_sleeper;
         auto next_frame = std::chrono::steady_clock::now();
 #ifdef HS_DEVELOPMENT_TOOLS
         std::uint64_t previous_capture_log_ticks{};
@@ -2819,7 +2821,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 {
                     next_frame += std::chrono::nanoseconds(
                         1'000'000'000ull / std::clamp(active_frame_cap, 1u, 1000u));
-                    std::this_thread::sleep_until(next_frame);
+                    render_sleeper.SleepUntil(next_frame);
                     if (std::chrono::steady_clock::now() > next_frame +
                                                                    std::chrono::milliseconds(100))
                     {
@@ -2843,7 +2845,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 }
                 else
 #endif
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                render_sleeper.SleepFor(std::chrono::milliseconds(1));
             }
 
 #ifdef HS_DEVELOPMENT_TOOLS
@@ -3374,6 +3376,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #else
         constexpr bool smoke_finished = false;
 #endif
+        runtime_detail::PreciseSleeper simulation_sleeper;
         while (!channels.stop_requested.load(std::memory_order_acquire))
         {
             const auto native_token = native_input_frame.AwaitSimulation();
@@ -3391,7 +3394,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 if (tick_count == 0)
                 {
                     if (native_token) { native_input_frame.Simulated(native_token); continue; }
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    simulation_sleeper.SleepFor(std::chrono::milliseconds(1));
                     continue;
                 }
             }
