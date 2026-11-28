@@ -1995,10 +1995,11 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
     {
         bleed = std::max<std::uint8_t>(bleed, 1);
     }
-    const auto multi_hit_limit = projectile.combat.skill == SkillKind::MultiShot
-        ? unsigned{rules.skills[static_cast<std::size_t>(SkillKind::MultiShot)].maximum_hits_per_target}
-        : std::numeric_limits<unsigned>::max();
-    if (cast_hit <= multi_hit_limit)
+    // Authored per-cast hit cap (PiercingShot 1, MultiShot 2); zero means unlimited.
+    const auto authored_hit_limit = projectile.combat.skill < SkillKind::Count
+        ? unsigned{rules.skills[static_cast<std::size_t>(projectile.combat.skill)].maximum_hits_per_target}
+        : 0u;
+    if (authored_hit_limit == 0 || cast_hit <= authored_hit_limit)
     {
         if (projectile.combat.carried_burn_attack > 0.0f)
         {
@@ -2324,6 +2325,8 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                         Rotate(direction, split.angles_degrees[index]),
                         split.damage_multiplier, EffectOrigin::Derived,
                         projectile.combat.cast_id, 0, true, 2);
+                // Split children must not re-hit enemies the parent already struck.
+                child.combat.hit_ids = projectile.combat.hit_ids;
                 if (first_child_id == 0)
                 {
                     first_child_id = child.id.value;
@@ -2369,6 +2372,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                     auto child = FireProjectile(projectile.combat.skill, projectile.motion.position, Rotate(direction, angle),
                                    split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id,
                                    0, true, 4);
+                    child.combat.hit_ids = projectile.combat.hit_ids;
                     EmitUpgradeVisual(SkillKind::PiercingShot, 5,
                                       UpgradeVisualStage::Spawn, child.motion.position,
                                       Normalize(child.motion.velocity), projectile.combat.cast_id,
