@@ -154,7 +154,37 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         device->CreateShaderResourceView(nullptr, &view, local_probe_null);
         local_probe_null.ptr += srv_stride;
     }
-    auto volume_null = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
+    auto local_shadow_null = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
+    local_shadow_null.ptr += (static_cast<SIZE_T>(frame) * kTextureDescriptorCount + kLocalShadowDescriptorOffset) * srv_stride;
+    for (UINT index = 0; index < kLocalShadowDescriptorCount; ++index)
+    {
+        D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+        view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        if (index == LocalShadowSrvStaticBank || index == LocalShadowSrvDynamicBank)
+        {
+            view.Format = DXGI_FORMAT_R32_FLOAT;
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            view.Texture2D.MipLevels = 1;
+        }
+        else
+        {
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            if (index == LocalShadowSrvMetadata || index == LocalShadowSrvRecords)
+            {
+                view.Format = DXGI_FORMAT_R32_TYPELESS;
+                view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                view.Buffer.NumElements = static_cast<UINT>((index == LocalShadowSrvMetadata
+                    ? sizeof(LocalShadowMetadata) : sizeof(GpuLocalShadowRecord)) / 4);
+            }
+            else
+            {
+                view.Buffer.NumElements = 1;
+                view.Buffer.StructureByteStride = HS_LOCAL_SHADOW_DRAW_BYTES;
+            }
+        }
+        device->CreateShaderResourceView(nullptr, &view, local_shadow_null);
+        local_shadow_null.ptr += srv_stride;
+    }
     auto rtv = rtv_heap->GetCPUDescriptorHandleForHeapStart();
     rtv.ptr += static_cast<SIZE_T>(kFrameCount + frame * kRtvBankStride + kViewRtvOffset) * rtv_stride;
     const auto create_rtv = [&](ID3D12Resource *resource, DXGI_FORMAT format) {
@@ -197,7 +227,7 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     device->CreateShaderResourceView(owner.exposure_value.resource.Get(),
                                      &exposure_srv, descriptor);
     descriptor.ptr += srv_stride;
-    create_texture_srv(nullptr, DXGI_FORMAT_R16_FLOAT);
+    create_texture_srv(nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
     create_texture_srv(nullptr, DXGI_FORMAT_R16_FLOAT);
     InitializeFrameSamplerDescriptors(frame);
 }

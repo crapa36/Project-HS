@@ -2,7 +2,7 @@
 HS_AO_ADAPTIVE(HS_AO_DECLARE_ADAPTIVE)
 groupshared AoGuide AdGtaoGuides[64];
 groupshared uint AdGtaoDensities[64];
-groupshared float AdGtaoRaw[64];
+groupshared float4 AdGtaoRaw[64];
 uint AdGtaoIndex(uint2 local) { return local.y*8u+local.x; }
 void AdGtaoLoadTile(uint2 pixel,uint2 local)
 {
@@ -45,7 +45,7 @@ void AdaptiveGtaoCS(uint3 group:SV_GroupID,uint groupIndex:SV_GroupIndex)
     const AoGuide g=AdGtaoGuides[AdGtaoIndex(local.xy)];
     bool anchor=false;
     bool compatible=false;
-    float candidate=1.0;
+    float4 candidate=float4(1.0,g.normal);
     if(inBounds)
     {
         anchor=all((dispatch.xy&1u)==0u);
@@ -56,20 +56,27 @@ void AdaptiveGtaoCS(uint3 group:SV_GroupID,uint groupIndex:SV_GroupIndex)
             // Match the encoded normal and depth stored by the anchor.
             compatible=a.valid&&a.position.z>0.0&&all(a.material==g.material)&&
                 abs(a.position.z-g.position.z)<=g.position.z*0.005&&
-                dot(AoDecodeNormal(AoEncodeNormal(a.normal)),g.normal)>=0.995;
+                dot(HsDecodeSurfaceNormal(HsEncodeSurfaceNormal(a.normal)),g.normal)>=0.995;
         }
-        candidate=g.valid&&(anchor||!compatible)?AoHorizonVisibility(g,dispatch.xy):1.0;
+        if(g.valid&&(anchor||!compatible))
+        {
+            float3 bentWorld=g.normal;
+            float vis=AoHorizonVisibility(g,dispatch.xy,bentWorld);
+            candidate=float4(vis,bentWorld);
+        }
         AdGtaoRaw[index]=candidate;
     }
-    else AdGtaoRaw[index]=0.0;
+    else AdGtaoRaw[index]=float4(0.0,0.0,0.0,0.0);
     GroupMemoryBarrierWithGroupSync();
     if(!inBounds)return;
 
-    float visibility=1.0;
+    float4 resolved=float4(1.0,g.normal);
     if(g.valid)
     {
-        if(anchor||!compatible)visibility=candidate;
-        else visibility=AdGtaoRaw[AdGtaoIndex(local.xy&~1u)];
+        if(anchor||!compatible)resolved=candidate;
+        else resolved=AdGtaoRaw[AdGtaoIndex(local.xy&~1u)];
     }
-    AoRawOutput[dispatch.xy]=float4(visibility,g.valid?g.position.z:0.0,g.valid?AoEncodeNormal(g.normal):0.0);
+    AoRawOutput[dispatch.xy]=g.valid
+        ? float4(resolved.x,g.position.z,AoPackOct(HsEncodeSurfaceNormal(g.normal)),AoPackOct(HsEncodeSurfaceNormal(resolved.yzw)))
+        : float4(1.0,0.0,0.0,0.0);
 }

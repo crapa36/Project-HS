@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <cmath>
 #include <limits>
@@ -474,6 +475,7 @@ Result HlodSystem::Register(RenderGraphBuilder &graph,const HlodFrameInputs &inp
 Result HlodSystem::BindRetained(RenderGraphBuilder &graph,const HlodFrameInputs &inputs,
     const HlodFrameRecordData &prepared,const HlodLayout &layout,HlodFrameOutputs &outputs)
 {
+    assert(MatchesLayout(inputs, prepared, layout));
     return RegisterFrame(graph,inputs,outputs,nullptr,&layout,&prepared);
 }
 Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs &inputs,HlodFrameOutputs &outputs,
@@ -486,8 +488,6 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
     if(!storage||impl_->pending.graph||!storage->usable||prepared->owner!=storage.get()||prepared->inputs!=&inputs||
         prepared->rendered_frame_id!=inputs.rendered_frame_id)
         return Failure(ErrorCode::InvalidState,"HLOD prepared frame no longer matches current inputs or storage.");
-    if(retained&&!MatchesLayout(inputs,*prepared,*retained))
-        return Failure(ErrorCode::InvalidState,"HLOD retained topology changed.");
     const auto bound=[&](const HlodExternalBuffer &buffer,bool required){
         return !required||(buffer.version.resource&&buffer.version.resource.kind==ResourceKind::Buffer&&
             graph.Resolve(buffer.version.resource)==buffer.resource);

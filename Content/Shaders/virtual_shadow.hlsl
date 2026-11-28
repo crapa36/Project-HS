@@ -138,15 +138,20 @@ float2 PageAxisBounds(int key, float side, float guard)
     const float lower = float(key) * side - guard;
     return float2(lower, lower + side + 2.0 * guard);
 }
+float CasterProjectionPad(float4 sphere)
+{
+    return (dot(abs(sphere.xyz), float3(1, 1, 1)) + sphere.w + 1.0) * 2e-6;
+}
 bool SphereOverlaps(float4 sphere, ResidentPage page)
 {
     const float3 light = LightPosition(sphere.xyz);
     const float guard = Clipmaps[page.level].y * 2.0;
+    const float padded_radius = sphere.w + CasterProjectionPad(sphere);
     const float2 x = PageAxisBounds(page.key.x, Clipmaps[page.level].x, guard);
     const float2 y = PageAxisBounds(page.key.y, Clipmaps[page.level].x, guard);
-    return sphere.w >= 0.0 && light.x + sphere.w >= x.x && light.y + sphere.w >= y.x &&
-        light.x - sphere.w <= x.y && light.y - sphere.w <= y.y && light.z + sphere.w >= Depth.x &&
-        light.z - sphere.w <= Depth.x + Depth.w;
+    return sphere.w >= 0.0 && light.x + padded_radius >= x.x && light.y + padded_radius >= y.x &&
+        light.x - padded_radius <= x.y && light.y - padded_radius <= y.y && light.z + padded_radius >= Depth.x &&
+        light.z - padded_radius <= Depth.x + Depth.w;
 }
 // Binary searches use the same inclusive float boundaries as SphereOverlaps.
 bool CandidateAxisRange(float minimum, float maximum, int origin, int side, float page_side,
@@ -253,7 +258,8 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                         Request(entry);
                         const float2 cell = light.xy / Clipmaps[level].x - float2(Windows[level].xy);
                         const float edge = min(min(cell.x, cell.y), min(Windows[level].z - cell.x, Windows[level].z - cell.y));
-                        if (level + 1u < paged_levels && edge < 1.0)
+                        const float blend_pages = max(1.0, float(Windows[level].z) * 0.125);
+                        if (level + 1u < paged_levels && edge < blend_pages)
                             Request(EntryForKey(int2(floor(light.xy / Clipmaps[level + 1u].x)), level + 1u));
                         break;
                     }
@@ -406,13 +412,13 @@ void CullCasterCandidates(uint caster_index)
     if ((caster.properties.x & 1u) == 0u || caster.current_bounds.w < 0.0) return;
     const float3 light = LightPosition(caster.current_bounds.xyz);
     const float radius = caster.current_bounds.w;
-    if (!(light.z + radius >= Depth.x && light.z - radius <= Depth.x + Depth.w)) return;
+    // Round outward for the light basis, world projection and page edge arithmetic.
+    const float projection_pad = CasterProjectionPad(caster.current_bounds);
+    const float padded_radius = radius + projection_pad;
+    if (!(light.z + padded_radius >= Depth.x && light.z - padded_radius <= Depth.x + Depth.w)) return;
     const uint layer = (caster.properties.x & 4u) != 0u ? 0u : 1u;
     const uint segment = layer * (Frame.w / 2u) + caster.properties.y;
-    // Round outward for the light basis, world projection and page edge arithmetic.
-    const float projection_pad = (dot(abs(caster.current_bounds.xyz), float3(1, 1, 1)) + radius + 1.0) * 2e-6;
-    const float padded_radius = radius + projection_pad;
-    float2 span = radius.xx;
+    float2 span = padded_radius.xx;
     const uint packed = caster.properties.z;
     if (packed != 0u)
     {

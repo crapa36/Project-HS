@@ -53,7 +53,8 @@ Result LocalShadowSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloc
 {
     candidate={};
     if(!device||!allocator||!profile.byte_budget||!profile.maximum_lights||profile.maximum_lights>64||
-        profile.face_resolution<16||profile.face_resolution>4096||!profile.max_casters||!profile.max_draw_groups||
+        profile.face_resolution<16||profile.face_resolution>4096||!profile.filter_samples||profile.filter_samples>16||
+        !profile.max_casters||!profile.max_draw_groups||
         !profile.command_capacity||profile.command_capacity>=kLocalShadowPassBit||!profile.frame_slots||profile.frame_slots>16||
         !std::isfinite(profile.normal_bias_m)||profile.normal_bias_m<0||!std::isfinite(profile.depth_bias)||profile.depth_bias<0)
         return Failure(ErrorCode::InvalidArgument,"Invalid local shadow capacities/budget/bias.");
@@ -116,7 +117,7 @@ Result LocalShadowSystem::Commit(LocalShadowCandidate &&candidate,const Completi
     if(impl_->next_generation==UINT64_MAX)
         return Failure(ErrorCode::InvalidState,"Local shadow storage generation is exhausted.");
     candidate.storage_->generation=++impl_->next_generation;
-    impl_->storage=std::move(candidate.storage_);impl_->status={};impl_->status.enabled=true;
+    impl_->storage=std::move(candidate.storage_);impl_->stable={};impl_->status={};impl_->status.enabled=true;
     impl_->status.allocated_bytes=AllocatedBytes();return Result::Success();
 }
 
@@ -124,6 +125,6 @@ Result LocalShadowSystem::ResetAfterCompletion(const CompletionSet &completed)
 {
     if(impl_->pending.graph||(impl_->storage&&!impl_->storage->completion.IsSatisfiedBy(completed)))
         return Failure(ErrorCode::InvalidState,"Local shadow reset requires every Direct/Compute/Copy reader completed.");
-    impl_->storage.reset();impl_->status={};return Result::Success();
+    impl_->storage.reset();impl_->stable={};impl_->status={};return Result::Success();
 }
 } // namespace hs

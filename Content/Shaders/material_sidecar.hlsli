@@ -161,6 +161,20 @@ void HsPackMaterialSidecars(HsSurfaceClosure surface, uint mask,
     }
 }
 
+// Wet ground (GBuffer material.a) tightens roughness and, when soaked, adds a thin
+// water-film coat. Deferred lighting and SSR share this so reflections match shading.
+// The film stays a soft sheen: a mirror coat under shallow water read as white strips.
+void HsApplyWetSurface(inout HsSurfaceClosure closure, float wetness)
+{
+    closure.roughness = lerp(closure.roughness, min(closure.roughness, 0.15), wetness * 0.75);
+    const float coat_ramp = saturate((wetness - 0.65) / 0.35);
+    if (coat_ramp > 0.0)
+    {
+        closure.coat_weight = max(closure.coat_weight, coat_ramp * 0.35);
+        closure.coat_roughness = min(closure.coat_roughness, lerp(0.20, 0.10, coat_ramp));
+    }
+}
+
 HsSurfaceClosure HsApplyMaterialSidecars(HsSurfaceClosure base, uint mask,
     uint4 offsets0, uint4 offsets1, uint4 plane0, uint4 plane1)
 {

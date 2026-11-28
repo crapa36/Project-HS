@@ -35,11 +35,6 @@ uint RibbonPointOffset(uint slot, uint index)
     return RibbonSlotOffset(slot) + 32 + min(index, RibbonHistorySamples - 1) * 32;
 }
 
-uint4 RibbonLoadPoint(ByteAddressBuffer history, uint slot, uint index)
-{
-    return history.Load4(RibbonPointOffset(slot, index) + 16);
-}
-
 void RibbonStorePoint(RWByteAddressBuffer history, uint slot, uint index,
                       float3 position, float cumulative, uint sample_tick)
 {
@@ -218,6 +213,12 @@ RibbonOutput RibbonVS(uint vertex : SV_VertexID)
         offset=rail*separation+wave*width*0.18*saturate(age);
     }
     float3 world=sample.xyz+side*(sign*width*0.5*miter+offset);
+    if (ground_rails)
+    {
+        float terrain_y = 0.0;
+        if (HsTrySampleMeadowGroundHeight(world.xz, terrain_y))
+            world.y = terrain_y + 0.045;
+    }
     RibbonOutput output;
     output.Position=mul(float4(world,1),ViewProjection);
     output.Uv=float2(arc,sign*0.5+0.5);

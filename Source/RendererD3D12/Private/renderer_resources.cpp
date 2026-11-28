@@ -492,7 +492,7 @@ Result D3D12Renderer::Impl::CreateViewDepthHeap(OwnedView &owner)
     heap.NumDescriptors = 3;
     const auto result = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&owner.depth_heap));
     if (FAILED(result)) return HResultFailure("Create view DSV heap", result);
-    const auto extent = std::clamp(config.shadow_resolution, 1024u, 2048u) * 2u;
+    const auto extent = CsmShadowResolution(config.shadow_resolution) * 2u;
     return PrepareDepthTexture(owner.shadow_atlas, extent, extent);
 }
 

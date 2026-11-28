@@ -821,12 +821,17 @@ Result RunOwnedViewProbe(D3D12Renderer &renderer,
         graphics_request.requested.volumetric_quality = quality;
         ++graphics_request.generation;
         if (auto applied = renderer.RequestGraphicsSettings(graphics_request); !applied) return applied;
-        const auto option_view = renderer.MainViewInput(snapshots.current.camera);
-        const auto option_samples = ViewSamples(std::span(&option_view, 1));
-        RendererToolFrameResult option_result;
-        if (auto rendered = renderer.RenderViews(restored_package, option_samples, option_result); !rendered)
-            return Result::Failure(rendered.Code(), rendered.Subsystem(),
-                std::format("Volumetric transition {}: {}", static_cast<unsigned>(quality), rendered.Message()));
+        const std::uint32_t frames = quality == GraphicsOptionalQuality::Off ? 1u : 2u;
+        for (std::uint32_t frame = 0; frame < frames; ++frame)
+        {
+            auto option_view = renderer.MainViewInput(snapshots.current.camera);
+            if (quality != GraphicsOptionalQuality::Off) option_view.camera_cut = true;
+            const auto option_samples = ViewSamples(std::span(&option_view, 1));
+            RendererToolFrameResult option_result;
+            if (auto rendered = renderer.RenderViews(restored_package, option_samples, option_result); !rendered)
+                return Result::Failure(rendered.Code(), rendered.Subsystem(),
+                    std::format("Volumetric transition {}: {}", static_cast<unsigned>(quality), rendered.Message()));
+        }
     }
     return Result::Success();
 }

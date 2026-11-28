@@ -229,12 +229,8 @@ void MultiQueueSchedule()
     const auto &copy_to_compute = g.schedule.cross_queue_dependencies[0];
     const auto &compute_to_direct = g.schedule.cross_queue_dependencies[1];
     Check(copy_to_compute.producer == 2 && copy_to_compute.consumer == 1 &&
-              copy_to_compute.producer_queue == QueueHint::Copy &&
-              copy_to_compute.consumer_queue == QueueHint::Compute &&
-              compute_to_direct.producer == 1 && compute_to_direct.consumer == 0 &&
-              compute_to_direct.producer_queue == QueueHint::Compute &&
-              compute_to_direct.consumer_queue == QueueHint::Direct,
-          "cross-queue dependency identifies producer and consumer queues");
+              compute_to_direct.producer == 1 && compute_to_direct.consumer == 0,
+          "cross-queue dependency identifies producer and consumer passes");
 
     Graph war;
     war.resources[0].initialized = true;

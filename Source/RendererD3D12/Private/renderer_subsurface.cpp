@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -36,36 +37,6 @@ bool ValidExtent(ViewExtent extent)
     return extent.width != 0 && extent.height != 0 &&
         extent.width <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION &&
         extent.height <= D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-}
-bool FitsGuide(const RenderGraphBuilder &graph, const SubsurfaceGuide &guide, ViewExtent active, DXGI_FORMAT format)
-{
-    if (!guide.resource || !guide.version.resource || guide.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(guide.version.resource) != guide.resource)
-        return false;
-    const auto description = graph.ResourceDescription(guide.version.resource);
-    return description && description->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
-        description->DepthOrArraySize == 1 && description->SampleDesc.Count == 1 &&
-        description->Width >= active.width && description->Height >= active.height && description->Format == format;
-}
-bool FitsDepth(const RenderGraphBuilder &graph, const SubsurfaceGuide &guide, ViewExtent active)
-{
-    if (!guide.resource || !guide.version.resource || guide.version.resource.kind != ResourceKind::Texture ||
-        graph.Resolve(guide.version.resource) != guide.resource) return false;
-    const auto description = graph.ResourceDescription(guide.version.resource);
-    return description && description->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
-        description->DepthOrArraySize == 1 && description->SampleDesc.Count == 1 &&
-        description->Width >= active.width && description->Height >= active.height &&
-        (description->Format == DXGI_FORMAT_R32_TYPELESS || description->Format == DXGI_FORMAT_D32_FLOAT ||
-            description->Format == DXGI_FORMAT_R32_FLOAT);
-}
-bool FitsParameters(const RenderGraphBuilder &graph, const SubsurfaceGuide &guide)
-{
-    if (!guide.resource || !guide.version.resource || guide.version.resource.kind != ResourceKind::Buffer)
-        return false;
-    const auto description = graph.ResourceDescription(guide.version.resource);
-    return graph.Resolve(guide.version.resource) == guide.resource && description &&
-        description->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER && description->Width >= 16 &&
-        description->Width % 16 == 0 && guide.resource->GetGPUVirtualAddress() != 0;
 }
 Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, AllocationResource &texture)
 {
@@ -283,6 +254,7 @@ bool SubsurfaceSystem::MatchesLayout(const SubsurfaceInputs &inputs, const Subsu
 Result SubsurfaceSystem::BindRetained(RenderGraphBuilder &graph, const SubsurfaceInputs &inputs,
     SubsurfaceConstants constants, const SubsurfaceLayout &layout, SubsurfaceOutputs &outputs)
 {
+    assert(MatchesLayout(inputs, layout));
     return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
 }
 
@@ -294,8 +266,6 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     if (capture) *capture = {};
     auto storage = impl_->targets;
     if (!storage) return SssFailure(ErrorCode::InvalidState, "Prepare and commit subsurface targets before registration.");
-    if (retained && !MatchesLayout(inputs, *retained))
-        return SssFailure(ErrorCode::InvalidState, "Subsurface retained topology has changed.");
     if (capture) { capture->enabled = storage->enabled; capture->capacity = storage->capacity; }
     if (!storage->enabled)
     {
@@ -309,18 +279,11 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         inputs.frame_slot >= storage->frame_slot_count ||
         !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed))
         return SssFailure(ErrorCode::InvalidArgument, "Subsurface active extent or completed frame slot is invalid.");
-    if (!FitsDepth(graph, inputs.depth, active) || !FitsGuide(graph, inputs.normal, active, DXGI_FORMAT_R16G16_SNORM) ||
-        !FitsGuide(graph, inputs.metadata, active, DXGI_FORMAT_R32_UINT) ||
-        !FitsGuide(graph, inputs.diffuse, active, kColorFormat) || !FitsGuide(graph, inputs.hdr, active, kColorFormat) ||
-        !FitsParameters(graph, inputs.material_parameters))
-        return SssFailure(ErrorCode::InvalidArgument, "Subsurface guide resource, version, format or active extent is invalid.");
+    assert(inputs.depth.resource && inputs.normal.resource && inputs.metadata.resource &&
+           inputs.material_parameters.resource && inputs.diffuse.resource && inputs.hdr.resource);
     const std::array guides{inputs.depth.version, inputs.normal.version, inputs.metadata.version,
         inputs.material_parameters.version, inputs.diffuse.version, inputs.hdr.version};
     if (capture) capture->guides = guides;
-    for (const auto &row : constants.inverse_view_projection.m)
-        for (const auto value : row)
-            if (!std::isfinite(value))
-                return SssFailure(ErrorCode::InvalidArgument, "Subsurface reconstruction matrix contains a nonfinite value.");
     constants.render_size = {static_cast<float>(active.width), static_cast<float>(active.height),
         1.0f / static_cast<float>(active.width), 1.0f / static_cast<float>(active.height)};
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
@@ -333,7 +296,8 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     storage->Uav(inputs.frame_slot, 0, storage->horizontal.resource.Get());
     storage->Uav(inputs.frame_slot, 1, storage->corrected.resource.Get());
 
-    Impl::Pending pending;
+    auto &pending = impl_->pending;
+    pending.imports.clear();
     pending.graph = &graph; pending.targets = storage; pending.slot = inputs.frame_slot;
     std::size_t import_index{};
     bool bound = true;
@@ -357,16 +321,17 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     if (!binding_result) return binding_result;
     if (!bound) return SssFailure(ErrorCode::InvalidState, "Subsurface retained texture binding failed.");
     const auto parameterAddress = inputs.material_parameters.resource->GetGPUVirtualAddress();
-    auto execute = [storage, slot = inputs.frame_slot, active, parameterAddress](std::uint32_t pipeline) {
-        return [storage, slot, active, parameterAddress, pipeline](RenderPassContext &context) {
+    auto *storage_ptr = storage.get();
+    auto execute = [storage_ptr, slot = inputs.frame_slot, active, parameterAddress](std::uint32_t pipeline) {
+        return [storage_ptr, slot, active, parameterAddress, pipeline](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()};
+            ID3D12DescriptorHeap *heaps[]{storage_ptr->descriptors.Get()};
             commands->SetDescriptorHeaps(1, heaps);
-            commands->SetComputeRootSignature(storage->root.Get());
-            commands->SetPipelineState(storage->pipelines[pipeline].Get());
-            commands->SetComputeRootConstantBufferView(0, storage->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
-            commands->SetComputeRootDescriptorTable(1, storage->Gpu(slot, 0));
-            commands->SetComputeRootDescriptorTable(2, storage->Gpu(slot, kSrvCount));
+            commands->SetComputeRootSignature(storage_ptr->root.Get());
+            commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
+            commands->SetComputeRootConstantBufferView(0, storage_ptr->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
+            commands->SetComputeRootDescriptorTable(1, storage_ptr->Gpu(slot, 0));
+            commands->SetComputeRootDescriptorTable(2, storage_ptr->Gpu(slot, kSrvCount));
             commands->SetComputeRootShaderResourceView(3, parameterAddress);
             commands->Dispatch((active.width + 7) / 8, (active.height + 7) / 8, 1);
         };
@@ -383,20 +348,18 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         std::optional<PassBuilder>{graph.AddPass(60, "SubsurfaceHorizontal", QueueHint::Direct)};
     if (!horizontalBinding) return SssFailure(ErrorCode::InvalidState, "Subsurface retained horizontal pass is missing.");
     auto &horizontalPass = *horizontalBinding;
-    if (retained) horizontal = retained->written[0];
-    else
+    if (!retained)
     {
         readGuides(horizontalPass);
         horizontal = horizontalPass.Write(horizontal, Access::UnorderedWrite);
     }
-    if (capture) capture->written[0] = horizontal;
     horizontalPass.SetExecute(execute(0));
     if (capture) capture->passes[1] = graph.PassCount();
     auto verticalBinding = retained ? graph.BindPass(retained->passes[1], 61) :
         std::optional<PassBuilder>{graph.AddPass(61, "SubsurfaceVertical", QueueHint::Direct)};
     if (!verticalBinding) return SssFailure(ErrorCode::InvalidState, "Subsurface retained vertical pass is missing.");
     auto &verticalPass = *verticalBinding;
-    if (retained) corrected = retained->written[1];
+    if (retained) corrected = retained->corrected;
     else
     {
         readGuides(verticalPass);
@@ -404,11 +367,10 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         verticalPass.Read(inputs.hdr.version, Access::ComputeRead);
         corrected = verticalPass.Write(corrected, Access::UnorderedWrite);
     }
-    if (capture) capture->written[1] = corrected;
+    if (capture) capture->corrected = corrected;
     verticalPass.SetExecute(execute(1));
     outputs.corrected = corrected; outputs.corrected_resource = storage->corrected.resource.Get();
     outputs.corrected_srv = storage->export_descriptors->GetCPUDescriptorHandleForHeapStart();
-    impl_->pending = std::move(pending);
     if (capture) capture->valid = true;
     return Result::Success();
 }
@@ -442,7 +404,10 @@ Result SubsurfaceSystem::CompleteSubmission(const RenderGraphBuilder &graph,
     // A failed graph may submit a prefix. Preserve target leases and fence
     // requirements, then require a drain/replacement instead of guessing states.
     if (!success) storage->usable = false;
-    pending = {};
+    pending.graph = nullptr;
+    pending.targets.reset();
+    pending.imports.clear();
+    pending.slot = 0;
     return Result::Success();
 }
 

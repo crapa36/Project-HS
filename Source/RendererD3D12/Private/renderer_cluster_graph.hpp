@@ -62,7 +62,7 @@ struct ClusterGraphLayout
 {
     ClusterFrameRecordData record;
     std::vector<BufferHandle> imports;
-    std::vector<ResourceVersion> versions;
+    ResourceVersion geometry_records, raster_records;
     std::uint32_t upload_pass{UINT32_MAX}, count_pass{UINT32_MAX},
         emit_pass{UINT32_MAX}, readback_pass{UINT32_MAX},
         previous_occlusion_pass{UINT32_MAX}, retest_pass{UINT32_MAX};

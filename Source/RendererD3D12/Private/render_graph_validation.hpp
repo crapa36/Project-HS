@@ -55,8 +55,6 @@ struct QueueDependency
 {
     std::uint32_t producer{};
     std::uint32_t consumer{};
-    QueueHint producer_queue{};
-    QueueHint consumer_queue{};
 };
 
 struct CompiledSchedule

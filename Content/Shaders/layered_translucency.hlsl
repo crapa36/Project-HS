@@ -138,6 +138,14 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     else if(background_depth>0.0)
         background=fog_enabled ? VmRawOpaqueHdr.Load(int3(background_pixel,0)).rgb : HdrColor.Load(int3(background_pixel,0)).rgb;
     else background=EnvironmentSkyRadiance(transmitted);
+    if(water)
+    {
+        // The bright sky mirrored at grazing ripples blew shallow pools out to white strips.
+        // Keep the reflection a sheen relative to the scene seen through the water, with its hue.
+        const float seen=max(dot(background,float3(.2126,.7152,.0722)),1e-4);
+        const float peak=max(specular.r,max(specular.g,specular.b));
+        specular*=min(1.0,.6*seen/max(peak,1e-6));
+    }
     const float coat=saturate(surface.coat_weight);
     const float coat_transmission=prepared.coat_entry*
         (1.0-coat*HsBsdfCoatFresnel(abs(dot(transmitted,normal))));
@@ -194,14 +202,20 @@ HsSurfaceClosure HsWaterSurfaceClosure(float thickness, float2 world_xz, HsScene
     const float2 cross_wave=MeadowWaterNormal.SampleGrad(EnvironmentWrap,float3(cross_uv,0),
         float2(-dx.y,dx.x)*1.57,float2(-dy.y,dy.x)*1.57)*2-1;
     const float ripple_strength=coverage*lerp(.14,1.0,smoothstep(.032,.130,thickness));
-    const float2 slope=(ripple*.34 + float2(cross_wave.y,-cross_wave.x)*.14)*ripple_strength;
+    // The ripple tile holds gentle capillary ripples (p99 slope ~0.15), like a still puddle.
+    const float2 slope=(ripple*.55 + float2(cross_wave.y,-cross_wave.x)*.30)*ripple_strength;
     const float3 normal=normalize(float3(slope.x,1,slope.y));
     // Soil breaks the wet edge while the open water reflects a narrower patch of sky.
-    const float roughness=lerp(.24,.085,coverage);
-    HsSurfaceClosure water=HsMaterialMakeSurfaceClosure(float3(.97,.985,.96),normal,roughness,0,1,coverage);
+    // A mirror-sharp lobe only shows the water toward the sun; keep the glint broader.
+    const float roughness=lerp(.24,.11,coverage);
+    // Muddy water tints what it transmits, so pools read darker and browner than the wet
+    // soil around them from every direction. A diffuse body term picked up the backlit
+    // forward scatter and blew out toward the sun.
+    HsSurfaceClosure water=HsMaterialMakeSurfaceClosure(float3(.82,.78,.70),normal,roughness,0,1,coverage);
     water.solid_transmission_weight=1; water.ior=1.333;
-    // Suspended soil removes blue first; clear-water absorption made shallow mud look icy.
-    water.absorption_per_m=float3(3.0,8.0,16.0);
+    // Suspended soil removes blue first and attenuates strongly (turbid water reaches tens
+    // per metre); clear-water absorption made shallow mud look icy and see-through.
+    water.absorption_per_m=float3(10.0,16.0,28.0);
     water.thickness_m=max(0.0,thickness);
     water.normal_is_world=true;return water;
 }

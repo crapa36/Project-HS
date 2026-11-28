@@ -96,6 +96,31 @@ bool UsesTerrainSection(RenderMesh mesh)
     return mesh == RenderMesh::Ground || mesh == RenderMesh::DirtPatch || mesh == RenderMesh::MeadowSurface;
 }
 
+float ComputeMonsterVerticalOffset(const MonsterAsset &asset, CharacterAnimationClip clip,
+                                   float normalized_time, float scale_y) noexcept
+{
+    float offset = asset.ground_offset * scale_y;
+    const auto clip_index = static_cast<std::size_t>(clip);
+    if (!asset.interval_lookup_valid || clip_index >= asset.clip_meta.size() ||
+        !std::isfinite(normalized_time) || !std::isfinite(scale_y) || scale_y <= 0.0f)
+        return offset;
+    const auto meta = asset.clip_meta[clip_index];
+    if (meta.y == 0u) return offset;
+    const float frame_pos = std::clamp(normalized_time, 0.0f, 1.0f) * static_cast<float>(meta.y - 1u);
+    const auto f0 = std::min(static_cast<std::uint32_t>(std::floor(frame_pos)), meta.y - 1u);
+    const auto f1 = std::min(f0 + 1u, meta.y - 1u);
+    const float frac = frame_pos - static_cast<float>(f0);
+    const auto *b0 = asset.IntervalBound(0, clip, f0);
+    const auto *b1 = asset.IntervalBound(0, clip, f1);
+    if (b0 && b1)
+    {
+        const float interp_min_y = b0->minimum[1] + (b1->minimum[1] - b0->minimum[1]) * frac;
+        const float sink = -(interp_min_y + asset.ground_offset);
+        if (sink > 0.0f) offset += sink * scale_y;
+    }
+    return offset;
+}
+
 std::uint64_t ResourceWidth(const AllocationResource &owner) noexcept
 {
     if (const auto *contract = owner.NativeContract()) return contract->description.Width;
@@ -254,7 +279,8 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     const auto alpha = input.display_sample.interpolation;
     if (!(alpha >= 0.0f && alpha <= 1.0f) || (alpha < 1.0f && !input.snapshots.has_previous))
         return FrameViewFailure("Display interpolation requires a finite fraction and a previous snapshot.");
-    if (alpha < 1.0f)
+    const bool interpolating = alpha < 1.0f;
+    if (interpolating)
     {
         const auto &previous = input.snapshots.previous.header;
         const auto &current = input.snapshots.current.header;
@@ -266,13 +292,13 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     auto &sample_header = input.snapshots.current.header;
     const auto current_time = sample_header.simulation_time;
     auto display_time = current_time;
-    if (input.snapshots.has_previous && alpha < 1.0f)
+    if (interpolating)
     {
         const auto previous_time = input.snapshots.previous.header.simulation_time;
         display_time = previous_time + std::chrono::nanoseconds(static_cast<std::int64_t>(
             static_cast<double>((current_time - previous_time).count()) * alpha));
     }
-    const auto previous_count = input.snapshots.has_previous && alpha < 1.0f
+    const auto previous_count = interpolating
         ? input.snapshots.previous.instances.size() : 0;
     if (input.snapshots.current.instances.size() > UINT32_MAX ||
         previous_count > UINT32_MAX - input.snapshots.current.instances.size())
@@ -304,7 +330,7 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, std::span<c
     impl_->active_render_package_id = impl_->render_package_id + 1;
     canonical.advance_native_world = input.vfx.world_batch.sequence != 0;
     canonical.native_display_tick = static_cast<double>(input.snapshots.current.header.tick);
-    if (input.snapshots.has_previous && alpha < 1.0f)
+    if (interpolating)
         canonical.native_display_tick -= 1.0 - alpha;
     if (auto r = impl_->BeginHlodViewPackage(input, views); !r) return r;
     auto &prepared_scene = impl_->prepared_scene_package;
@@ -588,9 +614,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         prepared_scene.monster_projections.clear();
         const double lod_shadow_distance = impl_->config.shadow_distance_m;
         const std::array<double, 3> lod_cascade_extents{
-            lod_shadow_distance * (18.0 / 160.0),
-            lod_shadow_distance * (48.0 / 160.0), lod_shadow_distance};
-        const double lod_shadow_resolution = std::clamp(impl_->config.shadow_resolution, 1024u, 2048u);
+            lod_shadow_distance * double(kShadowCascadeExtentRatios[0]),
+            lod_shadow_distance * double(kShadowCascadeExtentRatios[1]),
+            lod_shadow_distance * double(kShadowCascadeExtentRatios[2])};
+        const double lod_shadow_resolution = CsmShadowResolution(impl_->config.shadow_resolution);
         bool vsm_active = owned_view.virtual_shadows.AllocatedBytes() != 0;
         bool local_shadows_active = owned_view.local_shadows.AllocatedBytes() != 0;
         // One canonical LOD must satisfy every view's actual native consumers.
@@ -606,7 +633,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (primary_sun)
         {
             const float distance=impl_->config.shadow_distance_m;
-            const auto resolution=std::clamp(impl_->config.shadow_resolution,1024u,2048u);
+            const auto resolution=CsmShadowResolution(impl_->config.shadow_resolution);
             for (const auto &view : canonical_frame.views)
             {
                 const DirectX::XMFLOAT3 center{view.camera.target.x, view.camera.target.y, view.camera.target.z};
@@ -627,8 +654,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (primary_sun && vsm_active)
         {
             const float distance=impl_->config.shadow_distance_m;
-            const std::array<float,3> extents{distance*(18.0f/160.0f)*0.5f,
-                distance*(48.0f/160.0f)*0.5f,distance*0.5f};
+            const std::array<float,3> extents{distance*kShadowCascadeExtentRatios[0]*0.5f,
+                distance*kShadowCascadeExtentRatios[1]*0.5f,distance*kShadowCascadeExtentRatios[2]*0.5f};
             for (const auto &view : canonical_frame.views)
             {
                 const auto &owner=*impl_->owned_views.at(view.id.value);
@@ -700,7 +727,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 extent[1] * std::abs(double(source.scale.y)),
                 extent[2] * std::abs(double(source.scale.z))) * 1.0011 + 0.001;
             const MonsterLodWorldSphere sphere{{source.position.x,
-                source.position.y + asset.ground_offset * source.scale.y,
+                source.position.y + ComputeMonsterVerticalOffset(asset, clip, time, source.scale.y),
                 source.position.z}, radius, bounds_qualified};
             auto projection = PrepareMonsterLodProjection(sphere, monster_consumers);
             if (!std::isfinite(world_scale) || world_scale <= 0) projection.valid = false;
@@ -1228,8 +1255,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (auto prepared = impl_->PrepareTerrainPages(static_scene, frame_slot); !prepared) return prepared;
     std::span<const RenderInstance> hlod_static_instances;
     if (auto prepared = impl_->PrepareHlodStaticScene(static_scene, hlod_static_instances); !prepared) return prepared;
-    const bool view_scene_changed = owned_view.frame_number != 0 &&
-        impl_->owned_views.at(view_input.id.value)->scene_lease != static_scene;
+    const bool scene_lease_changed = owned_view.scene_lease != static_scene;
+    const bool view_scene_changed = owned_view.frame_number != 0 && scene_lease_changed;
     if (view_scene_changed)
     {
         owned_view.hzb_history_valid = false; owned_view.temporal_history_valid = false;
@@ -2763,10 +2790,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     constants->lod_view_right = {lod_view._11, lod_view._21, lod_view._31, 0};
     constants->lod_view_up = {lod_view._12, lod_view._22, lod_view._32, 0};
     constants->lod_view_forward = {lod_view._13, lod_view._23, lod_view._33, 0};
-    const auto lod_shadow_pixels = static_cast<float>(std::clamp(impl_->config.shadow_resolution, 1024u, 2048u));
+    const auto lod_shadow_pixels = static_cast<float>(CsmShadowResolution(impl_->config.shadow_resolution));
     const auto shadow_distance = impl_->config.shadow_distance_m;
-    const std::array cascade_extents{shadow_distance * (18.0f / 160.0f),
-                                    shadow_distance * (48.0f / 160.0f), shadow_distance};
+    const std::array cascade_extents{shadow_distance * kShadowCascadeExtentRatios[0],
+                                    shadow_distance * kShadowCascadeExtentRatios[1],
+                                    shadow_distance * kShadowCascadeExtentRatios[2]};
     constants->lod_projection = {
         0.5f * std::max(owned_view.width * std::abs(lod_projection._11),
                         owned_view.height * std::abs(lod_projection._22)),
@@ -2946,8 +2974,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (vfx_decal_limit == 0 || source.alpha == 0) continue;
         // Ground-only projector slab follows its source anchor, including elevated death events.
         DirectX::XMFLOAT3 center;
-        DirectX::XMStoreFloat3(&center,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(source.position.x,source.position.y-.825f,source.position.z,1),view));
-        const float radius = std::hypot(source.radius,1.175f);
+        DirectX::XMStoreFloat3(&center,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(source.position.x,source.position.y-.375f,source.position.z,1),view));
+        const float radius = std::hypot(source.radius,1.625f);
         if (center.z+radius <= near_plane || center.z-radius >= far_plane ||
             std::abs(center.x)-center.z*vfx_tangent_x > radius*vfx_plane_x_scale ||
             std::abs(center.y)-center.z*vfx_tangent_y > radius*vfx_plane_y_scale) continue;
@@ -2968,14 +2996,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         gpu.axis_alpha_age={std::cos(angle),std::sin(angle),source.alpha,source.normalized_age};
         gpu.color_hdr={source.linear_rgb.x,source.linear_rgb.y,source.linear_rgb.z,source.hdr};
         gpu.fracture={source.edge_glow,static_cast<float>(source.voronoi_cells),0,0};
-        gpu.slab={source.position.y-2.0f,source.position.y+.35f,0,0};
+        gpu.slab={source.position.y-2.0f,source.position.y+1.25f,0,0};
         gpu.metadata={source.gradient_row,source.texture_slice,static_cast<std::uint32_t>(source.kind),source.stable_seed};
     }
     cpu_timings.local_vfx_prepare_us = capture_elapsed(local_vfx_prepare_start);
     bool cascades_prepared = false;
     const auto prepare_cascades = [&] {
         if (cascades_prepared) return;
-        const auto base_shadow = std::clamp(impl_->config.shadow_resolution, 1024u, 2048u);
+        const auto base_shadow = CsmShadowResolution(impl_->config.shadow_resolution);
         constants->shadow_atlas_texel_size = {1.0f / float(base_shadow * 2u), 1.0f / float(base_shadow * 2u), float(base_shadow * 2u), float(impl_->QualityProfileFor(impl_->config.shadow_quality).shadow_filter_samples)};
         DirectX::XMFLOAT3 local_target;
         DirectX::XMStoreFloat3(&local_target,target);
@@ -3223,22 +3251,79 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         instance_ranges[kInstanceProjectileBucket].first - monster_begin);
     const auto grass_benders = SelectGrassBenders(
         archer_instance_count ? &render_instances[archer_range.first] : nullptr, monsters);
-    constants->grass_bender_count = {grass_benders.count, 0, 0, 0};
-    for (std::size_t index = 0; index < grass_benders.count; ++index)
+    const std::uint32_t actor_count = grass_benders.count;
+    for (std::size_t index = 0; index < actor_count; ++index)
     {
         const auto &actor = *grass_benders.instances[index];
         const auto radius = 0.5f * std::max(std::abs(actor.scale.x), std::abs(actor.scale.z));
-        constants->grass_benders[index] = {actor.position.x, 0.0f, actor.position.z,
+        const float torso_factor = index == 0u ? 0.95f
+            : (actor.mesh <= RenderMesh::MonsterSuicide ? 0.45f : 0.85f);
+        const float torso_y = actor.position.y + torso_factor * std::max(std::abs(actor.scale.y), 0.5f);
+        constants->grass_benders[index] = {actor.position.x, torso_y, actor.position.z,
                                            std::max(radius, 0.1f)};
     }
+    if (!view_input.camera_cut && !new_session && archer_instance_count > 0)
+    {
+        const auto &player = render_instances[archer_range.first];
+        for (std::uint32_t i = 0; i < owned_view.grass_wake_count;)
+        {
+            owned_view.grass_wake_trail[i].w *= 0.94f;
+            if (owned_view.grass_wake_trail[i].w < 0.12f)
+                owned_view.grass_wake_trail[i] = owned_view.grass_wake_trail[--owned_view.grass_wake_count];
+            else
+                ++i;
+        }
+        if (owned_view.has_player_wake_pos)
+        {
+            const float dx = player.position.x - owned_view.last_player_wake_pos.x;
+            const float dz = player.position.z - owned_view.last_player_wake_pos.z;
+            if (dx * dx + dz * dz >= 0.20f)
+            {
+                const float r = std::max(0.45f * std::max(std::abs(player.scale.x), std::abs(player.scale.z)), 0.36f);
+                const DirectX::XMFLOAT4 wake{owned_view.last_player_wake_pos.x, owned_view.last_player_wake_pos.y,
+                    owned_view.last_player_wake_pos.z, r};
+                if (owned_view.grass_wake_count < owned_view.grass_wake_trail.size())
+                    owned_view.grass_wake_trail[owned_view.grass_wake_count++] = wake;
+                else
+                {
+                    std::shift_left(owned_view.grass_wake_trail.begin(), owned_view.grass_wake_trail.end(), 1);
+                    owned_view.grass_wake_trail.back() = wake;
+                }
+                owned_view.last_player_wake_pos = {player.position.x, player.position.y, player.position.z};
+            }
+        }
+        else
+        {
+            owned_view.last_player_wake_pos = {player.position.x, player.position.y, player.position.z};
+            owned_view.has_player_wake_pos = true;
+        }
+    }
+    else
+    {
+        owned_view.grass_wake_count = 0;
+        if (archer_instance_count > 0)
+        {
+            const auto &player_pos = render_instances[archer_range.first].position;
+            owned_view.last_player_wake_pos = {player_pos.x, player_pos.y, player_pos.z};
+            owned_view.has_player_wake_pos = true;
+        }
+        else
+        {
+            owned_view.has_player_wake_pos = false;
+        }
+    }
+    std::uint32_t total_grass_benders = actor_count;
+    for (std::uint32_t i = 0; i < owned_view.grass_wake_count && total_grass_benders < 32u; ++i)
+        constants->grass_benders[total_grass_benders++] = owned_view.grass_wake_trail[i];
+    constants->grass_bender_count = {actor_count, total_grass_benders, 0, 0};
     constants->previous_grass_benders = owned_view.previous_grass_benders;
     constants->previous_grass_state = owned_view.previous_grass_state;
     if (new_session || view_input.camera_cut || !previous_instance_snapshot ||
         constants->surface_view_origin.w < 0.5f ||
-        (static_scene && impl_->owned_views.at(view_input.id.value)->scene_lease != static_scene))
+        (static_scene && scene_lease_changed))
         constants->previous_grass_state.z = 0.0f;
     const auto current_grass_grid = BuildGrassBenderGrid(
-        std::span{constants->grass_benders}.first(grass_benders.count));
+        std::span{constants->grass_benders}.first(total_grass_benders));
     const auto previous_grass_count = constants->previous_grass_state.z > 0.5f
         ? std::min(32u, static_cast<std::uint32_t>(constants->previous_grass_state.y)) : 0u;
     const auto previous_grass_grid = BuildGrassBenderGrid(
@@ -3253,8 +3338,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     store_grass_grid(current_grass_grid, constants->grass_bender_grid, constants->grass_bender_masks);
     store_grass_grid(previous_grass_grid, constants->previous_grass_bender_grid, constants->previous_grass_bender_masks);
     // HsDeformGrass blends contact vectors of length <= 1 and caps reach at 0.5 m.
-    const float grass_visibility_radius = 0.035f * std::sqrt(1.0f + 0.7f * 0.7f) +
-        (grass_benders.count ? 0.5f : 0.0f);
+    const float grass_visibility_radius = 0.095f * std::sqrt(1.0f + 0.7f * 0.7f) +
+        (total_grass_benders ? 0.5f : 0.0f);
     const auto skin_prepare_start = capture_clock();
     owned_view.skin_history.BeginFrame(motion_history_reset);
     static_assert(sizeof(Vertex) == 76 && SkinVertexRanges::kVertexBytes == 36);
@@ -3409,7 +3494,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const SkinCullVec shadow_delta{point[0] - basis.target[0], point[1] - basis.target[1],
                 point[2] - basis.target[2]};
             const double half_extent = double(shadow_distance) * 0.5 + safe_radius + 2.0 +
-                double(shadow_distance) / std::clamp(impl_->config.shadow_resolution, 1024u, 2048u);
+                double(shadow_distance) / CsmShadowResolution(impl_->config.shadow_resolution);
             if (!std::isfinite(half_extent) || half_extent <= 0 ||
                 (std::abs(skin_cull_dot(shadow_delta, prepared_scene.skin_cull_sun_right)) <= half_extent &&
                  std::abs(skin_cull_dot(shadow_delta, prepared_scene.skin_cull_sun_vertical)) <= half_extent))
@@ -3430,7 +3515,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const auto &source = render_instances[index];
         auto position = source.position;
         auto yaw_value = source.yaw;
-        const auto vertical_offset = is_environment_mesh(source.mesh) ? 0.0f : source.mesh == RenderMesh::Archer
+        auto vertical_offset = is_environment_mesh(source.mesh) ? 0.0f : source.mesh == RenderMesh::Archer
                                          ? impl_->archer_ground_offset * source.scale.y
                                          : is_monster(source.mesh)
                                              ? impl_->monster_assets[static_cast<std::size_t>(
@@ -3483,6 +3568,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 dynamic_pose_times[index] = skin.current_time;
                 const auto &asset = impl_->monster_assets[static_cast<std::uint32_t>(source.mesh) -
                     static_cast<std::uint32_t>(RenderMesh::MonsterMelee)];
+                vertical_offset = ComputeMonsterVerticalOffset(
+                    asset, skin.current_clip, skin.current_time, source.scale.y);
                 const auto clip = static_cast<std::size_t>(skin.current_clip);
                 if (asset.deformation_flags == render_data::kMonsterBoundsPositionEnclosure &&
                     source.animation_clip_id.value == 0 &&
@@ -3919,10 +4006,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     bool csm_required = primary_sun != nullptr;
     if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
     {
-        auto &shadow_owner = *impl_->owned_views.at(view_input.id.value);
         const auto caster_preparation_epoch = BeginShadowCasterPreparation(
-            shadow_owner.scratch_shadow_casters, shadow_owner.shadow_caster_preparation_epoch);
-        current_shadow_casters = std::move(shadow_owner.scratch_shadow_casters);
+            owned_view.scratch_shadow_casters, owned_view.shadow_caster_preparation_epoch);
+        current_shadow_casters = std::move(owned_view.scratch_shadow_casters);
         const auto static_caster_generation = impl_->static_gpu_scene ? impl_->static_gpu_scene->instance_generation : 0u;
         // Static groups occupy the retained prefix; dynamic bindings are resolved per frame.
         std::array<std::array<UINT, kGpuVisibilityBucketCount + 2>, 2> shadow_group_indices;
@@ -3955,22 +4041,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     }
             froxel_receiver_index = static_cast<std::uint32_t>(receivers.size());
             receivers.push_back({{minimum.x, minimum.y, minimum.z, 0}, {maximum.x, maximum.y, maximum.z, 0}});
-            for (const auto &volume : volumetric_media)
-            {
-                if (volume.identity.w == static_cast<UINT>(VolumetricShape::Global)) continue;
-                minimum = {FLT_MAX, FLT_MAX, FLT_MAX}; maximum = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
-                const auto local_to_world = DirectX::XMMatrixInverse(nullptr, DirectX::XMLoadFloat4x4(&volume.world_to_local));
-                for (const float z : {-1.0f, 1.0f}) for (const float y : {-1.0f, 1.0f}) for (const float x : {-1.0f, 1.0f})
-                {
-                    DirectX::XMFLOAT3 corner;
-                    DirectX::XMStoreFloat3(&corner, DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(x, y, z, 1), local_to_world));
-                    minimum.x = std::min(minimum.x, corner.x); minimum.y = std::min(minimum.y, corner.y); minimum.z = std::min(minimum.z, corner.z);
-                    maximum.x = std::max(maximum.x, corner.x); maximum.y = std::max(maximum.y, corner.y); maximum.z = std::max(maximum.z, corner.z);
-                }
-                receivers.push_back({{minimum.x, minimum.y, minimum.z, 0}, {maximum.x, maximum.y, maximum.z, 0}});
-            }
+            if (volumetric_data)
+                receivers.insert(receivers.end(), volumetric_data->receiver_bounds.begin(), volumetric_data->receiver_bounds.end());
         }
-        const auto previous_static_batch=shadow_owner.static_shadow_casters;
+        const auto previous_static_batch=owned_view.static_shadow_casters;
         std::array<std::array<float, 6>, kEnvironmentMaterialNames.size()> surface_bounds{};
         std::array<bool, kEnvironmentMaterialNames.size()> surface_bounds_ready{};
         const auto environment_surface_bounds = [&](std::size_t ordinal) -> const std::array<float, 6> & {
@@ -4045,8 +4119,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             static_shadow_batch->passes=signature.passes;
             static_shadow_batch->bindings.clear();
             static_shadow_batch->settled=false;
-            if(shadow_owner.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
-            static_shadow_batch->revision=++shadow_owner.static_shadow_caster_revision;
+            if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
+            static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
         }
         else
         {
@@ -4054,8 +4128,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             static_membership_build_pending = true;
 #endif
             static_shadow_batch=std::make_shared<Impl::StaticShadowCasterBatch>(std::move(signature));
-            if(shadow_owner.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
-            static_shadow_batch->revision=++shadow_owner.static_shadow_caster_revision;
+            if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
+            static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
             static_indices.reserve(static_leaf_ref_count);
             if(!new_session && previous_static_batch)
                 for(std::size_t i=0;i<previous_static_batch->keys.size();++i) old_static_indices.emplace(previous_static_batch->keys[i],i);
@@ -5830,7 +5904,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         projected_volumetric_shape.frame_index = owned_view.frame_number;
         projected_volumetric_shape.revisions = retained_volumetric_revisions;
         projected_volumetric_shape.previous_camera = &retained_volumetric_previous_camera;
-        projected_volumetric_shape.compact_shadow = primary_sun && csm_required;
+        projected_volumetric_shape.compact_shadow = csm_required;
     }
     projected_volumetric_shape.shadows = projected_volumetric_shadows;
     projected_volumetric_shape.local_shadows = local_shadow_planned;
@@ -6057,8 +6131,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             for (const auto *binding : terrain_texture_bindings) pass.Read(binding->sampled, sampling);
             if (terrain_mip_version.resource) pass.Read(terrain_mip_version, sampling);
-            if (terrain_section_version.resource) pass.Read(terrain_section_version, sampling);
         }
+        if (terrain_section_version.resource) pass.Read(terrain_section_version, sampling);
         pass.Read(texture_metadata, sampling);
         if (!opacity_only && entity_surface_noise_version.resource)
         {
@@ -6076,6 +6150,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     imported_resources.reserve(128);
     std::size_t import_cursor{};
     bool import_binding_failed{};
+    const auto hash_import_name = [](std::string_view name) noexcept {
+        std::uint64_t hash = 14695981039346656037ull;
+        for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
+        return hash;
+    };
     const auto import_buffer = [&](AllocationResource &resource, Access initial,
                                    std::string_view name) {
         if (const auto existing = imported_resources.find(&resource); existing != imported_resources.end())
@@ -6085,11 +6164,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 import_binding_failed = true;
         const auto access = resource.graph_access == Access::Undefined
             ? initial : resource.graph_access;
+        const auto name_hash = hash_import_name(name);
         ResourceHandle handle;
         if (restored_graph)
         {
             if (import_cursor >= pending_graph_layout.imports.size() ||
-                pending_graph_layout.imports[import_cursor].name != name ||
+                pending_graph_layout.imports[import_cursor].name_hash != name_hash ||
                 pending_graph_layout.imports[import_cursor].handle.kind != ResourceKind::Buffer)
                 import_binding_failed = true;
             else
@@ -6107,13 +6187,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                  resource.NativeContract()}, access, name);
         imported_resources.emplace(&resource, handle);
         if (!restored_graph)
-        {
-            const auto *contract = resource.NativeContract();
-            pending_graph_layout.certified_imports &= contract != nullptr;
-            pending_graph_layout.imports.push_back({std::string(name), handle,
-                contract ? contract->description : resource.resource ? resource.resource->GetDesc() : D3D12_RESOURCE_DESC{},
-                contract ? contract->buffer_heap : D3D12_HEAP_TYPE_DEFAULT, contract != nullptr});
-        }
+            pending_graph_layout.imports.push_back({name_hash, handle});
         return handle;
     };
     const auto import_texture = [&](AllocationResource &resource, Access initial,
@@ -6130,11 +6204,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         const auto access = resource.graph_access == Access::Undefined
             ? initial : resource.graph_access;
+        const auto name_hash = hash_import_name(name);
         ResourceHandle handle;
         if (restored_graph)
         {
             if (import_cursor >= pending_graph_layout.imports.size() ||
-                pending_graph_layout.imports[import_cursor].name != name ||
+                pending_graph_layout.imports[import_cursor].name_hash != name_hash ||
                 pending_graph_layout.imports[import_cursor].handle.kind != ResourceKind::Texture)
                 import_binding_failed = true;
             else
@@ -6152,13 +6227,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                  resource.NativeContract()}, access, name);
         imported_resources.emplace(&resource, handle);
         if (!restored_graph)
-        {
-            const auto *contract = resource.NativeContract();
-            pending_graph_layout.certified_imports &= contract != nullptr;
-            pending_graph_layout.imports.push_back({std::string(name), handle,
-                contract ? contract->description : resource.resource ? resource.resource->GetDesc() : D3D12_RESOURCE_DESC{},
-                contract ? contract->buffer_heap : D3D12_HEAP_TYPE_DEFAULT, contract != nullptr});
-        }
+            pending_graph_layout.imports.push_back({name_hash, handle});
         return handle;
     };
     if (impl_->terrain_frame_sections[frame_slot].resource)
@@ -6352,12 +6421,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto gbuffer_surface_history = import_texture(owned_view.targets.gbuffer_surface_history,
         initial_color_access, "SurfaceHistory");
     std::array<ResourceVersion, 2> material_sidecar_versions{};
+    constexpr std::array<std::string_view, 2> kSidecarNames{"MaterialSidecar0", "MaterialSidecar1"};
     for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
     {
         const auto access = !owned_view.material_sidecars_initialized && impl_->enhanced
             ? Access::Common : Access::ShaderRead;
         const auto handle = import_texture(owned_view.targets.material_sidecars[plane], access,
-                                           "MaterialSidecar" + std::to_string(plane));
+                                           kSidecarNames[plane]);
         material_sidecar_versions[plane] = impl_->graph.Version(handle);
     }
     const auto post_b = owned_view.targets.post_b.resource
@@ -6517,11 +6587,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         layout.versions = {visibility_ids_version, visibility_face_version, visibility_counts_version,
             gbuffer_base_version, gbuffer_normal_version, gbuffer_metadata_version,
             gbuffer_material_version, gbuffer_motion_version, gbuffer_surface_history_version, depth_version};
-        layout.sidecars.assign(material_sidecar_versions.begin(),
-            material_sidecar_versions.begin() + impl_->material_sidecar_layout.plane_count);
+        layout.sidecar_count = impl_->material_sidecar_layout.plane_count;
+        for (std::uint32_t plane = 0; plane < layout.sidecar_count; ++plane)
+            layout.sidecars[plane] = material_sidecar_versions[plane];
     };
     const auto restore_surface_versions = [&](const SurfacePassGraphLayout &layout) {
-        if (layout.sidecars.size() != impl_->material_sidecar_layout.plane_count) return false;
+        if (layout.sidecar_count != impl_->material_sidecar_layout.plane_count) return false;
         visibility_ids_version = layout.versions[0];
         visibility_face_version = layout.versions[1];
         visibility_counts_version = layout.versions[2];
@@ -6532,7 +6603,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         gbuffer_motion_version = layout.versions[7];
         gbuffer_surface_history_version = layout.versions[8];
         depth_version = layout.versions[9];
-        std::copy(layout.sidecars.begin(), layout.sidecars.end(), material_sidecar_versions.begin());
+        for (std::uint32_t plane = 0; plane < layout.sidecar_count; ++plane)
+            material_sidecar_versions[plane] = layout.sidecars[plane];
         return true;
     };
 
@@ -7336,7 +7408,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             bind_graphics(list);
             bind_scene_roots(list, true, false);
             const auto shadow_size =
-                static_cast<float>(std::clamp(impl_->config.shadow_resolution, 1024u, 2048u));
+                static_cast<float>(CsmShadowResolution(impl_->config.shadow_resolution));
             list->SetPipelineState(impl_->shadow_pipeline.Get());
             list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             auto handle = dsv;
@@ -7985,6 +8057,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             renderer.frame_submission_faulted = true;
         }
     } pending_effects{*impl_, owned_view, frame};
+    const auto graph_completed = impl_->graph_queue_executor.Completed();
     auto *surface_base_resource = owned_view.targets.gbuffer_base.resource.Get();
     auto *surface_normal_resource = owned_view.targets.gbuffer_normal.resource.Get();
     auto *surface_material_resource = owned_view.targets.gbuffer_material.resource.Get();
@@ -8015,7 +8088,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.parameter_slot_count = impl_->material_parameter_slot_count;
         inputs.render_active = owned_view.state.render_active;
         inputs.frame_slot = frame_slot;
-        inputs.completed = impl_->graph_queue_executor.Completed();
+        inputs.completed = graph_completed;
         inputs.main_table_gpu = texture_table;
         inputs.main_table_gpu.ptr += UINT64(kTemporalTextureDescriptorOffset) * impl_->srv_stride;
         inputs.main_heap = impl_->srv_heap.Get();
@@ -8166,9 +8239,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     LightingProbeOutputs probe_outputs;
     const auto registered_probe = restored_graph
         ? impl_->lighting_probe.BindRetained(impl_->graph,
-            impl_->graph_queue_executor.Completed(), pending_graph_layout.probe, probe_outputs)
+            graph_completed, pending_graph_layout.probe, probe_outputs)
         : impl_->lighting_probe.Register(impl_->graph,
-            impl_->graph_queue_executor.Completed(), probe_outputs, &pending_graph_layout.probe);
+            graph_completed, probe_outputs, &pending_graph_layout.probe);
     if (!registered_probe) return registered_probe;
     pending_effects.probe = true;
     auto probe_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
@@ -8186,7 +8259,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     light_inputs.transient_light_ids = transient_light_ids;
     light_inputs.render_active = owned_view.state.render_active;
     light_inputs.frame_slot = frame_slot;
-    light_inputs.completed = impl_->graph_queue_executor.Completed();
+    light_inputs.completed = graph_completed;
     DirectX::XMStoreFloat4x4(&light_inputs.unjittered_view, view);
     DirectX::XMStoreFloat4x4(&light_inputs.unjittered_projection, projection);
     light_inputs.camera_origin = lod_eye;
@@ -8211,7 +8284,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     auto frame_descriptor_base = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     frame_descriptor_base.ptr += static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount * impl_->srv_stride;
-    local_probe_inputs.completed = impl_->graph_queue_executor.Completed();
+    local_probe_inputs.completed = graph_completed;
     LocalProbeOutputs local_probe_outputs;
     pending_effects.probe_scene = static_scene;
     pending_effects.local_probes = impl_->local_probes.AllocatedBytes() != 0;
@@ -8265,8 +8338,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ? owned_view.previous_projection_depth
         : DirectX::XMFLOAT4{lod_projection._33, lod_projection._34, lod_projection._43, lod_projection._44};
     ambient_constants.jitter_uv = constants->surface_jitter_uv;
-    ambient_constants.toward_light = {-constants->light_direction_intensity.x,
-        -constants->light_direction_intensity.y, -constants->light_direction_intensity.z, 0};
+    ambient_constants.toward_light = primary_sun
+        ? DirectX::XMFLOAT4{-primary_sun->direction.x, -primary_sun->direction.y, -primary_sun->direction.z, 0}
+        : DirectX::XMFLOAT4{0, 0, 0, 0};
     AdaptiveShadingOutputs adaptive_outputs;
     const auto adaptive_status = owned_view.adaptive_shading.Status();
     if (adaptive_status.raster_ready || adaptive_status.compute_ready)
@@ -8283,7 +8357,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ambient_constants.projection._43, ambient_constants.projection._44};
         adaptive_inputs.material_policy = impl_->adaptive_material_policies;
         adaptive_inputs.frame_slot = frame_slot;
-        adaptive_inputs.completed = impl_->graph_queue_executor.Completed();
+        adaptive_inputs.completed = graph_completed;
         adaptive_inputs.force_full_rate = !previous_view_valid || new_session;
         adaptive_inputs.owners.push_back(impl_->resident_generation_lease);
         // Set the completion guard before any graph registration can mutate the
@@ -8317,7 +8391,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {gbuffer_motion_version, owned_view.targets.gbuffer_motion.resource.Get()},
         {gbuffer_surface_history_version, owned_view.targets.gbuffer_surface_history.resource.Get()},
         owned_view.state.render_active, frame_slot, owned_view.frame_number,
-        impl_->graph_queue_executor.Completed(), !previous_view_valid || new_session};
+        graph_completed, !previous_view_valid || new_session};
     ambient_inputs.queue = overlap_ao_csm ? QueueHint::Compute : QueueHint::Direct;
     if (active_features.ao_mode == GraphicsAoMode::GTAO || impl_->config.contact_shadows)
     {
@@ -8424,7 +8498,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {gbuffer_metadata_version, owned_view.targets.gbuffer_metadata.resource.Get()},
         SubsurfaceGuide{subsurface_diffuse_version, owned_view.targets.subsurface_diffuse.resource.Get()},
         {hdr_version, opaque_hdr_resource}, {material_parameter_version, impl_->material_parameters.resource.Get()},
-        owned_view.state.render_active, frame_slot, impl_->graph_queue_executor.Completed()};
+        owned_view.state.render_active, frame_slot, graph_completed};
     SubsurfaceOutputs diffusion_outputs;
     const auto registered_subsurface = restored_graph
         ? owned_view.subsurface.BindRetained(impl_->graph, diffusion_inputs,
@@ -8464,7 +8538,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     reflection_inputs.render_active = owned_view.state.render_active;
     reflection_inputs.frame_slot = frame_slot;
     reflection_inputs.frame_index = owned_view.frame_number;
-    reflection_inputs.completed = impl_->graph_queue_executor.Completed();
+    reflection_inputs.completed = graph_completed;
     reflection_inputs.reset_history = !previous_view_valid || new_session;
     reflection_inputs.ambient_visibility = {ambient_outputs.ao, ambient_outputs.ao_resource};
     reflection_inputs.ambient_visibility_enabled = static_cast<bool>(ambient_outputs.ao.resource);
@@ -8492,6 +8566,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             .shadows=virtual_shadow_outputs, .local_shadows=local_shadow_outputs};
         inputs.volumes = volumetric_media;
         inputs.probe_ready = local_probe_outputs.enabled && local_probe_outputs.grid_baked;
+        inputs.sky_ambient = impl_->lighting_probe.AmbientRadiance();
+        inputs.aerial_start_m = std::max(inputs.aerial_start_m, camera_distance);
+        if (primary_sun)
+        {
+            inputs.primary_sun_toward = {-primary_sun->direction.x, -primary_sun->direction.y, -primary_sun->direction.z};
+            inputs.has_primary_sun = true;
+        }
         if (inputs.probe_ready)
         {
             inputs.probe_sh = {local_probe_outputs.sh, local_probe_outputs.sh_resource};
@@ -8510,9 +8591,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.camera = volumetric_camera;
         inputs.previous_camera = retained_volumetric_previous_camera;
         inputs.render_active = owned_view.state.render_active; inputs.frame_slot = frame_slot; inputs.frame_index = owned_view.frame_number;
-        inputs.completed = impl_->graph_queue_executor.Completed(); inputs.reset_history = volumetric_reset_history;
+        inputs.completed = graph_completed; inputs.reset_history = volumetric_reset_history;
         inputs.revisions = retained_volumetric_revisions;
-        if (primary_sun && csm_required)
+        if (csm_required)
         {
             inputs.compact_shadow.atlas = {shadow_version, owned_view.shadow_atlas.resource.Get()};
             inputs.compact_shadow.identity = {static_cast<UINT>(primary_sun->stable_id), static_cast<UINT>(primary_sun->stable_id >> 32), primary_sun->generation, 1};
@@ -8651,6 +8732,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     transparent_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
     transparent_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
     transparent_pass->Read(gbuffer_normal_version, Access::ShaderRead);
+    if (terrain_section_version.resource)
+        transparent_pass->Read(terrain_section_version, Access::AllShaderRead);
     oit_accumulation_version = transparent_pass->Write(oit_accumulation_version, Access::RenderTarget);
     oit_revealage_version = transparent_pass->Write(oit_revealage_version, Access::RenderTarget);
     pending_graph_layout.transparent_pass.first = oit_accumulation_version;
@@ -8686,13 +8769,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->SetGraphicsRootShaderResourceView(
                 11, frame.upload.resource->GetGPUVirtualAddress() +
                         ground_ring_data_offset);
-            if (ground_quad_count != 0u) list->DrawInstanced(6, ground_quad_count, 0, 0);
+            if (ground_quad_count != 0u) list->DrawInstanced(8u * 8u * 6u, ground_quad_count, 0, 0);
             if (ground_quad_count != ground_ring_count)
             {
                 list->SetGraphicsRootShaderResourceView(11,
                     frame.upload.resource->GetGPUVirtualAddress() + ground_ring_data_offset +
                     ground_quad_count * sizeof(GpuParticleSpawnCommand));
-                list->DrawInstanced(32u * 6u, ground_ring_count - ground_quad_count, 0, 0);
+                list->DrawInstanced(32u * 2u * 6u, ground_ring_count - ground_quad_count, 0, 0);
             }
         }
 
@@ -8843,7 +8926,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         hero_inputs.opaque_readonly_dsv = readonly_dsv;
         hero_inputs.render_active = owned_view.state.render_active;
         hero_inputs.frame_slot = frame_slot;
-        hero_inputs.completed = impl_->graph_queue_executor.Completed();
+        hero_inputs.completed = graph_completed;
         hero_inputs.shader_heap = impl_->srv_heap.Get();
         hero_inputs.table_gpu = texture_table;
         hero_inputs.table_gpu.ptr += static_cast<UINT64>(kLayeredTranslucencyDescriptorOffset) * impl_->srv_stride;
@@ -8980,6 +9063,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     composite_pass->Read(ribbon_previous_version, Access::ShaderRead);
     composite_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
     composite_pass->Read(depth_version, Access::DepthShaderRead);
+    if (terrain_section_version.resource)
+        composite_pass->Read(terrain_section_version, Access::AllShaderRead);
     composite_hdr_version = composite_pass->Write(composite_hdr_version, Access::RenderTarget);
     pending_graph_layout.composite_pass.output = composite_hdr_version;
     }
@@ -9004,7 +9089,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 11, frame.upload.resource->GetGPUVirtualAddress() + ground_ring_data_offset +
                         (typed_ground_spawns.size() - ground_add_count) *
                             sizeof(GpuParticleSpawnCommand));
-            list->DrawInstanced(6, ground_add_count, 0, 0);
+            list->DrawInstanced(8u * 8u * 6u, ground_add_count, 0, 0);
         }
         list->OMSetRenderTargets(1, &composite_hdr_rtv, FALSE, &readonly_dsv);
         draw_ribbons(list, false);
@@ -9049,7 +9134,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         DirectX::XMStoreFloat3(&overlay_inputs.camera_up, inverse_view.r[1]);
         overlay_inputs.intensity = screen_intensity;
         overlay_inputs.frame_slot = frame_slot;
-        overlay_inputs.completed = impl_->graph_queue_executor.Completed();
+        overlay_inputs.completed = graph_completed;
         const auto registered_overlay = restored_graph
             ? owned_view.screen_overlay.BindRetained(impl_->graph, overlay_inputs,
                 pending_graph_layout.screen_overlay, screen_overlay_outputs)
@@ -9101,7 +9186,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         guides_inputs.exposure = reconstruction_guide(exposure_read_version);
         guides_inputs.transparency_revealage = reconstruction_guide(oit_revealage_version);
         guides_inputs.render_active = owned_view.state.render_active; guides_inputs.frame_slot = frame_slot;
-        guides_inputs.completed = impl_->graph_queue_executor.Completed(); guides_inputs.reset_history = !owned_view.temporal_history_valid || new_session;
+        guides_inputs.completed = graph_completed; guides_inputs.reset_history = !owned_view.temporal_history_valid || new_session;
         if (pending_effects.transparency)
         {
             guides_inputs.transparent_depth = reconstruction_guide(hero_outputs.depth);
@@ -9336,7 +9421,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.render_active = owned_view.state.render_active;
         inputs.output_active = {owned_view.width, owned_view.height};
         inputs.frame_slot = frame_slot;
-        inputs.completed = impl_->graph_queue_executor.Completed();
+        inputs.completed = graph_completed;
         return inputs;
     };
     if (impl_->config.motion_blur != GraphicsMotionBlur::Off || impl_->config.depth_of_field)
@@ -9443,7 +9528,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         input.transparent_classification = {hero_outputs.classification, hero_outputs.classification_resource};
         input.transparent_metadata = {hero_outputs.metadata, hero_outputs.metadata_resource};
         input.camera = owned_view.sdk_camera; input.render_active = owned_view.state.render_active;
-        input.frame_slot = frame_slot; input.completed = impl_->graph_queue_executor.Completed();
+        input.frame_slot = frame_slot; input.completed = graph_completed;
         input.paper_white_nits = owned_view.display_state.paper_white_nits;
         input.peak_nits = owned_view.display_state.peak_nits;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -9582,9 +9667,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (!restored_graph)
     {
         pending_graph_layout.certified_imports = impl_->graph.AllImportsCertified();
-        pending_graph_layout.passes.reserve(impl_->graph.PassCount());
-        for (std::uint32_t index = 0; index < impl_->graph.PassCount(); ++index)
-            pending_graph_layout.passes.push_back({impl_->graph.DeclaredPassId(index), index});
         pending_graph_layout.handle = impl_->graph.PreparedPlan();
     }
     cpu_timings.graph_prepare_us = measure_stage();
@@ -10007,20 +10089,19 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
     {
-        auto &shadow_owner = *impl_->owned_views.at(view_input.id.value);
-        CommitShadowCasterStorage(owned_view.previous_shadow_casters,shadow_owner.scratch_shadow_casters,current_shadow_casters);
+        CommitShadowCasterStorage(owned_view.previous_shadow_casters,owned_view.scratch_shadow_casters,current_shadow_casters);
 #if defined(HS_DEVELOPMENT_TOOLS)
-        shadow_owner.static_membership_builds += static_membership_build_pending;
-        shadow_owner.static_binding_rebinds += static_binding_rebind_pending;
+        owned_view.static_membership_builds += static_membership_build_pending;
+        owned_view.static_binding_rebinds += static_binding_rebind_pending;
 #endif
         if(static_shadow_batch && !static_shadow_batch->settled)
         {
             for(auto &caster:static_shadow_batch->records)
                 AdvanceShadowCasterHistory(caster);
-            static_shadow_batch->revision=++shadow_owner.static_shadow_caster_revision;
+            static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
             static_shadow_batch->settled=true;
         }
-        shadow_owner.static_shadow_casters=std::move(static_shadow_batch);
+        owned_view.static_shadow_casters=std::move(static_shadow_batch);
     }
 
     owned_view.render_submission_time = cpu_recording_start;
@@ -10147,17 +10228,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     owned_view.previous_skin_deformation = current_skin_deformation;
     std::copy_n(constants->grass_benders, 32, owned_view.previous_grass_benders.begin());
     owned_view.previous_grass_state = {constants->camera_time.w,
-        static_cast<float>(constants->grass_bender_count.x), 1.0f, 0.0f};
+        static_cast<float>(constants->grass_bender_count.y), 1.0f, 0.0f};
     owned_view.previous_instances = impl_->canonical_instance_current;
     owned_view.skin_history.Commit();
-    auto &view_owner = *impl_->owned_views.at(view_input.id.value);
-    view_owner.last_rendered_sample = snapshot.header;
-    view_owner.has_rendered_sample = true;
     if (view_scene_changed)
     {
-        ++view_owner.history_generation;
+        ++owned_view.history_generation;
     }
-    view_owner.scene_lease = static_scene;
+    owned_view.scene_lease = static_scene;
 #if defined(HS_DEVELOPMENT_TOOLS)
     owned_view.hdr_capture_source = use_sr_reconstruction
         ? owned_view.reconstruction_guides.RetainPreExposedOutput()
@@ -10193,9 +10271,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     owned_view.temporal_previous_fov = vertical_fov;
     if (view_input.camera_cut)
     {
-        ++view_owner.history_generation;
+        ++owned_view.history_generation;
         if (impl_->cluster_runtime && frame_slot < kClusterRuntimeFrames)
-            impl_->cluster_runtime->frames[frame_slot].history_generation = view_owner.history_generation;
+            impl_->cluster_runtime->frames[frame_slot].history_generation = owned_view.history_generation;
     }
     owned_view.last_history_frame_slot = frame_slot;
     ++owned_view.frame_number;

@@ -43,7 +43,7 @@
  X(Buffer,Parameters,9,uint4,SsrParameters,inputs.material_parameters.version,inputs.material_parameters.resource,DXGI_FORMAT_UNKNOWN) \
  X(Texture,Sidecar0,10,uint4,SurfaceSidecar0,inputs.sidecars[0].version,sidecar_resource(0),sidecar_format(0)) \
  X(Texture,Sidecar1,11,uint4,SurfaceSidecar1,inputs.sidecars[1].version,sidecar_resource(1),sidecar_format(1)) \
- X(Texture,Ambient,12,float,SsrAmbientVisibility,inputs.ambient_visibility.version,inputs.ambient_visibility_enabled ? inputs.ambient_visibility.resource : nullptr,DXGI_FORMAT_R16_FLOAT)
+ X(Texture,Ambient,12,float4,SsrAmbientVisibility,inputs.ambient_visibility.version,inputs.ambient_visibility_enabled ? inputs.ambient_visibility.resource : nullptr,DXGI_FORMAT_R8G8B8A8_UNORM)
 #define HS_SSR_UAVS(X) \
  X(Texture,Raw,0,float4,SsrRawOutput,raw,storage->raw.resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
  X(Texture,Previous,1,float4,SsrPreviousRadiance,previous,storage->history[storage->read_index].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \

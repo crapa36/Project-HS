@@ -12,27 +12,6 @@ static const uint HsSurfaceLayoutVersion = 5u;
 static const uint HsSurfaceInvalidMaterial = 0u;
 static const uint2 HsSurfaceInvalidMetadata = uint2(0u, 0u);
 
-float2 HsSurfaceSignNotZero(float2 value)
-{
-    return float2(value.x >= 0.0 ? 1.0 : -1.0,
-                  value.y >= 0.0 ? 1.0 : -1.0);
-}
-
-float2 HsEncodeSurfaceNormal(float3 normal)
-{
-    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-    return normal.z >= 0.0 ? normal.xy :
-        (1.0 - abs(normal.yx)) * HsSurfaceSignNotZero(normal.xy);
-}
-
-float3 HsDecodeSurfaceNormal(float2 packed)
-{
-    float3 normal = float3(packed, 1.0 - abs(packed.x) - abs(packed.y));
-    if (normal.z < 0.0)
-        normal.xy = (1.0 - abs(normal.yx)) * HsSurfaceSignNotZero(normal.xy);
-    return normalize(normal);
-}
-
 int2 HsSurfacePixel(float2 raster_uv)
 {
     return clamp(int2(raster_uv * ScreenSize.xy), int2(0, 0),

@@ -67,7 +67,7 @@ struct ScreenReflectionsLayout
     std::array<ResourceVersion, SsrSrvCount> guides{};
     std::array<ResourceHandle, 7> resources{};
     std::array<std::uint32_t, 3> passes{};
-    ResourceVersion hierarchy, raw, current, validation, composed;
+    ResourceVersion composed;
 };
 struct ScreenReflectionsTargets;
 class ScreenReflectionsCandidate

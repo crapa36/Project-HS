@@ -49,12 +49,6 @@ bool Finite(Float3 value)
 {
     return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
 }
-bool Finite(const DirectX::XMFLOAT4X4 &matrix)
-{
-    for (const auto &row : matrix.m)
-        for (float value : row) if (!std::isfinite(value)) return false;
-    return true;
-}
 Result EncodeLight(const LightView &light, GpuLightRecord &record)
 {
     if (!light.stable_id || !light.generation || !light.revision || !Finite(light.color) ||
@@ -372,44 +366,12 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
         !storage->frames[inputs.frame_slot].completion.IsSatisfiedBy(inputs.completed) ||
         inputs.lights.size() > storage->max_lights)
         return LightFailure(ErrorCode::InvalidArgument, "Invalid light-list active extent, completed frame slot or light capacity; inputs are never truncated.");
-    for (const auto &reference : inputs.local_shadow_records)
-        if (reference.record_index >= 64u)
-            return LightFailure(ErrorCode::InvalidArgument, "Local shadow record reference exceeds the 64-slot cache contract.");
-    if (!Finite(inputs.unjittered_view) || !Finite(inputs.unjittered_projection) ||
-        !Finite(Float3{inputs.camera_origin.x, inputs.camera_origin.y, inputs.camera_origin.z}) ||
-        !std::isfinite(inputs.near_plane) || !std::isfinite(inputs.far_plane) ||
-        inputs.near_plane <= 0 || inputs.far_plane <= inputs.near_plane)
-        return LightFailure(ErrorCode::InvalidArgument, "Light-list camera transforms and physical depth interval must be finite.");
+    if (!(inputs.near_plane > 0.0f && inputs.far_plane > inputs.near_plane))
+        return LightFailure(ErrorCode::InvalidArgument, "Light-list physical depth interval must be positive.");
     auto rotation = inputs.unjittered_view;
     rotation._41 = rotation._42 = rotation._43 = 0; rotation._44 = 1;
-    // The range sphere remains conservative only under a rigid camera rotation.
-    for (std::uint32_t row = 0; row < 3; ++row)
-        for (std::uint32_t other = row; other < 3; ++other)
-        {
-            float product{};
-            for (std::uint32_t column = 0; column < 3; ++column) product += rotation.m[row][column] * rotation.m[other][column];
-            if (std::abs(product - (row == other ? 1.0f : 0.0f)) > 0.001f)
-                return LightFailure(ErrorCode::InvalidArgument, "Light-list view transform must contain a rigid camera rotation.");
-        }
-    const auto &projection = inputs.unjittered_projection;
-    if (rotation._14 != 0 || rotation._24 != 0 || rotation._34 != 0 ||
-        projection._14 != 0 || projection._24 != 0 || projection._34 != 1 || projection._44 != 0)
-        return LightFailure(ErrorCode::InvalidArgument, "Light-list grid requires the renderer's positive-depth perspective camera.");
-    const auto projectionMatrix = DirectX::XMLoadFloat4x4(&projection);
-    DirectX::XMVECTOR determinant;
-    const auto inverseProjection = DirectX::XMMatrixInverse(&determinant, projectionMatrix);
-    DirectX::XMFLOAT4X4 inverse;
-    DirectX::XMStoreFloat4x4(&inverse, inverseProjection);
-    if (!Finite(inverse) || !std::isfinite(DirectX::XMVectorGetX(determinant)) || DirectX::XMVectorGetX(determinant) == 0)
-        return LightFailure(ErrorCode::InvalidArgument, "Light-list projection must be invertible.");
-    for (float y : {-1.0f, 1.0f})
-        for (float x : {-1.0f, 1.0f})
-        {
-            const auto ray = DirectX::XMVector4Transform(DirectX::XMVectorSet(x, y, 1, 1), inverseProjection);
-            const float z = DirectX::XMVectorGetZ(ray), w = DirectX::XMVectorGetW(ray);
-            if (!std::isfinite(z) || !std::isfinite(w) || w == 0 || z / w <= 0)
-                return LightFailure(ErrorCode::InvalidArgument, "Light-list perspective corners must have positive physical view depth.");
-        }
+    const auto projectionMatrix = DirectX::XMLoadFloat4x4(&inputs.unjittered_projection);
+    const auto inverseProjection = DirectX::XMMatrixInverse(nullptr, projectionMatrix);
 
     std::array<const LightView *, kMaxLights> sorted_storage{};
     auto sorted = std::span(sorted_storage.data(), inputs.lights.size());
@@ -466,8 +428,7 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     }
     assert(recordIndex == sorted.size());
     const bool clustered = directionalCount != sorted.size();
-    if (retained && !MatchesLayout(*retained, inputs.frame_slot, inputs.lights.size(), clustered))
-        return LightFailure(ErrorCode::InvalidState, "Light-list retained topology changed.");
+    assert(!retained || MatchesLayout(*retained, inputs.frame_slot, inputs.lights.size(), clustered));
     LightListConstants constants{};
     DirectX::XMStoreFloat4x4(&constants.world_to_view, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&rotation)));
     DirectX::XMStoreFloat4x4(&constants.projection, DirectX::XMMatrixTranspose(projectionMatrix));
@@ -519,11 +480,12 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     if(!retained)upload.Read(uploadVersion,Access::CopySource,
         upload_range);
     if(capture)capture->uploaded={versions[0],versions[1]};
-    upload.SetExecuteChecked([storage, slot, uploadOffset, recordBytes = upload_range.size - kHeaderBytes](RenderPassContext &context) -> Result {
+    auto *storage_ptr = storage.get();
+    upload.SetExecuteChecked([storage_ptr, slot, uploadOffset, recordBytes = upload_range.size - kHeaderBytes](RenderPassContext &context) -> Result {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        const auto &buffers = storage->frames[slot].buffers;
-        commands->CopyBufferRegion(buffers[0].resource.Get(), 0, storage->upload.resource.Get(), uploadOffset + kHeaderBytes, recordBytes);
-        commands->CopyBufferRegion(buffers[1].resource.Get(), 0, storage->upload.resource.Get(), uploadOffset, kHeaderBytes);
+        const auto &buffers = storage_ptr->frames[slot].buffers;
+        commands->CopyBufferRegion(buffers[0].resource.Get(), 0, storage_ptr->upload.resource.Get(), uploadOffset + kHeaderBytes, recordBytes);
+        commands->CopyBufferRegion(buffers[1].resource.Get(), 0, storage_ptr->upload.resource.Get(), uploadOffset, kHeaderBytes);
         return Result::Success();
     });
     if (clustered)
@@ -540,12 +502,12 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
             versions[1]=cluster.ReadWrite(versions[1],Access::UnorderedWrite);
             cluster.Read(uploadVersion,Access::ConstantBuffer,BufferRange{uploadOffset,kHeaderBytes});
         }
-        cluster.SetExecuteChecked([storage, slot, uploadOffset, cells = constants.limits.w](RenderPassContext &context) -> Result {
+        cluster.SetExecuteChecked([storage_ptr, slot, uploadOffset, cells = constants.limits.w](RenderPassContext &context) -> Result {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
-            commands->SetComputeRootSignature(storage->root.Get()); commands->SetPipelineState(storage->pipeline.Get());
-            commands->SetComputeRootConstantBufferView(0, storage->upload.resource->GetGPUVirtualAddress() + uploadOffset);
-            commands->SetComputeRootDescriptorTable(1, storage->Gpu(slot));
+            ID3D12DescriptorHeap *heaps[]{storage_ptr->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
+            commands->SetComputeRootSignature(storage_ptr->root.Get()); commands->SetPipelineState(storage_ptr->pipeline.Get());
+            commands->SetComputeRootConstantBufferView(0, storage_ptr->upload.resource->GetGPUVirtualAddress() + uploadOffset);
+            commands->SetComputeRootDescriptorTable(1, storage_ptr->Gpu(slot));
             const std::uint32_t groups = (cells + 63) / 64;
             commands->Dispatch(std::min(groups, 65535u), (groups + 65534u) / 65535u, 1);
             return Result::Success();

@@ -408,8 +408,21 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
             base_fresnel_override, prepared.base, prepared.f0, substrate_diffuse, substrate_specular);
         substrate_diffuse *= 1.0 - transmission;
         substrate_specular *= 1.0 - transmission;
+        if (transmission > 0.0)
+        {
+            const float3 scatter_dir = normalize(light + normal * 0.45);
+            const float wrap_scatter = pow(saturate(dot(view, -scatter_dir)), 4.0) * 0.18 * saturate(1.0 - no_l);
+            substrate_diffuse += transmission * HsBsdfThinTransmissionColor(surface) * (HsBsdfInvPi * wrap_scatter);
+        }
     }
-    else substrate_diffuse = transmission * HsBsdfThinTransmissionColor(surface) * HsBsdfInvPi;
+    else
+    {
+        const float3 back_dir = normalize(light + normal * 0.35);
+        const float view_scatter = pow(saturate(dot(view, -back_dir)), 4.0) * 0.65;
+        const float back_wrap = saturate((-no_l + 0.25) / 1.25);
+        substrate_diffuse = transmission * HsBsdfThinTransmissionColor(surface) *
+            (HsBsdfInvPi * (0.75 + view_scatter) * back_wrap / max(-no_l, 0.25));
+    }
     float sheen_scale = HsBsdfSheenSubstrateScale(surface);
     substrate_diffuse *= sheen_scale;
     substrate_specular *= sheen_scale;
@@ -608,10 +621,6 @@ float HsBsdfPdfPrepared(HsSurfaceClosure surface, float3 wo,
         + context.probabilities.z * (0.5 * HsBsdfInvPi);
 }
 
-float HsBsdfPdf(HsSurfaceClosure surface, float3 wo, float3 wi)
-{
-    return HsBsdfPdfPrepared(surface, wo, HsBsdfPreparePdf(surface, wo), wi);
-}
 
 
 
@@ -727,19 +736,119 @@ HsBsdfSampleResult HsBsdfSamplePrepared(HsSurfaceClosure surface, float3 wo,
     return result;
 }
 
-HsBsdfSampleResult HsBsdfSample(HsSurfaceClosure surface, float3 wo, float u_lobe, float2 u_dir)
+float HsBsdfSpecularPdfPrepared(HsSurfaceClosure surface, float3 view, float3 normal, float3 light,
+    float w_base, float w_coat, float w_sheen)
 {
-    const HsBsdfSamplingContext context = HsBsdfPrepareSampling(surface, wo);
-    return HsBsdfSamplePrepared(surface, wo, context, u_lobe, u_dir);
+    const float no_v = dot(normal, view);
+    const float no_l = dot(normal, light);
+    if (no_v <= 0.0 || no_l <= 0.0) return 0.0;
+    const float3 half_sum = view + light;
+    const float half_len2 = dot(half_sum, half_sum);
+    if (half_len2 <= 0.0) return 0.0;
+    const float3 half_vec = half_sum * rsqrt(half_len2);
+    const float no_h = dot(normal, half_vec);
+    const float vo_h = dot(view, half_vec);
+    float base_pdf = 0.0;
+    if (no_h > 0.0 && vo_h > 0.0)
+    {
+        if (surface.anisotropy != 0.0)
+        {
+            float3 tangent, bitangent;
+            HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
+            const float2 alpha = HsBsdfAnisotropicAlpha(surface);
+            base_pdf = HsBsdfAnisotropicD(HsBsdfToLocal(half_vec, tangent, bitangent, normal), alpha) /
+                (2.0 * HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(view, tangent, bitangent, normal), alpha));
+        }
+        else
+        {
+            const float alpha = HsBsdfAlpha(surface);
+            const float a2 = alpha * alpha;
+            const float denom = no_v + sqrt(a2 + (1.0 - a2) * no_v * no_v);
+            base_pdf = HsBsdfDSquared(no_h, a2) / (2.0 * denom);
+        }
+    }
+    if (w_coat <= 0.0 && w_sheen <= 0.0) return base_pdf;
+    float coat_pdf = 0.0;
+    if (w_coat > 0.0 && no_h > 0.0 && vo_h > 0.0)
+    {
+        const float alpha_c = HsBsdfAlpha(HsBsdfCoatSurface(surface));
+        const float a2c = alpha_c * alpha_c;
+        const float denom_c = no_v + sqrt(a2c + (1.0 - a2c) * no_v * no_v);
+        coat_pdf = HsBsdfDSquared(no_h, a2c) / (2.0 * denom_c);
+    }
+    return w_base * base_pdf + w_coat * coat_pdf + w_sheen * (0.5 * HsBsdfInvPi);
 }
 
-float3 HsBsdfIndirectSampleWeight(HsSurfaceClosure surface, HsBsdfSampleResult sample)
+// Samples only specular lobes (base GGX/anisotropic VNDF, coat GGX VNDF, optional sheen)
+// so stochastic SSR never wastes dielectric ray budget on diffuse hemisphere samples.
+HsBsdfSampleResult HsBsdfSampleSpecularPrepared(HsSurfaceClosure surface, float3 wo, float u_lobe, float2 u_dir)
 {
-    if (!sample.valid || sample.pdf <= 0.0)
+    HsBsdfSampleResult result = (HsBsdfSampleResult)0;
+    if (surface.unlit) return result;
+    const float3 view = normalize(wo);
+    if (HsBsdfThinTransmissionWeight(surface) > 0.0 && dot(surface.normal, view) < 0.0)
+        surface.normal = -surface.normal;
+    const float3 normal = normalize(surface.normal);
+    const float no_v = dot(normal, view);
+    if (no_v <= 0.0) return result;
+
+    const float coat = saturate(surface.coat_weight) * HsBsdfCoatFresnel(no_v);
+    const float substrate = (1.0 - coat) * HsBsdfSheenSubstrateScale(surface);
+    const float transmission = HsBsdfThinTransmissionWeight(surface);
+    const float w_base_raw = substrate * (1.0 - transmission) * max(HsBsdfLuminance(HsBsdfF0(surface)), 1e-4);
+    const float w_coat_raw = coat;
+    const float w_sheen_raw = (surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
+        ? HsBsdfLuminance(HsBsdfSheenColor(surface)) : 0.0;
+    const float w_total = w_base_raw + w_coat_raw + w_sheen_raw;
+    const float w_base = w_total > 0.0 ? w_base_raw / w_total : 1.0;
+    const float w_coat = w_total > 0.0 ? w_coat_raw / w_total : 0.0;
+    const float w_sheen = w_total > 0.0 ? w_sheen_raw / w_total : 0.0;
+
+    // Trim extreme grazing GGX VNDF tail slightly (FidelityFX SSSR style) to avoid fireflies.
+    const float2 u_vndf = float2(u_dir.x * 0.96, u_dir.y);
+    float3 tangent, bitangent;
+    if (u_lobe < w_base)
     {
-        return 0.0;
+        float3 half_vector;
+        if (surface.anisotropy != 0.0)
+        {
+            HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
+            half_vector = HsBsdfSampleAnisotropicVisibleNormal(view, u_vndf, HsBsdfAnisotropicAlpha(surface),
+                tangent, bitangent, normal);
+        }
+        else
+        {
+            tangent = HsBsdfTangent(normal);
+            bitangent = cross(normal, tangent);
+            half_vector = HsBsdfSampleVisibleNormal(surface, view, u_vndf, tangent, bitangent, normal);
+        }
+        if (dot(view, half_vector) <= 0.0) return result;
+        result.wi = reflect(-view, half_vector);
     }
-    return sample.f * abs(dot(normalize(surface.normal), sample.wi)) / sample.pdf;
+    else if (u_lobe < w_base + w_coat)
+    {
+        tangent = HsBsdfTangent(normal);
+        bitangent = cross(normal, tangent);
+        const float3 half_vector = HsBsdfSampleVisibleNormal(HsBsdfCoatSurface(surface), view,
+            u_vndf, tangent, bitangent, normal);
+        if (dot(view, half_vector) <= 0.0) return result;
+        result.wi = reflect(-view, half_vector);
+    }
+    else
+    {
+        tangent = HsBsdfTangent(normal);
+        bitangent = cross(normal, tangent);
+        const float cosine = u_dir.x;
+        const float sine = sqrt(max(0.0, 1.0 - cosine * cosine));
+        const float phi = 2.0 * HsBsdfPi * u_dir.y;
+        result.wi = HsBsdfToWorld(float3(sine * cos(phi), sine * sin(phi), cosine),
+            tangent, bitangent, normal);
+    }
+    result.wi = normalize(result.wi);
+    if (dot(normal, result.wi) <= 0.0) return (HsBsdfSampleResult)0;
+    result.pdf = HsBsdfSpecularPdfPrepared(surface, view, normal, result.wi, w_base, w_coat, w_sheen);
+    result.valid = result.pdf > 0.0;
+    return result;
 }
 
 uint HsBsdfReverseBits(uint bits)
@@ -749,27 +858,6 @@ uint HsBsdfReverseBits(uint bits)
     bits = ((bits & 0x33333333u) << 2) | ((bits & 0xCCCCCCCCu) >> 2);
     bits = ((bits & 0x0F0F0F0Fu) << 4) | ((bits & 0xF0F0F0F0u) >> 4);
     return ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
-}
-
-float3 HsBsdfIntegrateAnalyticSky(HsSurfaceClosure surface, float3 wo, float3 sky_bottom, float3 sky_top)
-{
-    // Integrate the actual layered BSDF, including the Charlie and opposite
-    // sheet lobes. A GGX AB lookup is not the cloth directional albedo.
-    const uint sample_count = 32;
-    float3 accumulated = 0.0;
-    const HsBsdfSamplingContext sampling = HsBsdfPrepareSampling(surface, wo);
-    [loop]
-    for (uint index = 0; index < sample_count; ++index)
-    {
-        float u_lobe = frac((float(index) + 0.5) * 0.6180339887498948482);
-        float2 u_dir = float2((float(index) + 0.5) / float(sample_count),
-                             float(HsBsdfReverseBits(index)) * 2.3283064365386962890625e-10);
-        HsBsdfSampleResult sample = HsBsdfSamplePrepared(surface, wo, sampling, u_lobe, u_dir);
-        float3 sky = lerp(sky_bottom, sky_top, saturate(sample.wi.y * 0.5 + 0.5));
-        accumulated += sky * HsBsdfIndirectSampleWeight(surface, sample);
-    }
-    // Keep null VNDF samples in the denominator; never renormalize survivors.
-    return accumulated / float(sample_count);
 }
 
 #endif

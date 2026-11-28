@@ -33,13 +33,14 @@ struct LocalProbeCaptureOutput
 };
 float HsCaptureStaticShadowVisibility(float3 world)
 {
-    if(ShadowAtlasTexelSize.x<=0.0) return 1.0; // No shadow-requested directional owner.
+    if(ShadowAtlasTexelSize.x<=0.0 || ShadowAtlasTexelSize.y<=0.0 || ShadowAtlasTexelSize.w<=0.0) return 1.0; // No shadow-requested directional owner.
     // This full-scene map is rendered from the exact retained static slots and
     // complete pages. Its camera and residency do not depend on the main view.
     const float4 clip=mul(float4(world,1),ShadowViewProjection[0]);
+    if(!(clip.w>0.0)) return 1.0;
     const float3 projected=clip.xyz/clip.w;
     const float2 uv=projected.xy*float2(0.5,-0.5)+0.5;
-    if(any(uv<0.0) || any(uv>1.0) || projected.z<0.0 || projected.z>1.0) return 1.0;
+    if(!(all(uv>=0.0) && all(uv<=1.0) && projected.z>=0.0 && projected.z<=1.0)) return 1.0;
     const float2 lower=ShadowAtlasTexelSize.xy*0.5;
     const float2 upper=1.0-lower;
     float visibility=0.0;

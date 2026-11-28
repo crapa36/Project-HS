@@ -2,6 +2,7 @@
 #include <hs/render_data/volumetric_medium.hpp>
 #include <hs/render_data/material_ir.hpp>
 #include <bit>
+#include <cfloat>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -45,6 +46,17 @@ Result D3D12Renderer::Impl::PrepareVolumetrics(const OwnedView &owner, const Ren
                 volume.scattering = {source.scattering[0], source.scattering[1], source.scattering[2], 0};
                 volume.identity = {std::uint32_t(source.stable_id), std::uint32_t(source.stable_id >> 32), source.generation, source.shape};
                 data->volumes.push_back(volume);
+                if (volume.identity.w == static_cast<UINT>(VolumetricShape::Global)) continue;
+                DirectX::XMFLOAT3 minimum{FLT_MAX, FLT_MAX, FLT_MAX}, maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+                const auto local_to_world = DirectX::XMMatrixInverse(nullptr, DirectX::XMLoadFloat4x4(&volume.world_to_local));
+                for (const float z : {-1.0f, 1.0f}) for (const float y : {-1.0f, 1.0f}) for (const float x : {-1.0f, 1.0f})
+                {
+                    DirectX::XMFLOAT3 corner;
+                    DirectX::XMStoreFloat3(&corner, DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(x, y, z, 1), local_to_world));
+                    minimum.x = std::min(minimum.x, corner.x); minimum.y = std::min(minimum.y, corner.y); minimum.z = std::min(minimum.z, corner.z);
+                    maximum.x = std::max(maximum.x, corner.x); maximum.y = std::max(maximum.y, corner.y); maximum.z = std::max(maximum.z, corner.z);
+                }
+                data->receiver_bounds.push_back({{minimum.x, minimum.y, minimum.z, 0}, {maximum.x, maximum.y, maximum.z, 0}});
             }
             data->revision = 14695981039346656037ull;
             for (const auto byte : bytes) data->revision = (data->revision ^ std::uint8_t(byte)) * 1099511628211ull;

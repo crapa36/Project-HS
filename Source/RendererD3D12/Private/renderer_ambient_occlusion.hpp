@@ -61,7 +61,7 @@ struct AmbientOcclusionLayout
     std::array<ResourceVersion, 6> guides{};
     std::array<TextureHandle, 7> textures{};
     std::array<std::uint32_t, 5> passes{};
-    ResourceVersion raw, history_output, metadata, resolved, contact_output;
+    ResourceVersion resolved, contact_output;
 };
 
 struct AmbientOcclusionTargets;
@@ -99,7 +99,6 @@ class AmbientOcclusionSystem
         AmbientOcclusionLayout *layout = nullptr);
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &, const AmbientOcclusionInputs &,
         AmbientOcclusionConstants, const AmbientOcclusionLayout &, AmbientOcclusionOutputs &);
-    [[nodiscard]] bool MatchesLayout(const AmbientOcclusionInputs &,const AmbientOcclusionLayout &)const noexcept;
     [[nodiscard]] bool MatchesLayout(const AmbientOcclusionInputs &, const AmbientOcclusionConstants &,
         const AmbientOcclusionLayout &) const noexcept;
     [[nodiscard]] bool MatchesShape(const AmbientOcclusionLayout &, bool reset_history, QueueHint) const noexcept;

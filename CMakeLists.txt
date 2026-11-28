@@ -619,7 +619,7 @@ target_sources(hs_runtime PRIVATE
 target_link_libraries(hs_runtime PRIVATE hs_vfx_image_io hs_audio_image_io hs_renderer_catalog_io hs_presentation_io hs_game_rules_io)
 endif()
 
-if(HS_BUILD_CONTENT_TOOLS OR (HS_BUILD_RUNTIME AND (NOT HS_SINGLE_CONFIG_RELEASE OR HS_BUILD_TESTS)))
+if(HS_BUILD_CONTENT_TOOLS)
 find_program(
     HS_DXC
     NAMES dxc.exe
@@ -1142,6 +1142,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_histogram_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_ribbon.hlsli"
@@ -1205,6 +1206,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_histogram_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_ribbon.hlsli"
@@ -1270,6 +1272,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_capture.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_histogram_abi.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_draw.hlsli"

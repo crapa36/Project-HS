@@ -75,17 +75,6 @@ InstanceData HsLoadGpuSceneInstance(uint slot)
     return HsLoadGpuSceneInstance(HsGpuSceneTables, slot);
 }
 
-float4 HsLoadGpuSceneLocalBounds(uint slot)
-{
-    uint4 header0, header1, header2, header3;
-    if (!HsGpuSceneSlotValid(slot, header0, header1, header2, header3))
-        return 0.0;
-    const uint instance_address = header1.x + slot * header2.z;
-    const uint bounds_index = HsGpuSceneTables.Load(instance_address + 12);
-    return asfloat(HsGpuSceneTables.Load4(
-        header2.x + bounds_index * header3.z));
-}
-
 // Reuse the same validated scene header for skin data and its deformation strides.
 uint4 HsLoadGpuSceneSkin(ByteAddressBuffer scene, uint slot,
     uint4 header1, uint4 header2, uint4 header3, out uint2 strides)

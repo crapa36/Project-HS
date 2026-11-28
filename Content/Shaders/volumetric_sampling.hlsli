@@ -13,7 +13,10 @@ float VmBoundaryDepth(float boundary)
 {
     return VmOriginNear.w*exp2(VmDepthRange.y*boundary/float(VmCounts.y));
 }
-float3 VmRelativeAtDepth(float2 uv,float view_depth)
+// A camera-relative position is affine in view depth for a fixed UV: unproject
+// once per UV, then evaluate any depth as a + per_depth*(depth-za).
+struct VmRay { float3 a; float3 per_depth; float za; };
+VmRay VmPrepareRay(float2 uv)
 {
     const float2 ndc=uv*float2(2.0,-2.0)+float2(-1.0,1.0);
     float4 a=mul(float4(ndc,1.0,1.0),VmInverseViewProjection);
@@ -21,18 +24,14 @@ float3 VmRelativeAtDepth(float2 uv,float view_depth)
     a.xyz/=a.w; b.xyz/=b.w;
     const float za=mul(float4(a.xyz,0.0),VmWorldToView).z;
     const float zb=mul(float4(b.xyz,0.0),VmWorldToView).z;
-    return a.xyz+(b.xyz-a.xyz)*((view_depth-za)/(zb-za));
+    VmRay ray; ray.a=a.xyz; ray.per_depth=(b.xyz-a.xyz)/(zb-za); ray.za=za; return ray;
 }
+float3 VmRayAtDepth(VmRay ray,float view_depth) { return ray.a+ray.per_depth*(view_depth-ray.za); }
+float3 VmRelativeAtDepth(float2 uv,float view_depth) { return VmRayAtDepth(VmPrepareRay(uv),view_depth); }
 struct VmRayMetric { float meters_per_view_depth; };
 VmRayMetric VmPrepareRayMetric(float2 uv)
 {
-    const float2 ndc=uv*float2(2.0,-2.0)+float2(-1.0,1.0);
-    float4 a=mul(float4(ndc,1.0,1.0),VmInverseViewProjection);
-    float4 b=mul(float4(ndc,0.5,1.0),VmInverseViewProjection);
-    a.xyz/=a.w; b.xyz/=b.w;
-    const float za=mul(float4(a.xyz,0.0),VmWorldToView).z;
-    const float zb=mul(float4(b.xyz,0.0),VmWorldToView).z;
-    VmRayMetric metric; metric.meters_per_view_depth=length(b.xyz-a.xyz)/abs(zb-za); return metric;
+    VmRayMetric metric; metric.meters_per_view_depth=length(VmPrepareRay(uv).per_depth); return metric;
 }
 float VmSegmentMeters(VmRayMetric metric,float near_depth,float far_depth)
 {
@@ -79,6 +78,45 @@ HsVolumetricTransport VmColumnTransport(int2 column,float depth)
     }
     return result;
 }
+// Henyey-Greenstein and Rayleigh phases shared by froxel lighting and aerial perspective.
+float VmPhaseFunction(float cosine,float g)
+{
+    const float denominator=max(1.0+g*g-2.0*g*clamp(cosine,-1.0,1.0),1e-4);
+    return (1.0-g*g)/(12.566370614359172*denominator*sqrt(denominator));
+}
+float VmRayleighPhase(float cosine) { return 0.0596831*(1.0+cosine*cosine); }
+HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)
+{
+    HsVolumetricTransport result=HsVolumetricIdentity();
+    const float sigma_t=VmSkyAmbient.w;
+    if(sigma_t<=0.0 || depth>=VmDepthRange.x*0.999) return result;
+    const float start_z=VmAerialParams.z;
+    if(depth<=start_z) return result;
+    const VmRay ray=VmPrepareRay(uv);
+    const float3 p0=VmRayAtDepth(ray,start_z);
+    const float3 p1=VmRayAtDepth(ray,depth);
+    const float3 seg=p1-p0;
+    const float dist=length(seg);
+    if(dist<=1e-3) return result;
+    const float3 ray_dir=seg/dist;
+    const float world_y0=p0.y+VmOriginNear.y;
+    const float falloff=max(VmAerialParams.x,0.0);
+    const float h0=max(world_y0-VmAerialParams.y,0.0);
+    const float dh=falloff*seg.y;
+    const float height_avg=abs(dh)<1e-3
+        ? exp(-h0*falloff)*(1.0-0.5*dh)
+        : exp(-h0*falloff)*((1.0-exp(-dh))/dh);
+    const float tau=sigma_t*dist*saturate(height_avg);
+    if(tau<=1e-6) return result;
+    result.transmittance=exp(-tau);
+    const float cos_sun=dot(ray_dir,normalize(VmAerialSun.xyz));
+    const float mie=VmPhaseFunction(cos_sun,VmAerialSun.w);
+    const float rayleigh=VmRayleighPhase(cos_sun);
+    const float3 in_scatter=VmSkyAmbient.xyz*float3(0.76,0.92,1.18)*(0.55+4.5*rayleigh)
+        +VmSkyAmbient.xyz*float3(1.15,1.02,0.82)*(mie*VmAerialParams.w*0.55);
+    result.radiance=max(in_scatter,0.0)*VmOneMinusExp(tau);
+    return result;
+}
 // Depth-aware four-column reconstruction. Depth is positive camera view-Z in
 // meters. The caller supplies the actual fragment depth, including OIT layers.
 HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
@@ -107,7 +145,7 @@ HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
         const int2 nearest=clamp(int2(round(coordinate)),int2(0,0),extent-1);
         result=VmColumnTransport(nearest,depth);
     }
-    return result;
+    return VmCompose(result,HsEvaluateAerialPerspective(uv,depth));
 }
 HsVolumetricTransport VmColumnInterval(int2 column,float near_depth,float far_depth)
 {
@@ -159,7 +197,17 @@ HsVolumetricTransport HsSampleVolumetricInterval(float2 uv,float near_depth,floa
     }
     if(sum_weight>0.0) { result.radiance/=sum_weight; result.transmittance/=sum_weight; }
     else result=VmColumnInterval(clamp(int2(round(coordinate)),int2(0,0),int2(VmFroxelSize.xy)-1),near_depth,far_depth);
-    return result;
+    // Match HsSampleVolumetricTransport: the aerial term of this sub-interval is
+    // its camera-to-far transport divided by the camera-to-near prefix.
+    const HsVolumetricTransport aerial_near=HsEvaluateAerialPerspective(uv,near_depth);
+    HsVolumetricTransport aerial=HsEvaluateAerialPerspective(uv,far_depth);
+    if(aerial_near.transmittance>=0.001)
+    {
+        aerial.radiance=max(aerial.radiance-aerial_near.radiance,0.0)/aerial_near.transmittance;
+        aerial.transmittance=saturate(aerial.transmittance/aerial_near.transmittance);
+    }
+    else aerial=HsVolumetricIdentity();
+    return VmCompose(result,aerial);
 }
 float3 HsApplyVolumetricTransport(float3 scene_linear_radiance,HsVolumetricTransport transport)
 {

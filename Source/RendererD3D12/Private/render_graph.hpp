@@ -171,7 +171,7 @@ struct NativeResourceContract
     NativeBackingKind backing{NativeBackingKind::Unknown};
 };
 
-struct ExternalTexture
+struct ExternalResource
 {
     void *native_resource{};
     CompletionSet completion{};
@@ -179,15 +179,8 @@ struct ExternalTexture
     ExternalQueueCompletion external_completion{};
     const NativeResourceContract *contract{};
 };
-
-struct ExternalBuffer
-{
-    void *native_resource{};
-    CompletionSet completion{};
-    QueueHint initial_queue{QueueHint::Direct};
-    ExternalQueueCompletion external_completion{};
-    const NativeResourceContract *contract{};
-};
+using ExternalTexture = ExternalResource;
+using ExternalBuffer = ExternalResource;
 
 class RenderGraphBuilder;
 class TaskSystem;
@@ -234,7 +227,7 @@ struct GraphExecutionStats
     std::uint64_t cpu_prepare_compile_us{}, cpu_prepare_transient_us{};
 };
 
-// One pool per frame slot. ResetClaims/Clear require that slot's GPU work to be complete.
+// One pool per frame slot. ResetCompletedClaims/Clear require that slot's GPU work to be complete.
 class TransientResourcePool
 {
   public:
@@ -245,7 +238,6 @@ class TransientResourcePool
     // Device must own the allocator and all resources imported into this pool.
     [[nodiscard]] Result Initialize(D3D12MA::Allocator *allocator, ID3D12Device *device);
     [[nodiscard]] Result ReserveTexture(const TextureDesc &description);
-    void ResetClaims() noexcept;
     void SetClaimCompletion(const CompletionSet &completion) noexcept;
     void ResetCompletedClaims(const CompletionSet &completed) noexcept;
     void Clear() noexcept;

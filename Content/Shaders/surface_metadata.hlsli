@@ -62,4 +62,33 @@ uint HsPackSurfaceMetadata(uint2 logical)
         (HsSurfaceMetadataTuple(logical.y) << 28u);
 }
 
+// Octahedral R16G16_SNORM normal shared by every G-buffer and guide producer/consumer.
+float2 HsSurfaceSignNotZero(float2 value)
+{
+    return float2(value.x >= 0.0 ? 1.0 : -1.0,
+                  value.y >= 0.0 ? 1.0 : -1.0);
+}
+
+float2 HsEncodeSurfaceNormal(float3 normal)
+{
+    normal /= max(abs(normal.x) + abs(normal.y) + abs(normal.z), 1e-8);
+    return normal.z >= 0.0 ? normal.xy :
+        (1.0 - abs(normal.yx)) * HsSurfaceSignNotZero(normal.xy);
+}
+
+float3 HsDecodeSurfaceNormal(float2 packed)
+{
+    float3 normal = float3(packed, 1.0 - abs(packed.x) - abs(packed.y));
+    if (normal.z < 0.0)
+        normal.xy = (1.0 - abs(normal.yx)) * HsSurfaceSignNotZero(normal.xy);
+    return normalize(normal);
+}
+
+// Reversed-Z device depth to positive view depth from packed {_33,_34,_43,_44}.
+float HsDeviceToViewDepth(float device_depth, float4 parameters)
+{
+    const float denominator = device_depth * parameters.y - parameters.x;
+    return abs(denominator) > 1e-8 ? (parameters.z - device_depth * parameters.w) / denominator : 0.0;
+}
+
 #endif

@@ -270,11 +270,15 @@ HsMaterialTerrainResult TerrainLayer(
         (HS_TERRAIN_HISTOGRAM_MEAN_ROW+.5)/HS_TERRAIN_HISTOGRAM_HEIGHT,layer),0).rgb;
     float3 gaussian_value=mean+(x.base_color*w.x+y.base_color*w.y+z.base_color*w.z-mean)*rsqrt(dot(w,w));
     x.base_color=DecodeTerrainHistogram(histogram,linear_clamp,gaussian_value,layer,lod);
-    x.normal=normalize(x.normal*w.x+y.normal*w.y+z.normal*w.z);
-    x.detail=normalize(x.detail*w.x+y.detail*w.y+z.detail*w.z);
-    x.roughness=x.roughness*w.x+y.roughness*w.y+z.roughness*w.z;
-    x.ao=x.ao*w.x+y.ao*w.y+z.ao*w.z;
-    x.height=x.height*w.x+y.height*w.y+z.height*w.z;
+    float3 hw=w*exp2((float3(x.height,y.height,z.height)-0.5)*4.0);
+    hw/=max(dot(hw,float3(1,1,1)),1e-5);
+    const float2 n_slope=(x.normal.xy/max(x.normal.z,1e-3))*hw.x+(y.normal.xy/max(y.normal.z,1e-3))*hw.y+(z.normal.xy/max(z.normal.z,1e-3))*hw.z;
+    x.normal=normalize(float3(n_slope,1.0));
+    const float2 d_slope=(x.detail.xy/max(x.detail.z,1e-3))*hw.x+(y.detail.xy/max(y.detail.z,1e-3))*hw.y+(z.detail.xy/max(z.detail.z,1e-3))*hw.z;
+    x.detail=normalize(float3(d_slope,1.0));
+    x.roughness=x.roughness*hw.x+y.roughness*hw.y+z.roughness*hw.z;
+    x.ao=x.ao*hw.x+y.ao*hw.y+z.ao*hw.z;
+    x.height=x.height*hw.x+y.height*hw.y+z.height*hw.z;
     return x;
 }
 
@@ -292,13 +296,14 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
         // Low grains hold moisture after the tops of the clods dry.
         const float exposed=smoothstep(.30,.72,m.height);
         const float wet=saturate(wetness*lerp(1.28,.67,exposed))*meadow;
-        m.base_color*=lerp(1.0,float3(.43,.40,.37),wet);
+        const float3 porous=m.base_color*m.base_color*0.85+m.base_color*0.10;
+        m.base_color=lerp(m.base_color,porous,wet*0.82);
         m.base_color*=1-track*lerp(.27,.14,exposed);
         m.ao*=1-.08*track;
         // The authored basin rim has wetness 0.6; its damp bank must respond
         // before the surface lies under water. Raised grains retain dry breakup.
         const float film=smoothstep(.20,.75,wetness)*(1.0-exposed)*meadow;
-        m.roughness=lerp(m.roughness,min(m.roughness,.36),film);
+        m.roughness=lerp(m.roughness,min(m.roughness,.22),film);
         m.normal=normalize(lerp(m.normal,float3(0,0,1),.25*film));
         m.roughness=lerp(m.roughness,max(m.roughness,.88),dryness*.7*meadow);
         if(meadow>=1) return;
@@ -350,7 +355,7 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     m.base_color*=lerp(float3(1,1,1),float3(0.88,0.82,0.72),dryRim);
     m.base_color*=lerp(float3(1,1,1),float3(0.72,0.67,0.58),pressed);
     m.base_color*=lerp(float3(1,1,1),float3(0.58,0.92,0.38),moss);
-    m.roughness=lerp(m.roughness,0.3,wet);
+    m.roughness=lerp(m.roughness,0.20,wet);
     m.roughness=saturate(m.roughness+dryRim*0.08);
     m.roughness=lerp(m.roughness,max(m.roughness,0.92),moss);
     m.ao*=1.0-pressed*0.08-moss*0.05;
@@ -435,7 +440,7 @@ HsMaterialTerrainResult EnvTerrain(
     float prepared_tile=0,layer_lod=0;
     [loop] for(uint layer=0;layer<4;++layer)
     {
-        if(w[layer]<=0) continue;
+        if(w[layer]<=0.005) continue;
         const float tile=TerrainTileSize(layer);
         if(tile!=prepared_tile)
         {
@@ -450,7 +455,8 @@ HsMaterialTerrainResult EnvTerrain(
             prepared_tile=tile;
         }
         HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
-        float weight=w[layer]*exp2((n.height-0.5)*(2+15*shoulder));
+        const float h_phys=lerp(n.height,n.height*(TerrainHeightScale(layer)/TerrainPageDepthRange),0.35);
+        float weight=w[layer]*exp2((h_phys-0.5)*(6.0+11.0*shoulder));
         n.roughness=saturate(n.roughness+macro*0.04);
         if(layer==1u)
         {
@@ -461,7 +467,9 @@ HsMaterialTerrainResult EnvTerrain(
         else if(layer==2u) n.base_color*=float3(.97,.84,.60);
         else if(layer==3u) n.base_color*=float3(.64,.57,.48);
         else n.base_color*=float3(.64,.49,.34);
-        m.base_color+=n.base_color*weight;m.normal+=n.normal*weight;m.detail+=n.detail*weight;
+        m.base_color+=n.base_color*weight;
+        m.normal.xy+=(n.normal.xy/max(n.normal.z,1e-3))*weight;
+        m.detail.xy+=(n.detail.xy/max(n.detail.z,1e-3))*weight;
         m.roughness+=n.roughness*weight;m.ao+=n.ao*weight;total+=weight;
         m.height+=n.height*weight;
 #ifdef HS_TERRAIN_PAGE_BAKE
@@ -469,15 +477,17 @@ HsMaterialTerrainResult EnvTerrain(
         m.layer_weights[layer]=weight;
 #endif
     }
-    m.base_color/=total;m.roughness/=total;m.ao/=total;
-    m.height/=total;
+    const float inv_total=rcp(max(total,1e-5));
+    m.base_color*=inv_total;m.roughness*=inv_total;m.ao*=inv_total;
+    m.height*=inv_total;
 #ifdef HS_TERRAIN_PAGE_BAKE
-    m.residual_depth/=total;
-    m.layer_weights/=total;
+    m.residual_depth*=inv_total;
+    m.layer_weights*=inv_total;
 #endif
-    const float grassCoverage=grassWeight/total;
+    const float grassCoverage=grassWeight*inv_total;
     m.base_color*=lerp(.88,.72,grassCoverage)*(1+macro*.08+meso*.04);
-    m.normal=normalize(m.normal);m.detail=normalize(m.detail);
+    m.normal=normalize(float3(m.normal.xy*inv_total,1.0));
+    m.detail=normalize(float3(m.detail.xy*inv_total,1.0));
     const float track=max(cut,.18*smoothstep(.4,.9,wheelWear)*meadow);
     TerrainGroundTraces(m,world,meadow,path,grassCoverage,mesh,seed,wetness,dryness,track);
     [branch] if(mesh==22u)
@@ -610,10 +620,10 @@ float3 TerrainPageDetail(Texture2DArray<float4> detail,SamplerState environment_
         const float3 nx=TerrainPageDetailCell(detail,environment_wrap,detail_slot,state,layer,x,weight);
         const float3 ny=TerrainPageDetailCell(detail,environment_wrap,detail_slot,TerrainSiblingCellState(state),layer,y,weight);
         const float3 nz=TerrainPageDetailCell(detail,environment_wrap,detail_slot,TerrainSiblingCellState(state),layer,z,weight);
-        combined+=normalize(nx*cell_weights.x+ny*cell_weights.y+nz*cell_weights.z)*weights[layer];
+        const float2 cell_slope=(nx.xy/max(nx.z,1e-3))*cell_weights.x+(ny.xy/max(ny.z,1e-3))*cell_weights.y+(nz.xy/max(nz.z,1e-3))*cell_weights.z;
+        combined.xy+=cell_slope*weights[layer];
     }
-    combined.z=max(combined.z,1e-6);
-    return normalize(combined);
+    return normalize(float3(combined.xy,1.0));
 }
 #undef TerrainSiblingCellState
 

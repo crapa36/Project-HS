@@ -7,12 +7,12 @@
     {
       "id": "target_roughness",
       "type": "float",
-      "default": 0.9
+      "default": 0.16
     },
     {
       "id": "roughness_blend",
       "type": "float",
-      "default": 0.0
+      "default": 0.78
     }
   ],
   "textures": [

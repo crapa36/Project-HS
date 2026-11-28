@@ -17,12 +17,6 @@ StructuredBuffer<uint2> AdMaterialPolicy : register(t7,space33);
 RWTexture2D<uint> AdDensityOutput : register(u0,space33);
 RWTexture2D<uint> AdRateOutput : register(u1,space33);
 groupshared uint AdSensitive;
-float3 AdDecodeNormal(float2 oct)
-{
-    float3 n=float3(oct,1.0-abs(oct.x)-abs(oct.y));
-    if(n.z<0.0)n.xy=(1.0-abs(n.yx))*float2(n.x>=0.0?1.0:-1.0,n.y>=0.0?1.0:-1.0);
-    return normalize(n);
-}
 bool AdEligible(uint material)
 {
     uint first=0u,last=AdPolicy.x;
@@ -34,18 +28,13 @@ bool AdEligible(uint material)
     if(first>=AdPolicy.x)return false;
     return AdMaterialPolicy[first].x==material&&AdMaterialPolicy[first].y==1u;
 }
-float AdLinearDepth(float hardware)
-{
-    const float denominator=hardware*AdDepthParameters.y-AdDepthParameters.x;
-    return denominator!=0.0?(AdDepthParameters.z-hardware*AdDepthParameters.w)/denominator:0.0;
-}
 struct AdGuide{float depth;float3 normal;float4 base,material;uint2 key;bool valid;};
 AdGuide AdLoad(int2 pixel)
 {
     AdGuide g=(AdGuide)0;
     if(any(pixel<0)||any(pixel>=int2(AdExtent.xy)))return g;
-    const float hardware=AdDepth.Load(int3(pixel,0));g.depth=AdLinearDepth(hardware);
-    g.key=HsUnpackSurfaceMetadata(AdMetadata.Load(int3(pixel,0)));g.normal=AdDecodeNormal(AdNormal.Load(int3(pixel,0)));
+    const float hardware=AdDepth.Load(int3(pixel,0));g.depth=HsDeviceToViewDepth(hardware,AdDepthParameters);
+    g.key=HsUnpackSurfaceMetadata(AdMetadata.Load(int3(pixel,0)));g.normal=HsDecodeSurfaceNormal(AdNormal.Load(int3(pixel,0)));
     g.base=AdBase.Load(int3(pixel,0));g.material=AdMaterial.Load(int3(pixel,0));
     const float2 motion=AdMotion.Load(int3(pixel,0))*float2(AdExtent.xy);
     g.valid=hardware>0.0&&hardware<=1.0&&g.depth>0.0&&isfinite(g.depth)&&all(isfinite(g.normal))&&

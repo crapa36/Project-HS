@@ -4,6 +4,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -210,14 +211,13 @@ bool AdaptiveShadingSystem::MatchesLayout(const AdaptiveShadingInputs &in,const 
 Result AdaptiveShadingSystem::BindRetained(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
     const AdaptiveShadingLayout &layout,AdaptiveShadingOutputs &out)
 {
+    assert(MatchesLayout(in, layout));
     return RegisterFrame(graph,in,out,nullptr,&layout);
 }
 Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
     AdaptiveShadingOutputs &out,AdaptiveShadingLayout *capture,const AdaptiveShadingLayout *retained)
 {
     out={};if(capture)*capture={};auto s=impl_->storage;
-    if(retained&&!MatchesLayout(in,*retained))
-        return Failure(ErrorCode::InvalidState,"Adaptive retained topology has changed.");
     if(capture){capture->active=bool(s);if(s){capture->raster=s->profile.raster_enabled;capture->compute=s->profile.compute_enabled;
         capture->capacity=s->profile.render_capacity;capture->native_tile_size=s->hardware.vrs_tile_size;}}
     if(!s){if(capture)capture->valid=true;return Result::Success();}

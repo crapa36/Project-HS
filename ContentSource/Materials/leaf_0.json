@@ -37,9 +37,9 @@
       "id": "transmission_tint",
       "type": "float3",
       "default": [
-        1.0,
-        1.0,
-        1.0
+        1.06,
+        1.14,
+        0.58
       ]
     }
   ],

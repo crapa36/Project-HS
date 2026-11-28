@@ -61,25 +61,46 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     const float3 bend = contact.xyz * inverse_weight;
     const float height_factor = rcp(1.0 + 2.0 * max(0.0, blade_height));
     const float reach = max(0.0, blade_height) * height_factor;
-    const float phase = time * 1.7 + world.x * 0.11 + world.z * 0.07;
-    const float wind = sin(phase) * 0.035;
-    const float3 wind_displacement = float3(wind, 0.0, wind * 0.7);
+    const float g_phase = time * 0.55 + world.x * 0.035 + world.z * 0.025;
+    const float gust = 0.5 + 0.5 * sin(g_phase);
+    const float p_phase = time * 1.85 + world.x * 0.14 + world.z * 0.09;
+    const float amp = 0.032 + 0.046 * gust;
+    const float sway = sin(p_phase) * amp;
+    const float f_phase = time * 4.2 + world.x * 0.43 - world.z * 0.37;
+    const float flutter = sin(f_phase) * (0.011 * height);
+    const float3 wind_displacement = float3(sway + flutter, 0.0, sway * 0.7 - flutter * 0.5);
     // The weight left over after contact is the fraction still free to sway.
     const float free_weight = 0.25 * inverse_weight;
     const float wind_height = height * free_weight;
     result.position = world + bend * reach + wind_displacement * wind_height;
     if (evaluate_frame)
     {
-        const float wind_gradient = cos(phase) * 0.035;
-        result.dx += float3(1, 0, 0.7) * (wind_height * (wind_gradient * 0.11 - wind * inverse_weight * contact_dx.w));
-        result.dz += float3(1, 0, 0.7) * (wind_height * (wind_gradient * 0.07 - wind * inverse_weight * contact_dz.w));
+        const float d_gust = 0.5 * cos(g_phase);
+        const float d_sway_dx = cos(p_phase) * 0.14 * amp + sin(p_phase) * 0.046 * (d_gust * 0.035);
+        const float d_sway_dz = cos(p_phase) * 0.09 * amp + sin(p_phase) * 0.046 * (d_gust * 0.025);
+        const float d_flut_dx = cos(f_phase) * (0.011 * height * 0.43);
+        const float d_flut_dz = cos(f_phase) * (0.011 * height * -0.37);
+        const float3 d_wind_dx = float3(d_sway_dx + d_flut_dx, 0.0, d_sway_dx * 0.7 - d_flut_dx * 0.5);
+        const float3 d_wind_dz = float3(d_sway_dz + d_flut_dz, 0.0, d_sway_dz * 0.7 - d_flut_dz * 0.5);
+        result.dx += d_wind_dx * wind_height - wind_displacement * (wind_height * inverse_weight * contact_dx.w);
+        result.dz += d_wind_dz * wind_height - wind_displacement * (wind_height * inverse_weight * contact_dz.w);
         result.dx += (contact_dx.xyz - bend * contact_dx.w) * (inverse_weight * reach);
         result.dz += (contact_dz.xyz - bend * contact_dz.w) * (inverse_weight * reach);
         if (blade_height > 0.0) result.dy += bend * (height_factor * height_factor);
         if (local_height < 1.0 && abs(height_scale) > 0.000001)
-            result.dy += wind_displacement * (free_weight / height_scale);
+            result.dy += (wind_displacement + float3(flutter, 0.0, -flutter * 0.5)) * (free_weight / height_scale);
     }
     return result;
+}
+
+float3 HsDeformTreeCanopy(float3 world, float flex, float time)
+{
+    if (flex <= 0.0) return world;
+    const float g = 0.5 + 0.5 * sin(time * 0.55 + world.x * 0.035 + world.z * 0.025);
+    const float amp = (0.016 + 0.020 * g) * saturate(flex);
+    const float s0 = sin(time * 1.45 + world.x * 0.31 + world.z * 0.23);
+    const float s1 = sin(time * 3.10 + world.z * 0.67 - world.x * 0.41 + world.y * 0.53);
+    return world + float3(s0 * amp + s1 * (0.35 * amp), s1 * (0.20 * amp), s0 * (0.72 * amp));
 }
 
 void HsGrassDeformFrame(HsGrassDeformation deformation, inout float3 normal,

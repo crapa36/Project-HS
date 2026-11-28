@@ -870,7 +870,7 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     const bool next_dynamic_resolution = feature_config.dynamic_resolution;
 
     const auto render_scale = std::clamp(options.render_scale_percent, 50u, 200u);
-    const auto shadow_resolution = std::clamp(options.shadow_resolution, 1024u, 2048u);
+    const auto shadow_resolution = CsmShadowResolution(options.shadow_resolution);
     ReconstructionPlan reconstruction;
     ViewExtent capacity;
     if (auto resolved = ResolveNativeReconstruction(options, next_dynamic_resolution, {owned_view.width, owned_view.height},
@@ -1699,7 +1699,6 @@ Result D3D12Renderer::Shutdown()
     impl_->environment_descriptor_banks = {};
 #endif
     impl_->environment_brdf_lut.Reset();
-    impl_->environment_brdf_candidate.Reset();
     for (auto &mesh : impl_->environment_meshes) mesh.Reset();
     impl_->static_gpu_scene.reset();
     impl_->retired_static_gpu_scenes.clear();

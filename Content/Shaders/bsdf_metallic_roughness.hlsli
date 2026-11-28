@@ -52,11 +52,6 @@ float HsBsdfSpecularProbability(HsSurfaceClosure surface)
     return total_luminance > 0.0 ? specular_luminance / total_luminance : 1.0;
 }
 
-float HsBsdfSmithG1(float no_x, float alpha_squared)
-{
-    return 2.0 * no_x / max(no_x + sqrt(alpha_squared + (1.0 - alpha_squared) * no_x * no_x), 0.0001);
-}
-
 float HsBsdfDSquared(float no_h, float alpha_squared)
 {
     float denominator = no_h * no_h * (alpha_squared - 1.0) + 1.0;
@@ -77,16 +72,6 @@ float HsBsdfPow5(float x)
 float3 HsBsdfSchlickFresnel(float3 f0, float vo_h)
 {
     return f0 + (1.0 - f0) * HsBsdfPow5(1.0 - vo_h);
-}
-
-float3 HsBsdfOpticalReflectionFresnel(HsSurfaceClosure surface, float vo_h, float base_fresnel_override)
-{
-    const float3 authored = HsBsdfSchlickFresnel(HsBsdfF0(surface), vo_h);
-    // An optical interface event changes the reflected solid fraction's Fresnel,
-    // never the authored material. Keep its diffuse substrate separate: the
-    // solid transport caller applies that substrate's (1-solid) budget once.
-    return base_fresnel_override >= 0.0 ? lerp(authored, saturate(base_fresnel_override).xxx,
-        saturate(surface.solid_transmission_weight)) : authored;
 }
 
 float3 HsBsdfTangent(float3 normal)
@@ -247,7 +232,7 @@ float HsBsdfBasePdf(HsSurfaceClosure surface, float3 wo, float3 wi)
     // Heitz, "Sampling the GGX Distribution of Visible Normals", JCGT 7(4), 2018,
     // and PBRT v4's GGX reflection sampler use this solid-angle density:
     // p(wi|wo) = D(m) G1(wo) / (4 NoV) after the reflection Jacobian.
-    // Invalid VNDF reflections remain null samples in HsBsdfSample; never resample.
+    // Invalid VNDF reflections remain null samples in HsBsdfSamplePrepared; never resample.
     float specular_pdf = distribution / (2.0 * smith_denominator);
     float diffuse_pdf = no_l * HsBsdfInvPi;
     float specular_probability = HsBsdfSpecularProbability(surface);

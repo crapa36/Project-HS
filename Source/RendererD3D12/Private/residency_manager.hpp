@@ -85,7 +85,6 @@ struct ResidencyHostAdmissionFacts
 struct ResidencyGpuPressureFacts
 {
     ResidencyBudgetSnapshot budget;
-    std::uint64_t growth_since_snapshot{};
     std::uint64_t local_growth_since_snapshot{}, nonlocal_growth_since_snapshot{};
 };
 
@@ -124,7 +123,7 @@ class ResidencyManager
     }
     [[nodiscard]] ResidencyGpuPressureFacts GpuPressureFacts() const noexcept
     {
-        return {budget_, gpu_growth_since_snapshot_, segment_growth_since_snapshot_[0],
+        return {budget_, segment_growth_since_snapshot_[0],
             segment_growth_since_snapshot_[1]};
     }
     [[nodiscard]] const ResidencyBudgetSnapshot &Budget() const noexcept { return budget_; }
@@ -158,7 +157,6 @@ class ResidencyManager
     std::uint64_t next_ticket_{1};
     std::uint64_t retiring_count_{};
     std::uint64_t reclaimed_total_{};
-    std::uint64_t gpu_growth_since_snapshot_{};
     std::array<std::uint64_t, 2> segment_growth_since_snapshot_{};
     ResidencyAllocatorStatistics allocator_stats_{};
     bool has_allocator_stats_{};

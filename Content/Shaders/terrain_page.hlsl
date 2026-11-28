@@ -62,15 +62,25 @@ void MipCS(uint3 id : SV_DispatchThreadID)
     float3 normal=0;
     const uint plane=id.z;
     [unroll] for(uint y=0;y<2;++y) [unroll] for(uint x=0;x<2;++x) {
-        float4 s=Previous.Load(int4(id.xy*2+uint2(x,y),id.z,0));
-        if(plane==0) s.rgb=HsSrgbDecode(s.rgb);
+        const uint2 texel=id.xy*2+uint2(x,y);
+        float4 s=Previous.Load(int4(texel,plane,0));
+        if(plane==0) {
+            s.rgb=HsSrgbDecode(s.rgb);
+            const float2 n=Previous.Load(int4(texel,1,0)).rg*2-1;
+            normal+=float3(n,sqrt(saturate(1-dot(n,n))));
+        }
         else if(plane==1) {
-            float2 n=s.rg*2-1;
+            const float2 n=s.rg*2-1;
             normal+=float3(n,sqrt(saturate(1-dot(n,n))));
         }
         value+=s*.25;
     }
-    if(plane==0) value.rgb=HsSrgbEncode(value.rgb);
+    if(plane==0) {
+        const float n_len=clamp(length(normal*.25),0.01,1.0);
+        const float variance=(1.0-n_len)/n_len;
+        value.a=sqrt(saturate(value.a*value.a+variance*0.45));
+        value.rgb=HsSrgbEncode(value.rgb);
+    }
     else if(plane==1) value.rg=normalize(normal).xy*.5+.5;
     Target[id]=value;
 }
