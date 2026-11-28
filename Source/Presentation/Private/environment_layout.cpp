@@ -37,6 +37,12 @@ Float2 Normalize(Float2 v) noexcept
     const auto length = std::sqrt(LengthSquared(v));
     return length > .0001f ? Multiply(v, 1.0f / length) : Float2{0, 1};
 }
+// Visible tree/rock radius implied by the gameplay collision radius.
+float ObstacleVisualRadius(const ArenaObstacle2D &obstacle) noexcept
+{
+    return obstacle.kind == ArenaObstacleKind::Tree ? obstacle.radius / 0.24f
+                                                    : obstacle.radius / 0.78f;
+}
 float EnvironmentUnit(std::uint32_t value) noexcept
 {
     return static_cast<float>(render_data::SeededNoiseHash(value) & 0xffffu) / 65535.0f;
@@ -83,7 +89,8 @@ EnvironmentLayout BuildEnvironmentLayout(
     for (const auto &obstacle : obstacles)
         Require(std::isfinite(obstacle.center.x) && std::isfinite(obstacle.center.y) &&
                 std::isfinite(obstacle.radius) && obstacle.radius > 0.0f &&
-                (obstacle.kind == ArenaObstacleKind::Tree || obstacle.kind == ArenaObstacleKind::Rock),
+                (obstacle.kind == ArenaObstacleKind::Tree || obstacle.kind == ArenaObstacleKind::Rock ||
+                 obstacle.kind == ArenaObstacleKind::Prop),
                 "invalid obstacle");
     EnvironmentLayout layout;
     const float landscape_scale = meadow_surfaces.front().scale.x;
@@ -128,15 +135,16 @@ EnvironmentLayout BuildEnvironmentLayout(
     for (std::size_t index = 0; index < obstacles.size(); ++index)
     {
         const auto &obstacle = obstacles[index];
+        if (obstacle.kind == ArenaObstacleKind::Prop) continue;
         const auto variation = render_data::SeededNoiseHash(static_cast<std::uint32_t>(index) +
                                                0x524F434Bu);
         if (obstacle.kind == ArenaObstacleKind::Tree)
             add_tree(obstacle.center, variation,
-                     obstacle.radius / 1.0409733f, ProvenanceId(3) | (std::uint64_t(index) << 8), true);
+                     ObstacleVisualRadius(obstacle) / 1.0409733f, ProvenanceId(3) | (std::uint64_t(index) << 8), true);
         else
         {
             constexpr std::array rock_radius{1.202624f, 1.155475f, 1.373369f, 1.245674f};
-            const auto scale = obstacle.radius / rock_radius[variation % 4];
+            const auto scale = ObstacleVisualRadius(obstacle) / rock_radius[variation % 4];
             add_environment({obstacle.center.x, 0.0f, obstacle.center.y},
                             EnvironmentUnit(variation + 3) * 2.0f * kPi,
                             {scale, scale, scale},
@@ -223,8 +231,9 @@ EnvironmentLayout BuildEnvironmentLayout(
                 return LengthSquared(Subtract(position, prop.first)) < clearance * clearance;
             })) return false;
         return std::ranges::none_of(obstacles, [&](const auto &obstacle) {
+            if (obstacle.kind == ArenaObstacleKind::Prop) return false;
             const auto delta = Subtract(position, obstacle.center);
-            const auto clearance = obstacle.radius + radius + 0.45f;
+            const auto clearance = ObstacleVisualRadius(obstacle) + radius + 0.45f;
             return LengthSquared(delta) < clearance * clearance;
         });
     };
@@ -638,8 +647,9 @@ EnvironmentLayout BuildEnvironmentLayout(
         if (!grass_in_scope(position)) return false;
         if (soil > 0.0f && EnvironmentUnit(variation ^ 0x53484f55u) <= soil) return false;
         return std::ranges::none_of(obstacles, [&](const auto &obstacle) {
+            if (obstacle.kind == ArenaObstacleKind::Prop) return false;
             const float radius = obstacle.kind == ArenaObstacleKind::Tree
-                ? std::max(.19f, obstacle.radius * .26f) : obstacle.radius;
+                ? std::max(.19f, obstacle.radius) : obstacle.radius;
             return LengthSquared(Subtract(position, obstacle.center)) < radius * radius;
         });
     };
@@ -720,9 +730,10 @@ EnvironmentLayout BuildEnvironmentLayout(
         for (std::size_t index = 0; index < std::min<std::size_t>(obstacles.size(), 64); ++index)
         {
             const auto &obstacle = obstacles[index];
+            if (obstacle.kind == ArenaObstacleKind::Prop) continue;
             const auto variation = render_data::SeededNoiseHash(static_cast<std::uint32_t>(index) + 0x4c495454u);
             const auto angle = EnvironmentUnit(variation) * 2.0f * kPi;
-            const auto distance = obstacle.radius + 1.2f;
+            const auto distance = ObstacleVisualRadius(obstacle) + 1.2f;
             const Float2 position{obstacle.center.x + std::cos(angle) * distance,
                                   obstacle.center.y + std::sin(angle) * distance};
             detail_patch(position, obstacle.kind == ArenaObstacleKind::Tree ? 4u : 5u,

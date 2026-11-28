@@ -45,7 +45,7 @@ template <typename T> void ReadField(CanonicalReader &in, T &value)
         else if constexpr (std::is_same_v<T, SpawnFallbackLocation>)
         { if (value != SpawnFallbackLocation::FarthestArenaEdge) throw std::runtime_error("Invalid spawn fallback."); }
         else if constexpr (std::is_same_v<T, ArenaObstacleKind>)
-        { if (value > ArenaObstacleKind::Rock) throw std::runtime_error("Invalid arena obstacle."); }
+        { if (value > ArenaObstacleKind::Prop) throw std::runtime_error("Invalid arena obstacle."); }
         else if constexpr (std::is_same_v<T, SkillKind>)
         { if (value > SkillKind::Count) throw std::runtime_error("Invalid skill kind."); }
         else if constexpr (std::is_same_v<T, RelicKind>)

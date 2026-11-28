@@ -97,6 +97,7 @@ inline std::uint32_t ObstacleKind(ArenaObstacleKind kind)
     {
     case ArenaObstacleKind::Tree: return 0;
     case ArenaObstacleKind::Rock: return 1;
+    case ArenaObstacleKind::Prop: return 2;
     }
     Fail("unknown obstacle kind");
 }
@@ -105,6 +106,7 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
 {
     if (kind == 0) return ArenaObstacleKind::Tree;
     if (kind == 1) return ArenaObstacleKind::Rock;
+    if (kind == 2) return ArenaObstacleKind::Prop;
     Fail("unknown obstacle kind");
 }
 

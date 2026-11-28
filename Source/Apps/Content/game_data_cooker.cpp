@@ -258,6 +258,7 @@ ArenaLayoutPayload BuildArenaLayout(const Json &level)
         const auto kind = RequireString(obstacles[i], "level", path, "kind");
         if (kind == "tree") layout.obstacles[i].kind = ArenaObstacleKind::Tree;
         else if (kind == "rock") layout.obstacles[i].kind = ArenaObstacleKind::Rock;
+        else if (kind == "prop") layout.obstacles[i].kind = ArenaObstacleKind::Prop;
         else ThrowValidationError("level", path + "/kind", "unknown obstacle kind");
         const auto &center = RequireArray(obstacles[i], "level", path, "center_m");
         if (center.size() != 2) ThrowValidationError("level", path + "/center_m", "center requires x and y");
