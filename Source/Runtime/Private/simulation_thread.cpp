@@ -862,8 +862,8 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                                     slot->Storage().AddUi(title);
                                     if (modal_phase == GraphicsUiPhase::AwaitingDisplayConfirmation)
                                     {
-                                        slot->Storage().AddUi(SettingsConfirmButton("유지", {650, 600}));
-                                        slot->Storage().AddUi(SettingsConfirmButton("취소", {1010, 600}));
+                                        slot->Storage().AddUi(SettingsConfirmButton("유지", runtime_detail::kDisplayKeepButton));
+                                        slot->Storage().AddUi(SettingsConfirmButton("취소", runtime_detail::kDisplayCancelButton));
                                     }
                                 }
                                 if (input_rejected)
