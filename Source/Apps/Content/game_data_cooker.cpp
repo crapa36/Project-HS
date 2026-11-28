@@ -726,15 +726,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "preferred_pattern_weight"), "bosses", "$/common/preferred_pattern_weight"),
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "other_pattern_weight"), "bosses", "$/common/other_pattern_weight"),
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "maximum_same_pattern_repeats"), "bosses", "$/common/maximum_same_pattern_repeats"),
-        common_boss["body_contact_damage"].get<bool>(),
-        common_boss["time_scaling"].get<bool>(),
-        common_boss["affected_by_damage"].get<bool>(),
-        common_boss["affected_by_bleed"].get<bool>(),
-        common_boss["affected_by_burn"].get<bool>(),
-        common_boss["affected_by_slow"].get<bool>(),
-        common_boss["immune_to_pull"].get<bool>(),
-        common_boss["immune_to_push"].get<bool>(),
-        common_boss["immune_to_alignment_move"].get<bool>(),
         RequiredFloat(common_boss, "bosses", "$/common", "projectile_range"),
         RequiredFloat(common_boss, "bosses", "$/common", "projectile_collision_radius")};
     const auto &bosses = boss_document["entries"];
