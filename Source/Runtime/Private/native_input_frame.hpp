@@ -1,6 +1,5 @@
 #pragma once
 
-#include <hs/core/fixed_step_clock.hpp>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -122,10 +121,8 @@ class NativeInputFrame
         simulation_parked_ = false;
         return !cancelled_ && enabled_ ? simulation_request_ : 0;
     }
-    void Simulated(std::uint64_t token, FixedStepClock::Duration debt = {})
+    void Simulated(std::uint64_t token)
     {
-        // Catch-up batches share a token so rendering cannot throttle the 60 Hz clock.
-        if (debt >= FixedStepClock::kFixedStep) return;
         std::lock_guard lock(mutex_);
         if (!cancelled_ && token == simulation_request_) simulation_completed_ = token;
         changed_.notify_all();
