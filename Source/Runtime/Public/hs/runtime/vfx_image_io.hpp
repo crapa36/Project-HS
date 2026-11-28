@@ -93,11 +93,9 @@ struct VfxImageData
                 fresnel_effect_recipes, fresnel_recipes, mesh_effect_recipes, mesh_recipes};
     }
 };
-// The program must satisfy the table and range contracts checked by LoadVfxProgram.
-void PrepareVfxMoteRecipes(VfxImageData &image);
-[[nodiscard]] std::vector<std::byte> CanonicalVfxImageBytes(const VfxImage &image);
 // Both input spans have been verified against their content digests.
 // Failure leaves output unchanged; successful decoding owns all view storage.
+[[nodiscard]] std::vector<std::byte> CanonicalVfxImageBytes(const VfxImage &image);
 [[nodiscard]] Result DecodeVfxImage(std::span<const std::byte> legacy,
                                    std::span<const std::byte> program, VfxImageData &output);
 }

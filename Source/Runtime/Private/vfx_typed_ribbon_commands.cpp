@@ -193,8 +193,8 @@ bool BossDashWakeRibbon(
         ribbon.source_id = kWakeRails;
         ribbon.stable_seed = input.stable_seed;
         ribbon.importance = recipe.importance;
-        ribbon.previous_position = {line->start.x, 0.025f, line->start.z};
-        ribbon.position = {line->end.x, 0.025f, line->end.z};
+        ribbon.previous_position = line->start;
+        ribbon.position = line->end;
         ribbon.control.x = line->width; // lane width for the paired ground rails
         ribbon.history_seconds = .24f;
         ribbon.start_alpha = 1.0f;

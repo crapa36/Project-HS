@@ -39,7 +39,7 @@
         "distance_m": 28,
         "rotation_enabled": false,
         "minimum_distance_percent": 80,
-        "maximum_distance_percent": 120,
+        "maximum_distance_percent": 100,
         "tracks_player": true
       },
       "rules": [

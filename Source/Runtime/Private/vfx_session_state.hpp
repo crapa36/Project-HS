@@ -126,69 +126,12 @@ class ActiveEffectStore
     };
     struct PreparedAppendBatch;
 
-    [[nodiscard]] Row Intern(const VfxEventInput &input)
-    {
-        const EventKey key = KeyFor(input);
-        if (const auto found = event_rows_.find(key); found != event_rows_.end())
-            return found->second;
-        if (rows_.size() >= std::numeric_limits<Row>::max())
-            throw std::length_error("too many retained VFX event rows");
-        VfxEventInput staged(input);
-        const auto row = static_cast<Row>(rows_.size());
-        ReserveOne(rows_);
-        ReserveOne(profile_masks_);
-        ReserveOne(binding_indices_);
-        static_assert(std::is_nothrow_move_constructible_v<VfxEventInput>);
-        // Index insertion may allocate; all remaining publication steps cannot.
-        event_rows_.try_emplace(key, row);
-        rows_payload_bytes_ = vfx_retained_size::Add(
-            rows_payload_bytes_, vfx_retained_size::RingGapPayload(staged));
-        rows_.push_back(std::move(staged));
-        profile_masks_.push_back(0);
-        binding_indices_.push_back(VfxEventView::kNoBinding);
-        ++unreferenced_rows_;
-        return row;
-    }
-
-    [[nodiscard]] bool Add(Profile profile, Row row)
-    {
-        if (row >= rows_.size()) return false;
-        const auto bit = ProfileBit(profile);
-        if (profile_masks_[row] & bit) return false;
-        auto &refs = profiles_[static_cast<std::size_t>(profile)];
-        ReserveOne(refs);
-        refs.push_back(row);
-        if (!profile_masks_[row]) --unreferenced_rows_;
-        profile_masks_[row] |= bit;
-        return true;
-    }
-
-    void Append(Profile profile, const VfxEventInput &input)
-    {
-        const auto found = Find(input);
-        if (found != std::numeric_limits<Row>::max())
-        {
-            (void)Add(profile, found);
-            return;
-        }
-        auto &refs = profiles_[static_cast<std::size_t>(profile)];
-        ReserveOne(refs);
-        (void)Add(profile, Intern(input));
-    }
-
     // Stages retained memberships and owned new rows, then reserves destination storage.
-    // Existing membership remains visible exactly as before until CommitAppendBatch.
+    // Existing membership remains visible exactly as before until CommitPreparedAppendBatch.
     // Capacity growth may invalidate borrowed rows/views; callers must not retain them.
     [[nodiscard]] bool PrepareAppendBatch(std::span<const AppendRequest> requests,
         PreparedAppendBatch &prepared, ProfileAdmission *admission = nullptr);
     [[nodiscard]] bool CanCommitAppendBatch(const PreparedAppendBatch &prepared) const noexcept;
-
-    // No allocation follows the reserve phase. Prepared rows own their input snapshot;
-    // only the store must remain unchanged until this call. Narrow row/index/
-    // profile size checks catch append/erase changes without rescanning keys.
-    // Same-size mutation is outside this private render-thread caller contract.
-    [[nodiscard]] bool CommitAppendBatch(PreparedAppendBatch &prepared) noexcept;
-    void CancelAppendBatch(PreparedAppendBatch &prepared) noexcept;
 
     [[nodiscard]] const VfxEventInput *Get(Row row) const noexcept
     { return row < rows_.size() ? &rows_[row] : nullptr; }
@@ -356,7 +299,6 @@ class ActiveEffectStore
         for (auto &profile : profiles_) profile.clear();
         index_dirty_ = false;
     }
-    [[nodiscard]] std::size_t Size() const noexcept { return rows_.size(); }
     [[nodiscard]] std::size_t LogicalBytes() const noexcept
     {
         using namespace vfx_retained_size;
@@ -1181,12 +1123,6 @@ inline bool ActiveEffectStore::CanCommitAppendBatch(const PreparedAppendBatch &p
     return true;
 }
 
-inline bool ActiveEffectStore::CommitAppendBatch(PreparedAppendBatch &prepared) noexcept
-{
-    if (!CanCommitAppendBatch(prepared)) return false;
-    return CommitPreparedAppendBatch(prepared);
-}
-
 inline bool ActiveEffectStore::CommitPreparedAppendBatch(PreparedAppendBatch &prepared) noexcept
 {
     static_assert(std::is_nothrow_move_constructible_v<VfxEventInput>);
@@ -1225,11 +1161,6 @@ inline bool ActiveEffectStore::CommitPreparedAppendBatch(PreparedAppendBatch &pr
         for (const auto row : prepared.profile_additions_[i]) profiles_[i].push_back(row);
     prepared.Cancel();
     return true;
-}
-
-inline void ActiveEffectStore::CancelAppendBatch(PreparedAppendBatch &prepared) noexcept
-{
-    prepared.Cancel();
 }
 
 struct DecodedVfxState
@@ -1329,9 +1260,8 @@ struct VfxSessionState
         RawEventScheduler() = default;
         RawEventScheduler(const RawEventScheduler &) = default;
         RawEventScheduler &operator=(const RawEventScheduler &) = default;
-        RawEventScheduler(RawEventScheduler &&other) noexcept { Swap(other); }
-        RawEventScheduler &operator=(RawEventScheduler &&other) noexcept
-        { Swap(other); return *this; }
+        RawEventScheduler(RawEventScheduler &&) noexcept = default;
+        RawEventScheduler &operator=(RawEventScheduler &&) noexcept = default;
 
         [[nodiscard]] bool HasCapacity() const noexcept
         {
@@ -1425,13 +1355,6 @@ struct VfxSessionState
                 grown[index] = std::move(pending_[(pending_head_ + index) % pending_.size()]);
             pending_.swap(grown);
             pending_head_ = 0;
-        }
-        void Swap(RawEventScheduler &other) noexcept
-        {
-            pending_.swap(other.pending_);
-            in_flight.events.swap(other.in_flight.events);
-            std::swap(pending_head_, other.pending_head_);
-            std::swap(pending_count_, other.pending_count_);
         }
         void PopPending() noexcept
         {

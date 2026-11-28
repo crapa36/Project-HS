@@ -124,11 +124,11 @@ namespace hs::runtime_detail
     }
 }
 
-[[nodiscard]] inline std::uint16_t ClassifyCosmeticVfxEventProfiles(const VfxImage &image,
-    VfxEffectHandle handle, std::uint16_t requested_mask, bool replace_ground_context_owner)
+[[nodiscard]] inline std::uint16_t ClassifyCosmeticVfxEventProfiles(
+    const VfxImage &image, VfxEffectHandle handle)
 {
     using Profile = ActiveEffectStore::Profile;
-    if (replace_ground_context_owner || handle == 0 || handle > image.program.effects.size())
+    if (handle == 0 || handle > image.program.effects.size())
         return 0;
 
     constexpr std::array candidates{
@@ -139,8 +139,7 @@ namespace hs::runtime_detail
     for (const auto candidate : candidates)
     {
         const auto bit_index = static_cast<unsigned>(candidate);
-        if (bit_index >= 16 || (requested_mask & (std::uint16_t{1} << bit_index)) == 0 ||
-            !HasPreparedVfxAdmissionProfile(image, handle, candidate)) continue;
+        if (bit_index >= 16 || !HasPreparedVfxAdmissionProfile(image, handle, candidate)) continue;
         if (image.effect_output_profiles.size() < handle) continue;
         const auto authored_profiles = image.effect_output_profiles[handle - 1];
         const auto has_authored_profile = [&](VfxOutputProfile profile)
@@ -235,7 +234,7 @@ struct VfxEventProfileAdmission
 {
     using Profile = ActiveEffectStore::Profile;
     VfxEventProfileAdmission prepared;
-    prepared.cosmetic_mask = ClassifyCosmeticVfxEventProfiles(image, handle, UINT16_MAX, false);
+    prepared.cosmetic_mask = ClassifyCosmeticVfxEventProfiles(image, handle);
     const auto ribbon = VfxRibbonFrameBoundsForEffect(image, handle);
     prepared.frame_rows[static_cast<std::size_t>(Profile::Ribbon)] = ribbon.event_sources;
     prepared.persistent_frame_rows[static_cast<std::size_t>(Profile::Ribbon)] = ribbon.persistent_sources;

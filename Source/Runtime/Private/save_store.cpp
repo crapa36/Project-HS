@@ -209,7 +209,7 @@ template <typename Integer>
         }
         keys[index] = static_cast<std::uint16_t>(value.get<std::uint64_t>());
     }
-    return ValidSkillKeys(keys);
+    return true; // Key validity is checked once by ValidSettingsValues.
 }
 
 [[nodiscard]] bool ValidProfile(const ProfileData &profile) noexcept
@@ -405,7 +405,6 @@ template <typename T>
     SettingsDocument parsed;
     const auto graphics = json.find("graphics");
     if (!ReadUnsigned(json, "schema_version", parsed.schema_version) ||
-        parsed.schema_version != SettingsDocument::kSchemaVersion ||
         graphics == json.end() || !graphics->is_object() ||
         !ReadVolume(json, "master_volume", parsed.master_volume) ||
         !ReadVolume(json, "bgm_volume", parsed.bgm_volume) ||

@@ -413,7 +413,7 @@ void AppendVfxPreparedMoteBursts(std::span<const VfxPreparedMoteBurst> prepared,
                                        direction.z * burst.residual_reach};
                 mote.initial_velocity = {-direction.x * burst.speed, 0,
                                          -direction.z * burst.speed};
-                if (Finite(mote.initial_offset) && Finite(mote.initial_velocity)) result.push_back(mote);
+                result.push_back(mote);
                 continue;
             }
             // Preserve the source ordinal and sampling order used by the legacy emitter.
@@ -426,10 +426,7 @@ void AppendVfxPreparedMoteBursts(std::span<const VfxPreparedMoteBurst> prepared,
                                      std::sin(velocity_phase) * horizontal_speed};
             if (burst.sampler == VfxPreparedMoteSampler::Common)
                 mote.orbit_phase = phase;
-            if (Finite(mote.initial_offset) && Finite(mote.initial_velocity))
-            {
-                result.push_back(mote);
-            }
+            result.push_back(mote);
         }
     }
 }
@@ -532,7 +529,7 @@ void PrepareVfxOwnedStatusTickOutputs(
                     break;
                 }
             }
-            if (!mote_done && owner.effect_handle <= program.effects.size() && FiniteTransform(owner.current_transform))
+            if (!mote_done && owner.effect_handle <= program.effects.size())
             {
                 const auto &status = program.effects[owner.effect_handle - 1];
                 const auto *status_recipe = EffectRecipe(image, status);

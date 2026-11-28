@@ -16,7 +16,6 @@
 #include <span>
 #include <cstdint>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace hs
@@ -159,20 +158,14 @@ class EnemyAnimationState
         Tick started{};
     };
     void Update(const TickReadView &model, std::span<const DomainSignal> signals);
-    void Update(const GameReadModel &model, std::span<const DomainSignal> signals)
-    { Update(development::BorrowOwnedReadModel(model), signals); }
-    [[nodiscard]] std::optional<Tick> RecoilStart(std::uint64_t id) const;
-    [[nodiscard]] bool IsAttackRecoil(std::uint64_t id) const;
-    [[nodiscard]] std::optional<Tick> ReleaseTick(std::uint64_t id) const;
-    [[nodiscard]] std::optional<Float3> ReleaseDirection(std::uint64_t id) const;
-    [[nodiscard]] std::optional<float> CancelProgress(std::uint64_t id) const;
     [[nodiscard]] Sample AnimationSample(std::uint64_t id) const;
     [[nodiscard]] std::span<const DeathPose> DeathPoses() const { return deaths_; }
     [[nodiscard]] Sequence PlayerMotionEpoch() const noexcept { return player_motion_epoch_; }
 
   private:
     struct LivingPose { std::int32_t health{}; std::optional<Tick> recoil; std::optional<Tick> release; Float3 release_direction{}; bool seen{}; bool attacking{}; Tick attack_started{}, attack_resolve{}; std::optional<Tick> cancel_started; float cancel_progress{}; bool attack_recoil{}; };
-    std::unordered_map<std::uint64_t, LivingPose> living_;
+    struct LivingEntry { std::uint64_t id{}; LivingPose pose{}; };
+    std::vector<LivingEntry> living_;
     std::vector<DeathPose> deaths_;
     Tick tick_{};
     std::uint64_t seed_{}, session_id_{};
@@ -233,18 +226,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
                                          std::shared_ptr<const StaticRenderScene> environment_scene,
                                          std::uint8_t pending_rebind_slot = 0xFF,
                                          const EnemyAnimationState *enemy_animations = nullptr,
-                                         const GraphicsSettingsUiModel *graphics_ui = nullptr,
-                                         std::span<const DomainSignal> retained_visual_links = {});
-
-// Owned-format development fixture adapter; Runtime projects a scoped TickReadView.
-[[nodiscard]] Result ProjectRenderSnapshot(const GameReadModel &model,
-                                         const PresentationCatalog &presentation,
-                                         const PresentationUiState &ui,
-                                         const SettingsData &settings,
-                                         RenderSnapshotStorage &snapshot,
-                                         std::uint8_t pending_rebind_slot = 0xFF,
-                                         const EnemyAnimationState *enemy_animations = nullptr,
-                                         std::shared_ptr<const StaticRenderScene> environment_scene = {},
                                          const GraphicsSettingsUiModel *graphics_ui = nullptr,
                                          std::span<const DomainSignal> retained_visual_links = {});
 

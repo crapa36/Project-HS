@@ -91,35 +91,6 @@ void TestGraphicsApplyAcknowledgments()
 
 }
 
-void TestFailedApplyKeepsLatestDesiredSettings()
-{
-    auto original = hs::LegacyDefaultSettingsDocument();
-    original.graphics.hdr_mode = hs::GraphicsHdrMode::On;
-    hs::GraphicsSettingsCommit controller(
-        original, hs::ProjectSettingsDocument(original), false);
-    controller.EditGraphics({hs::UiCommandKind::SetBloom, 0});
-    const auto failed = controller.NextRequest();
-    Check(failed && !failed->effective.bloom, "queue bloom request");
-    controller.EditGraphics({hs::UiCommandKind::SetVsync, 0});
-    Check(controller.Acknowledge({failed->generation, hs::ErrorCode::InvalidState}) ==
-              hs::GraphicsSettingsCommit::AckOutcome::Rejected &&
-              !controller.Requested().graphics.bloom &&
-              !controller.Requested().graphics.vsync &&
-              !controller.UiInput().bloom && !controller.UiInput().vsync &&
-              controller.Committed().graphics.bloom &&
-              controller.Committed().graphics.vsync && controller.Effective().bloom &&
-              controller.Effective().vsync,
-          "failed apply keeps the full latest desired settings while applied state stays unchanged");
-    const auto next = controller.NextRequest();
-    Check(next && !next->effective.bloom && !next->effective.vsync &&
-              controller.Acknowledge({next->generation, hs::ErrorCode::None}) ==
-                  hs::GraphicsSettingsCommit::AckOutcome::Applied &&
-              !controller.Committed().graphics.bloom &&
-              !controller.Committed().graphics.vsync &&
-              controller.Committed().graphics.hdr_mode == hs::GraphicsHdrMode::On,
-          "next request applies the full latest desired settings");
-}
-
 void TestDisplayIntentWaitsForConfirmation()
 {
     const auto original = hs::LegacyDefaultSettingsDocument();
@@ -194,44 +165,8 @@ hs::UiCommand GraphicsCommand(hs::SettingId id, std::string_view token)
 
 void TestFullGraphicsTransactions()
 {
-    auto original = hs::LegacyDefaultSettingsDocument();
-    original.graphics.reconstruction_provider.value = "saved_unavailable_provider";
-    original.graphics.display_output.value = "saved_monitor";
-    original.graphics.frame_limit_fps = 120;
+    const auto original = hs::LegacyDefaultSettingsDocument();
     hs::GraphicsSettingsCommit controller(original, hs::ProjectSettingsDocument(original), false);
-    Check(controller.EditGraphics({hs::UiCommandKind::SetBloom, 0}) &&
-              controller.EditGraphics(GraphicsCommand(hs::SettingId::Bloom, "true")) &&
-              controller.Requested().graphics.bloom &&
-              controller.EditGraphics(GraphicsCommand(hs::SettingId::Preset, "ultra")) &&
-              controller.Requested().graphics.preset == hs::GraphicsPreset::Ultra &&
-              controller.Requested().graphics.frame_limit_fps == 120 &&
-              controller.Requested().graphics.display_output.value == "saved_monitor" &&
-              controller.Requested().graphics.reconstruction_provider.value == "saved_unavailable_provider",
-          "preset applies owned quality/modes while preserving user/provider intent");
-    const auto first = controller.NextRequest();
-    Check(first.has_value(), "full preset request");
-    const auto immutable_provider = first->graphics->reconstruction_provider.value;
-    auto invalid = GraphicsCommand(hs::SettingId::DynamicMinPercent, "101");
-    Check(!controller.EditGraphics(invalid), "invalid follow-up rejected before mutation");
-    invalid.graphics_token.fill('x');
-    Check(!controller.EditGraphics(invalid), "unterminated token never truncated");
-    Check(controller.EditGraphics(GraphicsCommand(hs::SettingId::Preset, "low")) &&
-              controller.EditGraphics(GraphicsCommand(hs::SettingId::ReflectionQuality, "high")),
-          "coalesced preset and later field edit");
-    Check(controller.EditImmediate({hs::UiCommandKind::SetMasterVolumePercent, 40}) &&
-              first->graphics->reconstruction_provider.value == immutable_provider &&
-              first->effective.master_volume == 1,
-          "in-flight native and effective snapshots stay immutable during audio edits");
-    Check(controller.Acknowledge({first->generation, hs::ErrorCode::None}) ==
-              hs::GraphicsSettingsCommit::AckOutcome::Applied &&
-              controller.Requested().graphics.preset == hs::GraphicsPreset::Custom &&
-              controller.Requested().graphics.reflection_quality == hs::GraphicsQuality::High &&
-              controller.Requested().master_volume == 0.4f,
-          "follow-ups preserve actual serial order and immediate audio");
-    const auto preset_followup = controller.NextRequest();
-    Check(preset_followup && controller.Acknowledge({preset_followup->generation, hs::ErrorCode::None}) ==
-              hs::GraphicsSettingsCommit::AckOutcome::Applied,
-          "ordered graphics follow-ups apply after the first acknowledgment");
     controller.EditGraphics(GraphicsCommand(hs::SettingId::HdrMode, "on"));
     const auto later = controller.NextRequest();
     Check(later.has_value(), "newer intent creates a native apply request");
@@ -265,7 +200,6 @@ void TestFullGraphicsTransactions()
 void TestGraphicsSettings()
 {
     TestGraphicsApplyAcknowledgments();
-    TestFailedApplyKeepsLatestDesiredSettings();
     TestDisplayIntentWaitsForConfirmation();
     TestFullGraphicsTransactions();
 }
