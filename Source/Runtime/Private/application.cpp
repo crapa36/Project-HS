@@ -819,6 +819,12 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     std::jthread render_thread([&, render_ports, initial_renderer_settings, startup_graphics](std::stop_token) mutable {
         auto &channels = render_ports;
         SetThreadName(L"HS Render");
+        // Main's startup loop polls this flag; every exit before the first
+        // frame must publish it, or Main keeps pumping messages forever.
+        const auto publish_render_ready = [&channels] {
+            channels.render_ready.store(true, std::memory_order_release);
+            channels.NotifyMain();
+        };
         try
         {
         const std::shared_ptr<const void> render_content_owner = content_owner;
@@ -845,9 +851,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         if (!font_result)
         {
             record_thread_failure(font_result);
-            channels.render_ready.store(true, std::memory_order_release);
-            channels.render_ready.notify_all();
-            channels.NotifyMain();
+            publish_render_ready();
             return;
         }
         renderer_config.font_bytes = startup_font;
@@ -930,9 +934,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         if (!initialized)
         {
             record_thread_failure(initialized);
-            channels.render_ready.store(true, std::memory_order_release);
-            channels.render_ready.notify_all();
-            channels.NotifyMain();
+            publish_render_ready();
             return;
         }
         // Render-thread-owned copies: record resolved execution state only at
@@ -1025,9 +1027,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #ifdef HS_DEVELOPMENT_TOOLS
         std::uint64_t telemetry_completed_frame{};
 #endif
-        channels.render_ready.store(true, std::memory_order_release);
-        channels.render_ready.notify_all();
-        channels.NotifyMain();
+        publish_render_ready();
 
         auto active_frame_cap = initial_renderer_settings.frame_cap;
         auto active_decorative_particle_fraction = renderer.DecorativeParticleFraction();
@@ -3058,6 +3058,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         catch (const std::bad_alloc &)
         {
             record_thread_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime", "Out of memory"));
+            publish_render_ready();
         }
     });
 
