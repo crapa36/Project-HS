@@ -9,12 +9,13 @@
 namespace hs
 {
 
-inline constexpr std::size_t kArenaObstacleMaxCount = 32;
+inline constexpr std::size_t kArenaObstacleMaxCount = 192;
 
 enum class ArenaObstacleKind : std::uint8_t
 {
     Tree,
     Rock,
+    Prop,
 };
 
 struct ArenaObstacle2D

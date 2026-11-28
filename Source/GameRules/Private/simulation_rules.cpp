@@ -930,8 +930,8 @@ static_assert(sizeof(ArenaBoundary) == 196);
 static_assert(sizeof(ArenaObstacle2D) == 16);
 static_assert(offsetof(SimulationRules, arena_boundary) == 8);
 static_assert(offsetof(SimulationRules, arena_obstacles) == 204);
-static_assert(offsetof(SimulationRules, arena_obstacle_count) == 716);
-static_assert(offsetof(SimulationRules, player_health) == 720);
+static_assert(offsetof(SimulationRules, arena_obstacle_count) == 3276);
+static_assert(offsetof(SimulationRules, player_health) == 3280);
 static_assert(offsetof(SimulationRules, relics) + sizeof(RelicDefinitions) ==
               sizeof(SimulationRules));
 
@@ -947,7 +947,7 @@ std::vector<std::byte> CanonicalSimulationRulesBytes(const SimulationRules &rule
 
 std::uint64_t SimulationRulesSchemaHash() noexcept
 {
-    return Fnv1a64("project_hs_simulation_rules_wire_v5");
+    return Fnv1a64("project_hs_simulation_rules_wire_v6");
 }
 
 std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept
