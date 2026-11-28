@@ -7,6 +7,8 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <functional>
 #include <string_view>
@@ -63,5 +65,21 @@ inline UiModel SettingsConfirmButton(std::string_view label, Float2 anchor)
     model.font_pixels = 25;
     return model;
 }
+
+#ifdef HS_DEVELOPMENT_TOOLS
+// Best-effort diagnostic artifact; only development captures write files.
+inline void WriteText(const std::filesystem::path &path, std::string_view text)
+{
+    std::ofstream stream(path, std::ios::trunc);
+    stream << text;
+}
+
+inline std::uint64_t ReadDiagnosticQpc() noexcept
+{
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return static_cast<std::uint64_t>(value.QuadPart);
+}
+#endif
 
 } // namespace hs::runtime_detail

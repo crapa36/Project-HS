@@ -569,6 +569,7 @@ add_library(
     hs_runtime STATIC
     Source/Runtime/Private/application.cpp
     Source/Runtime/Private/simulation_thread.cpp
+    Source/Runtime/Private/render_thread.cpp
     Source/Runtime/Private/renderer_settings_projection.cpp
     Source/Runtime/Private/prepared_content.cpp
     Source/Runtime/Private/audio_engine.cpp
