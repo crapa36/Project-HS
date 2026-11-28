@@ -159,12 +159,8 @@ TickResult GameSimulation::TickFixed(const InputFrame &input)
     world_changed |= impl_->ProcessInput();
     if (impl_->session_phase != SessionPhase::Playing)
     {
-        world_changed |= impl_->actors.player.buffered_skill != SkillKind::Count ||
-            impl_->actors.player.buffered_skill_expires != 0 ||
-            impl_->actors.player.buffered_skill_slot != 0xFF;
-        impl_->actors.player.buffered_skill = SkillKind::Count;
-        impl_->actors.player.buffered_skill_expires = 0;
-        impl_->actors.player.buffered_skill_slot = 0xFF;
+        world_changed |= impl_->actors.player.HasBufferedSkillState();
+        impl_->actors.player.ClearBufferedSkill();
         impl_->observation.small_facts_dirty |= world_changed;
         impl_->UpdateChecksum();
         return {impl_->tick, impl_->checksum, impl_->session_phase, world_changed};
