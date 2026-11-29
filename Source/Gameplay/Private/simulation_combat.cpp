@@ -1034,9 +1034,7 @@ void GameSimulation::SimulationWorld::ConsumeBufferedSkill()
     }
     if (tick > actors.player.buffered_skill_expires)
     {
-        actors.player.buffered_skill = SkillKind::Count;
-        actors.player.buffered_skill_expires = 0;
-        actors.player.buffered_skill_slot = 0xFF;
+        actors.player.ClearBufferedSkill();
         return;
     }
     const auto buffered = actors.player.buffered_skill;
@@ -1045,9 +1043,7 @@ void GameSimulation::SimulationWorld::ConsumeBufferedSkill()
     {
         if (buffered == SkillKind::ChargedShot)
             actors.player.charging_slot = buffered_slot;
-        actors.player.buffered_skill = SkillKind::Count;
-        actors.player.buffered_skill_expires = 0;
-        actors.player.buffered_skill_slot = 0xFF;
+        actors.player.ClearBufferedSkill();
     }
 }
 
