@@ -51,3 +51,4 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 ## Next steps
 - Continue visual cycle 2 from ref03 remaining items, then ref04.
 - Perf work only when external load is clear.
+- Perf pass-structure candidates (unmeasured): fuse volumetric Density(+Hero)+Lighting into one froxel dispatch (same-froxel only; medium/phase volumes become dead); fold BloomPS into ToneMapPS when no HDR post runs between; share one depth read for culling HZB and SSR closest-depth hierarchy. Decide async compute layout from the `--single-queue` A/B, then delete the flag.
