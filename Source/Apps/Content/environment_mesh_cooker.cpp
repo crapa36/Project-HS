@@ -45,9 +45,44 @@ struct CanopyGrid
         }
     };
     std::array<Direction, 5> directions{{{0,0}, {.7,0}, {-.7,0}, {0,.7}, {0,-.7}}};
+    std::array<float,3> crown_min{}, crown_max{};
+
+    // Crown-volume normal transfer (SpeedTree/UE foliage practice): bend each
+    // card normal toward the outward direction of the crown ellipsoid so light
+    // reads as one rounded mass instead of per-card noise.
+    void BendNormal(SkinnedVertex &v) const
+    {
+        constexpr float weight = 0.65f;
+        std::array<float,3> out{}, n{};
+        for (int i = 0; i < 3; ++i)
+        {
+            const float half = std::max(0.5f * (crown_max[i] - crown_min[i]), 1e-3f);
+            out[i] = (v.position[i] - 0.5f * (crown_max[i] + crown_min[i])) / half;
+        }
+        const float out_len = std::sqrt(out[0]*out[0] + out[1]*out[1] + out[2]*out[2]);
+        if (out_len < 1e-4f) return;
+        for (int i = 0; i < 3; ++i) n[i] = v.normal[i] + weight / (1.0f - weight) * out[i] / out_len;
+        const float n_len = std::sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
+        if (n_len < 1e-4f) return;
+        for (int i = 0; i < 3; ++i) v.normal[i] = n[i] / n_len;
+        const float t_dot = v.tangent[0]*v.normal[0] + v.tangent[1]*v.normal[1] + v.tangent[2]*v.normal[2];
+        std::array<float,3> t{};
+        for (int i = 0; i < 3; ++i) t[i] = v.tangent[i] - v.normal[i] * t_dot;
+        const float t_len = std::sqrt(t[0]*t[0] + t[1]*t[1] + t[2]*t[2]);
+        if (t_len < 1e-4f) return;
+        for (int i = 0; i < 3; ++i) v.tangent[i] = t[i] / t_len;
+    }
 
     void Build(std::span<const SkinnedVertex> vertices)
     {
+        crown_min.fill(std::numeric_limits<float>::infinity());
+        crown_max.fill(-std::numeric_limits<float>::infinity());
+        for (const auto &v : vertices)
+            for (int i = 0; i < 3; ++i)
+            {
+                crown_min[i] = std::min(crown_min[i], v.position[i]);
+                crown_max[i] = std::max(crown_max[i], v.position[i]);
+            }
         for (auto &d : directions)
         {
             for (const auto &v : vertices)
@@ -183,6 +218,7 @@ void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path
                 const auto occlusion = grid.Occlusion(vertex.position);
                 vertex.bone_weights[0] = occlusion;
                 vertex.bone_weights[1] = 1.0f - occlusion;
+                grid.BendNormal(vertex);
             }
         }
         if (indexed)
