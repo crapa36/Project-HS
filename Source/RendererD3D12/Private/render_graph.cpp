@@ -61,6 +61,17 @@ using render_graph::ResourceUse;
     return D3D12_COMMAND_LIST_TYPE_DIRECT;
 }
 
+[[nodiscard]] constexpr std::string_view QueueWaitName(QueueHint queue) noexcept
+{
+    switch (queue)
+    {
+    case QueueHint::Direct: return "Wait for Direct fence";
+    case QueueHint::Compute: return "Wait for Compute fence";
+    case QueueHint::Copy: return "Wait for Copy fence";
+    }
+    return "Wait for Unknown fence";
+}
+
 [[nodiscard]] constexpr const char *QueueName(QueueHint queue) noexcept
 {
     switch (queue)
@@ -1362,7 +1373,7 @@ Result RenderGraphQueueExecutor::Wait(const CompletionSet &completion)
                                    "RenderGraph queue executor is missing a queue fence.");
         }
         if (auto waited = WaitForFence(impl_->device.Get(), state.fence.Get(), required,
-                impl_->completion_event, std::string("Wait for ") + QueueName(queue_hint) + " fence");
+                impl_->completion_event, QueueWaitName(queue_hint));
             !waited) return waited;
     }
     impl_->ReleaseCompletedExternal(Completed());
