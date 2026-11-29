@@ -157,7 +157,11 @@ bool HsNextLight(inout HsLightQuery query, out uint light_index)
 #ifdef HS_LOCAL_PROBE_CAPTURE
         if ((HsLightRecords[index].metadata.w & 8u) != 0u) continue;
 #endif
-        if ((query.mask & (1u << HsLightRecords[index].identity.w)) != 0u)
+        // An all-type query accepts every type HsLightIncident can light; its
+        // callers reject reserved types there, so skip the extra record read.
+        bool accepted = (query.mask & HsLightAllMask) == HsLightAllMask;
+        [branch] if (!accepted) accepted = (query.mask & (1u << HsLightRecords[index].identity.w)) != 0u;
+        if (accepted)
         {
             light_index = index;
             return true;
@@ -169,9 +173,8 @@ bool HsNextLight(inout HsLightQuery query, out uint light_index)
 // Returns incident radiometric intensity after spatial/angular attenuation.
 // The positive finite emitter radius bounds inverse-square intensity at origin;
 // the zero-distance point itself has no incident direction and no surface lobe.
-bool HsLightIncident(uint index, float3 world, out float3 direction, out float3 incident)
+bool HsLightIncident(HsGpuLightRecord light, float3 world, out float3 direction, out float3 incident)
 {
-    const HsGpuLightRecord light = HsLightRecords[index];
     direction = 0.0; incident = 0.0;
     if (light.color_intensity.w <= 0.0) return false;
     if (light.identity.w >= 3u) return false;
@@ -197,6 +200,10 @@ bool HsLightIncident(uint index, float3 world, out float3 direction, out float3 
     }
     incident = light.color_intensity.rgb * light.color_intensity.w * attenuation;
     return attenuation > 0.0;
+}
+bool HsLightIncident(uint index, float3 world, out float3 direction, out float3 incident)
+{
+    return HsLightIncident(HsLightRecords[index], world, direction, incident);
 }
 
 // Used only by artistic directional response controls. Direct surface energy
@@ -226,13 +233,17 @@ void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world
     const float3 bsdf_normal = bsdf_prepared.normal;
     [loop] do
     {
+        // One record read serves attenuation, the shadow key and the owner bit.
+        const HsGpuLightRecord record = HsLightRecords[index];
         float3 light, radiance;
-        if (!HsLightIncident(index, world, light, radiance)) continue;
+        if (!HsLightIncident(record, world, light, radiance)) continue;
+        const float visibility = (record.metadata.w & 2u) != 0u ? primary_directional_visibility :
+            HsLightShadowVisibility(record,world,closure.normal,world_query);
+        // A fully shadowed light contributes exactly zero; skip its BSDF lobe.
+        if (visibility <= 0.0) continue;
         float3 light_diffuse, light_specular;
         HsBsdfEvaluateComponentsOpticalView(closure, bsdf_view, bsdf_normal,
             light, base_fresnel_override, bsdf_prepared, light_diffuse, light_specular);
-        const float visibility = (HsLightRecords[index].metadata.w & 2u) != 0u ? primary_directional_visibility :
-            HsLightShadowVisibility(HsLightRecords[index],world,closure.normal,world_query);
         const float3 incident = abs(dot(closure.normal, light)) * radiance * visibility;
         diffuse += light_diffuse * incident;
         specular += light_specular * incident;
@@ -282,12 +293,13 @@ float3 HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward,
     uint index;
     [loop] while (HsNextLight(query, index))
     {
+        const HsGpuLightRecord record = HsLightRecords[index];
         float3 direction, incident;
-        if (!HsLightIncident(index, world, direction, incident)) continue;
+        if (!HsLightIncident(record, world, direction, incident)) continue;
         const float3 local = float3(dot(direction, right), dot(direction, up), dot(direction, forward));
         const float3 positive = max(local, 0.0), negative = max(-local, 0.0);
         const float response = dot(positive_response, positive * positive) + dot(negative_response, negative * negative);
-        result += incident * response * HsLocalShadowVisibility(HsLightRecords[index],world,0.0);
+        result += incident * response * HsLocalShadowVisibility(record,world,0.0);
     }
     return result;
 }
