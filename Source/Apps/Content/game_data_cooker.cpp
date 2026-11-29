@@ -663,7 +663,7 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
             ? RequiredFloat(enemy_entries[index], "enemies", path, "collision_radius")
             : common_enemy_radius;
         if (index == 0) { RequireParameterKeys(parameters, "enemies", path, {"attack_range","telegraph_duration","base_damage","reattack_interval"}); enemy.damage=Integer<std::int32_t>(parameters,"enemies",path,"base_damage"); enemy.attack_range=Number(parameters,"enemies",path,"attack_range"); enemy.warning_ticks=ToTicks(Number(parameters,"enemies",path,"telegraph_duration"),"enemies",path+"/parameters/telegraph_duration"); enemy.attack_cooldown_ticks=ToTicks(Number(parameters,"enemies",path,"reattack_interval"),"enemies",path+"/parameters/reattack_interval"); }
-        if (index == 1) { RequireParameterKeys(parameters, "enemies", path, {"maximum_hold_distance","telegraph_duration","base_damage","projectile_speed","projectile_range","projectile_collision_radius","reattack_interval"}); enemy.damage=Integer<std::int32_t>(parameters,"enemies",path,"base_damage"); enemy.attack_range=Number(parameters,"enemies",path,"maximum_hold_distance"); enemy.warning_ticks=ToTicks(Number(parameters,"enemies",path,"telegraph_duration"),"enemies",path+"/parameters/telegraph_duration"); enemy.attack_cooldown_ticks=ToTicks(Number(parameters,"enemies",path,"reattack_interval"),"enemies",path+"/parameters/reattack_interval"); enemy.projectile_speed=PositiveProjectileSpeed(parameters,"enemies",path); enemy.projectile_range=Number(parameters,"enemies",path,"projectile_range"); enemy.projectile_collision_radius=Number(parameters,"enemies",path,"projectile_collision_radius"); enemy.ranged_projectile_radius=enemy.projectile_collision_radius; }
+        if (index == 1) { RequireParameterKeys(parameters, "enemies", path, {"maximum_hold_distance","telegraph_duration","base_damage","projectile_speed","projectile_range","projectile_collision_radius","reattack_interval"}); enemy.damage=Integer<std::int32_t>(parameters,"enemies",path,"base_damage"); enemy.attack_range=Number(parameters,"enemies",path,"maximum_hold_distance"); enemy.warning_ticks=ToTicks(Number(parameters,"enemies",path,"telegraph_duration"),"enemies",path+"/parameters/telegraph_duration"); enemy.attack_cooldown_ticks=ToTicks(Number(parameters,"enemies",path,"reattack_interval"),"enemies",path+"/parameters/reattack_interval"); enemy.projectile_speed=PositiveProjectileSpeed(parameters,"enemies",path); enemy.projectile_range=Number(parameters,"enemies",path,"projectile_range"); enemy.projectile_collision_radius=Number(parameters,"enemies",path,"projectile_collision_radius"); }
         if (index == 2) { RequireParameterKeys(parameters, "enemies", path, {"stop_distance","telegraph_duration","explosion_radius","base_damage"}); enemy.damage=Integer<std::int32_t>(parameters,"enemies",path,"base_damage"); enemy.attack_range=Number(parameters,"enemies",path,"stop_distance"); enemy.suicide_stop_distance=enemy.attack_range; enemy.warning_ticks=ToTicks(Number(parameters,"enemies",path,"telegraph_duration"),"enemies",path+"/parameters/telegraph_duration"); enemy.suicide_explosion_radius=Number(parameters,"enemies",path,"explosion_radius"); enemy.projectile_range=enemy.suicide_explosion_radius; }
     }
     const auto &ranged_enemy = data.enemies[1];
@@ -726,15 +726,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "preferred_pattern_weight"), "bosses", "$/common/preferred_pattern_weight"),
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "other_pattern_weight"), "bosses", "$/common/other_pattern_weight"),
         CheckedInteger<std::uint32_t>(RequireInteger(common_boss, "bosses", "$/common", "maximum_same_pattern_repeats"), "bosses", "$/common/maximum_same_pattern_repeats"),
-        common_boss["body_contact_damage"].get<bool>(),
-        common_boss["time_scaling"].get<bool>(),
-        common_boss["affected_by_damage"].get<bool>(),
-        common_boss["affected_by_bleed"].get<bool>(),
-        common_boss["affected_by_burn"].get<bool>(),
-        common_boss["affected_by_slow"].get<bool>(),
-        common_boss["immune_to_pull"].get<bool>(),
-        common_boss["immune_to_push"].get<bool>(),
-        common_boss["immune_to_alignment_move"].get<bool>(),
         RequiredFloat(common_boss, "bosses", "$/common", "projectile_range"),
         RequiredFloat(common_boss, "bosses", "$/common", "projectile_collision_radius")};
     const auto &bosses = boss_document["entries"];

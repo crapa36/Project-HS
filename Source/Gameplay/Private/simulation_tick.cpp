@@ -1726,8 +1726,8 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                                 enemy.action.locked_aim, 1.0f, 0.1f);
                         QueueDamage(0, enemy.cold.damage, SkillKind::Count,
                                    EffectOrigin::Original, enemy.action.attack_cast_id,
-                                   0, false, 0.0f, 0, kNoTelemetrySource,
-                                   kNoTelemetrySource,
+                                   0, false, 0.0f, 0, kNoSource,
+                                   kNoSource,
                                    static_cast<std::uint8_t>(
                                        EnemyTelemetryIndex(enemy)), 0, enemy.action.locked_aim);
                     }
@@ -1739,13 +1739,12 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                                                  static_cast<float>(enemy.cold.damage),
                                                  EffectOrigin::Original,
                                                  enemy.action.attack_cast_id, 0, false,
-                                                 kNoTelemetrySource,
-                                                 kNoTelemetrySource,
+                                                 kNoSource,
+                                                 kNoSource,
                                                  static_cast<std::uint8_t>(
                                                      EnemyTelemetryIndex(enemy)),
                                                  enemy.id.value);
-                    if (shot)
-                        shot->motion.velocity = Multiply(enemy.action.locked_aim, shot->motion.speed);
+                    shot.motion.velocity = Multiply(enemy.action.locked_aim, shot.motion.speed);
                 }
                 else if (distance <= definition.suicide_explosion_radius)
                 {
@@ -1757,8 +1756,8 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                             explosion_geometry);
                     QueueDamage(0, enemy.cold.damage, SkillKind::Count,
                                EffectOrigin::Original, enemy.action.attack_cast_id,
-                               0, false, 0.0f, 0, kNoTelemetrySource,
-                               kNoTelemetrySource,
+                               0, false, 0.0f, 0, kNoSource,
+                               kNoSource,
                                static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
                                Normalize(Subtract(actors.player.position, enemy.motion.position)));
                     enemy.life.dead = true;
@@ -1797,7 +1796,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                 enemy.action.warning_sequence = PendingSimulationSequence(event_sequence);
                 DomainSignalGeometry geometry{};
                 geometry.kind = DomainSignalGeometryKind::Line;
-                geometry.width = 2.0f * definition.ranged_projectile_radius;
+                geometry.width = 2.0f * definition.projectile_collision_radius;
                 geometry.range = definition.projectile_range;
                 geometry.start_tick = tick;
                 geometry.end_tick = enemy.action.attack_resolve;
