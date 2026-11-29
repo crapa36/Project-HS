@@ -46,8 +46,13 @@ class ResizeMailbox
         return true;
     }
     std::size_t Size() const noexcept { return pending_.load(std::memory_order_acquire) != 0; }
+    // A minimized window has no visible client area. The render thread throttles
+    // its frame cadence until restore; a pending size is retained meanwhile.
+    void SetMinimized(bool minimized) noexcept { minimized_.store(minimized, std::memory_order_release); }
+    [[nodiscard]] bool Minimized() const noexcept { return minimized_.load(std::memory_order_acquire); }
   private:
     std::atomic<std::uint64_t> pending_{};
+    std::atomic<bool> minimized_{};
 };
 
 struct QueuedAudioEvent

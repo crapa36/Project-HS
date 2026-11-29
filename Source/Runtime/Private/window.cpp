@@ -672,12 +672,32 @@ LRESULT Window::HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM l
         return 0;
     }
     case WM_SIZE:
-        if (wparam != SIZE_MINIMIZED)
+        if (wparam == SIZE_MINIMIZED)
         {
-            client_width_ = std::max<std::uint32_t>(LOWORD(lparam), 1);
-            client_height_ = std::max<std::uint32_t>(HIWORD(lparam), 1);
-            channels_->resize_commands.Publish(
-                {client_width_, client_height_});
+            channels_->resize_commands.SetMinimized(true);
+            return 0;
+        }
+        channels_->resize_commands.SetMinimized(false);
+        client_width_ = std::max<std::uint32_t>(LOWORD(lparam), 1);
+        client_height_ = std::max<std::uint32_t>(HIWORD(lparam), 1);
+        // An interactive border drag sends WM_SIZE for every mouse step. The
+        // STRETCH swapchain scales the old buffers meanwhile; one resize at
+        // WM_EXITSIZEMOVE avoids a GPU drain and target reallocation per step.
+        if (in_size_move_)
+            size_changed_during_move_ = true;
+        else
+            channels_->resize_commands.Publish({client_width_, client_height_});
+        return 0;
+    case WM_ENTERSIZEMOVE:
+        in_size_move_ = true;
+        size_changed_during_move_ = false;
+        return 0;
+    case WM_EXITSIZEMOVE:
+        in_size_move_ = false;
+        if (size_changed_during_move_)
+        {
+            size_changed_during_move_ = false;
+            channels_->resize_commands.Publish({client_width_, client_height_});
         }
         return 0;
     case WM_CLOSE:
