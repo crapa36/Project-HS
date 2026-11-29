@@ -33,6 +33,7 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), so a build is init + ceil((levels-1)/4) dispatches instead of one dispatch and UAV barrier per level.
 - Dev A/B: `--single-queue` (play capture `-SingleQueue`) folds graph Compute passes onto Direct at `AddPass` (`RenderGraphBuilder::SetFoldComputeQueue`), to measure the async compute hop cost. Development builds only.
 - Visibility G-buffer clear: `ClearVisibilityCS` clears only visibility/face/counts. `ClassifyScatterCS` zeroes surface planes for unclassified in-bounds pixels; `HsSurfaceResolveImpl` zeroes them on every rejection return (`HsClearSurfacePixel`). Every pixel is written exactly once per frame by scatter or resolve.
+- Material classification: `ClassifyCountCS` stores each in-bounds pixel's variant (sentinel `0xffffffff` if unclassified) in the R32_UINT metadata plane; `ClassifyScatterCS` reads it back instead of reclassifying (no record/geometry/vertex loads). Metadata is rewritten by scatter or resolve before any reader.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
