@@ -1178,7 +1178,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             active_effects.BeginFrameBindings();
             const auto refresh_owner_event = [&](VfxEventInput &input) {
                 return runtime_detail::RefreshVfxGroundEventOwner(input,
-                    current_vfx, snapshots.current.header.tick,
+                    current_vfx, snapshots.current.header.tick, display_tick,
                     vfx_pair_facts, previous_vfx, sample_alpha);
             };
             runtime_detail::BuildVfxTypedFrameInputs(
@@ -1190,11 +1190,13 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 current_vfx, previous_vfx,
 #endif
                 snapshots.has_current ? snapshots.current.header.tick : Tick{},
+                snapshots.has_current ? display_tick : 0.0,
                 typed_vfx, vfx_pair_facts, sample_alpha, active_vfx_quality);
             {
                 vfx_upgrade_movements.Append(vfx_catalog, frame_events,
                     snapshots.has_current ? snapshots.current.header.tick : Tick{},
-                    typed_vfx.persistent, sample_alpha, active_vfx_quality);
+                    snapshots.has_current ? display_tick : 0.0,
+                    typed_vfx.persistent, active_vfx_quality);
             }
 #if defined(HS_DEVELOPMENT_TOOLS)
             if (asset_test_room)
