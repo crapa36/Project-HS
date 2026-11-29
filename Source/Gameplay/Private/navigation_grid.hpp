@@ -30,6 +30,9 @@ struct NavigationGrid
 {
     std::array<std::uint8_t, kNavigationGridCells> blocked{};
     std::array<int, kNavigationGridCells> distance{};
+    // Derived from blocked in Rebuild: bit k set when neighbour k (dy-major, dx-minor
+    // over -1..1, centre skipped) is in bounds, clear, and not a cut corner.
+    std::array<std::uint8_t, kNavigationGridCells> passable{};
     Float2 origin{-60.5f, -60.5f};
     float cell_size{1.0f};
     int width{kNavigationGridDimension};
@@ -39,6 +42,7 @@ struct NavigationGrid
     Float2 requested_target{};
     bool flow_dirty{};
 
+    NavigationGrid() noexcept { RebuildPassable(); }
     int Index(int x, int y) const noexcept { return y * width + x; }
     bool In(int x, int y) const noexcept { return x >= 0 && y >= 0 && x < width && y < height; }
     Float2 Center(int x, int y) const noexcept
@@ -68,7 +72,28 @@ struct NavigationGrid
             }
             blocked[Index(x, y)] = clear ? 0 : 1;
         }
+        RebuildPassable();
     }
+    void RebuildPassable() noexcept
+    {
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+        {
+            std::uint8_t mask{};
+            int bit = 0;
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+            {
+                if (dx == 0 && dy == 0) continue;
+                const auto nx = x + dx, ny = y + dy;
+                if (In(nx, ny) && !blocked[Index(nx, ny)] && !(dx != 0 && dy != 0 &&
+                    (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)])))
+                    mask = static_cast<std::uint8_t>(mask | (1u << bit));
+                ++bit;
+            }
+            passable[Index(x, y)] = mask;
+        }
+    }
+    static constexpr std::array<std::array<int, 2>, 8> kNeighbourOffsets{{
+        {-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}}};
     int NearestClearCell(Float2 point) const noexcept
     {
         const auto [x, y] = Cell(point);
@@ -112,15 +137,12 @@ struct NavigationGrid
             bucket.pop_back();
             --pending_count;
             if (queued_cost != distance[current]) continue;
-            const auto x = current % width, y = current / width;
-            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+            const auto mask = passable[current];
+            for (int bit = 0; bit < 8; ++bit)
             {
-                if (dx == 0 && dy == 0) continue;
-                const auto nx = x + dx, ny = y + dy;
-                if (!In(nx, ny)) continue;
-                const auto next = Index(nx, ny);
-                if (blocked[next] || (dx != 0 && dy != 0 &&
-                    (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)]))) continue;
+                if (!(mask & (1u << bit))) continue;
+                const auto dx = kNeighbourOffsets[bit][0], dy = kNeighbourOffsets[bit][1];
+                const auto next = current + dy * width + dx;
                 const auto next_cost = cost + (dx != 0 && dy != 0 ? 14 : 10);
                 if (next_cost >= distance[next]) continue;
                 distance[next] = next_cost;
@@ -138,14 +160,12 @@ struct NavigationGrid
         if (!In(x, y)) return fallback;
         auto best = Index(x, y);
         if (distance[best] == kUnreachableNavigationDistance) return fallback;
-        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+        const auto origin_index = best;
+        const auto mask = passable[origin_index];
+        for (int bit = 0; bit < 8; ++bit)
         {
-            if (dx == 0 && dy == 0) continue;
-            const auto nx = x + dx, ny = y + dy;
-            if (!In(nx, ny)) continue;
-            const auto next = Index(nx, ny);
-            if (blocked[next] || (dx != 0 && dy != 0 &&
-                (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)]))) continue;
+            if (!(mask & (1u << bit))) continue;
+            const auto next = origin_index + kNeighbourOffsets[bit][1] * width + kNeighbourOffsets[bit][0];
             if (distance[next] < distance[best] || (distance[next] == distance[best] && next < best)) best = next;
         }
         return best == Index(x, y) ? fallback : Center(best % width, best / width);
@@ -216,6 +236,35 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     if (SegmentDiscHitTime(to, to, motion.final_position, radius) == 0.0f)
         first = std::min(first, 1.0f);
     return first;
+}
+
+// Conservative reject for MovingDiscHitTime: true only when every relative position the
+// sweep can evaluate stays separated on one axis by radius plus a margin that dwarfs the
+// float error of SegmentDiscHitTime (including its near-tangent sqrt cancellation), so
+// MovingDiscHitTime must return 2. NaN/infinite inputs never reject.
+inline bool MovingDiscCannotHit(Float2 from, Float2 to, const DiscMotion2D &motion,
+                                float radius) noexcept
+{
+    float min_x = motion.final_position.x, max_x = min_x;
+    float min_y = motion.final_position.y, max_y = min_y;
+    for (std::uint8_t index = 0; index < motion.count; ++index)
+    {
+        const auto &segment = motion.segments[index];
+        min_x = std::min({min_x, segment.from.x, segment.to.x});
+        max_x = std::max({max_x, segment.from.x, segment.to.x});
+        min_y = std::min({min_y, segment.from.y, segment.to.y});
+        max_y = std::max({max_y, segment.from.y, segment.to.y});
+    }
+    const float p_min_x = std::min(from.x, to.x), p_max_x = std::max(from.x, to.x);
+    const float p_min_y = std::min(from.y, to.y), p_max_y = std::max(from.y, to.y);
+    const float extent = (p_max_x - p_min_x) + (p_max_y - p_min_y) +
+                         (max_x - min_x) + (max_y - min_y);
+    const float scale = std::max({std::fabs(p_min_x), std::fabs(p_max_x), std::fabs(p_min_y),
+                                  std::fabs(p_max_y), std::fabs(min_x), std::fabs(max_x),
+                                  std::fabs(min_y), std::fabs(max_y)});
+    const float limit = radius + 1.0e-2f * (1.0f + std::fabs(radius) + extent) + 1.0e-4f * scale;
+    return p_min_x - max_x > limit || min_x - p_max_x > limit ||
+           p_min_y - max_y > limit || min_y - p_max_y > limit;
 }
 
 // Static arena geometry derived once per Initialize; never authoritative.

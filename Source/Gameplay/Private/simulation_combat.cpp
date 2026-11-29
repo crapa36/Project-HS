@@ -2601,8 +2601,11 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                           UpgradeVisualStage::Resolve, projectile.motion.position, {},
                           projectile.combat.cast_id, projectile.id.value,
                           geometry);
-        for (auto enemy : actors.enemies)
+        CollectEnemiesWithin(projectile.motion.position, pull.pull_radius,
+                             combat_state.explosion_query);
+        for (const auto row : combat_state.explosion_query.rows)
         {
+            auto enemy = actors.enemies[row];
             if (!enemy.life.dead && !enemy.life.boss &&
                 DistanceSquared(projectile.motion.position, enemy.motion.position) <=
                     pull.pull_radius * pull.pull_radius)
@@ -2704,8 +2707,11 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
         {
             const auto &blood = rules.upgrades.explosive_arrow.apply_bleed_and_blood_explosions;
             std::uint8_t blood_explosions{};
-            for (auto enemy : actors.enemies)
+            CollectEnemiesWithin(projectile.motion.position, blood.radius,
+                                 combat_state.explosion_query);
+            for (const auto row : combat_state.explosion_query.rows)
             {
+                auto enemy = actors.enemies[row];
                 if (blood_explosions >= blood.maximum_explosions_per_cast) break;
                 if (!enemy.life.dead &&
                     DistanceSquared(projectile.motion.position, enemy.motion.position) <=
@@ -2791,13 +2797,16 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     const auto enemy = actors.enemies[index];
                     if(enemy.life.dead||AlreadyHit(projectile,enemy.id.value)) continue;
                     const auto radius = EnemyCollisionRadius(rules, enemy.life);
+                    const auto hit_radius = projectile.motion.radius + radius;
+                    if (MovingDiscCannotHit(segment_start, segment_end,
+                                            enemy.motion.tick_motion, hit_radius)) continue;
                     const auto hit_time=MovingDiscHitTime(segment_start,segment_end,
-                        enemy.motion.tick_motion,projectile.motion.radius+radius,elapsed_fraction);
-                    if(hit_time<=1.0f) hits.push_back({index,hit_time});
+                        enemy.motion.tick_motion,hit_radius,elapsed_fraction);
+                    if(hit_time<=1.0f) hits.push_back({index,hit_time,enemy.id.value});
                 }
-                std::ranges::sort(hits, [&](const auto &left, const auto &right) {
+                std::ranges::sort(hits, [](const auto &left, const auto &right) {
                     if (left.time != right.time) return left.time < right.time;
-                    return actors.enemies[left.enemy].id.value < actors.enemies[right.enemy].id.value;
+                    return left.id < right.id;
                 });
                 // Hit displacement is deferred over eight ticks; this segment's motion stays fixed.
                 for (const auto hit : hits)
@@ -4320,8 +4329,10 @@ void GameSimulation::SimulationWorld::HandleDamageKnockback()
     const auto &relic = rules.relics.damage_knockback;
     EmitVfx(DomainSignalKind::DamagePush, actors.player.position, {}, 1.0f, 0.15f);
     std::uint64_t affected{};
-    for (auto enemy : actors.enemies)
+    CollectEnemiesWithin(actors.player.position, relic.radius, combat_state.knockback_query);
+    for (const auto row : combat_state.knockback_query.rows)
     {
+        auto enemy = actors.enemies[row];
         if (enemy.life.dead || enemy.life.boss ||
             DistanceSquared(actors.player.position, enemy.motion.position) >
                 relic.radius * relic.radius) continue;
