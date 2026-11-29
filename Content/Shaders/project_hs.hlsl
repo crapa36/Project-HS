@@ -1741,7 +1741,7 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
             ? HsDecodeSurfaceNormal(ao_sample.yz * 2.0 - 1.0) : closure.normal;
         const float contact = LightingOptions.y > 0.0 ? SceneContactShadow.Load(int3(surface.pixel, 0)) : 1.0;
         const float3 view = normalize(CameraTime.xyz-world);
-        if ((surface.metadata.y & HsSurfaceFoliageLeaf) != 0u && closure.transmission_weight == 0.0)
+        if ((surface.metadata.y & (HsSurfaceFoliageLeaf | HsSurfaceFoliageGrass)) != 0u && closure.transmission_weight == 0.0)
         {
             const float greenness = saturate((closure.base_color.g - max(closure.base_color.r, closure.base_color.b) * 0.85) * 4.5);
             closure.transmission_weight = 0.30 * greenness;
