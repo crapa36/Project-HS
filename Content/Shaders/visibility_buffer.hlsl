@@ -393,19 +393,26 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
 #endif
     local_normal *= p.invNormalScale;
     local_tangent *= instance.Scale.xyz;
-    float3 normal = normalize(float3(
+    float3 normal = float3(
         local_normal.x * p.cosineYaw + local_normal.z * p.sineYaw,
         local_normal.y,
-        -local_normal.x * p.sineYaw + local_normal.z * p.cosineYaw));
-    float3 tangent = normalize(float3(
+        -local_normal.x * p.sineYaw + local_normal.z * p.cosineYaw);
+    float3 tangent = float3(
         local_tangent.x * p.cosineYaw + local_tangent.z * p.sineYaw,
         local_tangent.y,
-        -local_tangent.x * p.sineYaw + local_tangent.z * p.cosineYaw));
+        -local_tangent.x * p.sineYaw + local_tangent.z * p.cosineYaw);
     float tangent_handedness = input.Tangent.w * p.handednessScale;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // The bent frame renormalizes both vectors, so wind-deformed corners skip
+    // the pre-normalize (it only falls back to it on a degenerate frame).
     if (p.windDeformed)
-        HsGrassDeformFrame(grass_deformation, normal, tangent, tangent_handedness);
+        HsGrassDeformFrameUnnormalized(grass_deformation, normal, tangent, tangent_handedness);
+    else
 #endif
+    {
+        normal = normalize(normal);
+        tangent = normalize(tangent);
+    }
     corner.clipPosition = mul(float4(world, 1.0), ViewProjection);
     corner.worldPosition = world;
     corner.worldNormal = normal;
