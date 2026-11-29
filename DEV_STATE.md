@@ -497,7 +497,7 @@ in the full run; these final two passed separately under GPU validation.
 - R-02: feature ABI headers now exist for lighting probe, local probe, HDR post, reconstruction guides, virtual shadow, layered translucency and HLOD (`*_abi.hlsli`). Each header is registered in CMake STATIC_INPUTS and in the RenderMaterialShader hash inputs.
 - A22: `display_tick` is computed once in `render_thread.cpp` and passed to the three VFX adapter consumers.
 - D14: no duplicate cold/retained declaration list remains, so no change was made.
-- D18: every candidate diagnostic has a real consumer and was kept. The watch-only checks in `render_graph_validation.cpp` have not been audited yet.
+- D18: renderer diagnostics, translucency capture and BalanceTelemetry all have real consumers and were kept. Graph Compile no longer repeats the access-range and access/resource-kind checks the builder's compatibility pass already enforces (rendering.graph-range-validation and rendering.multi-queue-graph pass).
 - VSM metadata raw reads in `shadow_data.hlsli`/`project_hs.hlsl` use `HS_VSM_OFFSET_*` from `virtual_shadow_abi.hlsli`; native static_asserts bind each to offsetof. Probe retained outputs index by `ProbeSrv*` slots.
 - Verified: verify-core passed, and a 600-tick muted GPU-validation smoke exited with rc 0.
 
