@@ -90,6 +90,7 @@ class PreparedPairFacts
     std::unordered_map<VisualKey, std::size_t, VisualHash> previous_;
     std::unordered_map<VisualKey, std::size_t, VisualHash> current_;
     std::vector<std::size_t> current_aliases_;
+    std::vector<VisualKey> current_keys_;
     std::unordered_map<std::uint64_t, std::size_t> instances_;
     std::unordered_map<CaptureKey, std::size_t, CaptureHash> captures_;
 };
