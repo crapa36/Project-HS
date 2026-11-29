@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -82,27 +83,18 @@ void VertexIn(const GeometryBounds &bounds, const ExpandedVertex &vertex)
     }
     Require(std::sqrt(distance2) <= double(bounds.sphere[3]), "proxy sphere omits vertex");
 }
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint32_t word)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "write range");
-    for (std::size_t lane = 0; lane < 4; ++lane) bytes[offset + lane] = std::byte((word >> (lane * 8)) & 255u);
+    detail::PutLe(bytes, offset, value, width);
 }
-std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset)
+std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "read range");
-    std::uint32_t word = 0;
-    for (std::size_t lane = 0; lane < 4; ++lane)
-        word |= std::to_integer<std::uint32_t>(bytes[offset + lane]) << (lane * 8);
-    return word;
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
 }
-void Put64(std::span<std::byte> b, std::size_t o, std::uint64_t v)
-{
-    Put(b, o, static_cast<std::uint32_t>(v)); Put(b, o + 4, static_cast<std::uint32_t>(v >> 32));
-}
-std::uint64_t Get64(std::span<const std::byte> b, std::size_t o)
-{
-    return Get(b, o) | (std::uint64_t(Get(b, o + 4)) << 32);
-}
+void Put64(std::span<std::byte> b, std::size_t o, std::uint64_t v) { detail::PutLe(b, o, v, 8); }
+std::uint64_t Get64(std::span<const std::byte> b, std::size_t o) { return detail::GetLe(b, o, 8); }
 void Float(std::span<std::byte> b, std::size_t o, float v) { Put(b, o, std::bit_cast<std::uint32_t>(v)); }
 float Float(std::span<const std::byte> b, std::size_t o) { return std::bit_cast<float>(Get(b, o)); }
 void WriteBounds(std::span<std::byte> b, std::size_t o, const GeometryBounds &v)
