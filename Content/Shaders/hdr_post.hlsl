@@ -158,6 +158,14 @@ void HdrPostMotionBlurCS(uint3 dispatch : SV_DispatchThreadID)
     const float4 guide = DisplayGuide.Load(int3(dispatch.xy, 0));
     const float3 center = FiniteRadiance(SourceHdr.Load(int3(dispatch.xy, 0)).rgb);
     const float2 velocity = guide.yz * FrameParameters.z;
+    // Taps offset by |velocity * time| with |time| < 0.5. Under one pixel of
+    // velocity per axis every tap loads this pixel, so the loop can only average
+    // copies of center; invalid history always resolves to center.
+    if (guide.w <= 0.0 || all(abs(velocity) * OutputSize.xy < 1.0))
+    {
+        ColorOutput[dispatch.xy] = float4(center, 1);
+        return;
+    }
     float3 color = 0.0; float normalization = 0.0;
     const float3 normal = DecodeNormal(DisplayNormal.Load(int3(dispatch.xy,0)));
     // The unprojected far-plane point is affine in raster UV, so each tap's
@@ -186,7 +194,7 @@ void HdrPostMotionBlurCS(uint3 dispatch : SV_DispatchThreadID)
         color += FiniteRadiance(SourceHdr.Load(int3(sample_pixel, 0)).rgb);
         normalization += 1.0;
     }
-    ColorOutput[dispatch.xy] = float4(guide.w > 0.0 && normalization > 0.0 ? color / normalization : center, 1);
+    ColorOutput[dispatch.xy] = float4(normalization > 0.0 ? color / normalization : center, 1);
 }
 [numthreads(8, 8, 1)]
 void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_GroupID,
