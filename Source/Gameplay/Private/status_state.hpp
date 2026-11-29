@@ -11,15 +11,16 @@
 namespace hs::gameplay_detail
 {
 
-inline constexpr std::uint8_t kNoEffectSource = 0xFF;
+// Absent upgrade/relic/enemy source index, shared by combat, status and telemetry rows.
+inline constexpr std::uint8_t kNoSource = 0xFF;
 
 struct SlowEffect
 {
     float reduction{};
     Tick expires{};
     SkillKind source_skill{SkillKind::Count};
-    std::uint8_t source_upgrade{kNoEffectSource};
-    std::uint8_t source_relic{kNoEffectSource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
 };
 
 struct BleedEffect
@@ -28,8 +29,8 @@ struct BleedEffect
     Tick expires{};
     Tick next_tick{};
     SkillKind source_skill{SkillKind::BasicAttack};
-    std::uint8_t source_upgrade{kNoEffectSource};
-    std::uint8_t source_relic{kNoEffectSource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
 };
 
 struct BurnEffect
@@ -39,8 +40,8 @@ struct BurnEffect
     Tick next_tick{};
     SkillKind source_skill{SkillKind::BasicAttack};
     bool propagated{};
-    std::uint8_t source_upgrade{kNoEffectSource};
-    std::uint8_t source_relic{kNoEffectSource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
 };
 
 struct StatusState
