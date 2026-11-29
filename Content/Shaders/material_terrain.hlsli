@@ -303,8 +303,7 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
         // The authored basin rim has wetness 0.6; its damp bank must respond
         // before the surface lies under water. Raised grains retain dry breakup.
         const float film=smoothstep(.20,.75,wetness)*(1.0-exposed)*meadow;
-        m.roughness=lerp(m.roughness,min(m.roughness,.22),film);
-        m.normal=normalize(lerp(m.normal,float3(0,0,1),.25*film));
+        m.roughness=lerp(m.roughness,min(m.roughness,.60),film);
         m.roughness=lerp(m.roughness,max(m.roughness,.88),dryness*.7*meadow);
         if(meadow>=1) return;
     }
