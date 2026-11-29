@@ -256,8 +256,9 @@ void VolumetricHeroDensityCS(uint3 p:SV_DispatchThreadID)
 void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    float g_media=0.0;
-    const float4 medium=VmHeroInfo.x!=0u?VmMedium.Load(int4(p,0)):VmEvaluateMedium(p,g_media);
+    float g=0.0;float4 medium;
+    [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
+    else medium=VmEvaluateMedium(p,g);
     const float3 emission=VmHeroInfo.x!=0u?VmRawOutput[p].xyz:0.0;
     // Zero scattering still carries absorption and independent hero emission.
     [branch] if(all(medium.xyz==0.0))
@@ -269,7 +270,7 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     const VmRay ray=VmPrepareRay(uv);
     const float3 world=VmRayAtDepth(ray,VmBoundaryDepth(float(p.z)+0.5))+VmOriginNear.xyz;
     const float3 view=normalize(VmRayAtDepth(ray,VmOriginNear.w)-VmRayAtDepth(ray,VmDepthRange.x));
-    const float g=VmHeroInfo.x!=0u?VmPhase.Load(int4(p,0)):g_media; float3 lighting=VmSkyAmbient.xyz;
+    float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
     {
         const HsProbeGridCell cell=HsLocateProbeCell(world);
