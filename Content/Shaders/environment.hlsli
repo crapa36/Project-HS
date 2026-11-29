@@ -133,15 +133,49 @@ uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
     uint species=seed_hash%3;
     return FoliageSpeciesEntries[species==0?h%3:species==1?3+h%4:7+h%11];
 }
+// Per-card terms of a mesh 17/19 foliage card. A card is six consecutive
+// vertices, so the visibility resolve prepares them once per triangle; the
+// raster VS and the resolve share these exact expressions.
+struct HsFoliageCard
+{
+    uint entry;
+    float sine_angle, cosine_angle, height, aspect;
+    float3 center, tangent;
+};
+HsFoliageCard HsPrepareFoliageCard(uint mesh,uint seed,uint card)
+{
+    HsFoliageCard result;
+    // The card-angle random and the leaf species share one seed hash.
+    const uint seed_hash=EnvHash(seed);
+    result.entry=FoliageEntry(mesh,seed_hash,seed,card);
+    float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
+    sincos(angle,result.sine_angle,result.cosine_angle);
+    result.tangent=float3(result.cosine_angle,0,result.sine_angle);
+    const float4 rect=mesh==19?GrassRects[result.entry]:LeafRects[result.entry];
+    result.aspect=rect.z/rect.w;
+    result.height=mesh==19?0.65:0.68;
+    result.center=mesh==19?float3(0,-0.5,0):float3(result.cosine_angle*0.28,0.18+(card%3)*0.22,result.sine_angle*0.28);
+    return result;
+}
+// Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
+float2 HsFoliageCornerUv(uint corner) { return float2(float((0x32u>>corner)&1u),float((0x2Cu>>corner)&1u)); }
+void HsFoliageCardVertex(inout SceneInput input,uint corner,HsFoliageCard card,out uint entry)
+{
+    const float2 uv=HsFoliageCornerUv(corner);
+    entry=card.entry;
+    input.Position=card.center+card.tangent*((uv.x-0.5)*card.height*card.aspect)+float3(0,uv.y*card.height,0);
+    input.Normal=float3(-card.sine_angle,0,card.cosine_angle); input.Tangent=float4(card.tangent,-1);
+    input.Uv=float2(uv.x,1-uv.y);
+}
 void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,uint seed,out uint entry)
 {
     uint mesh=instance.Mesh&255;entry=0;
     if((instance.Mesh&0x10000)!=0) {entry=input.Material;return;}
     if(mesh!=16 && mesh!=17 && mesh!=19) return;
-    // Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
-    uint card=vertex/6,corner=vertex%6;float2 uv=float2(float((0x32u>>corner)&1u),float((0x2Cu>>corner)&1u));
+    uint card=vertex/6,corner=vertex%6;
     if(mesh==16)
     {
+        const float2 uv=HsFoliageCornerUv(corner);
         float u=(card+uv.x)/6.0,theta=u*6.2831853;float radius=lerp(0.36,0.21,uv.y);
         input.Position=float3(cos(theta)*radius,uv.y-0.5,sin(theta)*radius);
         input.Normal=normalize(float3(cos(theta),0.15,sin(theta)));
@@ -149,18 +183,7 @@ void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,
         input.Uv=float2(u*max(1,round(3.14159265*0.57*(instance.Scale.x+instance.Scale.z)*0.5)),uv.y*instance.Scale.y);
         return;
     }
-    // The card-angle random and the leaf species share one seed hash.
-    const uint seed_hash=EnvHash(seed);
-    entry=FoliageEntry(mesh,seed_hash,seed,card);
-    float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
-    float sine_angle,cosine_angle;sincos(angle,sine_angle,cosine_angle);
-    float3 tangent=float3(cosine_angle,0,sine_angle);
-    const float4 rect=mesh==19?GrassRects[entry]:LeafRects[entry];
-    float aspect=rect.z/rect.w;
-    float height=mesh==19?0.65:0.68;float3 center=mesh==19?float3(0,-0.5,0):float3(cosine_angle*0.28,0.18+(card%3)*0.22,sine_angle*0.28);
-    input.Position=center+tangent*((uv.x-0.5)*height*aspect)+float3(0,uv.y*height,0);
-    input.Normal=float3(-sine_angle,0,cosine_angle); input.Tangent=float4(tangent,-1);
-    input.Uv=float2(uv.x,1-uv.y);
+    HsFoliageCardVertex(input,corner,HsPrepareFoliageCard(mesh,seed,card),entry);
 }
 Texture2D<float4> SceneAmbientOcclusion : register(t5, space9);
 Texture2D<float> SceneContactShadow : register(t6, space9);
