@@ -19,9 +19,13 @@ using local_shadow_detail::MeshCommand;
 
 bool Sphere(DirectX::XMFLOAT4 p)
 {return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.w)&&p.w>=0.0f;}
+// Wind ground cover always stays in the cached static faces at its rest pose
+// (the shadow VS freezes layer 0). A local light's grass sway is not worth
+// redrawing every face each frame, and the VSM near/far wind toggle must not
+// churn local caches.
 bool StaticCaster(const VirtualShadowCaster &c,bool previous=false)
-{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin&&!c.previous_wind:
-    c.present&&c.immutable_source&&!c.skin&&!c.wind;}
+{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin&&(!c.previous_wind||c.wind_capable):
+    c.present&&c.immutable_source&&!c.skin&&(!c.wind||c.wind_capable);}
 bool SameShadowProjection(const LightView &a,const LightView &b)
 {
     return a.type==b.type&&
