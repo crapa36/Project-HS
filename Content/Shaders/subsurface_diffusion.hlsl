@@ -58,11 +58,13 @@ HsSurfaceClosure SssLoadProfile(uint material)
 // are explicit limits. The authored radius, thickness and kernel normalization
 // remain independent of that quality budget.
 // RGB d, blend weight and slab thickness are authored metre-valued parameters.
-float SssKernel(float distance_m,float radius_m)
+float SssKernel(float distance_m,float inverse_long_radius_m)
 {
     // The profile's common 1/radius factor cancels during normalization. Omit
     // it so an authored sub-pixel radius cannot overflow the center weight.
-    return exp(-distance_m/radius_m)+exp(-distance_m/(3.0*radius_m));
+    // exp(-x/d) = exp(-x/(3d))^3: one transcendental instead of two.
+    const float long_term=exp(-distance_m*inverse_long_radius_m);
+    return long_term*long_term*long_term+long_term;
 }
 float SssSampleChannel(int2 pixel,uint channel,bool vertical)
 {
@@ -75,23 +77,26 @@ float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool verti
     const float depth=SssDepth.Load(int3(pixel,0));
     const float pixel_m=length(SssPosition(float2(pixel+axis),depth)-center.position);
     const uint max_half_samples=clamp(SssQualityOptions.x,2u,8u);
+    const int extent=vertical ? int(SssRenderSize.y) : int(SssRenderSize.x);
+    // Channel-independent: per-pixel jitter hash and slab falloff reciprocal.
+    const float pixel_jitter=frac(52.9829189*frac(dot(float2(pixel),float2(0.06711056,0.00583715))))-0.5;
+    const float inverse_thickness=1.0/profile.thickness_m;
     float3 result=0.0;
     [unroll] for(uint channel=0u;channel<3u;++channel)
     {
         const float radius=profile.sss_radius_m[channel];
         result[channel]=SssSampleChannel(pixel,channel,vertical);
         if(radius<=0.0 || pixel_m<=0.0) continue;
-        const int extent=vertical ? int(SssRenderSize.y) : int(SssRenderSize.x);
         const int reach=int(min(ceil(9.0*radius/pixel_m),float(extent)));
         const int steps=min(int(max_half_samples),reach);
         if(steps==0) continue;
-        const float jitter=reach>steps
-            ? (frac(52.9829189*frac(dot(float2(pixel),float2(0.06711056,0.00583715))))-0.5)
-            : 0.0;
+        const float jitter=reach>steps ? pixel_jitter : 0.0;
+        const float sample_spacing=float(reach)/float(steps);
+        const float inverse_long_radius=1.0/(3.0*radius);
         float total=0.0,normalization=0.0;
         [loop] for(int index=-steps;index<=steps;++index)
         {
-            const float sample_pos=index==0 ? 0.0 : (float(index)+jitter)*float(reach)/float(steps);
+            const float sample_pos=index==0 ? 0.0 : (float(index)+jitter)*sample_spacing;
             const int offset=int(round(sample_pos));
             const int2 neighbor_pixel=pixel+axis*offset;
             // The center guide is identical across the channel kernels.
@@ -104,8 +109,8 @@ float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool verti
             const float plane_distance=abs(dot(delta,center.normal));
             const float normal_weight=saturate(dot(center.normal,neighbor.normal));
             if(plane_distance>profile.thickness_m || normal_weight==0.0) continue;
-            const float weight=SssKernel(length(delta),radius)*normal_weight*
-                exp(-plane_distance/profile.thickness_m);
+            const float weight=SssKernel(length(delta),inverse_long_radius)*normal_weight*
+                exp(-plane_distance*inverse_thickness);
             total+=SssSampleChannel(neighbor_pixel,channel,vertical)*weight;
             normalization+=weight;
         }
