@@ -48,7 +48,8 @@ HsVolumetricTransport VmIntegrateCoefficient(float4 source,float meters)
     HsVolumetricTransport result;
     const float tau=max(source.w,0.0)*meters;
     result.transmittance=exp(-tau);
-    const float integral=tau<0.001 ? meters*(1.0-tau*(0.5-tau/6.0)) : VmOneMinusExp(tau)/source.w;
+    // tau>=0.001 here, so 1-exp(-tau) is the transmittance complement.
+    const float integral=tau<0.001 ? meters*(1.0-tau*(0.5-tau/6.0)) : (1.0-result.transmittance)/source.w;
     result.radiance=max(source.xyz,0.0)*integral; return result;
 }
 HsVolumetricTransport VmCompose(HsVolumetricTransport near_segment,HsVolumetricTransport far_segment)
@@ -82,7 +83,8 @@ HsVolumetricTransport VmColumnTransport(int2 column,float depth)
 float VmPhaseFunction(float cosine,float g)
 {
     const float denominator=max(1.0+g*g-2.0*g*clamp(cosine,-1.0,1.0),1e-4);
-    return (1.0-g*g)/(12.566370614359172*denominator*sqrt(denominator));
+    // One rsqrt of denominator^3 instead of sqrt and divide; denominator lies in [1e-4,4].
+    return (1.0-g*g)*0.07957747154594767*rsqrt(denominator*denominator*denominator);
 }
 float VmRayleighPhase(float cosine) { return 0.0596831*(1.0+cosine*cosine); }
 HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)

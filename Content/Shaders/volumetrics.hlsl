@@ -30,9 +30,16 @@ float VmPixelDepth(int2 pixel)
     const float depth=VmDepth.Load(int3(pixel,0));
     if(depth<=0.0) return VmDepthRange.x;
     const float2 uv=(float2(pixel)+0.5)*VmRenderSize.zw;
-    float4 relative=mul(float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),depth,1.0),VmInverseViewProjection);
-    relative.xyz/=relative.w;
-    return clamp(mul(float4(relative.xyz,0.0),VmWorldToView).z,VmOriginNear.w,VmDepthRange.x);
+    const float2 ndc=uv*float2(2.0,-2.0)+float2(-1.0,1.0);
+    // dot(unproject(ndc,depth).xyz/w, view_z) folded into the matrix rows: view Z is
+    // a ratio of two affine forms, with uniform coefficients hoisted out of pixel loops.
+    const float3 view_z=float3(VmWorldToView[0].z,VmWorldToView[1].z,VmWorldToView[2].z);
+    const float4 numerator=float4(dot(VmInverseViewProjection[0].xyz,view_z),dot(VmInverseViewProjection[1].xyz,view_z),
+        dot(VmInverseViewProjection[2].xyz,view_z),dot(VmInverseViewProjection[3].xyz,view_z));
+    const float4 denominator=float4(VmInverseViewProjection[0].w,VmInverseViewProjection[1].w,
+        VmInverseViewProjection[2].w,VmInverseViewProjection[3].w);
+    const float4 homogeneous=float4(ndc,depth,1.0);
+    return clamp(dot(homogeneous,numerator)/dot(homogeneous,denominator),VmOriginNear.w,VmDepthRange.x);
 }
 float3 VmFroxelWorld(uint3 froxel)
 {
@@ -46,8 +53,11 @@ float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
     float visibility;
     if(VmCounts.z!=0u && HsVirtualShadowLookup(world,light.identity.xy,light.identity.z,visibility)) return visibility;
     if(VmShadowIdentity.w==0u || any(VmShadowIdentity.xyz!=light.identity.xyz)) return 1.0;
-    visibility=1.0;
-    [unroll] for(int cascade=2;cascade>=0;--cascade)
+    // Equivalent to lerping coarse-to-fine from 1.0; walking fine-to-coarse with the
+    // remaining weight skips coarser cascades once a cascade fully covers the point.
+    visibility=0.0;
+    float remaining=1.0;
+    [loop] for(int cascade=0;cascade<3;++cascade)
     {
         float4 projected=mul(float4(world,1.0),VmShadowViewProjection[cascade]);
         if(!(projected.w>0.0)) continue;
@@ -66,9 +76,12 @@ float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
             sum+=projected.z+VmShadowParameters.z>=caster?1.0:0.0;
         }
         const float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
-        visibility=lerp(visibility,sum/9.0,smoothstep(0.02,0.12,edge));
+        const float weight=smoothstep(0.02,0.12,edge);
+        visibility+=remaining*weight*(sum/9.0);
+        remaining*=1.0-weight;
+        if(remaining<=0.0) break;
     }
-    return visibility;
+    return visibility+remaining;
 }
 float3 VmHeroSeedOffset(uint seed)
 {
@@ -255,7 +268,8 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
     const VmRay ray=VmPrepareRay(uv);
     const float3 world=VmRayAtDepth(ray,VmBoundaryDepth(float(p.z)+0.5))+VmOriginNear.xyz;
-    const float3 view=normalize(VmRayAtDepth(ray,VmOriginNear.w)-VmRayAtDepth(ray,VmDepthRange.x));
+    // ray(near)-ray(far) = per_depth*(near-far), with near<far.
+    const float3 view=-normalize(ray.per_depth);
     const float g=VmPhase.Load(int4(p,0)); float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
     {
@@ -301,7 +315,11 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
     const float4 current=VmRawScattering.Load(int4(p,0)); float4 resolved=current;
     if(VmFrameInfo.z!=0u)
     {
-        const float3 world=VmFroxelWorld(p),previous_relative=world-VmPreviousOriginNear.xyz;
+        // VmFroxelWorld and the opaque reconstruction share this column's ray.
+        const float2 current_uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
+        const VmRay current_ray=VmPrepareRay(current_uv);
+        const float froxel_depth=VmBoundaryDepth(float(p.z)+0.5);
+        const float3 world=VmRayAtDepth(current_ray,froxel_depth)+VmOriginNear.xyz,previous_relative=world-VmPreviousOriginNear.xyz;
         const float4 clip=mul(float4(previous_relative,1.0),VmPreviousViewProjection);
         const float previous_z=mul(float4(previous_relative,0.0),VmPreviousWorldToView).z;
         const float2 uv=clip.xy/clip.w*float2(0.5,-0.5)+0.5;
@@ -312,12 +330,11 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
             const float old_depth=VmPreviousDepth.Load(int3(previous_column,0));
             const float depth=VmColumnDepth.Load(int3(p.xy,0));
             const bool sky=depth>=VmDepthRange.x,old_sky=old_depth>=VmDepthRange.z;
-            const float2 current_uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
-            const float3 opaque_world=VmRelativeAtDepth(current_uv,depth)+VmOriginNear.xyz;
+            const float3 opaque_world=VmRayAtDepth(current_ray,depth)+VmOriginNear.xyz;
             const float expected_z=mul(float4(opaque_world-VmPreviousOriginNear.xyz,0.0),VmPreviousWorldToView).z;
             valid=sky==old_sky && (sky || abs(old_depth-expected_z)<=VmFilterParameters.y*max(expected_z,VmPreviousOriginNear.w));
             // Geometry in front of only one endpoint is an occlusion change.
-            valid=valid && ((VmBoundaryDepth(float(p.z)+0.5)<depth)==(previous_z<old_depth));
+            valid=valid && ((froxel_depth<depth)==(previous_z<old_depth));
             if(valid)
             {
                 const float slice=log2(previous_z/VmPreviousOriginNear.w)*float(VmCounts.y)/VmDepthRange.w-0.5;
@@ -341,15 +358,19 @@ void VolumetricSpatialCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
     const float center_depth=VmColumnDepth.Load(int3(p.xy,0));
-    const float4 center=VmTemporalScattering.Load(int4(p,0)); float4 sum=0.0; float weights=0.0;
+    const float4 center=VmTemporalScattering.Load(int4(p,0));
+    // The centre tap has unit weight and is the already loaded centre value.
+    float4 sum=center; float weights=1.0;
+    const float edge_scale=rcp(max(center_depth,VmOriginNear.w)*max(VmFilterParameters.y,1e-6));
     [unroll] for(int y=-1;y<=1;++y) [unroll] for(int x=-1;x<=1;++x)
     {
+        if(x==0&&y==0) continue;
         const int2 column=clamp(int2(p.xy)+int2(x,y),int2(0,0),int2(VmFroxelSize.xy)-1);
         const float neighbor_depth=VmColumnDepth.Load(int3(column,0));
         const float4 value=VmTemporalScattering.Load(int4(column,p.z,0));
-        const float edge=abs(neighbor_depth-center_depth)/max(center_depth,VmOriginNear.w);
+        const float edge=abs(neighbor_depth-center_depth)*edge_scale;
         const float extinction_edge=abs(value.w-center.w)/max(max(value.w,center.w),1e-6);
-        const float weight=exp(-float(x*x+y*y)*0.5-edge/max(VmFilterParameters.y,1e-6)-extinction_edge*4.0);
+        const float weight=exp(-float(x*x+y*y)*0.5-edge-extinction_edge*4.0);
         sum+=value*weight; weights+=weight;
     }
     VmFilteredOutput[p]=sum/weights;
@@ -365,9 +386,11 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
     {
         const VmRayMetric ray_metric=VmPrepareRayMetric(uv);
         float near_depth=VmBoundaryDepth(0.0);
+        // Boundaries are geometric: one multiply per slice instead of exp2.
+        const float slice_ratio=VmBoundaryDepth(1.0)/VmOriginNear.w;
         [loop] for(uint slice=0u;slice<VmCounts.y;++slice)
         {
-            const float far_depth=VmBoundaryDepth(float(slice+1u));
+            const float far_depth=near_depth*slice_ratio;
             const float4 source=VmFilteredScattering.Load(int4(p.xy,slice,0));
             integrated=VmCompose(integrated,VmIntegrateCoefficient(source,
                 VmSegmentMeters(ray_metric,near_depth,far_depth)));

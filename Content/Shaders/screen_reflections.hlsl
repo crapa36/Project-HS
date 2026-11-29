@@ -62,8 +62,9 @@ cbuffer FrameConstants : register(b0)
 
 uint2 SsrLevelActive(uint level)
 {
+    // Ceiling division by a power of two; a shift avoids an integer divide per trace step.
     uint scale = 1u << level;
-    return (uint2(SsrRenderSize.xy) + scale - 1u) / scale;
+    return (uint2(SsrRenderSize.xy) + scale - 1u) >> level;
 }
 uint SsrDepthIndex(uint2 pixel, uint level)
 {
@@ -165,12 +166,12 @@ HsSurfaceClosure SsrLoadClosure(SsrGuide g)
         HsApplyWetSurface(closure, saturate(material.a));
     return closure;
 }
-SsrGuide SsrLoadGuide(int2 pixel, bool hasMinDepth = false, float minDepth = 0.0)
+// Depth/metadata/model validity only; SsrFinishGuide decodes the closure.
+SsrGuide SsrLoadGuideHeader(int2 pixel)
 {
     SsrGuide g = (SsrGuide)0;
     g.pixel = clamp(pixel, int2(0, 0), int2(SsrRenderSize.xy) - 1);
     g.depth = SurfaceDepth.Load(int3(g.pixel, 0));
-    if (hasMinDepth && g.depth <= minDepth) return g;
     g.metadata = HsUnpackSurfaceMetadata(GBufferMetadata.Load(int3(g.pixel, 0)));
     g.valid = HsSurfaceValid(g.depth, g.metadata);
     if (g.valid)
@@ -179,6 +180,10 @@ SsrGuide SsrLoadGuide(int2 pixel, bool hasMinDepth = false, float minDepth = 0.0
         g.valid = model == HsSurfaceModelEnvironment ||
             HsCharacterOpaqueOrdinalValid(g.metadata.x - HsCharacterMaterialIdBase);
     }
+    return g;
+}
+void SsrFinishGuide(inout SsrGuide g)
+{
     if (g.valid)
     {
         g.closure = SsrLoadClosure(g);
@@ -188,26 +193,50 @@ SsrGuide SsrLoadGuide(int2 pixel, bool hasMinDepth = false, float minDepth = 0.0
         g.roughness = SsrReflectionRoughness(g.closure);
         g.valid = !g.closure.unlit && all(isfinite(g.relative)) && g.view_depth > 0.0;
     }
+}
+SsrGuide SsrLoadGuide(int2 pixel)
+{
+    SsrGuide g = SsrLoadGuideHeader(pixel);
+    SsrFinishGuide(g);
     return g;
+}
+void SsrPickDeeper(SsrGuide candidate, uint candidateBit, uint pending, inout uint bestBit, inout SsrGuide best)
+{
+    if ((pending & candidateBit) != 0u && (bestBit == 0u || candidate.depth > best.depth))
+    {
+        best = candidate;
+        bestBit = candidateBit;
+    }
 }
 SsrGuide SsrGuideForTrace(uint2 tracePixel)
 {
     float2 rasterPixel = ((float2(tracePixel) + 0.5) * SsrTraceSize.zw + SsrJitterUv.xy) * SsrRenderSize.xy;
     bool halfResolution = any(SsrTraceSize.xy < SsrRenderSize.xy);
     int2 first = int2(floor(rasterPixel - 0.5));
-    SsrGuide result = SsrLoadGuide(halfResolution ? first : int2(floor(rasterPixel)));
-    if (halfResolution)
+    if (!halfResolution) return SsrLoadGuide(int2(floor(rasterPixel)));
+    // Selects the deepest fully valid footprint guide, earliest on ties, exactly
+    // as a sequential scan would, but decodes material closures in depth order
+    // so usually only the selected one is decoded.
+    const SsrGuide c0 = SsrLoadGuideHeader(first);
+    const SsrGuide c1 = SsrLoadGuideHeader(first + int2(1, 0));
+    const SsrGuide c2 = SsrLoadGuideHeader(first + int2(0, 1));
+    const SsrGuide c3 = SsrLoadGuideHeader(first + int2(1, 1));
+    uint pending = (c0.valid ? 1u : 0u) | (c1.valid ? 2u : 0u) | (c2.valid ? 4u : 0u) | (c3.valid ? 8u : 0u);
+    [loop] for (uint attempt = 0u; attempt < 4u && pending != 0u; ++attempt)
     {
-        [unroll] for (int y = 0; y < 2; ++y)
-        [unroll] for (int x = 0; x < 2; ++x)
-        {
-            if (x == 0 && y == 0) continue;
-            SsrGuide candidate = SsrLoadGuide(first + int2(x, y), result.valid, result.depth);
-            if (candidate.valid && (!result.valid || candidate.depth > result.depth))
-                result = candidate;
-        }
+        SsrGuide best = (SsrGuide)0;
+        uint bestBit = 0u;
+        SsrPickDeeper(c0, 1u, pending, bestBit, best);
+        SsrPickDeeper(c1, 2u, pending, bestBit, best);
+        SsrPickDeeper(c2, 4u, pending, bestBit, best);
+        SsrPickDeeper(c3, 8u, pending, bestBit, best);
+        SsrFinishGuide(best);
+        if (best.valid) return best;
+        pending &= ~bestBit;
     }
-    return result;
+    SsrGuide none = c0;
+    none.valid = false;
+    return none;
 }
 uint SsrPackNormalRoughness(float3 normal, float roughness)
 {
