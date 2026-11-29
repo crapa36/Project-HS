@@ -482,6 +482,23 @@ void GameSimulation::SimulationWorld::CollectEnemies(Float2 position, float radi
         {std::clamp(position.x+extent,low,high),std::clamp(position.y+extent,low,high)},query);
 }
 
+void GameSimulation::SimulationWorld::CollectEnemiesWithin(Float2 position, float radius,
+                                                             EnemyQuery &query) const
+{
+    // The margin dwarfs DistanceSquared and grid-coordinate rounding, so the box stays a superset.
+    const auto extent = std::abs(radius) * 1.001f + 1.0e-3f +
+                        1.0e-4f * std::max(std::abs(position.x), std::abs(position.y));
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(extent))
+    {
+        for (const auto row : query.rows) query.visited[row] = 0;
+        query.visited.resize(actors.enemies.size(), 0);
+        query.rows.resize(actors.enemies.size());
+        for (std::size_t row = 0; row < query.rows.size(); ++row) query.rows[row] = row;
+        return;
+    }
+    CollectEnemies(position, extent, query);
+}
+
 void GameSimulation::SimulationWorld::CollectEnemies(Float2 minimum,Float2 maximum,EnemyQuery &query,bool canonical_order) const
 {
     // Only the current post-movement grid is safe to use; every other case scans canonical rows.
