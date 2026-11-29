@@ -7130,17 +7130,22 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                         kGeometryArgumentStride); !result)
                 throw std::runtime_error(std::string(result.Message()));
         };
+        bool visible_draws_bound = false;
         if (archer_range.second != 0 &&
             (shadow_draw || impl_->geometry_material_domains[kArcherVisibilityBucket].opaque))
         {
             bind_visible_draws();
+            visible_draws_bound = true;
             draw_bucket(kArcherVisibilityBucket, false, hero_pipeline);
         }
         for (std::size_t asset = 0; asset < monster_bucket_ranges.size(); ++asset)
         {
             const auto [begin, count] = monster_bucket_ranges[asset];
             if (count == 0 || (!shadow_draw && !impl_->geometry_material_domains[kMonsterVisibilityBucketBegin + asset].opaque)) continue;
-            bind_visible_draws();
+            // Only DrawGeometry's root 6 and pipeline change between buckets.
+            if (!visible_draws_bound) bind_visible_draws();
+            else list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
+            visible_draws_bound = true;
             draw_bucket(kMonsterVisibilityBucketBegin + asset, false, hero_pipeline);
         }
         for (std::size_t asset = 0; asset < environment_ranges.size(); ++asset)
@@ -7148,9 +7153,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto [begin, count] = environment_ranges[asset];
             if (count == 0 || !impl_->geometry_material_domains[asset].opaque) continue;
             set_environment_material(asset, 1);
-            list->SetGraphicsRootShaderResourceView(34, base);
-            list->SetGraphicsRootShaderResourceView(
-                35, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
+            if (!visible_draws_bound)
+            {
+                list->SetGraphicsRootShaderResourceView(34, base);
+                list->SetGraphicsRootShaderResourceView(
+                    35, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
+                visible_draws_bound = true;
+            }
             draw_bucket(asset, false, environment_pipeline(asset, shadow_draw));
         }
         list->SetPipelineState(generic_pipeline);
@@ -7160,13 +7169,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->SetGraphicsRootShaderResourceView(
                 34, impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
+            bool static_refs_bound = false;
             for (std::size_t asset = 0; asset < static_environment_ranges.size(); ++asset)
             {
                 const auto [begin, count] = static_environment_ranges[asset];
                 if (count == 0 || visibility_ranges[asset].count == 0 || !impl_->geometry_material_domains[asset].opaque) continue;
                 set_environment_material(asset, 1);
-                list->SetGraphicsRootShaderResourceView(
-                    35, frame.static_visible_refs.resource->GetGPUVirtualAddress());
+                if (!static_refs_bound)
+                    list->SetGraphicsRootShaderResourceView(
+                        35, frame.static_visible_refs.resource->GetGPUVirtualAddress());
+                static_refs_bound = true;
                 draw_bucket(asset, true, environment_pipeline(asset, shadow_draw));
             }
             list->SetPipelineState(generic_pipeline);
@@ -8175,7 +8187,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         };
         inputs.depth = depth_version;
         inputs.native_reads = reads;
-        const auto draw_shadows = [&, bindings](RenderPassContext &context, const auto &outputs,
+        const auto draw_shadows = [&](RenderPassContext &context, const auto &outputs,
                 std::span<const VirtualShadowDrawBatch> batches) -> Result {
             if (batches.empty()) return Result::Success();
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -8185,14 +8197,24 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if constexpr (requires { outputs.counts_resource; })
                 mesh_counts = outputs.counts_resource;
             bind_scene_deformation_roots(list, true, false);
+            // Batches mostly share scene tables, pipeline and page: skip
+            // identical rebinds. Root 6 stays per batch because the indirect
+            // signature rewrites it.
+            int bound_scene = -1;
+            ID3D12PipelineState *bound_pipeline{};
+            const GeometryPageGpu *bound_page{};
             for (const auto &batch : batches)
             {
                 const auto &binding = bindings[batch.group_index];
-                list->SetGraphicsRootShaderResourceView(34, binding.immutable
-                    ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress() : dynamic_instance_base);
-                list->SetGraphicsRootShaderResourceView(35, binding.immutable
-                    ? static_ref_resource->GetGPUVirtualAddress()
-                    : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
+                if (static_cast<int>(binding.immutable) != bound_scene)
+                {
+                    list->SetGraphicsRootShaderResourceView(34, binding.immutable
+                        ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress() : dynamic_instance_base);
+                    list->SetGraphicsRootShaderResourceView(35, binding.immutable
+                        ? static_ref_resource->GetGPUVirtualAddress()
+                        : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
+                    bound_scene = static_cast<int>(binding.immutable);
+                }
                 list->SetGraphicsRoot32BitConstant(6, binding.material, 1);
                 const bool mesh = batch.group.frontend == VirtualShadowFrontend::Mesh;
                 const auto &pipelines = mesh
@@ -8200,9 +8222,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 const auto pipeline = pipelines.find(binding.pipeline);
                 if (pipeline == pipelines.end()) return Result::Failure(ErrorCode::InvalidState,
                     "hs_renderer_d3d12", "Virtual draw has no zero-bias native shadow pipeline.");
-                list->SetPipelineState(pipeline->second.Get());
-                if (!mesh)
+                if (pipeline->second.Get() != bound_pipeline)
                 {
+                    bound_pipeline = pipeline->second.Get();
+                    list->SetPipelineState(bound_pipeline);
+                }
+                if (!mesh && binding.page != bound_page)
+                {
+                    bound_page = binding.page;
                     list->IASetVertexBuffers(0, 1, &binding.page->vertex_view);
                     list->IASetIndexBuffer(&binding.page->index_view);
                 }
@@ -8853,13 +8880,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             list->SetPipelineState(impl_->fresnel_shell_pipeline.Get());
             list->SetGraphicsRootDescriptorTable(5, texture_table);
+            list->SetGraphicsRootShaderResourceView(
+                34, dynamic_instance_base);
+            list->SetGraphicsRootShaderResourceView(
+                35, frame.upload.resource->GetGPUVirtualAddress() +
+                        dynamic_ref_data_offset);
             for (const auto &draw : fresnel_draws)
             {
-                list->SetGraphicsRootShaderResourceView(
-                    34, dynamic_instance_base);
-                list->SetGraphicsRootShaderResourceView(
-                    35, frame.upload.resource->GetGPUVirtualAddress() +
-                            dynamic_ref_data_offset);
                 list->SetGraphicsRootShaderResourceView(
                     31, frame.upload.resource->GetGPUVirtualAddress() + fresnel_data_offset +
                             draw.command_index * sizeof(GpuFresnelShell));
