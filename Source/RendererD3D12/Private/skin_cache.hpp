@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
+#include <vector>
 
 namespace hs
 {
@@ -48,6 +49,11 @@ class SkinCache
 
     std::unordered_map<RenderSceneInstanceKey, Entry, KeyHash> entries_;
     std::unordered_map<RenderSceneInstanceKey, Entry, KeyHash> pending_;
+    using Map = std::unordered_map<RenderSceneInstanceKey, Entry, KeyHash>;
+    // Nodes retired by Commit/Abort, reused by Resolve so steady frames do
+    // not allocate or free one node per skinned instance.
+    std::vector<Map::node_type> spare_nodes_;
+    void RecyclePending() noexcept;
     bool preparing_{};
     bool reset_history_{};
     std::size_t active_count_{};
