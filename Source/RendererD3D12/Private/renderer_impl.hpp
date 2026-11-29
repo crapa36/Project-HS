@@ -1149,6 +1149,9 @@ struct D3D12Renderer::Impl
         ShadowCasterMap scratch_shadow_casters;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
+        // Clipmap center of the last near/far wind shadow classification (XZ).
+        DirectX::XMFLOAT2 wind_shadow_center{};
+        bool wind_shadow_center_valid{};
         std::uint64_t shadow_caster_preparation_epoch{};
         std::array<std::uint32_t, kGeometryPageCapacity> previous_geometry_page_versions{};
         std::uint32_t width{}, height{}, render_width{}, render_height{}, last_presented_index{};

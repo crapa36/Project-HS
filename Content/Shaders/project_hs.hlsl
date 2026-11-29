@@ -498,6 +498,7 @@ struct HsSceneVertexContext
     bool geometryValid;
     uint rasterRecordId;
     uint2 instanceKey;
+    bool restPose;
 };
 
 SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVertexContext context,
@@ -544,8 +545,9 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     const bool wind_deformed = false;
     const bool canopy_wind = false;
 #else
-    const bool wind_deformed = HsEnvironmentWind(instance.Mesh);
-    const bool canopy_wind = HsCanopyWind(instance.Mesh);
+    // Static shadow layers cache the rest pose; their pages redraw at unrelated times.
+    const bool wind_deformed = HsEnvironmentWind(instance.Mesh) && !context.restPose;
+    const bool canopy_wind = HsCanopyWind(instance.Mesh) && !context.restPose;
 #endif
     HsGrassDeformation grass_deformation = (HsGrassDeformation)0;
     if (wind_deformed)
@@ -755,6 +757,8 @@ SceneOutput EvaluateSceneVertex(SceneInput input, uint instance_id, uint vertex_
         context.geometry = LoadGeometryDrawRecord(shadow.geometry_record);
         context.geometryValid = true;
         context.rasterRecordId = shadow_pass;
+        // Layer 0 is the cached static bank for both virtual and local shadows.
+        context.restPose = shadow.layer == 0u;
     }
     else if (PassValue >= 4u)
     {
