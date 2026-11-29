@@ -155,9 +155,10 @@ float PixelError(HlodGroup group, uint view)
     if (!isfinite(closest) || closest <= v.OriginNear.w) return 3.402823466e+38f;
     return group.Error.x * v.ErrorPolicy.x / closest;
 }
-uint Eligible(uint id)
+// The caller has validated the group; every SelectCS step validates it once.
+uint Eligible(uint id, HlodGroup group)
 {
-    HlodGroup group; if (!GroupValid(id, group) || group.ChildCount == 0u || group.ProxyCount == 0u) return 0u;
+    if (group.ChildCount == 0u || group.ProxyCount == 0u) return 0u;
     bool complete = true, same = Identity.w != 0u;
     for (uint p = group.FirstProxy; p < group.FirstProxy + group.ProxyCount; ++p)
     {
@@ -224,13 +225,15 @@ void SelectCS(uint3 dispatch : SV_DispatchThreadID)
 {
     const uint id = Thread(dispatch);
     if (Limits.w == 0u || id >= Counts.x || !Dimensions()) return;
-    uint selected = Eligible(id), covered = 0u;
+    // Fault bits and page demand are atomic OR/max, so validating each group
+    // once before its eligibility test publishes the same results.
     HlodGroup group; if (!GroupValid(id, group)) return;
+    uint selected = Eligible(id, group), covered = 0u;
     uint ancestor = group.Parent;
     for (uint step = 1u; ancestor != Invalid && step <= Options.y; ++step)
     {
-        covered |= Eligible(ancestor);
         HlodGroup parent; if (!GroupValid(ancestor, parent)) return;
+        covered |= Eligible(ancestor, parent);
         ancestor = parent.Parent;
     }
     if (ancestor != Invalid) { Fault(FaultTables); return; }

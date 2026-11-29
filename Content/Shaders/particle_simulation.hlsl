@@ -76,6 +76,16 @@ void IntegrateFlatBallisticStep(inout ParticleData particle, float dt)
 }
 
 // Section transforms and particles share scene-relative coordinates.
+bool ParticleSectionHeight(ParticleData particle, HsTerrainPageSection section, float2 position, out float height)
+{
+    height=0.0;
+    const float2 delta=position-section.center;
+    const float2 local=float2(dot(delta,float2(section.rotation.x,-section.rotation.y)),
+        dot(delta,section.rotation.yx))*(2*MeadowLandscapeHalfExtent)/section.span;
+    if (any(abs(local)>MeadowLandscapeHalfExtent)) return false;
+    height=particle.CollisionMaterial.y+section.heightTransform.x+section.heightTransform.y*MeadowGroundHeight(local);
+    return true;
+}
 float ParticleCollisionFloor(ParticleData particle, float2 position)
 {
     float floor_y = particle.CollisionMaterial.y;
@@ -84,21 +94,34 @@ float ParticleCollisionFloor(ParticleData particle, float2 position)
     {
         const HsTerrainPageSection section=HsTerrainSections[index];
         if (section.mesh!=22u || any(section.span==0)) continue;
-        const float2 delta=position-section.center;
-        const float2 local=float2(dot(delta,float2(section.rotation.x,-section.rotation.y)),
-            dot(delta,section.rotation.yx))*(2*MeadowLandscapeHalfExtent)/section.span;
-        if (any(abs(local)>MeadowLandscapeHalfExtent)) continue;
-        const float height=particle.CollisionMaterial.y+section.heightTransform.x+section.heightTransform.y*MeadowGroundHeight(local);
+        float height;
+        if (!ParticleSectionHeight(particle,section,position,height)) continue;
         floor_y=found ? max(floor_y,height) : height;
         found=true;
     }
     return floor_y+particle.CollisionMaterial.z;
 }
+// Same per-tap result as ParticleCollisionFloor; the four normal taps share each section fetch.
 float3 ParticleTerrainNormal(ParticleData particle, float2 position)
 {
     const float e = 0.002;
-    return normalize(float3(ParticleCollisionFloor(particle,position-float2(e,0))-ParticleCollisionFloor(particle,position+float2(e,0)),
-        2.0 * e, ParticleCollisionFloor(particle,position-float2(0,e))-ParticleCollisionFloor(particle,position+float2(0,e))));
+    float2 taps[4]={position-float2(e,0),position+float2(e,0),position-float2(0,e),position+float2(0,e)};
+    float floors[4]; bool found[4];
+    [unroll] for (uint init=0u; init<4u; ++init) { floors[init]=particle.CollisionMaterial.y; found[init]=false; }
+    [loop] for (uint index=0u; index<asuint(ParticleTerrain.w); ++index)
+    {
+        const HsTerrainPageSection section=HsTerrainSections[index];
+        if (section.mesh!=22u || any(section.span==0)) continue;
+        [unroll] for (uint tap=0u; tap<4u; ++tap)
+        {
+            float height;
+            if (!ParticleSectionHeight(particle,section,taps[tap],height)) continue;
+            floors[tap]=found[tap] ? max(floors[tap],height) : height;
+            found[tap]=true;
+        }
+    }
+    [unroll] for (uint bias=0u; bias<4u; ++bias) floors[bias]+=particle.CollisionMaterial.z;
+    return normalize(float3(floors[0]-floors[1], 2.0 * e, floors[2]-floors[3]));
 }
 float3 ParticleBallisticPosition(float3 position, float3 velocity, float3 acceleration, float time)
 {
