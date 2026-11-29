@@ -6923,10 +6923,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->Dispatch((std::max(item_count, 1u) + 255) / 256, 1, 1);
         };
         const auto synchronize_particle_state = [&] {
-            context.UavBarrier(particles);
-            context.UavBarrier(particle_alive_output);
-            context.UavBarrier(particle_dead);
-            context.UavBarrier(particle_counters);
+            context.UavBarriers({particles, particle_alive_output, particle_dead, particle_counters});
         };
 
         if (consume_scene_inputs)
@@ -6934,8 +6931,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (initialize_particles)
             {
                 dispatch_phase(0, particle_capacity);
-                context.UavBarrier(particle_dead);
-                context.UavBarrier(particle_counters);
+                context.UavBarriers({particle_dead, particle_counters});
             }
             dispatch_phase(1, 1);
             context.UavBarrier(particle_counters);
@@ -6947,8 +6943,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 synchronize_particle_state();
             }
             dispatch_phase(5, 1);
-            context.UavBarrier(particle_counters);
-            context.UavBarrier(indirect_arguments);
+            context.UavBarriers({particle_counters, indirect_arguments});
         }
         list->SetComputeRootShaderResourceView(17, frame.upload.resource->GetGPUVirtualAddress() + ribbon_update_offset);
         list->SetComputeRootShaderResourceView(18, frame.upload.resource->GetGPUVirtualAddress() + ribbon_output_offset);
@@ -6962,14 +6957,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             list->SetPipelineState(impl_->ribbon_update_pipeline.Get());
             list->Dispatch(static_cast<UINT>(ribbon_updates.size()), 1, 1);
-            context.UavBarrier(ribbon_history);
-            context.UavBarrier(ribbon_previous);
+            context.UavBarriers({ribbon_history, ribbon_previous});
         }
         if (!ribbon_outputs.empty())
         {
             list->SetPipelineState(impl_->ribbon_args_pipeline.Get());
+            // The graph's pass-exit transition orders this write for consumers.
             list->Dispatch(static_cast<UINT>(ribbon_outputs.size()), 1, 1);
-            context.UavBarrier(ribbon_arguments);
         }
     });
 
@@ -7075,7 +7069,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     dispatch.constants.data(), 0);
                 list->Dispatch(1, 1, 1);
             }
-            context.UavBarrier(skin_bounds_buffer);
+            // The graph's pass-exit transition orders the bounds for consumers.
         });
     }
 

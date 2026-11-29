@@ -316,8 +316,8 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
             {
                 if (!state.cuts[ordinal].active) continue;
-                for (const auto *buffer : {&state.cuts[ordinal].demand, &state.cuts[ordinal].status,
-                    &state.cuts[ordinal].command_counts, &state.cuts[ordinal].history_bits}) context.UavBarrier(buffer->handle);
+                context.UavBarriers({state.cuts[ordinal].demand.handle, state.cuts[ordinal].status.handle,
+                    state.cuts[ordinal].command_counts.handle, state.cuts[ordinal].history_bits.handle});
             }
             list->SetPipelineState(cluster_count_pipeline.Get());
             for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
