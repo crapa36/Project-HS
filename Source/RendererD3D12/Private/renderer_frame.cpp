@@ -7624,21 +7624,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         bind_compute(list);
         list->SetComputeRootUnorderedAccessView(
             3, owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
-        const auto &base = owned_view.targets.hzb_layout.levels[0];
-        std::array<UINT, 2> constants{0u, 0u};
-        list->SetPipelineState(impl_->depth_pyramid_init_pipeline.Get());
-        list->SetComputeRoot32BitConstants(
-            6, static_cast<UINT>(constants.size()), constants.data(), 0);
-        list->Dispatch((base.width + 7u) / 8u,
-                                     (base.height + 7u) / 8u, 1);
-        context.UavBarrier(current_hzb);
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
-        // Each dispatch folds up to 4 levels through groupshared memory.
+        // Each dispatch folds up to 4 levels through groupshared memory; the
+        // first one also copies level 0 from depth.
         constexpr std::uint32_t kLevelsPerDispatch = 4u;
-        for (std::uint32_t level = 1; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
+        for (std::uint32_t level = 0; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
         {
             const auto &destination = owned_view.targets.hzb_layout.levels[level];
-            constants = {level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level)};
+            const std::array<UINT, 2> constants{level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level)};
             list->SetComputeRoot32BitConstants(
                 6, static_cast<UINT>(constants.size()), constants.data(), 0);
             list->Dispatch((destination.width + 7u) / 8u,

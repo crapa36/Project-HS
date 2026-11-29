@@ -32,16 +32,6 @@ uint LevelOffset(uint level, out uint width, out uint height)
     return offset;
 }
 
-[numthreads(8, 8, 1)]
-void DepthPyramidInitCS(uint3 dispatch_id : SV_DispatchThreadID)
-{
-    const uint width = max((uint)ScreenSize.x, 1u);
-    const uint height = max((uint)ScreenSize.y, 1u);
-    if (dispatch_id.x >= width || dispatch_id.y >= height) return;
-    const uint2 pixel = dispatch_id.xy;
-    CurrentHzb[pixel.y * width + pixel.x] = SurfaceDepth.Load(int3(pixel, 0));
-}
-
 groupshared float PyramidTile[8][8];
 
 // Writes up to four levels per dispatch: each thread reduces one texel of the
@@ -54,24 +44,36 @@ groupshared float PyramidTile[8][8];
 void DepthPyramidReduceCS(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_thread : SV_GroupThreadID,
                           uint3 group_id : SV_GroupID)
 {
-    uint source_width, source_height;
-    const uint source_offset =
-        LevelOffset(PyramidLevel - 1u, source_width, source_height);
-    uint destination_width = max((source_width + 1u) / 2u, 1u);
-    uint destination_height = max((source_height + 1u) / 2u, 1u);
-    uint destination_offset = source_offset + source_width * source_height;
-
-    const uint2 texel = min(dispatch_id.xy, uint2(destination_width - 1u, destination_height - 1u));
-    const uint2 base = texel * 2u;
+    // Level 0 copies the depth texture, so the first dispatch also replaces
+    // the separate init pass and its barrier.
+    uint destination_width, destination_height, destination_offset;
     float minimum_depth = 1.0;
-    [unroll] for (uint y = 0; y < 2; ++y)
+    if (PyramidLevel == 0u)
     {
-        [unroll] for (uint x = 0; x < 2; ++x)
+        destination_offset = LevelOffset(0u, destination_width, destination_height);
+        const uint2 texel = min(dispatch_id.xy, uint2(destination_width - 1u, destination_height - 1u));
+        minimum_depth = SurfaceDepth.Load(int3(texel, 0));
+    }
+    else
+    {
+        uint source_width, source_height;
+        const uint source_offset =
+            LevelOffset(PyramidLevel - 1u, source_width, source_height);
+        destination_width = max((source_width + 1u) / 2u, 1u);
+        destination_height = max((source_height + 1u) / 2u, 1u);
+        destination_offset = source_offset + source_width * source_height;
+
+        const uint2 texel = min(dispatch_id.xy, uint2(destination_width - 1u, destination_height - 1u));
+        const uint2 base = texel * 2u;
+        [unroll] for (uint y = 0; y < 2; ++y)
         {
-            const uint2 source = min(base + uint2(x, y),
-                                     uint2(source_width - 1u, source_height - 1u));
-            minimum_depth = min(minimum_depth,
-                CurrentHzb[source_offset + source.y * source_width + source.x]);
+            [unroll] for (uint x = 0; x < 2; ++x)
+            {
+                const uint2 source = min(base + uint2(x, y),
+                                         uint2(source_width - 1u, source_height - 1u));
+                minimum_depth = min(minimum_depth,
+                    CurrentHzb[source_offset + source.y * source_width + source.x]);
+            }
         }
     }
     if (dispatch_id.x < destination_width && dispatch_id.y < destination_height)
