@@ -7,6 +7,15 @@ Texture2D<uint2> HsVisibility : register(t9, space7);
 RWByteAddressBuffer HsClassifiedPixelsWrite : register(u9, space7);
 RWByteAddressBuffer HsVariantCountsWrite : register(u10, space7);
 RWByteAddressBuffer HsDispatchArgsWrite : register(u11, space7);
+// Same visibility table slots as visibility_buffer.hlsl.
+RWTexture2D<float4> HsSurfaceBaseWrite : register(u1, space7);
+RWTexture2D<float2> HsSurfaceNormalWrite : register(u2, space7);
+RWTexture2D<uint> HsSurfaceMetaWrite : register(u3, space7);
+RWTexture2D<float4> HsSurfaceMaterialWrite : register(u4, space7);
+RWTexture2D<float2> HsSurfaceMotionWrite : register(u5, space7);
+RWTexture2D<float2> HsSurfaceHistoryWrite : register(u6, space7);
+RWTexture2D<uint4> HsSurfaceSidecar0Write : register(u12, space7);
+RWTexture2D<uint4> HsSurfaceSidecar1Write : register(u13, space7);
 
 #include "visibility_classification.hlsli"
 
@@ -104,6 +113,23 @@ void ClassifyScatterCS(uint3 dispatchId : SV_DispatchThreadID,
     HsRasterRecord record;
     uint variant;
     const bool valid = HsLoadClassifiedPixel(dispatchId.xy, record, variant);
+    // Material.Resolve writes every classified pixel, so only the rest need
+    // the surface clear. A full-screen clear before raster rewrote the planes
+    // under every covered pixel, which is nearly all of a top-down view.
+    if (!valid && HsVisibilityPixelInBounds(dispatchId.xy))
+    {
+        const uint2 pixel = dispatchId.xy;
+        HsSurfaceBaseWrite[pixel] = 0.0;
+        HsSurfaceNormalWrite[pixel] = 0.0;
+        HsSurfaceMetaWrite[pixel] = 0u;
+        HsSurfaceMaterialWrite[pixel] = 0.0;
+        HsSurfaceMotionWrite[pixel] = 0.0;
+        HsSurfaceHistoryWrite[pixel] = 0.0;
+        if (MaterialSidecarInfo.z > 0u)
+            HsSurfaceSidecar0Write[pixel] = 0u;
+        if (MaterialSidecarInfo.z > 1u)
+            HsSurfaceSidecar1Write[pixel] = 0u;
+    }
     uint local = 0u;
     if (valid)
         InterlockedAdd(HsClassifyGroupCounts[variant], 1u, local);

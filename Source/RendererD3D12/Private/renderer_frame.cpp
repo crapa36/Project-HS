@@ -7522,14 +7522,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
-            gbuffer_base_version = clear->Write(gbuffer_base_version, Access::UnorderedWrite);
-            gbuffer_normal_version = clear->Write(gbuffer_normal_version, Access::UnorderedWrite);
-            gbuffer_metadata_version = clear->Write(gbuffer_metadata_version, Access::UnorderedWrite);
-            gbuffer_material_version = clear->Write(gbuffer_material_version, Access::UnorderedWrite);
-            gbuffer_motion_version = clear->Write(gbuffer_motion_version, Access::UnorderedWrite);
-            gbuffer_surface_history_version = clear->Write(gbuffer_surface_history_version, Access::UnorderedWrite);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = clear->Write(material_sidecar_versions[plane], Access::UnorderedWrite);
+            // G-buffer planes are cleared only under uncovered pixels, by MaterialScatter.
             capture_surface_versions(layout);
         }
         clear->SetExecute([&](RenderPassContext &context) {
@@ -7933,7 +7926,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (restored_graph)
         {
             scatter = impl_->graph.BindPass(scatter_layout.pass_index, 29);
-            if (!scatter) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            if (!scatter || !restore_surface_versions(pending_graph_layout.material_scatter_surface))
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Material scatter does not match the retained graph plan.");
             visibility_counts_version = scatter_layout.first;
             visibility_pixels_version = scatter_layout.second;
@@ -7949,8 +7943,20 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             scatter->Read(raster_records_version, Access::ComputeRead);
             visibility_counts_version = scatter->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
             visibility_pixels_version = scatter->Write(visibility_pixels_version, Access::UnorderedWrite);
+            // Uncovered pixels get the surface clear here; Material.Resolve
+            // writes every classified pixel, so VisibilityClear no longer
+            // clears the G-buffer planes under covered pixels.
+            gbuffer_base_version = scatter->ReadWrite(gbuffer_base_version, Access::UnorderedWrite);
+            gbuffer_normal_version = scatter->ReadWrite(gbuffer_normal_version, Access::UnorderedWrite);
+            gbuffer_metadata_version = scatter->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
+            gbuffer_material_version = scatter->ReadWrite(gbuffer_material_version, Access::UnorderedWrite);
+            gbuffer_motion_version = scatter->ReadWrite(gbuffer_motion_version, Access::UnorderedWrite);
+            gbuffer_surface_history_version = scatter->ReadWrite(gbuffer_surface_history_version, Access::UnorderedWrite);
+            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
+                material_sidecar_versions[plane] = scatter->ReadWrite(material_sidecar_versions[plane], Access::UnorderedWrite);
             scatter_layout.first = visibility_counts_version;
             scatter_layout.second = visibility_pixels_version;
+            capture_surface_versions(pending_graph_layout.material_scatter_surface);
         }
         scatter->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());

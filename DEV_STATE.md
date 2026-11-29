@@ -32,6 +32,7 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Render graph: pass barriers go out through `BarrierBatch`, one `Barrier`/`ResourceBarrier` call per boundary. A pass's epilogue merges with the next pass's prologue on the same list (flushed early for external finish, timestamp resolve, list end). A repeated resource flushes first; texture UAV global barriers merge; alias activations flush and stay separate.
 - Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), so a build is init + ceil((levels-1)/4) dispatches instead of one dispatch and UAV barrier per level.
 - Dev A/B: `--single-queue` (play capture `-SingleQueue`) folds graph Compute passes onto Direct at `AddPass` (`RenderGraphBuilder::SetFoldComputeQueue`), to measure the async compute hop cost. Development builds only.
+- Visibility G-buffer clear: `ClearVisibilityCS` clears only visibility/face/counts. `ClassifyScatterCS` zeroes surface planes for unclassified in-bounds pixels; `HsSurfaceResolveImpl` zeroes them on every rejection return (`HsClearSurfacePixel`). Every pixel is written exactly once per frame by scatter or resolve.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
