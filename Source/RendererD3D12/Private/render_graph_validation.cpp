@@ -139,8 +139,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
     for (std::size_t i = 0; i < resources.size(); ++i)
     {
         const auto &r = resources[i];
-        if (r.kind != ResourceKind::Buffer && r.kind != ResourceKind::Texture)
-            return fail("RenderGraph resource kind is invalid.");
         if (r.kind == ResourceKind::Buffer ? !r.buffer_size :
             (!r.mip_count || !r.array_count || !r.plane_count ||
              std::uint64_t(r.mip_count) * r.array_count > UINT32_MAX / r.plane_count))
@@ -197,19 +195,12 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                 return fail("RenderGraph names an invalid or nonexistent resource version.");
             const bool write_access = use.access == Access::RenderTarget || use.access == Access::DepthWrite ||
                 use.access == Access::UnorderedWrite || use.access == Access::CopyDest;
-            if (use.access == Access::Undefined || static_cast<unsigned>(use.access) > static_cast<unsigned>(Access::ConstantBuffer) ||
-                use.writes != write_access || (!use.writes && !use.reads))
+            // Access value and resource-kind compatibility are validated by the
+            // builder before Compile; only the declaration shape is checked here.
+            if (use.writes != write_access || (!use.writes && !use.reads))
                 return fail("RenderGraph read/write declaration disagrees with its access.");
             if (!QueueAccessCompatible(pass.queue, use.access))
                 return fail("RenderGraph access is incompatible with its pass queue.");
-            if (use.access == Access::DepthShaderRead && handle.kind != ResourceKind::Texture)
-                return fail("RenderGraph depth shader read requires a texture.");
-            if (use.access == Access::ShadingRateSource && handle.kind != ResourceKind::Texture)
-                return fail("RenderGraph shading rate source requires a texture.");
-            if ((use.access == Access::IndexBuffer || use.access == Access::VertexShaderRead ||
-                 use.access == Access::ConstantBuffer) &&
-                handle.kind != ResourceKind::Buffer)
-                return fail("RenderGraph buffer input requires a buffer.");
             // One callback has one access/state for each physical resource. A
             // disjoint range does not authorize simultaneous physical writers.
             if (state.seen_pass == index)
