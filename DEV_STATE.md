@@ -24,6 +24,8 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Water: FFT ripple normal (`tools/art/meadow/water_ripple_normal.py`); roughness .11, tint (.82,.78,.70), absorption (10,16,28)/m, specular capped 0.6× background luma. `HsApplyWetSurface` shared by DeferredPS/SSR.
 - Camera max zoom 100% (28 m) in `characters.json`.
 - Gameplay: move commands go straight and slide (`MoveDisc2D`), no player NavigationGrid; forced moves ignore obstacles then `ProjectOutsideObstacles`; no attack uses obstacle LOS; `CancelPendingBasicAttack()` on pre-release locomotion; projectiles carry `launch_position` (not in checksum), presentation clamps flight to ±0.4 m of launch ground; delayed third arrow does not advance `basic_sequence`.
+- VSM: wind casters (Grass, GroundDetail wind variants) cast into paged levels 0–1 only, never the coarse level or fixed root (`VirtualShadowFineLevelsOnly`, GPU caster flag 128; CPU demand/root counts mirror it).
+- Render graph: each pass boundary's planned barriers go out in one `Barrier`/`ResourceBarrier` call (`BarrierBatch`); texture UAV global barriers merge into one; alias activations flush first and stay separate.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
