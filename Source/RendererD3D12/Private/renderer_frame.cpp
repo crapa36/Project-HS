@@ -3981,11 +3981,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else if (source_material != ordinal) source_material = ambiguous_shadow_material;
     };
     std::vector<ShadowBinding> bindings;
-    std::vector<VirtualShadowDrawGroup> groups;
-    std::vector<VirtualShadowCaster> casters;
-    std::vector<VirtualShadowReceiver> receivers;
-    std::vector<ShadowSurfaceReceiver> dynamic_surface_receivers;
-    std::vector<VirtualShadowNativeRead> reads;
+    auto &groups = owned_view.scratch_shadow_groups;
+    auto &casters = owned_view.scratch_shadow_caster_rows;
+    auto &receivers = owned_view.scratch_shadow_receivers;
+    auto &dynamic_surface_receivers = owned_view.scratch_shadow_surface_receivers;
+    auto &reads = owned_view.scratch_shadow_reads;
+    groups.clear(); casters.clear(); receivers.clear();
+    dynamic_surface_receivers.clear(); reads.clear();
     VirtualShadowInputs inputs;
     VirtualShadowFramePlan shadow_plan;
     bool csm_required = primary_sun != nullptr;
