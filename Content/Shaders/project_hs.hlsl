@@ -2574,10 +2574,13 @@ float GroundClosedCrownMask(ParticleOutput input, out float gradient_coordinate)
     return rim * pulse;
 }
 
-OitOutput ParticlePS(ParticleOutput input)
+// Each particle PSO passes a literal renderer class, so DXC folds the branches it
+// can never take and only the mesh PSO pays the light-list register budget.
+OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
 {
+    const bool mesh = mesh_renderer && renderer == 3u;
     float mask = 1.0;
-    if (input.Renderer == 0)
+    if (renderer == 0)
     {
         if (input.Primitive == 17)
         {
@@ -2597,7 +2600,7 @@ OitOutput ParticlePS(ParticleOutput input)
             mask = VfxMasks.Sample(MaterialSampler, float3(mask_uv, input.Sprite));
         }
     }
-    else if (input.Renderer == 1)
+    else if (renderer == 1)
     {
         float2 p = input.LocalUv;
         if (input.Primitive == 38)
@@ -2924,7 +2927,7 @@ OitOutput ParticlePS(ParticleOutput input)
         }
         }
     }
-    else if (input.Renderer == 2)
+    else if (renderer == 2)
     {
         float half_width = input.Primitive == 16
             ? lerp(0.08, 0.68, saturate(input.LocalUv.y * 0.5 + 0.5))
@@ -2961,13 +2964,13 @@ OitOutput ParticlePS(ParticleOutput input)
         float core = saturate(1.0 - abs(input.LocalUv.x) * 1.7) * saturate(input.LocalUv.y * 0.5 + 0.5);
         input.Color.rgb = lerp(float3(4.2, 0.12, 0.01), float3(7.0, 2.2, 0.18), core);
     }
-    if (input.Renderer == 3 && input.AuthoredBallistic != 0)
+    if (mesh && input.AuthoredBallistic != 0)
     {
         const float4 gradient = SampleVfxGradient(input.GroundGradient.x, input.Progress);
         input.Color = float4(gradient.rgb * input.GroundGradient.y, gradient.a * input.Color.a);
     }
     float alpha = input.Color.a * mask;
-    if (input.Renderer == 3)
+    if (mesh)
     {
         float3 view_direction = normalize(CameraTime.xyz - input.WorldPosition);
         if (input.Primitive == 11)
@@ -2983,7 +2986,7 @@ OitOutput ParticlePS(ParticleOutput input)
             CameraTime.xyz,1.0,HsLightAllMask,true)*0.65;
     }
     clip(alpha - 0.001);
-    if (input.Renderer == 0 || input.Renderer == 3)
+    if (renderer == 0 || mesh)
     {
         float2 screen_uv = input.Position.xy / ScreenSize.xy;
         const HsSurfaceSample surface = HsLoadSurface(screen_uv);
@@ -3003,6 +3006,24 @@ OitOutput ParticlePS(ParticleOutput input)
         input.Position.xy) * alpha * weight, alpha * weight);
     output.Revealage = alpha.xxxx;
     return output;
+}
+
+// Pool quads (bin 0): camera sprites, ground decals and segments; never renderer 3.
+OitOutput ParticleBillboardPS(ParticleOutput input)
+{
+    return ShadeParticle(input, input.Renderer, false);
+}
+
+// Pool meshes (bins 1..8): ParticleDrawBin routes every renderer-3 particle here.
+OitOutput ParticleMeshPS(ParticleOutput input)
+{
+    return ShadeParticle(input, 3u, true);
+}
+
+// Persistent ground outputs: GroundRingVS always emits renderer 1.
+OitOutput ParticleGroundPS(ParticleOutput input)
+{
+    return ShadeParticle(input, 1u, false);
 }
 
 float4 GroundAddPS(ParticleOutput input) : SV_Target0
