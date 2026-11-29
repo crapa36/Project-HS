@@ -34,26 +34,22 @@ void TestFixedStepClock()
 
     const auto catch_up = clock.Advance(start + hs::FixedStepClock::kFixedStep * 6);
     Check(catch_up.tick_count == 4 &&
-              catch_up.first_tick_boundary == start + hs::FixedStepClock::kFixedStep,
-          "catch-up boundaries retain the scheduled tick positions");
-    Check(catch_up.debt == hs::FixedStepClock::kFixedStep * 2, "debt preserved");
+              catch_up.first_tick_boundary == start + hs::FixedStepClock::kFixedStep * 3,
+          "catch-up runs the latest scheduled boundaries");
     const auto drained = clock.Advance(start + hs::FixedStepClock::kFixedStep * 6);
-    Check(drained.tick_count == 2 &&
-              drained.first_tick_boundary == start + hs::FixedStepClock::kFixedStep * 5,
-          "debt drains from the remaining scheduled boundaries");
+    Check(drained.tick_count == 0, "dropped debt is not replayed");
 
     hs::FixedStepClock debt_clock;
     (void)debt_clock.Advance(start);
     const auto delayed = debt_clock.Advance(start + std::chrono::milliseconds(500));
-    Check(delayed.tick_count == hs::FixedStepClock::kMaxCatchUpTicks &&
-              delayed.debt == std::chrono::milliseconds(500) -
-                                  hs::FixedStepClock::kFixedStep * delayed.tick_count,
-          "long stalls retain debt without advancing extra simulation ticks");
+    Check(delayed.tick_count == hs::FixedStepClock::kMaxCatchUpTicks,
+          "long stalls advance at most the catch-up budget");
+    Check(debt_clock.Advance(start + std::chrono::milliseconds(500)).tick_count == 0,
+          "stall time beyond the budget is dropped");
 
     debt_clock.Realign(start + std::chrono::seconds(4));
     const auto realigned = debt_clock.Advance(start + std::chrono::seconds(4));
     Check(realigned.tick_count == 0, "realign tick");
-    Check(realigned.debt == hs::FixedStepClock::Duration::zero(), "realign debt");
 }
 
 std::uint64_t RunDeterministicJobs(std::size_t worker_count)
