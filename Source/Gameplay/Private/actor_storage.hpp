@@ -17,7 +17,6 @@
 
 namespace hs::gameplay_detail
 {
-inline constexpr std::uint8_t kNoTelemetrySource = 0xFF;
 struct StatusVisualEpisode { Tick started{}; std::uint64_t generation{}; };
 
 // Each column owns an access group, never an AoS mirror.
@@ -80,8 +79,8 @@ struct EnemyColdState
     SkillKind last_damage_skill{SkillKind::Count};
     EffectOrigin last_damage_origin{EffectOrigin::Original};
     std::uint64_t last_damage_cast{};
-    std::uint8_t last_damage_upgrade{kNoTelemetrySource};
-    std::uint8_t last_damage_relic{kNoTelemetrySource};
+    std::uint8_t last_damage_upgrade{kNoSource};
+    std::uint8_t last_damage_relic{kNoSource};
     SkillKind marked_by_skill{SkillKind::Count};
     float marked_damage_coefficient{};
     Tick mark_expires{};
@@ -115,16 +114,16 @@ struct ProjectileCombat
     std::uint8_t upgrade_mask{};
     EffectOrigin origin{EffectOrigin::Original};
     std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoTelemetrySource};
-    std::uint8_t source_relic{kNoTelemetrySource};
-    std::uint8_t source_enemy{kNoTelemetrySource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
+    std::uint8_t source_enemy{kNoSource};
     std::uint16_t pierce_remaining{};
     std::uint8_t bounce_remaining{};
     std::uint32_t hit_count{};
     std::vector<std::uint64_t> hit_ids;
     float explosion_radius{};
     std::int32_t explosion_damage{};
-    std::uint8_t explosion_source_upgrade{kNoTelemetrySource};
+    std::uint8_t explosion_source_upgrade{kNoSource};
     std::uint8_t bleed_stacks{};
     bool burn{};
     bool slow{};

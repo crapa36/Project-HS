@@ -47,7 +47,7 @@ EnemyView GameSimulation::SimulationWorld::EnemyReadView(ConstEnemyRow enemy) co
                         enemy.action.attacking,
                         false,
                         enemy.action.warning_sequence,
-                        rules.enemies[static_cast<std::size_t>(enemy.life.kind)].ranged_projectile_radius,
+                        rules.enemies[static_cast<std::size_t>(enemy.life.kind)].projectile_collision_radius,
                         enemy.life.boss ? rules.boss_common.collision_radius : rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius,
                         episodes,
                         enemy.action.final_phase,
