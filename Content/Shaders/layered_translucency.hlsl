@@ -140,11 +140,12 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     else background=EnvironmentSkyRadiance(transmitted);
     if(water)
     {
-        // The bright sky mirrored at grazing ripples blew shallow pools out to white strips.
-        // Keep the reflection a sheen relative to the scene seen through the water, with its hue.
+        // Sky/probe reflection follows Fresnel only; the turbid bottom must not dim it.
+        // Only the direct sun lobe stays bounded against the scene seen through the water.
         const float seen=max(dot(background,float3(.2126,.7152,.0722)),1e-4);
-        const float peak=max(specular.r,max(specular.g,specular.b));
-        specular*=min(1.0,.6*seen/max(peak,1e-6));
+        const float3 direct_specular=max(specular-ambient_specular,0.0);
+        const float peak=max(direct_specular.r,max(direct_specular.g,direct_specular.b));
+        specular=ambient_specular+direct_specular*min(1.0,.6*seen/max(peak,1e-6));
     }
     const float coat=saturate(surface.coat_weight);
     const float coat_transmission=prepared.coat_entry*

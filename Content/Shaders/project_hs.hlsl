@@ -299,7 +299,9 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.sampled_base_color = input.Color.rgb;
     ctx.sampled_roughness = 1;
     ctx.sampled_alpha = 1;
-    ctx.sampled_ao = input.Mesh == 17u ? input.Color.a : 1.0;
+    // Canopy carries baked crown occlusion; grass blades darken toward the root (V-down card).
+    ctx.sampled_ao = input.Mesh == 17u ? input.Color.a :
+        (input.Mesh == 19u ? lerp(1.0, 0.45, smoothstep(0.55, 1.0, card_uv.y)) : 1.0);
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     if (foliage)
     {
@@ -1745,7 +1747,7 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
         {
             const float greenness = saturate((closure.base_color.g - max(closure.base_color.r, closure.base_color.b) * 0.85) * 4.5);
             closure.transmission_weight = 0.30 * greenness;
-            closure.transmission_color = float3(1.06, 1.14, 0.58);
+            closure.transmission_color = float3(0.78, 1.00, 0.46);
         }
         if (HsBsdfThinTransmissionWeight(closure) == 0.0)
         {

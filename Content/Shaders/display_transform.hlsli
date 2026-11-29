@@ -44,7 +44,11 @@ float3 HsDisplayToneMapSdr(float3 scene)
     // Anchor metered 18% grey at display-linear 18%; the unscaled fit lifts it to 26.7%.
     // UI is composed later and never receives this scene-only exposure compensation.
     scene = max(scene, 0.0) * 0.7231708;
-    return saturate((scene * (2.51 * scene + 0.03)) / (scene * (2.43 * scene + 0.59) + 0.14));
+    // Blend per-channel ACES with a luminance-mapped curve so bright blue sky keeps its hue.
+    const float3 channel = (scene * (2.51 * scene + 0.03)) / (scene * (2.43 * scene + 0.59) + 0.14);
+    const float y = max(dot(scene, float3(0.2126, 0.7152, 0.0722)), 1e-6);
+    const float mapped = (y * (2.51 * y + 0.03)) / (y * (2.43 * y + 0.59) + 0.14);
+    return saturate(lerp(channel, scene * (mapped / y), 0.4));
 }
 
 float3 HsDisplayToneMapHdr(float3 scene, float paper_white_nits, float peak_nits)

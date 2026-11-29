@@ -36,8 +36,8 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - SDK: Main resize still recreates SDK presentation; HDR/SDK failure boundary unverified (needs hardware).
 - A23/D21: product build-matrix reduction needs product decision.
 - Audit leftovers: SkillDefinition aliases still cooked; write-only hashed PlayerState fields (needs oracle change); dynamic casters validated twice (local + VSM); SSR closure differs from DeferredPS; lowbias32/IGN copied ~8 passes; `ProductAssetId` duplicates Core FNV-1a (must stay identical).
-- Visual cycle 2 done through ref05 (sun 6000, atmosphere 1/3, crown normals, grass transmission, turf undergrowth tint, wet film roughness floor .60). Open: ref05 clod-scale bank relief, puddle sky reflection; ref04 metal bands; ref06 birch_field base tapers into white tusk cones (needs Blender edit of MeadowProps v004: radius profile + base UV into dark band); motion stability unverified. Next: ref07.
+- Visual cycle 2 batch applied (refs 01–08): water specular cap on direct sun only; wet darkening lerp(1.35,.35,exposed), film in cavities (height<.36–.46) roughness .42; dry road tint (1.34,1.24,1.10); bank gravel .18–.62; foliage transmission (0.78,1.00,0.46); grass blade AO to .45 at root; turf tint .30; shadow LOD rock 0 / others 1; SDR tonemap 40% luminance-ACES blend; birch base UV remapped to dark band. Open: birch/trunk root geometry (Blender), rock_mossy white faces, bank clod relief, leaf card repetition, motion stability.
 
 ## Next steps
-- Continue visual cycle 2 at ref07 (cameras in Docs/visual_quality_iteration_ko.md).
+- Next visual pass: start cycle 3 with parallel subagent comparisons per reference.
 - Perf work only when external load is clear.

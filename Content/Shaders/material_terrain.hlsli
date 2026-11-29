@@ -295,15 +295,17 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     {
         // Low grains hold moisture after the tops of the clods dry.
         const float exposed=smoothstep(.30,.72,m.height);
-        const float wet=saturate(wetness*lerp(1.28,.67,exposed))*meadow;
+        const float wet=saturate(wetness*lerp(1.35,.35,exposed))*meadow;
         const float3 porous=m.base_color*m.base_color*0.85+m.base_color*0.10;
         m.base_color=lerp(m.base_color,porous,wet*0.82);
         m.base_color*=1-track*lerp(.27,.14,exposed);
         m.ao*=1-.08*track;
         // The authored basin rim has wetness 0.6; its damp bank must respond
         // before the surface lies under water. Raised grains retain dry breakup.
-        const float film=smoothstep(.20,.75,wetness)*(1.0-exposed)*meadow;
-        m.roughness=lerp(m.roughness,min(m.roughness,.60),film);
+        // Films sit in grain-scale cavities, breaking into glints instead of a band.
+        const float cavity=1.0-smoothstep(.36,.46,m.height);
+        const float film=smoothstep(.20,.75,wetness)*cavity*meadow;
+        m.roughness=lerp(m.roughness,min(m.roughness,.42),film);
         m.roughness=lerp(m.roughness,max(m.roughness,.88),dryness*.7*meadow);
         if(meadow>=1) return;
     }
@@ -349,7 +351,7 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     float moss=edge*smoothstep(0.12,0.55,broad+fine*0.25)*(1.0-meadow);
     float pressed=max(ruts,footprints);
     const float drySurface=saturate(soil-max(max(wet,dryRim),pressed));
-    m.base_color*=lerp(1.0,float3(1.62,1.34,1.00),drySurface);
+    m.base_color*=lerp(1.0,float3(1.34,1.24,1.10),drySurface);
     m.base_color*=lerp(float3(1,1,1),float3(0.54,0.50,0.43),wet);
     m.base_color*=lerp(float3(1,1,1),float3(0.88,0.82,0.72),dryRim);
     m.base_color*=lerp(float3(1,1,1),float3(0.72,0.67,0.58),pressed);
@@ -413,7 +415,7 @@ HsMaterialTerrainResult EnvTerrain(
             const float uncut=1-cut;
             const float deposited=smoothstep(.003,.021,relief);
             const float clumps=smoothstep(-.31,.43,meso+.32*warp.x);
-            const float loose_gravel=max(lerp(.60,.92,clumps)*deposited,.75*clumps*path*uncut);
+            const float loose_gravel=max(lerp(.18,.62,clumps)*deposited,.75*clumps*path*uncut);
             w=lerp(w,float4(0,0,0,1),meadow*loose_gravel*(1.0-.76*wetness));
         }
     }
@@ -487,7 +489,7 @@ HsMaterialTerrainResult EnvTerrain(
     m.base_color*=lerp(.88,.72,grassCoverage)*(1+macro*.08+meso*.04);
     // Turf interiors read as undergrowth under the blades (ground matched to
     // blade albedo); shoulders with partial grass weight keep exposed soil.
-    m.base_color=lerp(m.base_color,float3(0.080,0.127,0.016)*(1+meso*.15),0.45*smoothstep(0.55,0.95,grassCoverage));
+    m.base_color=lerp(m.base_color,float3(0.080,0.127,0.016)*(1+meso*.15),0.30*smoothstep(0.55,0.95,grassCoverage));
     m.normal=normalize(float3(m.normal.xy*inv_total,1.0));
     m.detail=normalize(float3(m.detail.xy*inv_total,1.0));
     const float track=max(cut,.18*smoothstep(.4,.9,wheelWear)*meadow);

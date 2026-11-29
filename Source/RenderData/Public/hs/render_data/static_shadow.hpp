@@ -10,7 +10,9 @@ namespace hs::render_data
 // Coarse leaf cards remove whole branches from the projected canopy silhouette.
 [[nodiscard]] constexpr std::uint32_t EnvironmentShadowPage(std::uint32_t ordinal) noexcept
 {
-    const auto lod = EnvironmentMeshForOrdinal(ordinal) == RenderMesh::TreeCanopy ? 0u : kEnvironmentGeometryLodCount - 1u;
+    // Coarse solid LODs poke through LOD0 and self-shadow it; rocks use LOD0, others LOD1.
+    const auto mesh = EnvironmentMeshForOrdinal(ordinal);
+    const auto lod = (mesh == RenderMesh::TreeCanopy || mesh == RenderMesh::Rock) ? 0u : 1u;
     return ordinal * kEnvironmentGeometryLodCount + lod;
 }
 [[nodiscard]] bool IsShadowCasterMesh(const RenderInstance &) noexcept;
