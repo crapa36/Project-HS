@@ -907,15 +907,13 @@ void BuildVfxTypedFrameInputs(
     std::span<const PresentationEvent> events,
     std::span<const PersistentVfxVisual> current,
     std::span<const PersistentVfxVisual> previous,
-    Tick current_tick,
+    Tick current_tick, double display_tick,
     VfxTypedFrameInputs &result,
     const PreparedPairFacts &pair_facts, float interpolation, VfxQuality quality)
 {
     const auto &image = catalog.Image();
     const auto &frame_bindings = catalog.FrameBindings();
     const auto &cooked = image.program;
-    const double display_tick = static_cast<double>(current_tick) -
-        (current_tick != 0 ? 1.0 - interpolation : 0.0);
     result.events.clear();
     result.persistent.clear();
     result.unsupported_input_count = 0;
@@ -1585,13 +1583,11 @@ void BuildVfxTypedFrameInputs(
 void VfxUpgradeMovementState::Append(
     const VfxCatalog &catalog,
     std::span<const PresentationEvent> dispatched_events,
-    Tick current_tick, std::vector<VfxPersistentInput> &output, float interpolation, VfxQuality quality)
+    Tick current_tick, double display_tick, std::vector<VfxPersistentInput> &output, VfxQuality quality)
 {
     const auto &image = catalog.Image();
     const auto &frame_bindings = catalog.FrameBindings();
     const auto &cooked = image.program;
-    const double display_tick = static_cast<double>(current_tick) -
-        (current_tick != 0 ? 1.0 - interpolation : 0.0);
     std::erase_if(owners_, [current_tick, display_tick](const Owner &owner) {
         const double duration_ticks = static_cast<double>(owner.seconds * 60.0f);
         return current_tick < owner.started || (display_tick >= owner.started &&
@@ -1675,12 +1671,10 @@ void VfxUpgradeMovementState::Append(
 }
 
 bool RefreshVfxGroundEventOwner(VfxEventInput &event,
-    std::span<const PersistentVfxVisual> owners, Tick current_tick,
+    std::span<const PersistentVfxVisual> owners, Tick current_tick, double display_tick,
     const PreparedPairFacts &pair_facts,
     std::span<const PersistentVfxVisual> previous, float interpolation)
 {
-    const double display_tick = static_cast<double>(current_tick) -
-        (current_tick != 0 ? 1.0 - interpolation : 0.0);
         if (event.geometry_owner_id == 0)
         {
             return true;

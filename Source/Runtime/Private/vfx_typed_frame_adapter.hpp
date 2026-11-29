@@ -102,7 +102,7 @@ void BuildVfxTypedFrameInputs(
     std::span<const PresentationEvent> events,
     std::span<const PersistentVfxVisual> current,
     std::span<const PersistentVfxVisual> previous,
-    Tick current_tick,
+    Tick current_tick, double display_tick,
     VfxTypedFrameInputs &result,
     const PreparedPairFacts &pair_facts,
     float interpolation = 1.0f, VfxQuality quality = VfxQuality::High);
@@ -131,8 +131,8 @@ class VfxUpgradeMovementState
     void Append(
         const VfxCatalog &catalog,
         std::span<const PresentationEvent> dispatched_events,
-        Tick current_tick, std::vector<VfxPersistentInput> &output,
-        float interpolation = 1.0f, VfxQuality quality = VfxQuality::High);
+        Tick current_tick, double display_tick, std::vector<VfxPersistentInput> &output,
+        VfxQuality quality = VfxQuality::High);
     void Clear() noexcept { owners_.clear(); }
 
   private:
@@ -149,7 +149,7 @@ class VfxUpgradeMovementState
 // False means its owner/recipe/age contract is no longer retainable.
 [[nodiscard]] bool RefreshVfxGroundEventOwner(
     VfxEventInput &event, std::span<const PersistentVfxVisual> owners,
-    Tick current_tick, const PreparedPairFacts &pair_facts,
+    Tick current_tick, double display_tick, const PreparedPairFacts &pair_facts,
     std::span<const PersistentVfxVisual> previous = {}, float interpolation = 1.0f);
 
 
