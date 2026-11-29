@@ -285,15 +285,21 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         uint valid_work_samples=0u;
 #endif
         const uint sample_count=32u;
-#ifdef HS_LOCAL_PROBE_CAPTURE
-        const HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
-#else
-        const HsLocalProbeBlend local_probe_blend=HsLocalProbePrepareBlend(world,ProbeOptions.w>0.0 && indirect_specular_enabled);
-#endif
         const bool local_diffuse=ProbeOptions.w>0.0 && diffuse_consumed && indirect_diffuse_enabled;
         const bool local_specular=ProbeOptions.w>0.0 && indirect_specular_enabled;
         const bool baseline_needed=!local_specular || (diffuse_consumed && !local_diffuse);
+#ifdef HS_LOCAL_PROBE_CAPTURE
+        const HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
         const float3 diffuse_field=local_diffuse?HsSceneProbeIrradiance(world,irr_n)*HsBsdfInvPi:0;
+#else
+        // One grid cell lookup serves both the specular blend and the diffuse field.
+        HsProbeGridCell sampled_probe_cell=(HsProbeGridCell)0;
+        if(local_specular || local_diffuse) sampled_probe_cell=HsLocateProbeCell(world);
+        HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
+        local_probe_blend.global_weight=1;
+        if(local_specular) local_probe_blend=HsLocalProbePrepareBlend(world,sampled_probe_cell);
+        const float3 diffuse_field=local_diffuse?HsLocalProbeIrradiance(sampled_probe_cell,irr_n,1.0.xxx)*HsBsdfInvPi:0;
+#endif
         const HsBsdfSamplingContext bsdf_sampling=HsBsdfPrepareSampling(closure,v);
         [loop] for(uint index=0u;index<sample_count;++index)
         {

@@ -259,8 +259,10 @@ void HsTranslucencyClipOpacity(SceneOutput input, bool front, HsSceneGradients g
 float4 HsWeightedTranslucencyAccumulation(float3 color, float alpha, float3 world)
 {
     const float z = saturate(length(world - CameraTime.xyz) / 180.0);
-    const float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) *
-        1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    // Both bases are positive, so cubes replace pow's log2/exp2 pairs exactly.
+    const float coverage = min(1.0, alpha * 10.0) + 0.01, depth = 1.0 - z * 0.9;
+    const float weight = clamp(coverage * coverage * coverage *
+        1e8 * (depth * depth * depth), 1e-2, 3e3);
     return float4(color * alpha * weight, alpha * weight);
 }
 
