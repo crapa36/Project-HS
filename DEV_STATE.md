@@ -483,16 +483,24 @@ in the full run; these final two passed separately under GPU validation.
 
 ## Remaining work
 
+**Cleanup pass (2026-11-28, branch claude/project-thread-hpplmn).**
+- `FireProjectile` returns `ProjectileRow` and `SpawnArea` returns `AreaActor &`; ~30 dead checks removed. One `kNoSource` replaces three 0xFF sentinels.
+- RenderData codecs share `Private/byte_fields.hpp` (one LE Put/Get/float codec, uniform range check).
+- Unread `BossCommonRules` flags (`body_contact_damage`, `time_scaling`, `affected_by_*`, `immune_to_*`) and the `ranged_projectile_radius` alias removed from rules, cooker, schema and JSON.
+- Behavior: BasicAttack first-hit split and PiercingShot perpendicular split children inherit the parent's `hit_ids`, so they no longer re-hit the struck enemy. Every skill's `maximum_hits_per_target` is enforced per cast (PiercingShot 1, MultiShot 2).
+- Behavior: `FixedStepClock` drops whole ticks beyond the 4-tick catch-up budget. A stall no longer holds rendering until the backlog is replayed. `AdvanceResult::debt` and the NativeInputFrame debt gate are gone.
+- Verified on Linux clang only: determinism oracle unchanged, clock test logic. MSVC build, verify-core and combat suites not run.
+
 **Code audit pass (2026-11-29).** Four module auditors reported 73 findings; each was re-verified against code before fixing. 58 were fixed and 15 skipped. Open items, each still valid in the current code:
-- Boss rules: `BossCommonRules` immunity/policy flags (`immune_to_pull/push/alignment_move`, `affected_by_bleed/burn/slow`, `body_contact_damage`, `time_scaling`) are cooked but never read; Gameplay hardcodes `!enemy.life.boss`. `EnemyDefinition` has two aliases from one value (`projectile_collision_radius`, `ranged_projectile_radius`), and other `SkillDefinition` aliases are still cooked. Wiring or removing them needs `Source/Apps/Content` cooker and schema edits. PiercingShot's authored `maximum_hits_per_target` is not enforced; only MultiShot's is.
-- Gameplay structure: `FireProjectile` returns an always-engaged optional and `SpawnArea` an always-non-null pointer, so about 30 call sites carry dead checks. Write-only hashed fields (`PlayerState` attack/attack_speed/move_speed/magnet_radius, progression heal pity) are removable only with a checksum oracle update. The remaining hand-written nearest-enemy scans with filters could take a predicate on `NearestEnemy`. Three 0xFF sentinel constants live in separate headers.
+- Rules data: other `SkillDefinition` aliases are still cooked.
+- Gameplay structure: write-only hashed fields (`PlayerState` attack/attack_speed/move_speed/magnet_radius, progression heal pity) are removable only with a checksum oracle update. The remaining hand-written nearest-enemy scans with filters could take a predicate on `NearestEnemy`.
 - Runtime: `display_tick` is derived four or more times per frame in `application.cpp` and the VFX adapters with two spellings. Unifying it changes several signatures.
 - Renderer: dynamic shadow casters are validated twice per frame, by local shadows and by VSM. Both stay because each can run without the other. `RenderView` repeats RenderFrame's initialized/faulted check; it stays because scope guards inside RenderView can set the fault mid-frame.
 - Shaders:
   - SSR (`screen_reflections.hlsl` `SsrLoadClosure`) rebuilds a different closure from DeferredPS. Pixel-derivative roughness widening and the grazing normal fold cannot be reproduced in compute, so SSR on wet, puddled or grazing environment pixels can disagree slightly with shading.
   - `visibility_buffer.hlsl` resolve re-validates page, generation and instance per pixel after classification; kept as a guard against stale indirect records.
   - The lowbias32 hash and IGN are copied across about 8 passes.
-- Data: the little-endian Put/Get byte helpers are copied in about 14 RenderData units. `ProductAssetId` (RenderData) re-implements Core `MakeAssetId` FNV-1a, and the two must stay bit-identical. Quality-profile fields are listed twice (encode and decode). Lighting-probe cube texel decode is duplicated across two readers; only the startup cost is affected, and the load-boundary validation stays.
+- Data: `ProductAssetId` (RenderData) re-implements Core `MakeAssetId` FNV-1a, and the two must stay bit-identical. Quality-profile fields are listed twice (encode and decode). Lighting-probe cube texel decode is duplicated across two readers; only the startup cost is affected, and the load-boundary validation stays.
 
 Changes that alter behavior:
 - 34: the delayed third arrow no longer advances `basic_sequence` or `skill_uses`, so the third-attack and radial-relic cadences count casts only. The determinism oracle is unchanged because that scenario has no attacks.
