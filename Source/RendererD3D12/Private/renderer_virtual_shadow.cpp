@@ -1368,7 +1368,9 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     auto dynamic_bank = import(t->dynamic_bank, "VirtualShadow.DynamicDepth",16,true);
     if(!imports_valid)return Invalid("Virtual shadow retained resource binding changed.");
     {
-        auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Copy);
+        // Per-frame constants/caster deltas are small; Direct avoids a Copy
+        // submit plus a cross-queue wait in front of the page passes.
+        auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Direct);
         metadata = pass.Write(metadata, Access::CopyDest);
         casters = pass.Write(casters, Access::CopyDest);
         receivers = pass.Write(receivers, Access::CopyDest);

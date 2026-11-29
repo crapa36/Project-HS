@@ -6785,7 +6785,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
         upload_layout.pass_index = impl_->graph.PassCount();
-        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0], QueueHint::Copy);
+        // KB-scale scene/record uploads stay on Direct: a Copy hop would add a
+        // submit, signal and cross-queue wait in front of visibility. Only
+        // streamed geometry pages use the copy engine.
+        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0],
+            upload_environment_geometry ? QueueHint::Copy : QueueHint::Direct);
         if (initialize_dynamic_lod)
             dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
         if (initialize_static_lod)

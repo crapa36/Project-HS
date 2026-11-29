@@ -182,9 +182,12 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
         if(capture_index) *capture_index=graph.PassCount();
         return graph.AddPass(id,name,queue);
     };
-    if (native.page_upload_pending || std::ranges::any_of(state.geometry, [](const auto &page) { return page.upload; }))
+    const bool geometry_upload=std::ranges::any_of(state.geometry, [](const auto &page) { return page.upload; });
+    if (native.page_upload_pending || geometry_upload)
     {
-        auto upload=make_pass(39u,"ClusterPageUpload",QueueHint::Copy,
+        // The page table alone is a small copy; keep it on Direct so it does
+        // not cost a Copy submit and cross-queue wait. Page streaming uses Copy.
+        auto upload=make_pass(39u,"ClusterPageUpload",geometry_upload?QueueHint::Copy:QueueHint::Direct,
             capture?&capture->upload_pass:nullptr,retained?retained->upload_pass:UINT32_MAX);
         if(!upload) return GraphFailure("Cluster page upload pass differs from retained plan.");
         if(!retained)
