@@ -295,6 +295,8 @@ struct RendererConfig
     bool capture_gpu_timings{true}; // Full pass timing requires capture_timing_stream too.
     // Intrusive per-contributor native queries/readbacks. Keep false for normal A/B.
     bool capture_translucency_diagnostics{};
+    // Development A/B for async compute: run graph Compute passes on Direct.
+    bool single_queue{};
     TranslucencyDiagnosticsMode translucency_diagnostics_mode{TranslucencyDiagnosticsMode::Full};
     bool vsync{true};
     bool bloom{true};

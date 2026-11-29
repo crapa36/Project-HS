@@ -31,6 +31,7 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Terrain sampler feedback: only the active layer with the largest tile (finest gradient) writes feedback; Consume keeps a whole-texture minimum.
 - Render graph: pass barriers go out through `BarrierBatch`, one `Barrier`/`ResourceBarrier` call per boundary. A pass's epilogue merges with the next pass's prologue on the same list (flushed early for external finish, timestamp resolve, list end). A repeated resource flushes first; texture UAV global barriers merge; alias activations flush and stay separate.
 - Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), so a build is init + ceil((levels-1)/4) dispatches instead of one dispatch and UAV barrier per level.
+- Dev A/B: `--single-queue` (play capture `-SingleQueue`) folds graph Compute passes onto Direct at `AddPass` (`RenderGraphBuilder::SetFoldComputeQueue`), to measure the async compute hop cost. Development builds only.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues

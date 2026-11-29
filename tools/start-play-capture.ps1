@@ -1,6 +1,7 @@
 # Record visible play until the user or computer-use controller closes this game normally.
 [CmdletBinding()]
-param([string]$BuildDirectory='Build/msvc-debug',[string]$OutputDirectory,[string]$PythonExecutable)
+# -SingleQueue runs graph Compute passes on the Direct queue for an async compute A/B.
+param([string]$BuildDirectory='Build/msvc-debug',[string]$OutputDirectory,[string]$PythonExecutable,[switch]$SingleQueue)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $repoRoot=Split-Path $PSScriptRoot -Parent
@@ -49,6 +50,7 @@ New-Item -ItemType Directory -Path $run|Out-Null
 $sessionPath=Join-Path $run 'capture-session.json'
 $gpuReadyFile=Join-Path $run 'diagnostics.json'
 $arguments=@('--capture-diagnostics','--validation','--mute',('--artifacts='+$run),('--playtest-output='+(Join-Path $run 'playtest')))
+if($SingleQueue){$arguments+='--single-queue'}
 $session=[ordered]@{
     schema=1;state='starting';started_utc=[DateTime]::UtcNow.ToString('o');output_directory=$run;build_type='Debug';validation_enabled=$true;gpu_validation_enabled=$false;
     executable=$binary;executable_sha256=(Get-FileHash -LiteralPath $binary).Hash;content_pack=$pack;
