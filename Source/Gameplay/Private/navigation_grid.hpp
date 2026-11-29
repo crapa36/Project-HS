@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -217,11 +218,122 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     return first;
 }
 
+// Static arena geometry derived once per Initialize; never authoritative.
+// Edge lengths reproduce ContainsArenaPoint's per-call sqrt values exactly, and the
+// coarse occupancy grid only proves that no obstacle can touch a query region.
+struct ArenaCollisionCache
+{
+    static constexpr int kDimension = 128;
+    // Far above float rounding and the solvers' 1e-4 surface tolerance.
+    static constexpr float kMargin = 0.5f;
+    ArenaBoundary boundary{};
+    std::array<float, kArenaBoundaryMaxPoints> edge_length{};
+    std::array<std::uint8_t, kDimension * kDimension> occupied{};
+    Float2 origin{};
+    float cell_size{1.0f};
+    std::size_t obstacle_count{};
+
+    void Rebuild(const ArenaBoundary &arena, std::span<const ArenaObstacle2D> obstacles) noexcept
+    {
+        boundary = arena;
+        edge_length.fill(0.0f);
+        for (std::size_t i = 0; i < boundary.count && i < kArenaBoundaryMaxPoints; ++i)
+        {
+            const Float2 a = boundary.points[i];
+            const Float2 b = boundary.points[(i + 1) % boundary.count];
+            edge_length[i] = std::sqrt((b.x - a.x) * (b.x - a.x) +
+                                       (b.y - a.y) * (b.y - a.y));
+        }
+        obstacle_count = obstacles.size();
+        occupied.fill(0);
+        origin = {};
+        cell_size = 1.0f;
+        if (obstacles.empty()) return;
+        Float2 minimum{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+        Float2 maximum{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+        for (const auto &obstacle : obstacles)
+        {
+            const auto grow = std::max(obstacle.radius, 0.0f) + kMargin;
+            if (!(std::isfinite(obstacle.center.x) && std::isfinite(obstacle.center.y) && std::isfinite(grow)))
+            {
+                occupied.fill(1);
+                return;
+            }
+            minimum = {std::min(minimum.x, obstacle.center.x - grow), std::min(minimum.y, obstacle.center.y - grow)};
+            maximum = {std::max(maximum.x, obstacle.center.x + grow), std::max(maximum.y, obstacle.center.y + grow)};
+        }
+        origin = minimum;
+        cell_size = std::max(2.0f, std::max(maximum.x - minimum.x, maximum.y - minimum.y) /
+                                       static_cast<float>(kDimension));
+        for (const auto &obstacle : obstacles)
+        {
+            const auto grow = std::max(obstacle.radius, 0.0f) + kMargin;
+            const auto x0 = Coordinate(obstacle.center.x - grow, origin.x);
+            const auto x1 = Coordinate(obstacle.center.x + grow, origin.x);
+            const auto y0 = Coordinate(obstacle.center.y - grow, origin.y);
+            const auto y1 = Coordinate(obstacle.center.y + grow, origin.y);
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x)
+                occupied[static_cast<std::size_t>(y * kDimension + x)] = 1;
+        }
+    }
+    // Monotonic in value, so overlapping intervals always share a clamped cell.
+    int Coordinate(float value, float origin_value) const noexcept
+    {
+        const auto scaled = (value - origin_value) / cell_size;
+        if (!(scaled > 0.0f)) return 0;
+        if (scaled >= static_cast<float>(kDimension - 1)) return kDimension - 1;
+        return static_cast<int>(scaled);
+    }
+    // Same values and early-out order as ContainsArenaPoint(boundary, point, inset).
+    bool Contains(Float2 point, float inset = 0.0f) const noexcept
+    {
+        if (boundary.count < 3) return false;
+        for (std::size_t i = 0; i < boundary.count; ++i)
+        {
+            const Float2 a = boundary.points[i];
+            const Float2 b = boundary.points[(i + 1) % boundary.count];
+            const float cross = (b.x - a.x) * (point.y - a.y) -
+                                (b.y - a.y) * (point.x - a.x);
+            const float edge = std::max(0.0f, inset) * edge_length[i];
+            if (cross > -edge) return false;
+        }
+        return true;
+    }
+    Float2 Clamp(Float2 point, float inset = 0.0f) const noexcept
+    {
+        if (boundary.count < 3) return point;
+        if (Contains(point, inset)) return point;
+        return ClampToArena(boundary, point, inset);
+    }
+    // Full span when any obstacle may lie within radius of [minimum, maximum], else empty.
+    // Only obstacles that cannot change a full-span result are ever dropped.
+    std::span<const ArenaObstacle2D> Near(Float2 minimum, Float2 maximum, float radius,
+                                          std::span<const ArenaObstacle2D> obstacles) const noexcept
+    {
+        if (obstacles.empty()) return {};
+        if (obstacles.size() != obstacle_count) return obstacles;
+        const auto grow = std::max(radius, 0.0f) + kMargin;
+        const Float2 low{minimum.x - grow, minimum.y - grow};
+        const Float2 high{maximum.x + grow, maximum.y + grow};
+        if (!(std::isfinite(low.x) && std::isfinite(low.y) &&
+              std::isfinite(high.x) && std::isfinite(high.y))) return obstacles;
+        const auto x0 = Coordinate(low.x, origin.x), x1 = Coordinate(high.x, origin.x);
+        const auto y0 = Coordinate(low.y, origin.y), y1 = Coordinate(high.y, origin.y);
+        // Long queries cost more to prove empty than to test every obstacle.
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) return obstacles;
+        for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x)
+            if (occupied[static_cast<std::size_t>(y * kDimension + x)]) return obstacles;
+        return {};
+    }
+};
+
 inline bool SegmentClear2D(Float2 from, Float2 to, float radius,
-                           const ArenaBoundary &boundary,
+                           const ArenaCollisionCache &arena,
                            std::span<const ArenaObstacle2D> obstacles) noexcept
 {
-    if (!ContainsArenaPoint(boundary, from, radius) || !ContainsArenaPoint(boundary, to, radius)) return false;
+    if (!arena.Contains(from, radius) || !arena.Contains(to, radius)) return false;
+    obstacles = arena.Near({std::min(from.x, to.x), std::min(from.y, to.y)},
+                           {std::max(from.x, to.x), std::max(from.y, to.y)}, radius, obstacles);
     const Float2 segment{to.x - from.x, to.y - from.y};
     const auto length_squared = segment.x * segment.x + segment.y * segment.y;
     for (const auto &obstacle : obstacles)
@@ -258,21 +370,32 @@ inline Float2 ProjectOutsideObstacles(Float2 point, float radius,
     return point;
 }
 
+inline Float2 ProjectOutsideObstacles(Float2 point, float radius, const ArenaCollisionCache &arena,
+                                      std::span<const ArenaObstacle2D> obstacles) noexcept
+{
+    return ProjectOutsideObstacles(point, radius, arena.Near(point, point, radius, obstacles));
+}
+
 inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
-                         const ArenaBoundary &boundary,
+                         const ArenaCollisionCache &arena,
                          std::span<const ArenaObstacle2D> obstacles,
                          DiscMotion2D *motion = nullptr) noexcept
 {
-    auto position = ClampToArena(boundary, ProjectOutsideObstacles(from, radius, obstacles), radius);
+    auto position = arena.Clamp(ProjectOutsideObstacles(from, radius, arena, obstacles), radius);
     if (motion) motion->Reset(position);
     auto elapsed = 0.0f;
     auto remaining = delta;
+    // A first sweep that reaches no obstacle ends the loop with or without the span.
+    const Float2 sweep_end{position.x + delta.x, position.y + delta.y};
+    const auto sweep_obstacles = arena.Near(
+        {std::min(position.x, sweep_end.x), std::min(position.y, sweep_end.y)},
+        {std::max(position.x, sweep_end.x), std::max(position.y, sweep_end.y)}, radius, obstacles);
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         auto hit_time = 1.0f;
         const ArenaObstacle2D *hit = nullptr;
         const auto a = remaining.x * remaining.x + remaining.y * remaining.y;
-        if (!(a <= 1.0e-8f)) for (const auto &obstacle : obstacles)
+        if (!(a <= 1.0e-8f)) for (const auto &obstacle : sweep_obstacles)
         {
             const Float2 offset{position.x - obstacle.center.x, position.y - obstacle.center.y};
             const auto combined = radius + obstacle.radius;
@@ -312,7 +435,7 @@ inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
         const auto into_surface = remaining.x * normal.x + remaining.y * normal.y;
         if (into_surface < 0.0f) { remaining.x -= normal.x * into_surface; remaining.y -= normal.y * into_surface; }
     }
-    const auto result = ProjectOutsideObstacles(ClampToArena(boundary, position, radius), radius, obstacles);
+    const auto result = ProjectOutsideObstacles(arena.Clamp(position, radius), radius, arena, obstacles);
     if (motion)
     {
         motion->Record(position, position, elapsed, 1.0f);

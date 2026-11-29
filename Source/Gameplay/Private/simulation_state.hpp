@@ -83,6 +83,7 @@ struct NavigationState
 {
     NavigationGrid enemy_navigation;
     NavigationGrid boss_navigation;
+    ArenaCollisionCache arena;
     std::pair<int, int> enemy_navigation_target{-1, -1};
 };
 
