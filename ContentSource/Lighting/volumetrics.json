@@ -8,8 +8,8 @@
       "shape": "sphere",
       "world_to_local": [0.0078125,0,0,0, 0,0.0078125,0,0, 0,0,0.0078125,0, 0,0,0,1],
       "density": 1.0,
-      "extinction_per_metre": 0.00185,
-      "scattering_per_metre": [0.00082,0.00119,0.00163],
+      "extinction_per_metre": 0.0006,
+      "scattering_per_metre": [0.00027,0.00039,0.00054],
       "phase_g": 0.14
     },
     {
