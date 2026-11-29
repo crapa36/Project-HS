@@ -30,6 +30,7 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Terrain POM: linear-search steps = clamp(ceil(parallax pixels), 4, quality max) per layer (`TerrainParallaxSteps`), on both source and page paths; binary refinement stops once the bracket (pixels/steps) reaches 1/4 px, clamped to [1, quality refinement max] (`TerrainParallaxRefinement`).
 - Terrain sampler feedback: only the active layer with the largest tile (finest gradient) writes feedback; Consume keeps a whole-texture minimum.
 - Render graph: pass barriers go out through `BarrierBatch`, one `Barrier`/`ResourceBarrier` call per boundary. A pass's epilogue merges with the next pass's prologue on the same list (flushed early for external finish, timestamp resolve, list end). A repeated resource flushes first; texture UAV global barriers merge; alias activations flush and stay separate.
+- Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), so a build is init + ceil((levels-1)/4) dispatches instead of one dispatch and UAV barrier per level.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
