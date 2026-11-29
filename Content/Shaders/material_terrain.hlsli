@@ -486,6 +486,9 @@ HsMaterialTerrainResult EnvTerrain(
 #endif
     const float grassCoverage=grassWeight*inv_total;
     m.base_color*=lerp(.88,.72,grassCoverage)*(1+macro*.08+meso*.04);
+    // Turf interiors read as undergrowth under the blades (ground matched to
+    // blade albedo); shoulders with partial grass weight keep exposed soil.
+    m.base_color=lerp(m.base_color,float3(0.080,0.127,0.016)*(1+meso*.15),0.45*smoothstep(0.55,0.95,grassCoverage));
     m.normal=normalize(float3(m.normal.xy*inv_total,1.0));
     m.detail=normalize(float3(m.detail.xy*inv_total,1.0));
     const float track=max(cut,.18*smoothstep(.4,.9,wheelWear)*meadow);
