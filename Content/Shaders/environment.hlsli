@@ -344,7 +344,8 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             [branch] if(baseline_needed) baseline_sky=EnvironmentSkyRadiance(sample.wi);
             const float3 local_sky=local_specular ?
                 HsSceneProbeRadiance(world,sample.wi,local_probe_blend) : 0.0;
-            float3 diffuse_sky=local_diffuse ? diffuse_field : baseline_sky;
+            // The local diffuse field is constant over the samples, so it scales the sum once after the loop.
+            const float3 diffuse_sky=local_diffuse ? 1.0.xxx : baseline_sky;
             float3 specular_sky=local_specular ? local_sky : baseline_sky;
             float3 weight=abs(dot(n,sample.wi))/sample.pdf;
             if(diffuse_consumed)ambient_diffuse+=sample_diffuse*diffuse_sky*weight;
@@ -357,6 +358,7 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         HsTranslucencyDiagnosticsAdd(23u,sample_count-valid_work_samples);
 #endif
         const float inv_samples=rcp(float(sample_count));
+        if(local_diffuse) ambient_diffuse*=diffuse_field;
         ambient_diffuse*=diffuse_ao*inv_samples;
         ambient_specular*=HsSpecularOcclusion(nv,ao,saturate(closure.roughness))*inv_samples;
         return;
