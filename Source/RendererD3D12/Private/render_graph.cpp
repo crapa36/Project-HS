@@ -1105,6 +1105,7 @@ struct RenderGraphBuilder::Impl
     std::array<PreviousPlan, RenderGraphBuilder::RetainedPlanCapacity - 1> previous_plans;
     std::uint64_t next_plan_handle{1};
     bool restored_plan{};
+    bool fold_compute_queue{};
     bool binding_failed{};
     bool invalid_final{};
 };
@@ -2915,9 +2916,15 @@ BufferHandle RenderGraphBuilder::ImportBuffer(const ExternalBuffer &buffer, Acce
     return {static_cast<std::uint32_t>(impl_->resources.size()), ResourceKind::Buffer};
 }
 
+void RenderGraphBuilder::SetFoldComputeQueue(bool fold) noexcept
+{
+    impl_->fold_compute_queue = fold;
+}
+
 PassBuilder RenderGraphBuilder::AddPass(std::uint32_t pass_id, std::string_view name, QueueHint queue)
 {
     impl_->state = Preparation::Building;
+    if (impl_->fold_compute_queue && queue == QueueHint::Compute) queue = QueueHint::Direct;
     impl_->passes.push_back({pass_id, std::string(name), queue, {}, {}});
     const auto index = impl_->passes.size() - 1;
     if (index < impl_->reusable_pass_uses.size())

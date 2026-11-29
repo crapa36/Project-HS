@@ -44,6 +44,7 @@ struct ApplicationConfig
     bool visible{true};
     bool validation{};
     bool gpu_validation{};
+    bool single_queue{}; // development: graph Compute passes on Direct
     bool vsync{true};
     bool bloom{true};
     bool resize_test{};
