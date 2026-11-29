@@ -1406,7 +1406,7 @@ void GameSimulation::SimulationWorld::BossAi(EnemyRow boss)
         const auto navigation_target = SegmentClear2D(
                                            boss.motion.position, actors.player.position,
                                            rules.boss_common.collision_radius,
-                                           rules.arena_boundary, ArenaObstacles())
+                                           navigation.arena, ArenaObstacles())
                                            ? actors.player.position
                                            : navigation.boss_navigation.NextWaypoint(boss.motion.position,
                                                                            actors.player.position);
@@ -1820,7 +1820,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
         {
             const auto radius = rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
             const auto navigation_target = SegmentClear2D(enemy.motion.position, actors.player.position,
-                                                          radius, rules.arena_boundary,
+                                                          radius, navigation.arena,
                                                           ArenaObstacles())
                                                ? actors.player.position
                                                : navigation.enemy_navigation.NextWaypoint(enemy.motion.position,
