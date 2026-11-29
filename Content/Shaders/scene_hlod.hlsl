@@ -1,18 +1,11 @@
 // Scene-object SHL1 selection. Geometry storage and native records belong to
 // the existing renderer page stream; this service owns only cut metadata.
+#include "scene_hlod_abi.hlsli"
 struct HlodView
 {
     float4 OriginNear, Forward;
     float4 Planes[6];
     float4 ErrorPolicy;
-};
-cbuffer HlodConstants : register(b0, space25)
-{
-    uint4 Counts; // groups, members, proxies, static-slot capacity
-    uint4 Limits; // pages, buckets, command capacity, enabled
-    uint4 Identity; // content generation, rendered-frame lo/hi, history valid
-    uint4 Options; // active view bits, maximum ancestor steps,0,0
-    HlodView Views[4];
 };
 struct HlodGroup
 {
@@ -39,25 +32,9 @@ struct ProxyBinding
 };
 struct HlodBucket { uint FirstCommand, CommandCount, MaterialWord, Reserved; };
 struct StaticRef { uint InstanceSlot, MeshFlags; float LodThreshold; uint InstanceGeneration; };
-StructuredBuffer<HlodGroup> Groups : register(t0, space25);
-StructuredBuffer<HlodMember> Members : register(t1, space25);
-StructuredBuffer<HlodProxy> Proxies : register(t2, space25);
-StructuredBuffer<ProxyBinding> Bindings : register(t3, space25);
-StructuredBuffer<HlodBucket> Buckets : register(t4, space25);
-StructuredBuffer<uint4> PreviousGroups : register(t5, space25);
-StructuredBuffer<uint4> PreviousLeaves : register(t6, space25);
-StructuredBuffer<ProxyBinding> PreviousBindings : register(t7, space25);
-ByteAddressBuffer StaticScene : register(t8, space25);
-ByteAddressBuffer GeometryRecords : register(t9, space25);
-StructuredBuffer<StaticRef> ProxyRefs : register(t10, space25);
-RWStructuredBuffer<uint4> GroupChoice : register(u0, space25);
-RWStructuredBuffer<uint4> LeafMasks : register(u1, space25);
-RWStructuredBuffer<uint4> ProxySelection : register(u2, space25);
-RWByteAddressBuffer IndexedCommands : register(u3, space25);
-RWByteAddressBuffer MeshCommands : register(u4, space25);
-RWByteAddressBuffer CommandCounts : register(u5, space25);
-RWStructuredBuffer<uint> PageDemand : register(u6, space25);
-RWByteAddressBuffer Status : register(u7, space25);
+HS_HLOD_DECLARE_CONSTANTS
+HS_HLOD_SRVS(HS_HLOD_SRV)
+HS_HLOD_UAVS(HS_HLOD_UAV)
 static const uint Invalid = 0xffffffffu;
 static const uint FaultIdentity = 1u, FaultTables = 2u, FaultRecord = 4u, FaultCapacity = 8u;
 static const uint GeometrySceneRefs = 1u, GeometryMesh = 2u, GeometryStatic = 4u;

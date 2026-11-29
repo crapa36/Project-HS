@@ -4,7 +4,7 @@
 #include <limits>
 
 #define HS_RENDER_BINDING_NATIVE
-#include "../../../Content/Shaders/render_binding_contract.hlsli"
+#include "../../../Content/Shaders/layered_translucency_abi.hlsli"
 #undef HS_RENDER_BINDING_NATIVE
 
 namespace hs

@@ -232,19 +232,19 @@ Result LightingProbeSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *all
         storage->upload.resource->Unmap(0,&written);
         pack_timing.Stop();
         renderer_detail::StartupOperationScope descriptors_timing(RendererStartupOperation::DescriptorWrite);
-        D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors=3;
+        D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; heap.NumDescriptors=ProbeSrvCount;
         const auto created=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(storage->descriptors.ReleaseAndGetAddressOf()));
         if(FAILED(created)) return NativeFailure("Create lighting probe SRVs",created);
         storage->descriptor_stride=device->GetDescriptorHandleIncrementSize(heap.Type);
         D3D12_SHADER_RESOURCE_VIEW_DESC view{}; view.Format=cube_format;
         view.ViewDimension=D3D12_SRV_DIMENSION_TEXTURECUBE; view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.TextureCube.MipLevels=1; device->CreateShaderResourceView(storage->radiance.resource.Get(),&view,storage->Srv(0));
+        view.TextureCube.MipLevels=1; device->CreateShaderResourceView(storage->radiance.resource.Get(),&view,storage->Srv(ProbeSrvRawCube));
         view.TextureCube.MipLevels=package.prefiltered.description.mip_count;
-        device->CreateShaderResourceView(storage->prefiltered.resource.Get(),&view,storage->Srv(1));
-        view={}; view.Format=DXGI_FORMAT_UNKNOWN; view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
+        device->CreateShaderResourceView(storage->prefiltered.resource.Get(),&view,storage->Srv(ProbeSrvGgxCube));
+        view={}; view.Format=kProbeShFormat; view.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
         view.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.Buffer.NumElements=9; view.Buffer.StructureByteStride=16;
-        device->CreateShaderResourceView(storage->irradiance.resource.Get(),&view,storage->Srv(2));
+        view.Buffer.NumElements=kProbeShCoefficients; view.Buffer.StructureByteStride=kProbeShStride;
+        device->CreateShaderResourceView(storage->irradiance.resource.Get(),&view,storage->Srv(ProbeSrvCosineSh));
         storage->options={std::cos(package.description.orientation_y_radians),std::sin(package.description.orientation_y_radians),
             float(package.prefiltered.description.mip_count-1),1.0f};
         HS_RENDERER_SET_DEBUG_NAME(storage->radiance.resource.Get(), L"LightingProbeRawRadiance");
@@ -335,9 +335,9 @@ Result LightingProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const Complet
         auto pass=retained?*graph.BindPass(retained->upload_pass_index,80):
             graph.AddPass(80,"LightingProbeUpload",QueueHint::Direct);
         if(!retained)pass.Read(upload,Access::CopySource);
-        raw=retained?retained->outputs[0]:pass.Write(raw,Access::CopyDest);
-        ggx=retained?retained->outputs[1]:pass.Write(ggx,Access::CopyDest);
-        sh=retained?retained->outputs[2]:pass.Write(sh,Access::CopyDest);
+        raw=retained?retained->outputs[ProbeSrvRawCube]:pass.Write(raw,Access::CopyDest);
+        ggx=retained?retained->outputs[ProbeSrvGgxCube]:pass.Write(ggx,Access::CopyDest);
+        sh=retained?retained->outputs[ProbeSrvCosineSh]:pass.Write(sh,Access::CopyDest);
         pass.SetExecuteChecked([storage,raw,ggx,sh,upload](RenderPassContext &context) {
             if(context.Resolve(raw.resource)!=storage->radiance.resource.Get() ||
                context.Resolve(ggx.resource)!=storage->prefiltered.resource.Get() ||
@@ -365,7 +365,7 @@ Result LightingProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const Complet
     if(!retained){graph.SetFinalAccess(raw,Access::AllShaderRead); graph.SetFinalAccess(ggx,Access::AllShaderRead); graph.SetFinalAccess(sh,Access::AllShaderRead);}
     if(layout)layout->outputs={raw,ggx,sh};
     outputs={raw,ggx,sh,storage->radiance.resource.Get(),storage->prefiltered.resource.Get(),storage->irradiance.resource.Get(),
-        {storage->Srv(0),storage->Srv(1),storage->Srv(2)},storage->options};
+        {storage->Srv(ProbeSrvRawCube),storage->Srv(ProbeSrvGgxCube),storage->Srv(ProbeSrvCosineSh)},storage->options};
     impl_->pending=std::move(pending); return Result::Success();
 }
 Result LightingProbeSystem::CompleteSubmission(const RenderGraphBuilder &graph,const CompletionSet &completion,bool success)

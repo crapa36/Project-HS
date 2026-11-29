@@ -99,14 +99,6 @@ inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f,
     return true;
 }
 inline constexpr std::uint32_t kVirtualShadowPassBit = 0x80000000u;
-// Append these five SRVs to graphics table32, t0..t4/space21. No new graphics
-// root parameter/CBV. Virtual draw signatures set only PassValue (root6 DWORD0).
-inline constexpr std::uint32_t kVirtualShadowMetadataOffset = 0;
-inline constexpr std::uint32_t kVirtualShadowPageTableOffset = 1;
-inline constexpr std::uint32_t kVirtualShadowStaticBankOffset = 2;
-inline constexpr std::uint32_t kVirtualShadowDynamicBankOffset = 3;
-inline constexpr std::uint32_t kVirtualShadowDrawRecordsOffset = 4;
-inline constexpr std::uint32_t kVirtualShadowDescriptorCount = 7;
 
 struct VirtualShadowCacheStatus
 {
@@ -197,41 +189,10 @@ struct alignas(16) GpuShadowDrawRecord
 };
 static_assert(sizeof(GpuShadowPageEntry)==32);
 static_assert(sizeof(GpuShadowDrawRecord)==32);
-// Compute b0/space21 and raw t0/space21 share the payload. Preserve the original
-// 368-byte VSM prefix; fixed-root metadata is append-only within the 512-byte slot.
-// Inverse VP is camera-relative, row-major (same as FrameConstants); view_origin
-// is added after reconstruction. Absolute light-space XY keys never follow jitter.
-struct alignas(16) VirtualShadowConstants
-{
-    DirectX::XMFLOAT4X4 inverse_view_projection{};
-    DirectX::XMFLOAT4 light_right{}, light_up{}, light_forward{};
-    DirectX::XMFLOAT4 bank{}; // Width, height, columns, 132.
-    DirectX::XMFLOAT4 depth{}; // Stable light-space minimum Z, inverse span, receiver bias, span.
-    DirectX::XMFLOAT4 view_origin{};
-    std::array<DirectX::XMFLOAT4,3> clipmaps{}; // Page world side, world texel, extent, reserved.
-    std::array<DirectX::XMINT4,3> windows{}; // Absolute minimum page XY, side, table base.
-    DirectX::XMUINT4 counts{}; // Casters, receivers, virtual entries, physical pages.
-    DirectX::XMUINT4 limits{}; // First changed caster, root-covered fog frustum (UINT32_MAX if absent), active width/height.
-    DirectX::XMUINT4 identity{}; // Light stable ID lo/hi, generation, depth epoch.
-    DirectX::XMUINT4 frame{}; // Rendered frame ID lo/hi, request words, active draw-group segment count.
-    DirectX::XMUINT4 options{}; // Reset cache, enabled, total fixed command capacity, filter samples.
-    DirectX::XMFLOAT4 baked_depth{0,0,0,1}; // Fixed archive Z min/max, enabled, actual CSM available.
-    DirectX::XMINT4 baked_directory{}; // Coarse absolute minimum XY and page dimensions.
-    DirectX::XMFLOAT4 root_bounds{}; // Fixed light-space XY min/max of the flattened root.
-    DirectX::XMFLOAT4 root_extent{}; // Root texel width/height, world texel, filter guard.
-    DirectX::XMFLOAT4 root_depth{}; // Fixed root Z minimum, inverse span, span, reserved.
-    DirectX::XMUINT4 root_options{}; // Root resource present, ready, compatible, current-root counter base (zero disables).
-};
-static_assert(sizeof(VirtualShadowConstants)==432);
-static_assert(offsetof(VirtualShadowConstants,clipmaps)==160);
-static_assert(offsetof(VirtualShadowConstants,windows)==208);
-static_assert(offsetof(VirtualShadowConstants,counts)==256);
-static_assert(offsetof(VirtualShadowConstants,baked_depth)==336);
-static_assert(offsetof(VirtualShadowConstants,baked_directory)==352);
-static_assert(offsetof(VirtualShadowConstants,root_bounds)==368);
-static_assert(offsetof(VirtualShadowConstants,root_extent)==384);
-static_assert(offsetof(VirtualShadowConstants,root_depth)==400);
-static_assert(offsetof(VirtualShadowConstants,root_options)==416);
+#define HS_VSM_NATIVE
+#include "../../../Content/Shaders/virtual_shadow_abi.hlsli"
+#undef HS_VSM_NATIVE
+inline constexpr std::uint32_t kVirtualShadowDescriptorCount = VirtualShadowGraphicsSrvCount;
 
 struct VirtualShadowNativeRead { ResourceVersion version; Access access{Access::ShaderRead}; };
 struct VirtualShadowDrawBatch

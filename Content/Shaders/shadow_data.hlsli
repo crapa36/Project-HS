@@ -1,10 +1,10 @@
 #ifndef HS_SHADOW_DATA_HLSLI
 #define HS_SHADOW_DATA_HLSLI
 #include "shadow_filter.hlsli"
+#include "virtual_shadow_abi.hlsli"
 
-// The graphics root uses its existing table32 suffix. Keep the raw metadata
-// offsets identical to VirtualShadowConstants; this include adds no CBV/root DWORD.
-ByteAddressBuffer HsShadowMetadata : register(t0, space21);
+// The graphics root uses its existing table32 suffix. Raw metadata reads use
+// HS_VSM_OFFSET_* from the ABI; this include adds no CBV/root DWORD.
 struct HsShadowPageEntry
 {
     int x, y;
@@ -16,12 +16,7 @@ struct HsShadowDrawRecord
     uint geometry_record, source_ref, instance_index, instance_generation;
     uint page_entry, layer, draw_group, reserved;
 };
-StructuredBuffer<HsShadowPageEntry> HsShadowPageTable : register(t1, space21);
-Texture2D<float> HsShadowStaticBank : register(t2, space21);
-Texture2D<float> HsShadowDynamicBank : register(t3, space21);
-StructuredBuffer<HsShadowDrawRecord> HsShadowDrawRecords : register(t4, space21);
-Texture2D<float> HsShadowRootStatic : register(t5, space21);
-Texture2D<float> HsShadowRootDynamic : register(t6, space21);
+HS_VSM_DECLARE_GRAPHICS_BINDINGS
 
 bool HsVirtualShadowIsDraw(uint pass) { return (pass & 0x80000000u) != 0u; }
 HsShadowDrawRecord HsVirtualShadowLoadDraw(uint pass)
@@ -29,12 +24,12 @@ HsShadowDrawRecord HsVirtualShadowLoadDraw(uint pass)
     return HsShadowDrawRecords[pass & 0x7fffffffu];
 }
 float4 HsShadowFloat4(uint offset) { return asfloat(HsShadowMetadata.Load4(offset)); }
-int4 HsShadowWindow(uint level) { return asint(HsShadowMetadata.Load4(208u + 16u * level)); }
-float4 HsShadowClipmap(uint level) { return HsShadowFloat4(160u + 16u * level); }
+int4 HsShadowWindow(uint level) { return asint(HsShadowMetadata.Load4(HS_VSM_OFFSET_Windows + 16u * level)); }
+float4 HsShadowClipmap(uint level) { return HsShadowFloat4(HS_VSM_OFFSET_Clipmaps + 16u * level); }
 float3 HsShadowLightPosition(float3 world)
 {
-    return float3(dot(world, HsShadowFloat4(64u).xyz),
-        dot(world, HsShadowFloat4(80u).xyz), dot(world, HsShadowFloat4(96u).xyz));
+    return float3(dot(world, HsShadowFloat4(HS_VSM_OFFSET_LightRight).xyz),
+        dot(world, HsShadowFloat4(HS_VSM_OFFSET_LightUp).xyz), dot(world, HsShadowFloat4(HS_VSM_OFFSET_LightForward).xyz));
 }
 float4 HsVirtualShadowProject(float3 world, uint pass, out float4 clip_distance)
 {
@@ -42,16 +37,16 @@ float4 HsVirtualShadowProject(float3 world, uint pass, out float4 clip_distance)
     const float3 light = HsShadowLightPosition(world);
     if(page.level==3u)
     {
-        const float4 bounds=HsShadowFloat4(368u);
-        const float4 extent=HsShadowFloat4(384u);
-        const float4 depth=HsShadowFloat4(400u);
+        const float4 bounds=HsShadowFloat4(HS_VSM_OFFSET_RootBounds);
+        const float4 extent=HsShadowFloat4(HS_VSM_OFFSET_RootExtent);
+        const float4 depth=HsShadowFloat4(HS_VSM_OFFSET_RootDepth);
         clip_distance = float4(light.xy - bounds.xy, bounds.zw - light.xy);
         const float2 pixel=float2((light.x-bounds.x)/extent.z,(bounds.w-light.y)/extent.z);
         return float4(pixel/extent.xy*float2(2.0,-2.0)+float2(-1.0,1.0),
             1.0-(light.z-depth.x)*depth.y,1.0);
     }
-    const float4 bank = HsShadowFloat4(112u);
-    const float4 depth = HsShadowFloat4(128u);
+    const float4 bank = HsShadowFloat4(HS_VSM_OFFSET_Bank);
+    const float4 depth = HsShadowFloat4(HS_VSM_OFFSET_Depth);
     const float4 clipmap = HsShadowClipmap(page.level);
     const float2 page_local = light.xy - float2(page.x, page.y) * clipmap.x;
     const float guard = 2.0 * clipmap.y;
@@ -70,11 +65,11 @@ void HsVirtualShadowRasterClip(float2 pixel, uint pass)
     const HsShadowPageEntry page = HsShadowPageTable[HsVirtualShadowLoadDraw(pass).page_entry];
     if(page.level==3u)
     {
-        const float2 extent=HsShadowFloat4(384u).xy;
+        const float2 extent=HsShadowFloat4(HS_VSM_OFFSET_RootExtent).xy;
         clip(float4(pixel,extent-pixel));
         return;
     }
-    const uint columns = uint(HsShadowFloat4(112u).z);
+    const uint columns = uint(HsShadowFloat4(HS_VSM_OFFSET_Bank).z);
     const float2 origin = float2(page.physical % columns, page.physical / columns) * 132.0;
     clip(float4(pixel - origin, origin + 132.0 - pixel));
 }
@@ -94,13 +89,13 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     const uint index = uint(window.w + cell.y * window.z + cell.x);
     const HsShadowPageEntry page = HsShadowPageTable[index];
     if (page.x != key.x || page.y != key.y || page.level != level ||
-        page.epoch != HsShadowMetadata.Load(300u) || (page.publication & 1u) == 0u) return HsShadowMissing;
+        page.epoch != HsShadowMetadata.Load(HS_VSM_OFFSET_Identity + 12u) || (page.publication & 1u) == 0u) return HsShadowMissing;
     const float2 local = (light.xy - float2(key) * map.x) / map.y;
     float neighbor_weight = 0.0;
     const uint neighbors = page.publication >> 1u;
     if (neighbors != 0u)
     {
-        const float coarse_texel = level == 0u ? HsShadowClipmap(1u).y : HsShadowFloat4(384u).z;
+        const float coarse_texel = level == 0u ? HsShadowClipmap(1u).y : HsShadowFloat4(HS_VSM_OFFSET_RootExtent).z;
         const float band = min(32.0, 3.0 * coarse_texel / map.y);
         const float4 sides = float4(local.x, 128.0 - local.x, local.y, 128.0 - local.y);
         if (any(sides < band))
@@ -114,8 +109,8 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
             neighbor_weight = 1.0 - smoothstep(0.0, band, distance);
         }
     }
-    const float4 bank = HsShadowFloat4(112u);
-    const float4 depth = HsShadowFloat4(128u);
+    const float4 bank = HsShadowFloat4(HS_VSM_OFFSET_Bank);
+    const float4 depth = HsShadowFloat4(HS_VSM_OFFSET_Depth);
     const float receiver = 1.0 - (light.z - depth.x) * depth.y;
     if (receiver < 0.0 || receiver > 1.0) return HsShadowMissing;
     const uint columns = uint(bank.z);
@@ -131,7 +126,7 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     const int2 center = origin + int2(floor(position));
     float sum = 0.0;
     const float receiver_bias = max(depth.z, map.y * 0.35 * depth.y);
-    const uint samples = HsShadowMetadata.Load(332u);
+    const uint samples = HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 12u);
     [loop] for (uint sample_index = 0; sample_index < samples; ++sample_index)
         {
             // Guard texels contain this page's enlarged projection. Never sample
@@ -152,15 +147,15 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
 bool HsVirtualShadowLookupRoot(float3 light, float2 depth_gradient, out float visibility)
 {
     visibility=1.0;
-    const uint4 root=HsShadowMetadata.Load4(416u);
+    const uint4 root=HsShadowMetadata.Load4(HS_VSM_OFFSET_RootOptions);
     if(root.x==0u || root.y==0u || root.z==0u || root.w==0u) return false;
     // Root emission uses the same overflow bit as fine pages. Never certify
     // incomplete current-root depth if its preflight count contract is broken.
-    const HsShadowPageEntry page = HsShadowPageTable[HsShadowMetadata.Load(264u)];
+    const HsShadowPageEntry page = HsShadowPageTable[HsShadowMetadata.Load(HS_VSM_OFFSET_Counts + 8u)];
     if (page.publication == 0u || (page.flags & 8u) != 0u) return false;
-    const float4 bounds=HsShadowFloat4(368u);
-    const float4 extent=HsShadowFloat4(384u);
-    const float4 depth=HsShadowFloat4(400u);
+    const float4 bounds=HsShadowFloat4(HS_VSM_OFFSET_RootBounds);
+    const float4 extent=HsShadowFloat4(HS_VSM_OFFSET_RootExtent);
+    const float4 depth=HsShadowFloat4(HS_VSM_OFFSET_RootDepth);
     const float2 position=float2((light.x-bounds.x)/extent.z,(bounds.w-light.y)/extent.z);
     if(!all(isfinite(position))) return false;
     const int2 dimensions=int2(extent.xy);
@@ -169,8 +164,8 @@ bool HsVirtualShadowLookupRoot(float3 light, float2 depth_gradient, out float vi
     if(any(position < -2.0) || any(position >= float2(dimensions)+2.0)) return true;
     const int2 center=int2(floor(position));
     const float receiver=1.0-(light.z-depth.x)*depth.y;
-    const float receiver_bias=max(HsShadowFloat4(128u).z,extent.z*0.35*depth.y);
-    const uint samples=HsShadowMetadata.Load(332u);
+    const float receiver_bias=max(HsShadowFloat4(HS_VSM_OFFSET_Depth).z,extent.z*0.35*depth.y);
+    const uint samples=HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 12u);
     float sum=0.0;
     [loop] for(uint sample_index=0;sample_index<samples;++sample_index)
     {
@@ -197,10 +192,10 @@ bool HsVirtualShadowLookupRoot(float3 light, float2 depth_gradient, out float vi
 bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibility)
 {
     visibility = 1.0;
-    if (HsShadowMetadata.Load(324u) == 0u) return false;
+    if (HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 4u) == 0u) return false;
     const float3 light = HsShadowLightPosition(world);
     // The certified fixed root uses the coarse level's world texel grid.
-    const uint paged_levels = HsShadowMetadata.Load(428u) != 0u ? 2u : 3u;
+    const uint paged_levels = HsShadowMetadata.Load(HS_VSM_OFFSET_RootOptions + 12u) != 0u ? 2u : 3u;
     [unroll(3)] for (uint level = 0u; level < paged_levels; ++level)
     {
         float value, weight;
@@ -208,7 +203,7 @@ bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibi
         if (state == HsShadowOutside) continue;
         if (state == HsShadowMissing)
         {
-            if (HsShadowMetadata.Load(344u) == 0u) return false;
+            if (HsShadowMetadata.Load(HS_VSM_OFFSET_BakedDepth + 8u) == 0u) return false;
             continue; // Baked mode reserves current coarse depth before fine.
         }
         if (weight < 1.0)
@@ -229,7 +224,7 @@ bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibi
                     available = true;
                 }
             }
-            else if (!available && level == 0u && HsShadowMetadata.Load(344u) != 0u)
+            else if (!available && level == 0u && HsShadowMetadata.Load(HS_VSM_OFFSET_BakedDepth + 8u) != 0u)
                 available = HsVirtualShadowLookupLevel(light, 2u, depth_gradient,
                     coarser, coarse_weight) == HsShadowReady;
             if (available)
@@ -243,7 +238,7 @@ bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibi
 bool HsVirtualShadowLookup(float3 world, uint2 stable_id, uint generation, out float visibility)
 {
     visibility = 1.0;
-    const uint4 identity = HsShadowMetadata.Load4(288u);
+    const uint4 identity = HsShadowMetadata.Load4(HS_VSM_OFFSET_Identity);
     if (any(identity.xy != stable_id) || identity.z != generation) return false;
     return HsVirtualShadowLookup(world,0.0.xx,visibility);
 }

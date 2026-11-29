@@ -1,18 +1,7 @@
 #ifndef HS_LOCAL_PROBE_GRID_HLSLI
 #define HS_LOCAL_PROBE_GRID_HLSLI
 
-struct HsLocalProbeRecord
-{
-    float4 position_weight;
-    float4 influence_min_fade;
-    float4 influence_max_bias;
-    float4 projection_min_visibility_fade;
-    float4 projection_max_capture_distance;
-    float4 parameters; // GGX maximum mip, cube index, enabled, active probe count.
-    float4 reserved0,reserved1;
-};
-StructuredBuffer<float4> HsLocalProbeData : register(t2, space23);
-StructuredBuffer<HsLocalProbeRecord> HsLocalProbeRecords : register(t4, space23);
+#include "local_probe_abi.hlsli"
 
 float HsLocalProbeIsotropicBasis()
 {

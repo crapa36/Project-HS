@@ -205,9 +205,9 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     character_binding_range.BaseShaderRegister = 1;
     character_binding_range.OffsetInDescriptorsFromTableStart = kCharacterBindingDescriptorOffset - kTemporalTextureDescriptorOffset;
     D3D12_DESCRIPTOR_RANGE1 probe_range = material_parameter_range;
-    probe_range.NumDescriptors = 3;
-    probe_range.BaseShaderRegister = 0;
-    probe_range.RegisterSpace = 15;
+    probe_range.NumDescriptors = ProbeSrvCount;
+    probe_range.BaseShaderRegister = ProbeSrvRawCube;
+    probe_range.RegisterSpace = kProbeRegisterSpace;
     probe_range.OffsetInDescriptorsFromTableStart = kProbeDescriptorOffset - kTemporalTextureDescriptorOffset;
     D3D12_DESCRIPTOR_RANGE1 light_range = probe_range;
     light_range.NumDescriptors = kLightListResourceCount;
@@ -217,10 +217,10 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         temporal_input_range, geometry_range, surface_range,
         visibility_srv_range, visibility_uav_range, material_parameter_range,
         view_range, character_binding_range, probe_range, light_range,
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kVirtualShadowDescriptorCount, 0, 21,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kVirtualShadowDescriptorCount, 0, kVirtualShadowRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kVirtualShadowDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLocalProbeSrvCount, 0, 23,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLocalProbeSrvCount, 0, kLocalProbeRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kLocalProbeDescriptorOffset - kTemporalTextureDescriptorOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_VM_CONSTANT_REGISTER, HS_VM_SPACE,
@@ -235,7 +235,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvCount - VmSrvHeroes, VmSrvHeroes, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmSrvDescriptorHeroes},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 25,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kHlodExportDescriptorCount, 0, kHlodRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kHlodDescriptorOffset - kTemporalTextureDescriptorOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLocalShadowDescriptorCount, 0, HS_LOCAL_SHADOW_SPACE,
@@ -268,9 +268,9 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     sampler_range.BaseShaderRegister = 3;
     sampler_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE;
     const D3D12_DESCRIPTOR_RANGE1 hero_transparency_ranges[]{
-        {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, 0, 14,
+        {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_TRANSLUCENCY_CBV_REGISTER, kLayeredTranslucencyRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLayeredTranslucencySrvCount, 0, 14,
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLayeredTranslucencySrvCount, HS_TRANSLUCENCY_SRV_FRONT_DEPTH, kLayeredTranslucencyRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1},
     };
     const D3D12_DESCRIPTOR_RANGE1 view_skin_ranges[]{

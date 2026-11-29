@@ -71,10 +71,10 @@ void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_r
 {
     hs::shader_content::AddRenderBindingInputs(spec.inputs, source_root);
     // These common includes affect named material, character and deferred shaders.
-    for(const auto *relative:{"Content/Shaders/surface_metadata.hlsli", "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/local_probe_sampling.hlsli", "Content/Shaders/local_probe_grid.hlsli",
-        "Content/Shaders/shadow_data.hlsli","Content/Shaders/local_shadow.hlsli", "Content/Shaders/local_shadow_abi.hlsli",
+    for(const auto *relative:{"Content/Shaders/surface_metadata.hlsli", "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli", "Content/Shaders/local_probe_sampling.hlsli", "Content/Shaders/local_probe_grid.hlsli", "Content/Shaders/local_probe_abi.hlsli",
+        "Content/Shaders/shadow_data.hlsli", "Content/Shaders/virtual_shadow_abi.hlsli","Content/Shaders/local_shadow.hlsli", "Content/Shaders/local_shadow_abi.hlsli",
         "Content/Shaders/volumetric_sampling.hlsli", "Content/Shaders/volumetrics_abi.hlsli",
-        "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
+        "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/scene_hlod_abi.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
         "Content/Shaders/shadow_filter.hlsli", "Content/Shaders/environment_wind.hlsli",
         "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli",
         "Content/Shaders/frame_constants.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
@@ -202,9 +202,10 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                  "Content/Shaders/layered_translucency.hlsl",
                                 "Content/Shaders/environment.hlsli",
                                 "Content/Shaders/probe_ibl.hlsli",
+                                "Content/Shaders/lighting_probe_abi.hlsli",
                                 "Content/Shaders/light_list.hlsli",
                                 "Content/Shaders/light_list_abi.hlsli",
-                                 "Content/Shaders/shadow_data.hlsli",
+                                 "Content/Shaders/shadow_data.hlsli", "Content/Shaders/virtual_shadow_abi.hlsli",
                                  "Content/Shaders/local_shadow.hlsli", "Content/Shaders/local_shadow_abi.hlsli",
 
                                  "Content/Shaders/gpu_scene_tables.hlsli",
@@ -231,7 +232,7 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                      "Content/Shaders/decal_surface_abi.hlsli",
                                      "Content/Shaders/surface_layout.hlsli",
                                      "Content/Shaders/surface_metadata.hlsli",
-                                     "Content/Shaders/render_binding_contract.hlsli"})
+                                     "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli"})
             spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
         hs::shader_content::AddRenderBindingInputs(spec.inputs, source_root);
     }
@@ -517,7 +518,7 @@ void ProduceDecalSurface(const fs::path &source_root, const fs::path &build_root
     generated += "    default: return HsMaterialMakeSurfaceClosure(ctx.sampled_base_color, ctx.normal, ctx.sampled_roughness, 0.0, 1.0, 0.0);\n    }\n}\n";
     for (const auto *relative : {"Content/Shaders/decal_surface.hlsl",
         "Content/Shaders/material_surface.hlsli", "Content/Shaders/material_parameters.hlsli", "Content/Shaders/surface_metadata.hlsli",
-        "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/decal_surface_abi.hlsli"})
+        "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli", "Content/Shaders/decal_surface_abi.hlsli"})
         spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
     spec.inputs.push_back(ap::HashInput("tool/dxc.exe", dxc));
     for (const auto *library : {"dxcompiler.dll", "dxil.dll"})
@@ -749,7 +750,8 @@ void Produce(std::string_view name, const fs::path &source_root,
                                  "Content/Shaders/local_probe_draw.hlsli",
                                   "Content/Shaders/environment.hlsli",
                                   "Content/Shaders/probe_ibl.hlsli",
-                                  "Content/Shaders/shadow_data.hlsli",
+                                  "Content/Shaders/lighting_probe_abi.hlsli",
+                                  "Content/Shaders/shadow_data.hlsli", "Content/Shaders/virtual_shadow_abi.hlsli",
                                   "Content/Shaders/light_list.hlsli",
                                   "Content/Shaders/light_list_abi.hlsli",
                                   "Content/Shaders/local_shadow.hlsli", "Content/Shaders/local_shadow_abi.hlsli",

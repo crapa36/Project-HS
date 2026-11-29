@@ -22,19 +22,9 @@ struct AllocationResource;
 
 // b0/space13. Absolute-world inverse VP supplies sky rays; previous VP projects
 // them as directions (w=0), so camera translation does not move infinitely far sky.
-struct alignas(16) ReconstructionGuidesConstants
-{
-    DirectX::XMFLOAT4X4 inverse_unjittered_view_projection{};
-    DirectX::XMFLOAT4X4 previous_unjittered_view_projection{};
-    DirectX::XMFLOAT4 camera_origin{};
-    DirectX::XMFLOAT4 render_size{};
-    DirectX::XMFLOAT4 output_size{};
-    DirectX::XMFLOAT4 jitter_uv{};
-    DirectX::XMFLOAT4 reactive_parameters{1.0f, 1.0f, 0.0f, 0.0f}; // Coverage and color-change gain.
-    DirectX::XMUINT4 frame_info{}; // Previous view valid, transparent guides, composition output, unjittered RPM.
-};
-static_assert(sizeof(ReconstructionGuidesConstants) == 224);
-static_assert(offsetof(ReconstructionGuidesConstants, camera_origin) == 128);
+#define HS_GUIDE_NATIVE
+#include "../../../Content/Shaders/reconstruction_guides_abi.hlsli"
+#undef HS_GUIDE_NATIVE
 
 struct ReconstructionGuideResource
 {

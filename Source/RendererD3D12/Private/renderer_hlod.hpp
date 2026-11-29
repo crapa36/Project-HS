@@ -89,6 +89,9 @@ struct alignas(16) GpuHlodView
     DirectX::XMFLOAT4 error_policy{};
 };
 static_assert(sizeof(GpuHlodView) == 144);
+#define HS_HLOD_NATIVE
+#include "../../../Content/Shaders/scene_hlod_abi.hlsli"
+#undef HS_HLOD_NATIVE
 
 struct HlodExternalBuffer
 {

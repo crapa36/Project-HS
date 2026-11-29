@@ -15,7 +15,11 @@
 
 namespace hs
 {
-inline constexpr std::uint32_t kLocalProbeSrvCount = 5;
+// Shared with the shader: descriptor slots, register space and bake constants.
+#define HS_LOCAL_PROBE_NATIVE
+#include "../../../Content/Shaders/local_probe_abi.hlsli"
+#undef HS_LOCAL_PROBE_NATIVE
+inline constexpr std::uint32_t kLocalProbeSrvCount = LocalProbeSrvCount;
 inline constexpr std::uint32_t kLocalProbeGpuRecordStride = 128;
 
 struct LocalProbeSceneRead
@@ -82,7 +86,7 @@ struct LocalProbeOutputs
     ResourceVersion radiance, prefiltered, sh, records;
     ID3D12Resource *radiance_resource{}, *prefiltered_resource{}, *sh_resource{},
         *record_resource{};
-    // t0..t4/space23: raw/GGX cubes, packed SH/cells, distance, and probe records.
+    // Indexed by LocalProbeSrvSlot (local_probe_abi.hlsli).
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE, kLocalProbeSrvCount> srvs{};
     render_data::SceneProbeRevisions revisions;
     std::uint32_t probe_count{}, edge{}, mip_count{}, captured_cube_views{}, total_cube_views{};

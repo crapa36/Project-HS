@@ -5,9 +5,6 @@
 
 #include "local_probe_grid.hlsli"
 
-TextureCubeArray<float4> HsLocalProbeRawCube : register(t0, space23);
-TextureCubeArray<float4> HsLocalProbeGgxCube : register(t1, space23);
-
 float HsLocalProbeWeight(HsLocalProbeRecord p,float3 world)
 {
     const float3 inside=min(world-p.influence_min_fade.xyz,p.influence_max_bias.xyz-world);

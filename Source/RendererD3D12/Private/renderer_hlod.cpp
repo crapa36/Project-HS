@@ -16,7 +16,7 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr std::uint32_t kSrvCount = 11, kUavCount = 8, kTable = kSrvCount + kUavCount, kStages = 5;
+constexpr std::uint32_t kSrvCount = HlodSrvCount, kUavCount = HlodUavCount, kTable = kSrvCount + kUavCount, kStages = 5;
 constexpr std::uint32_t kConstantStride = 768;
 enum Buffer : std::uint32_t { Members, Bindings, Buckets, Choice, Leaves, Selection, Indexed, Mesh, Counts, Demand, Status, BufferCount };
 struct GpuGroup
@@ -36,13 +36,7 @@ struct GpuProxy
     std::uint32_t first_meshlet{}, meshlet_count{}, mesh_semantic{}, atlas_selector{};
     std::uint32_t tint{}, variant{}, geometry_flags{}, reserved{};
 };
-struct alignas(16) Constants
-{
-    DirectX::XMUINT4 counts{}, limits{}, identity{}, options{};
-    std::array<GpuHlodView, 4> views;
-};
 static_assert(sizeof(GpuGroup) == 64 && sizeof(GpuMember) == 32 && sizeof(GpuProxy) == 48);
-static_assert(sizeof(Constants) == 640 && offsetof(Constants, views) == 64);
 static_assert(offsetof(GpuHlodProxyBinding, geometry_record_id) == 16);
 static_assert(offsetof(GpuHlodProxyBinding, instance_slot) == 32);
 Result Failure(ErrorCode code, std::string text)
@@ -204,7 +198,7 @@ struct HlodStorage
     D3D12_CPU_DESCRIPTOR_HANDLE Export(std::uint32_t slot, std::uint32_t item) const
     {
         auto handle = exports->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += SIZE_T(slot * 2u + item) * descriptor_stride; return handle;
+        handle.ptr += SIZE_T(slot * kHlodExportDescriptorCount + item) * descriptor_stride; return handle;
     }
 };
 struct HlodSystem::Impl
@@ -331,7 +325,7 @@ Result HlodSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocator,
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->descriptors));
     if (FAILED(native)) return Native("Create HLOD stage descriptor banks", native);
-    heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE; heap.NumDescriptors = frame_slots * 2;
+    heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE; heap.NumDescriptors = frame_slots * kHlodExportDescriptorCount;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->exports));
     if (FAILED(native)) return Native("Create HLOD export descriptors", native);
     for (std::uint32_t slot = 0; slot < frame_slots; ++slot)
@@ -345,14 +339,14 @@ Result HlodSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocator,
         constexpr std::array<std::uint32_t, kUavCount> buffers{Choice, Leaves, Selection, Indexed, Mesh, Counts, Demand, Status};
         constexpr std::array<std::uint32_t, kUavCount> uav_strides{16, 16, 16, 0, 0, 0, 4, 0};
         for (std::uint32_t i = 0; i < kUavCount; ++i)
-            Uav(device, frame.buffers[buffers[i]].resource.Get(), uav_strides[i], next->Cpu(slot, kSrvCount + i));
+            Uav(device, frame.buffers[buffers[i]].resource.Get(), uav_strides[i], next->Cpu(slot, kSrvCount + HlodUavGroupChoice + i));
         Srv(device, next->frames[slot].buffers[Leaves].resource.Get(), 16, next->Export(slot, 0));
         Srv(device, next->frames[slot].buffers[Selection].resource.Get(), 16, next->Export(slot, 1));
     }
-    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, 25, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, 25, kSrvCount}};
+    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, kHlodRegisterSpace, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, kHlodRegisterSpace, kSrvCount}};
     D3D12_ROOT_PARAMETER parameters[2]{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, 25};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {kHlodConstantsRegister, kHlodRegisterSpace};
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; parameters[1].DescriptorTable = {2, ranges};
     D3D12_ROOT_SIGNATURE_DESC description{}; description.NumParameters = 2; description.pParameters = parameters;
     ComPtr<ID3DBlob> signature, diagnostics;
@@ -503,11 +497,11 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
     // Valid snapshots overwrite every active element; padding/bucket tails are
     // outside shader counts. Keep deterministic zero input for disabled paths.
     if (!enabled) std::memset(storage->mapped + offset, 0, SIZE_T(storage->upload_stride));
-    Constants constants;
+    HlodConstants constants;
     constants.counts = {UINT(scene.groups.size()), UINT(scene.members.size()), UINT(scene.proxies.size()), storage->slot_capacity};
     constants.limits = {UINT(scene.pages.size()), bucket_count, UINT(scene.proxies.size()), enabled ? 1u : 0u};
     constants.identity = {storage->generation, UINT(inputs.rendered_frame_id), UINT(inputs.rendered_frame_id >> 32u), history ? 1u : 0u};
-    constants.options = {inputs.active_view_mask & 15u, storage->maximum_depth, 0, 0}; constants.views = inputs.views;
+    constants.options = {inputs.active_view_mask & 15u, storage->maximum_depth, 0, 0}; std::ranges::copy(inputs.views, constants.views);
     std::memcpy(storage->mapped + offset, &constants, sizeof(constants));
     auto *members = reinterpret_cast<GpuMember *>(storage->mapped + offset + storage->snapshot_offsets[0]);
     if (!storage->members_cpu.empty())
@@ -529,7 +523,7 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
         prepared->read_refs ? inputs.proxy_refs.resource : nullptr};
     constexpr std::array<std::uint32_t, 6> strides{16, 16, 48, 0, 0, 16};
     for (std::uint32_t i = 0; i < srvs.size(); ++i)
-        Srv(storage->device.Get(), srvs[i], strides[i], storage->Cpu(slot, 5 + i));
+        Srv(storage->device.Get(), srvs[i], strides[i], storage->Cpu(slot, HlodSrvPreviousGroups + i));
     Impl::Pending pending; pending.graph = &graph; pending.storage = storage; pending.slot = slot;
     pending.previous = previous_slot; pending.frame_id = inputs.rendered_frame_id;
     pending.static_generation = inputs.static_scene_generation; pending.enabled = enabled; pending.uploaded = !storage->metadata_ready;

@@ -26,24 +26,9 @@ struct HdrPostSettings
     DirectX::XMFLOAT4 grade_contrast{1, 1, 1, 0};
     DirectX::XMFLOAT4 grade_gain{1, 1, 1, 0};
 };
-// b0/space17; matrix and camera position use the same camera-relative basis.
-// Motion UV is previous unjittered UV minus current unjittered UV.
-struct alignas(16) HdrPostConstants
-{
-    DirectX::XMFLOAT4X4 inverse_jittered_view_projection{};
-    DirectX::XMFLOAT4 camera_relative_position{};
-    DirectX::XMFLOAT4 camera_forward{};
-    DirectX::XMFLOAT4 render_size{}, output_size{}, jitter_uv{};
-    DirectX::XMFLOAT4 frame_parameters{}; // Actual render dt seconds, history valid, shutter ratio, grade sharpening.
-    DirectX::XMFLOAT4 lens{}; // Per-view target distance, focal length, f-number, sensor width; metres except f-number.
-    DirectX::XMFLOAT4 grade_lift{}, grade_contrast{}, grade_gain{};
-    DirectX::XMFLOAT4 effect_parameters{}; // Max CoC radius pixels, log shaper range, reference frame dt, shutter degrees.
-    DirectX::XMUINT4 options{}; // Motion taps, transparent guides enabled, LUT edge, DoF enabled.
-    DirectX::XMFLOAT4X4 previous_unjittered_view_projection{}; // Absolute-world VP; sky projects directions with w=0.
-};
-static_assert(sizeof(HdrPostConstants) == 320);
-static_assert(offsetof(HdrPostConstants, render_size) == 96);
-static_assert(offsetof(HdrPostConstants, previous_unjittered_view_projection) == 256);
+#define HS_HDR_POST_NATIVE
+#include "../../../Content/Shaders/hdr_post_abi.hlsli"
+#undef HS_HDR_POST_NATIVE
 struct HdrPostResource { ResourceVersion version; ID3D12Resource *resource{}; };
 struct HdrPostInputs
 {

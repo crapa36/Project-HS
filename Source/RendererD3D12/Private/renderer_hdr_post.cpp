@@ -17,7 +17,7 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr std::uint32_t kSrvCount = 14, kUavCount = 6, kTableSize = kSrvCount + kUavCount;
+constexpr std::uint32_t kSrvCount = HdrPostSrvCount, kUavCount = HdrPostUavCount, kTableSize = kSrvCount + kUavCount;
 constexpr std::uint32_t kPhaseCount = 6, kConstantStride = 512;
 constexpr std::uint32_t kLutEdge = 33;
 constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R16G16B16A16_FLOAT, kGuide = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -174,16 +174,17 @@ struct HdrPostTargets
             inputs.transparent_guides_enabled ? inputs.transparent_classification.resource : nullptr,
             textures[Guide].resource.Get(), textures[CoC].resource.Get(), textures[Dilated].resource.Get(), textures[Lut].resource.Get(),
             settings.motion_blur != GraphicsMotionBlur::Off ? inputs.normal.resource : nullptr, textures[Normal].resource.Get()};
-        constexpr std::array<DXGI_FORMAT, kSrvCount> formats{kColor, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT,
-            DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
-            kColor, kGuide, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, kColor, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_FLOAT};
+        constexpr std::array<DXGI_FORMAT, kSrvCount> formats{
+#define HS_HDR_POST_FORMAT(name, slot, type, format) format,
+            HS_HDR_POST_SRVS(HS_HDR_POST_FORMAT)};
         for (std::uint32_t index = 0; index < kSrvCount; ++index)
-            Srv(resources[index], formats[index], index == 11, Cpu(inputs.frame_slot, phase, index));
+            Srv(resources[index], formats[index], index == HdrPostSrvGradeLut, Cpu(inputs.frame_slot, phase, index));
         const std::array<ID3D12Resource *, kUavCount> outputs{colorOutput, textures[Guide].resource.Get(),
             textures[CoC].resource.Get(), textures[Dilated].resource.Get(), textures[Lut].resource.Get(), textures[Normal].resource.Get()};
-        constexpr std::array<DXGI_FORMAT, kUavCount> outputFormats{kColor, kGuide, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, kColor, DXGI_FORMAT_R16G16_FLOAT};
+        constexpr std::array<DXGI_FORMAT, kUavCount> outputFormats{HS_HDR_POST_UAVS(HS_HDR_POST_FORMAT)};
+#undef HS_HDR_POST_FORMAT
         for (std::uint32_t index = 0; index < kUavCount; ++index)
-            Uav(outputs[index], outputFormats[index], index == 4, Cpu(inputs.frame_slot, phase, kSrvCount + index));
+            Uav(outputs[index], outputFormats[index], index == HdrPostUavLutOutput, Cpu(inputs.frame_slot, phase, kSrvCount + index));
     }
     auto Execute(std::uint32_t slot, std::uint32_t phase, ViewExtent active, const HdrPostTargets *lease)
     {
@@ -280,17 +281,17 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
             if (auto supported = CheckFormat(device, kFormats[index], index == Lut); !supported) return supported;
             if (auto created = CreateTexture(allocator, outputCapacity, kFormats[index], index == Lut, next->textures[index]); !created) return created;
         }
-    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, 17, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, 17, 0}};
+    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, kHdrPostRegisterSpace, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, kHdrPostRegisterSpace, 0}};
     D3D12_ROOT_PARAMETER parameters[3]{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, 17};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, kHdrPostRegisterSpace};
     parameters[1].ParameterType = parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {1, &ranges[0]}; parameters[2].DescriptorTable = {1, &ranges[1]};
     D3D12_STATIC_SAMPLER_DESC sampler{}; sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS; sampler.MaxLOD = D3D12_FLOAT32_MAX;
     sampler.MaxAnisotropy = 1;
-    sampler.RegisterSpace = 17; sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    sampler.RegisterSpace = kHdrPostRegisterSpace; sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC root{}; root.NumParameters = 3; root.pParameters = parameters;
     root.NumStaticSamplers = 1; root.pStaticSamplers = &sampler;
     ComPtr<ID3DBlob> signature, diagnostics;

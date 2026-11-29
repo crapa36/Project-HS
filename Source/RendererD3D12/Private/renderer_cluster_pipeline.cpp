@@ -20,7 +20,7 @@ Result D3D12Renderer::Impl::CreateClusterPipelines(const RendererConfig &pipelin
     parameters[2].DescriptorTable = {2, ranges};
     parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[3].Descriptor = {1, 6, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    D3D12_DESCRIPTOR_RANGE1 hlod_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 25,
+    D3D12_DESCRIPTOR_RANGE1 hlod_range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, HS_HLOD_EXPORT_LEAVES_REGISTER, kHlodRegisterSpace,
         D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0};
     parameters[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[4].DescriptorTable = {1, &hlod_range};
