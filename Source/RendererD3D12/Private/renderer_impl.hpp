@@ -2072,7 +2072,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> particle_compute_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_pipeline;
     ComPtr<ID3D12PipelineState> visibility_retest_pipeline;
-    ComPtr<ID3D12PipelineState> depth_pyramid_init_pipeline;
     ComPtr<ID3D12PipelineState> depth_pyramid_reduce_pipeline;
     ComPtr<ID3D12PipelineState> skin_cache_pipeline;
     ComPtr<ID3D12PipelineState> skin_bounds_pipeline;

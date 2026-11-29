@@ -126,7 +126,6 @@ constexpr std::array kStaticVisibilityPrograms{
 };
 
 constexpr std::array kDepthPyramidPrograms{
-    ProgramOutput{"depth_pyramid_init_cs.dxil", L"DepthPyramidInitCS", L"cs_6_0"},
     ProgramOutput{"depth_pyramid_reduce_cs.dxil", L"DepthPyramidReduceCS", L"cs_6_0"},
 };
 
