@@ -7888,6 +7888,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             count->Read(visibility_ids_version, Access::ComputeRead);
             count->Read(raster_records_version, Access::ComputeRead);
             visibility_counts_version = count->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
+            // Count parks each pixel's classified variant in the metadata plane;
+            // MaterialScatter reads it back instead of classifying again.
+            gbuffer_metadata_version = count->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
             count_layout.output = visibility_counts_version;
         }
         count->SetExecute([&](RenderPassContext &context) {

@@ -44,6 +44,11 @@ bool HsLoadClassifiedPixel(uint2 pixel, out HsRasterRecord record,
     return HsClassifiedVariant(visibility, record, geometry, variant);
 }
 
+// ClassifyCountCS stores each in-bounds pixel's variant (or this sentinel) in
+// the metadata plane, which nothing reads before Material.Resolve rewrites it.
+// ClassifyScatterCS then skips the record, geometry and vertex loads.
+static const uint HsClassifyUnclassified = 0xffffffffu;
+
 groupshared uint HsClassifyGroupCounts[HsVisibilityVariantCount];
 groupshared uint HsClassifyGroupOffsets[HsVisibilityVariantCount];
 
@@ -58,6 +63,8 @@ void ClassifyCountCS(uint3 dispatchId : SV_DispatchThreadID,
     HsRasterRecord record;
     uint variant;
     const bool valid = HsLoadClassifiedPixel(dispatchId.xy, record, variant);
+    if (HsVisibilityPixelInBounds(dispatchId.xy))
+        HsSurfaceMetaWrite[dispatchId.xy] = valid ? variant : HsClassifyUnclassified;
     if (valid)
     {
         uint ignored;
@@ -110,9 +117,9 @@ void ClassifyScatterCS(uint3 dispatchId : SV_DispatchThreadID,
     }
     GroupMemoryBarrierWithGroupSync();
 
-    HsRasterRecord record;
-    uint variant;
-    const bool valid = HsLoadClassifiedPixel(dispatchId.xy, record, variant);
+    const uint variant = HsVisibilityPixelInBounds(dispatchId.xy)
+        ? HsSurfaceMetaWrite[dispatchId.xy] : HsClassifyUnclassified;
+    const bool valid = variant < HsVisibilityVariantCount;
     // Material.Resolve writes every classified pixel, so only the rest need
     // the surface clear. A full-screen clear before raster rewrote the planes
     // under every covered pixel, which is nearly all of a top-down view.
