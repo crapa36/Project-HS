@@ -125,6 +125,14 @@ float AoArcIntegral(float h, float n)
 {
     return (cos(n) + 2.0 * h * sin(n) - cos(2.0 * h - n)) * 0.25;
 }
+// Abramowitz & Stegun 4.4.45 sqrt-polynomial arccos (max abs error 6.8e-5 rad),
+// the same family as XeGTAO_FastACos and UE5 acosFast, replacing per-slice acos/atan2.
+float AoFastAcos(float x)
+{
+    const float ax = min(abs(x), 1.0);
+    const float r = mad(mad(mad(-0.0187293, ax, 0.0742610), ax, -0.2121144), ax, 1.5707288) * sqrt(1.0 - ax);
+    return x >= 0.0 ? r : AoPi - r;
+}
 float AoPackOct(float2 oct)
 {
     const uint2 q = uint2(round(saturate(oct * 0.5 + 0.5) * 2047.0));
@@ -143,6 +151,9 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
     float radiusSquared = radius * radius;
     float falloffStart = radius * saturate(AoParameters.z);
     float falloffRange = max(radius - falloffStart, 1e-4);
+    // 1 - saturate((d - start) / range) as one mad per sample.
+    const float falloffMul = -rcp(falloffRange);
+    const float falloffAdd = 1.0 - falloffStart * falloffMul;
     float3 view = normalize(-g.position);
     float3 normal = normalize(mul(float4(g.normal, 0.0), AoWorldToView).xyz);
     float2 radiusPixels = abs(float2(AoProjection[0][0], AoProjection[1][1])) *
@@ -152,21 +163,33 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
     float phase = AoRandom(pixel, AoFrameInfo.y * 13u + 0xa511e9b3u);
     float visibility = 0.0;
     float3 bentAccum = 0.0;
+    const float invSteps = rcp(float(steps));
+    const float sliceAngle = AoPi / float(slices);
+    const float2 inverseProjection = rcp(max(abs(float2(AoProjection[0][0], AoProjection[1][1])), 1e-6));
+    // Slice directions advance by a fixed rotation instead of a sin/cos pair per slice.
+    const float2 sliceRotation = float2(cos(sliceAngle), sin(sliceAngle));
+    const float firstPhi = rotation + 0.5 * sliceAngle;
+    float2 nextDirection = float2(cos(firstPhi), sin(firstPhi));
     [loop] for (uint slice = 0; slice < slices; ++slice)
     {
-        float phi = rotation + (float(slice) + 0.5) * (AoPi / float(slices));
-        float2 direction = float2(cos(phi), sin(phi));
-        float3 tangent = float3(direction.x / max(abs(AoProjection[0][0]), 1e-6),
-                                -direction.y / max(abs(AoProjection[1][1]), 1e-6), 0.0);
+        const float2 direction = nextDirection;
+        nextDirection = float2(direction.x * sliceRotation.x - direction.y * sliceRotation.y,
+                               direction.x * sliceRotation.y + direction.y * sliceRotation.x);
+        float3 tangent = float3(direction.x * inverseProjection.x, -direction.y * inverseProjection.y, 0.0);
         tangent = normalize(tangent - view * dot(tangent, view));
-        float3 axis = normalize(cross(tangent, view));
+        // tangent and view are orthonormal, so their cross product is already unit length.
+        float3 axis = cross(tangent, view);
         float3 projectedNormal = normal - axis * dot(normal, axis);
         float projectedLength = length(projectedNormal);
         if (projectedLength < 1e-5) continue;
         projectedNormal /= projectedLength;
-        float n = atan2(dot(projectedNormal, tangent), dot(projectedNormal, view));
-        // Negative and positive slice sides have opposite hemisphere limits.
-        float hemisphere = sin(clamp(n, -AoPi * 0.5, AoPi * 0.5));
+        // projectedNormal lies in the orthonormal (view, tangent) plane: these are cos(n) and sin(n).
+        const float cosN = clamp(dot(projectedNormal, view), -1.0, 1.0);
+        const float sinN = clamp(dot(projectedNormal, tangent), -1.0, 1.0);
+        const float n = sinN >= 0.0 ? AoFastAcos(cosN) : -AoFastAcos(cosN);
+        // Negative and positive slice sides have opposite hemisphere limits:
+        // sin(clamp(n, -pi/2, pi/2)) without a transcendental.
+        float hemisphere = cosN >= 0.0 ? sinN : (sinN >= 0.0 ? 1.0 : -1.0);
         float2 lowHorizon = float2(hemisphere, -hemisphere);
         float2 horizon = -1.0;
         float2 pixelRadius = direction * radiusPixels;
@@ -176,7 +199,7 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
         {
             // R1 step stratification follows Intel XeGTAO (MIT, Copyright 2016-2021 Intel Corporation).
             float stepPhase = frac(phase + float(slice + step * steps) * 0.6180339887498948);
-            float s = (float(step) + stepPhase) / float(steps);
+            float s = (float(step) + stepPhase) * invSteps;
             float2 offset = pixelRadius * lerp(minOffset, 1.0, s * s);
             [unroll] for (uint side = 0; side < 2; ++side)
             {
@@ -192,17 +215,21 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
                 if (distanceSquared < 1e-8 || distanceSquared >= radiusSquared) continue;
                 float inverseDistance = rsqrt(distanceSquared);
                 float distance = distanceSquared * inverseDistance;
-                float weight = 1.0 - saturate((distance - falloffStart) / falloffRange);
-                float cosHorizon = lerp(lowHorizon[side], dot(delta * inverseDistance, view), weight);
+                float weight = saturate(mad(distance, falloffMul, falloffAdd));
+                float cosHorizon = lerp(lowHorizon[side], dot(delta, view) * inverseDistance, weight);
                 horizon[side] = max(horizon[side], cosHorizon);
             }
         }
-        float h0 = clamp(-acos(clamp(horizon.x, -1.0, 1.0)), n - AoPi * 0.5, n + AoPi * 0.5);
-        float h1 = clamp( acos(clamp(horizon.y, -1.0, 1.0)), n - AoPi * 0.5, n + AoPi * 0.5);
-        visibility += projectedLength * (AoArcIntegral(h0, n) + AoArcIntegral(h1, n));
+        float h0 = clamp(-AoFastAcos(horizon.x), n - AoPi * 0.5, n + AoPi * 0.5);
+        float h1 = clamp( AoFastAcos(horizon.y), n - AoPi * 0.5, n + AoPi * 0.5);
+        // AoArcIntegral(h0, n) + AoArcIntegral(h1, n), sharing one sincos per horizon.
+        float sin0, cos0, sin1, cos1;
+        sincos(2.0 * h0 - n, sin0, cos0);
+        sincos(2.0 * h1 - n, sin1, cos1);
+        visibility += projectedLength * (0.25 * (2.0 * cosN + 2.0 * (h0 + h1) * sinN - cos0 - cos1));
         const float span = max(h1 - h0, 0.0);
-        const float c_v = 0.5 * (span * cos(n) + 0.5 * (sin(2.0 * h1 - n) - sin(2.0 * h0 - n)));
-        const float c_t = 0.5 * (span * sin(n) - 0.5 * (cos(2.0 * h1 - n) - cos(2.0 * h0 - n)));
+        const float c_v = 0.5 * (span * cosN + 0.5 * (sin1 - sin0));
+        const float c_t = 0.5 * (span * sinN - 0.5 * (cos1 - cos0));
         bentAccum += projectedLength * (c_v * view + c_t * tangent);
     }
     const float bentLen2 = dot(bentAccum, bentAccum);
@@ -275,6 +302,8 @@ void GTAOTemporalCS(uint3 dispatch : SV_DispatchThreadID)
             [unroll] for (int y = -1; y <= 1; ++y)
             [unroll] for (int x = -1; x <= 1; ++x)
             {
+                // The centre is current itself, which already seeds lo/hi.
+                if (x == 0 && y == 0) continue;
                 float4 neighbour = AoRaw.Load(int3(AoClampPixel(pixel + int2(x, y), AoSize.xy), 0));
                 if (neighbour.y <= 0.0 || abs(neighbour.y - current.y) > max(0.01, current.y * AoFilterParameters.x) ||
                     dot(HsDecodeSurfaceNormal(AoUnpackOct(neighbour.z)), g.normal) < AoFilterParameters.y) continue;
@@ -305,6 +334,7 @@ void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
         int radius = int(AoSampleCounts.w);
         float sum = 0.0, weightSum = 0.0;
         float3 bentSum = 0.0;
+        const float depthWeightScale = -rcp(max(0.01, g.position.z * AoFilterParameters.w));
         [loop] for (int y = -radius; y <= radius; ++y)
         [loop] for (int x = -radius; x <= radius; ++x)
         {
@@ -314,9 +344,11 @@ void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
             if (sample.y <= 0.0) continue;
             float2 delta = float2(p) - samplePixel;
             float spatial = exp2(-0.75 * dot(delta, delta));
-            float depthWeight = exp2(-abs(sample.y - g.position.z) /
-                                    max(0.01, g.position.z * AoFilterParameters.w));
-            float normalWeight = pow(saturate(dot(HsDecodeSurfaceNormal(AoUnpackOct(sample.z)), g.normal)), 16.0);
+            float depthWeight = exp2(abs(sample.y - g.position.z) * depthWeightScale);
+            // pow(x, 16) by repeated squaring instead of exp2/log2.
+            float normalCos = saturate(dot(HsDecodeSurfaceNormal(AoUnpackOct(sample.z)), g.normal));
+            normalCos *= normalCos; normalCos *= normalCos; normalCos *= normalCos;
+            float normalWeight = normalCos * normalCos;
             float weight = spatial * depthWeight * normalWeight;
             sum += sample.x * weight;
             bentSum += HsDecodeSurfaceNormal(AoUnpackOct(sample.w)) * weight;
