@@ -434,6 +434,7 @@ Result D3D12Renderer::Impl::CreateClusterViewResources(ClusterViewRuntime &targe
             if (!frame.page_upload_residency) return ClusterFailure("Could not account cluster view page upload.");
             admission.Complete();
             frame.snapshot = pages;
+            frame.page_table_current = false;
         }
         D3D12_DESCRIPTOR_HEAP_DESC heap{};
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;

@@ -4,6 +4,7 @@
 #include <hs/core/cooked_format.hpp>
 
 #include <bit>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <tuple>
@@ -218,12 +219,24 @@ Result D3D12Renderer::Impl::CaptureClusterFrame(std::uint32_t frame_slot)
     if (runtime.content_generation != resource_generation_id || runtime.epoch == UINT64_MAX)
         return StreamFailure("Cluster residency generation/epoch is invalid.");
     frame.epoch = ++runtime.epoch;
-    frame.snapshot = runtime.cpu.pages;
+    auto &next = frame.snapshot_scratch;
+    next.assign(runtime.cpu.pages.begin(), runtime.cpu.pages.end());
     const auto &previous_versions = owned_views.at(active_view_id.value)->previous_geometry_page_versions;
-    for (auto &page : frame.snapshot)
+    for (auto &page : next)
         if (page.resident && page.physical_page_slot < kGeometryPageCapacity &&
             previous_versions[page.physical_page_slot] == page.page_version)
             page.draw_flags |= kGeometryPreviousPage;
+    // Steady-state residency leaves the table unchanged; this slot's GPU copy
+    // is already current, so the frame needs no page-table copy pass.
+    if (frame.page_table_current && next.size() == frame.snapshot.size() &&
+        (next.empty() || std::memcmp(next.data(), frame.snapshot.data(),
+            next.size() * sizeof(GpuClusterPage)) == 0))
+    {
+        frame.page_upload_pending = false;
+        return Result::Success();
+    }
+    frame.snapshot.swap(next);
+    frame.page_table_current = false;
     void *mapped{};
     const D3D12_RANGE no_read{};
     const auto hr = frame.page_upload.resource->Map(0, &no_read, &mapped);
@@ -251,6 +264,7 @@ void D3D12Renderer::Impl::MarkClusterFrameUse(std::uint32_t frame_slot,
     auto &runtime = *cluster_runtime;
     auto &frame = runtime.frames[frame_slot];
     frame.completion = completion;
+    if (frame.page_upload_pending) frame.page_table_current = true;
     frame.page_upload_pending = false;
     for (auto &cut : frame.cuts) cut.completion = completion;
     // Conservatively retain every resident descriptor in this immutable frame
