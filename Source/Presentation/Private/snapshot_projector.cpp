@@ -1,4 +1,5 @@
 #include <hs/presentation/projector.hpp>
+#include <hs/presentation/ui_layout.hpp>
 #include <hs/render_data/render_snapshot_storage.hpp>
 #include <hs/render_data/terrain_source_constants.hpp>
 #include <hs/core/result.hpp>
@@ -1812,13 +1813,13 @@ void ProjectTickUi(const TickReadView &model,
         }
         else
         {
-            constexpr std::array<std::string_view, 4> labels{
+            constexpr std::array<std::string_view, ui_layout::kMainMenuButtonCount> labels{
                 "시작", "컬렉션", "설정", "종료"};
             for (std::size_t index = 0; index < labels.size(); ++index)
             {
-                add_ui(UiModel::Kind::Button,
-                       {760.0f, 270.0f + static_cast<float>(index) * 150.0f},
-                       {400, 92}, 0xFF34495Eu, labels[index], 1.0f, 34);
+                const auto rect = ui_layout::MainMenuButton(index);
+                add_ui(UiModel::Kind::Button, rect.Anchor(), rect.Size(),
+                       0xFF34495Eu, labels[index], 1.0f, 34);
             }
         }
     }
@@ -1975,7 +1976,8 @@ void ProjectTickUi(const TickReadView &model,
             ? probe.relic_rerolls_remaining : probe.level_rerolls_remaining;
         const bool can_reroll = rerolls && probe.card_count;
         add_ui(can_reroll ? UiModel::Kind::Button : UiModel::Kind::Text,
-               {760, 790}, {400, 72}, can_reroll ? 0xFF5A4050u : 0xFF687080u,
+               ui_layout::kSelectionReroll.Anchor(), ui_layout::kSelectionReroll.Size(),
+               can_reroll ? 0xFF5A4050u : 0xFF687080u,
                std::format("재추첨 {}", rerolls));
     }
     else if (probe.phase == SessionPhase::StatAllocation)
@@ -1997,12 +1999,12 @@ void ProjectTickUi(const TickReadView &model,
         {
             add_ui(UiModel::Kind::Panel, {660, 300}, {600, 480}, 0xE0181D28u,
                    "일시정지", 1.0f, 38);
-            add_ui(UiModel::Kind::Button, {760, 420}, {400, 72}, 0xFF34495Eu,
-                   "계속", 1.0f, 28);
-            add_ui(UiModel::Kind::Button, {760, 520}, {400, 72}, 0xFF34495Eu,
-                   "설정", 1.0f, 28);
-            add_ui(UiModel::Kind::Button, {760, 620}, {400, 72}, 0xFF5A4050u,
-                   "게임 종료", 1.0f, 28);
+            add_ui(UiModel::Kind::Button, ui_layout::PauseButton(0).Anchor(),
+                   ui_layout::PauseButton(0).Size(), 0xFF34495Eu, "계속", 1.0f, 28);
+            add_ui(UiModel::Kind::Button, ui_layout::PauseButton(1).Anchor(),
+                   ui_layout::PauseButton(1).Size(), 0xFF34495Eu, "설정", 1.0f, 28);
+            add_ui(UiModel::Kind::Button, ui_layout::PauseButton(2).Anchor(),
+                   ui_layout::PauseButton(2).Size(), 0xFF5A4050u, "게임 종료", 1.0f, 28);
             add_ui(UiModel::Kind::Text, {760, 710}, {400, 32}, 0xFFB8C2D0u,
                    "Esc: 계속", 1.0f, 20);
         }

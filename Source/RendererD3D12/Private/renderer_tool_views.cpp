@@ -106,7 +106,7 @@ Result D3D12Renderer::ConfigureView(const RenderViewConfiguration &configuration
 Result D3D12Renderer::Impl::PrepareToolViews(std::span<const RenderViewSample> samples)
 {
     if (samples.empty()) return ViewFailure("A tool frame requires at least one prepared view.");
-    if (native_input_phase && std::ranges::none_of(samples, [](const auto &s) { return s.id == kMainRenderViewId; }))
+    if (native_input_phase != NativeInputPhase::Idle && std::ranges::none_of(samples, [](const auto &s) { return s.id == kMainRenderViewId; }))
         return ViewFailure("An outstanding Main input token requires its Main view.");
     for (auto current = samples.begin(); current != samples.end(); ++current)
     {

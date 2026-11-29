@@ -1,4 +1,5 @@
 #include <hs/presentation/projector.hpp>
+#include <hs/presentation/ui_layout.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -299,12 +300,12 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
                                    Float2 cursor_normalized,
                                    const GraphicsSettingsUiModel *graphics_ui)
 {
-    const auto cursor = Float2{(cursor_normalized.x + 1.0f) * 960.0f,
-                               (1.0f - cursor_normalized.y) * 540.0f};
+    const auto cursor = ToReferenceUiPixels(cursor_normalized);
     const auto clicked = [&](float x, float y, float width, float height) {
         return cursor.x >= x && cursor.x <= x + width &&
                cursor.y >= y && cursor.y <= y + height;
     };
+    const auto in = [&](const UiRect &rect) { return rect.Contains(cursor); };
     const auto action = [](UiActionKind kind, std::uint8_t value = 0,
                            std::uint8_t secondary = 0) {
         return UiInteraction{UiAction{kind, value, secondary}, std::nullopt};
@@ -397,10 +398,10 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
         }
         else
         {
-            if (clicked(760, 270, 400, 92)) return action(UiActionKind::StartSession);
-            if (clicked(760, 420, 400, 92)) { ui.page = UiPage::Collection; return {}; }
-            if (clicked(760, 570, 400, 92)) { ui.page = UiPage::MainMenuSettings; return {}; }
-            if (clicked(760, 720, 400, 92)) return action(UiActionKind::Quit);
+            if (in(ui_layout::MainMenuButton(0))) return action(UiActionKind::StartSession);
+            if (in(ui_layout::MainMenuButton(1))) { ui.page = UiPage::Collection; return {}; }
+            if (in(ui_layout::MainMenuButton(2))) { ui.page = UiPage::MainMenuSettings; return {}; }
+            if (in(ui_layout::MainMenuButton(3))) return action(UiActionKind::Quit);
         }
     }
     if (probe.phase == SessionPhase::CardSelection ||
@@ -408,7 +409,7 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
     {
         const auto rerolls = probe.phase == SessionPhase::RelicSelection
             ? probe.relic_rerolls_remaining : probe.level_rerolls_remaining;
-        if (clicked(760, 790, 400, 72))
+        if (in(ui_layout::kSelectionReroll))
             return rerolls && probe.card_count ? action(UiActionKind::Reroll) : UiInteraction{};
         for (std::uint8_t index = 0; index < probe.card_count; ++index)
             if (clicked(360.0f + index * 420.0f, 300, 360, 420))
@@ -471,9 +472,9 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
     }
     if (probe.phase == SessionPhase::Paused && ui.page == UiPage::Root)
     {
-        if (clicked(760, 420, 400, 72)) return action(UiActionKind::Resume);
-        if (clicked(760, 520, 400, 72)) { ui.page = UiPage::PauseSettings; return {}; }
-        if (clicked(760, 620, 400, 72)) return action(UiActionKind::Quit);
+        if (in(ui_layout::PauseButton(0))) return action(UiActionKind::Resume);
+        if (in(ui_layout::PauseButton(1))) { ui.page = UiPage::PauseSettings; return {}; }
+        if (in(ui_layout::PauseButton(2))) return action(UiActionKind::Quit);
     }
     if (probe.phase == SessionPhase::Victory || probe.phase == SessionPhase::Defeat)
         return action(UiActionKind::ReturnToMainMenu);
