@@ -493,6 +493,8 @@ in the full run; these final two passed separately under GPU validation.
 - Behavior: `FixedStepClock` drops whole ticks beyond the 4-tick catch-up budget. A stall no longer holds rendering until the backlog is replayed. `AdvanceResult::debt` and the NativeInputFrame debt gate are gone.
 - Verified on Linux clang only: determinism oracle unchanged, clock test logic. MSVC build, verify-core and combat suites not run.
 
+**Meadow sun (2026-11-29).** `kEnvironmentSunIlluminanceLux` is 6000 (was 4300); probes and static shadow pages rebake from it. Visual comparison in `Docs/visual_quality_iteration_ko.md` (2nd cycle, global sun).
+
 **Docs implementation pass (2026-11-29).**
 - R-02: feature ABI headers now exist for lighting probe, local probe, HDR post, reconstruction guides, virtual shadow, layered translucency and HLOD (`*_abi.hlsli`). Each header is registered in CMake STATIC_INPUTS and in the RenderMaterialShader hash inputs.
 - A22: `display_tick` is computed once in `render_thread.cpp` and passed to the three VFX adapter consumers.
