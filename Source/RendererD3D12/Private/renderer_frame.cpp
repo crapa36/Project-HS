@@ -1154,9 +1154,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             // RenderAllViews sets this ID once before its sequential view loop;
             // a submitted first view publishes the matching canonical skin frame.
             bool committed_package_choice{};
+            const auto *current_range = impl_->canonical_skin_current
+                ? impl_->canonical_skin_current->vertex_ranges.Find(key) : nullptr;
             if (impl_->canonical_skin_current &&
                 impl_->canonical_skin_current->package_id == impl_->active_render_package_id)
-                if (const auto *committed = impl_->canonical_skin_current->vertex_ranges.Find(key))
+                if (const auto *committed = current_range)
                     for (std::uint16_t lod = 0; lod < asset.geometry_lods.size(); ++lod)
                     {
                         const GeometryPageGpu &page = lod == 0
@@ -1180,7 +1182,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (selected && impl_->canonical_skin_current)
             {
                 std::uint16_t previous_lod{};
-                if (const auto *previous = impl_->canonical_skin_current->vertex_ranges.Find(key))
+                if (const auto *previous = current_range)
                     for (std::uint16_t lod = 1; lod < asset.geometry_lods.size(); ++lod)
                     {
                         const auto &page = impl_->monster_reduced_geometry[family][lod - 1u];
@@ -1216,7 +1218,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ordered_instances.push_back(canonical_instances[source_index]);
             ordered_monster_lods.push_back(selected_monster_lods[source_index]);
         }
-        prepared_scene.instance_lookup.Update(ordered_instances);
+        // Only fresnel shells read it; Update revalidates by id when they return.
+        if (!typed_fresnels.empty()) prepared_scene.instance_lookup.Update(ordered_instances);
         auto &attachment_ids = prepared_scene.skin_attachment_ids;
         attachment_ids.clear();
         attachment_ids.reserve(typed_fresnels.size() + typed_entity_surfaces.size());
@@ -2879,7 +2882,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             std::abs(view_position.y) - view_position.z * vfx_tangent_y > source.radius * vfx_plane_y_scale) on_screen = false;
         light_candidates.push_back({&source, on_screen ? std::min(1.0f, source.radius * source.radius / (distance * distance)) : 0.0f});
     }
-    std::sort(light_candidates.begin(), light_candidates.end(), [](const auto &a, const auto &b) {
+    // Total order (ends on stable_id) and one light per candidate: only the
+    // selected prefix needs ordering.
+    const auto light_prefix = light_candidates.begin() + static_cast<std::ptrdiff_t>(
+        std::min<std::size_t>(light_candidates.size(), vfx_light_limit));
+    std::partial_sort(light_candidates.begin(), light_prefix, light_candidates.end(), [](const auto &a, const auto &b) {
         if (a.light->importance != b.light->importance) return a.light->importance > b.light->importance;
         if (a.screen_area != b.screen_area) return a.screen_area > b.screen_area;
         return a.light->stable_id < b.light->stable_id;
@@ -7044,13 +7051,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             bind_compute(list);
             list->SetPipelineState(impl_->skin_cache_pipeline.Get());
+            // Family-major order keeps source and palette constant over long
+            // runs; root bindings persist across dispatches.
+            const auto skin_vertices_base = frame.skin_cache_vertices.resource
+                ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
+            bool skin_roots_bound = false;
+            D3D12_GPU_VIRTUAL_ADDRESS bound_source{}, bound_palette{};
             for (const auto &dispatch : skin_dispatches)
             {
-                list->SetComputeRootShaderResourceView(16, dispatch.source);
-                list->SetComputeRootShaderResourceView(17, dispatch.palette);
+                if (!skin_roots_bound || dispatch.source != bound_source)
+                    list->SetComputeRootShaderResourceView(16, bound_source = dispatch.source);
+                if (!skin_roots_bound || dispatch.palette != bound_palette)
+                    list->SetComputeRootShaderResourceView(17, bound_palette = dispatch.palette);
+                skin_roots_bound = true;
                 list->SetComputeRootUnorderedAccessView(
-                    3, frame.skin_cache_vertices.resource->GetGPUVirtualAddress() +
-                           dispatch.output);
+                    3, skin_vertices_base + dispatch.output);
                 list->SetComputeRoot32BitConstants(
                     6, static_cast<UINT>(dispatch.constants.size()), dispatch.constants.data(), 0);
                 list->Dispatch((dispatch.vertex_count + 63u) / 64u, 1, 1);
@@ -7059,15 +7074,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             // reduction reads it back through the same UAV root binding.
             context.UavBarrier(skin_cache_buffer);
             list->SetPipelineState(impl_->skin_bounds_pipeline.Get());
+            const auto skin_bounds_base = frame.skin_cache_bounds.resource
+                ? frame.skin_cache_bounds.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
             for (const auto &dispatch : skin_dispatches)
             {
                 if (!dispatch.reduce_bounds) continue;
-                list->SetComputeRootUnorderedAccessView(
-                    3, frame.skin_cache_vertices.resource->GetGPUVirtualAddress() +
-                           dispatch.output);
-                list->SetComputeRootUnorderedAccessView(
-                    21, frame.skin_cache_bounds.resource->GetGPUVirtualAddress() +
-                            dispatch.bounds);
+                list->SetComputeRootUnorderedAccessView(3, skin_vertices_base + dispatch.output);
+                list->SetComputeRootUnorderedAccessView(21, skin_bounds_base + dispatch.bounds);
                 list->SetComputeRoot32BitConstants(
                     6, static_cast<UINT>(dispatch.constants.size()),
                     dispatch.constants.data(), 0);
