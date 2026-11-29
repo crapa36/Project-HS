@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <unordered_set>
 #include <utility>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -102,20 +103,16 @@ void ValidateHierarchyId(std::string_view id, std::string_view suffix)
     Require(!separator, "empty page ID suffix");
 }
 
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint32_t value)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "write range");
-    for (std::size_t lane = 0; lane < 4; ++lane)
-        bytes[offset + lane] = std::byte((value >> (lane * 8)) & 255u);
+    detail::PutLe(bytes, offset, value, width);
 }
 
-std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset)
+std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && 4 <= bytes.size() - offset, "read range");
-    std::uint32_t value = 0;
-    for (std::size_t lane = 0; lane < 4; ++lane)
-        value |= std::to_integer<std::uint32_t>(bytes[offset + lane]) << (lane * 8);
-    return value;
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
 }
 
 void WriteBounds(std::span<std::byte> bytes, std::size_t offset, const GeometryBounds &bounds)

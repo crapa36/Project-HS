@@ -10,6 +10,7 @@
 #include <cstring>
 #include <limits>
 #include <unordered_set>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -165,20 +166,16 @@ void Require(bool condition, std::string_view reason)
     if (!condition) throw std::runtime_error("environment material: " + std::string(reason));
 }
 
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint32_t value,
-         std::size_t width)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    for (std::size_t i = 0; i < width; ++i)
-        bytes[offset + i] = std::byte((value >> (i * 8)) & 0xff);
+    detail::PutLe(bytes, offset, value, width);
 }
 
 std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
-                  std::size_t width)
+                  std::size_t width = 4)
 {
-    std::uint32_t value = 0;
-    for (std::size_t i = 0; i < width; ++i)
-        value |= std::to_integer<std::uint32_t>(bytes[offset + i]) << (i * 8);
-    return value;
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
 }
 
 std::string_view ShaderMaterialName(std::string_view id, std::string_view suffix)

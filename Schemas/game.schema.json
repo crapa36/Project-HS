@@ -331,7 +331,7 @@
     "boss_common": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["spawn_warning_seconds", "spawn_location", "preferred_pattern_weight", "other_pattern_weight", "maximum_same_pattern_repeats", "collision_radius", "initial_pattern_delay_seconds", "projectile_range", "projectile_collision_radius", "body_contact_damage", "time_scaling", "affected_by_damage", "affected_by_bleed", "affected_by_burn", "affected_by_slow", "immune_to_pull", "immune_to_push", "immune_to_alignment_move"],
+      "required": ["spawn_warning_seconds", "spawn_location", "preferred_pattern_weight", "other_pattern_weight", "maximum_same_pattern_repeats", "collision_radius", "initial_pattern_delay_seconds", "projectile_range", "projectile_collision_radius"],
       "properties": {
         "spawn_warning_seconds": {"type": "number", "minimum": 0},
         "spawn_location": {"type": "string"},
@@ -341,16 +341,7 @@
         "collision_radius": {"type": "number", "exclusiveMinimum": 0},
         "initial_pattern_delay_seconds": {"type": "number", "minimum": 0},
         "projectile_range": {"type": "number", "minimum": 0},
-        "projectile_collision_radius": {"type": "number", "exclusiveMinimum": 0},
-        "body_contact_damage": {"type": "boolean"},
-        "time_scaling": {"type": "boolean"},
-        "affected_by_damage": {"type": "boolean"},
-        "affected_by_bleed": {"type": "boolean"},
-        "affected_by_burn": {"type": "boolean"},
-        "affected_by_slow": {"type": "boolean"},
-        "immune_to_pull": {"type": "boolean"},
-        "immune_to_push": {"type": "boolean"},
-        "immune_to_alignment_move": {"type": "boolean"}
+        "projectile_collision_radius": {"type": "number", "exclusiveMinimum": 0}
       }
     },
     "boss": {
