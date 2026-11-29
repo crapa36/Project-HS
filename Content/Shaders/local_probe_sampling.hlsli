@@ -108,7 +108,8 @@ void HsLocalProbeEvaluateIbl(float3 world,HsProbeGridCell cell,float3 normal,flo
     float total=0;
     if(local_specular && cell.dims.x)
     {
-        const float3 projected_direction=normalize(reflected);
+        // The box projection is invariant to the ray's length, and reflect() of unit vectors is unit.
+        const float3 projected_direction=reflected;
         const uint2 candidates=asuint(HsLocalProbeData[cell.metadata+4u].xy);
         [unroll] for(uint word=0;word<2;++word)
         {
@@ -164,7 +165,8 @@ float3 HsLocalProbeRadiance(float3 world,float3 direction,HsLocalProbeBlend blen
     float3 result=0;
     if(blend.global_weight>0) result=blend.global_weight*HsProbeRadiance(direction);
     if(blend.count==0u) return result;
-    const float3 projected_direction=normalize(direction);
+    // The box projection scales out the ray length; the sampled directions are already unit.
+    const float3 projected_direction=direction;
     [loop] for(uint i=0;i<blend.count;++i)
     {
         const uint id=blend.indices[i];
