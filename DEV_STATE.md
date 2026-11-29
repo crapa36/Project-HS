@@ -493,6 +493,14 @@ in the full run; these final two passed separately under GPU validation.
 - Behavior: `FixedStepClock` drops whole ticks beyond the 4-tick catch-up budget. A stall no longer holds rendering until the backlog is replayed. `AdvanceResult::debt` and the NativeInputFrame debt gate are gone.
 - Verified on Linux clang only: determinism oracle unchanged, clock test logic. MSVC build, verify-core and combat suites not run.
 
+**Docs implementation pass (2026-11-29).**
+- R-02: feature ABI headers now exist for lighting probe, local probe, HDR post, reconstruction guides, virtual shadow, layered translucency and HLOD (`*_abi.hlsli`). Each header is registered in CMake STATIC_INPUTS and in the RenderMaterialShader hash inputs.
+- A22: `display_tick` is computed once in `render_thread.cpp` and passed to the three VFX adapter consumers.
+- D14: no duplicate cold/retained declaration list remains, so no change was made.
+- D18: every candidate diagnostic has a real consumer and was kept. The watch-only checks in `render_graph_validation.cpp` have not been audited yet.
+- VSM metadata raw reads in `shadow_data.hlsli`/`project_hs.hlsl` use `HS_VSM_OFFSET_*` from `virtual_shadow_abi.hlsli`; native static_asserts bind each to offsetof. Probe retained outputs index by `ProbeSrv*` slots.
+- Verified: verify-core passed, and a 600-tick muted GPU-validation smoke exited with rc 0.
+
 **Code audit pass (2026-11-29).** Four module auditors reported 73 findings; each was re-verified against code before fixing. 58 were fixed and 15 skipped. Open items, each still valid in the current code:
 - Rules data: other `SkillDefinition` aliases are still cooked.
 - Gameplay structure: write-only hashed fields (`PlayerState` attack/attack_speed/move_speed/magnet_radius, progression heal pity) are removable only with a checksum oracle update. The remaining hand-written nearest-enemy scans with filters could take a predicate on `NearestEnemy`.
