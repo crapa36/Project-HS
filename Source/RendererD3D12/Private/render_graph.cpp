@@ -679,11 +679,11 @@ struct TopologyValues
     return BarrierSync(access);
 }
 
-// Collects one pass boundary's barriers and submits them in a single native
-// call, as UE5 RDG and Filament do. Separate calls can each flush caches and
-// wait for idle on some drivers. Every planned barrier at one boundary names a
-// distinct resource, so their relative order carries no meaning. Aliasing
-// activations flush first and stay separate calls.
+// Collects pass-boundary barriers and submits them in a single native call, as
+// UE5 RDG and Filament do. Separate calls can each flush caches and wait for
+// idle. A pass's epilogue barriers merge with the next pass's prologue on the
+// same list. Barriers in one call must name distinct resources, so a repeated
+// resource flushes first; aliasing activations also flush and stay separate.
 struct BarrierBatch
 {
     ID3D12GraphicsCommandList *commands{};
@@ -692,8 +692,18 @@ struct BarrierBatch
     std::array<D3D12_TEXTURE_BARRIER, 64> textures;
     std::array<D3D12_RESOURCE_BARRIER, 64> legacy;
     D3D12_GLOBAL_BARRIER global{};
-    UINT buffer_count{}, texture_count{}, legacy_count{};
+    std::array<const void *, 192> resources;
+    UINT buffer_count{}, texture_count{}, legacy_count{}, resource_count{};
     bool has_global{};
+
+    // Call before appending any barrier for `native`.
+    void Touch(const void *native)
+    {
+        for (UINT index = 0; index < resource_count; ++index)
+            if (resources[index] == native) { Flush(); break; }
+        if (resource_count == resources.size()) Flush();
+        resources[resource_count++] = native;
+    }
 
     void Flush()
     {
@@ -720,7 +730,7 @@ struct BarrierBatch
             groups[group_count++].pBufferBarriers = buffers.data();
         }
         if (group_count) enhanced->Barrier(group_count, groups.data());
-        buffer_count = texture_count = 0;
+        buffer_count = texture_count = resource_count = 0;
         has_global = false;
     }
     void Append(const D3D12_BUFFER_BARRIER &barrier)
@@ -2071,6 +2081,8 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 }
                 const auto emit = [&](const PlannedBarrier &barrier) {
                     const auto &resource = g.resources[barrier.resource];
+                    if (resource.native && barrier.operation != BarrierOperation::Alias)
+                        boundary_barriers.Touch(resource.native);
                     if (barrier.operation == BarrierOperation::Uav)
                         EmitUavBarrier(commands, enhanced, barriers, resource, batch.queue, barrier.before, barrier.after, &boundary_barriers);
                     else if (barrier.operation == BarrierOperation::Alias)
@@ -2111,7 +2123,11 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                         commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
                 }
                 for (const auto &barrier : batch.after) emit(barrier);
-                boundary_barriers.Flush();
+                // Epilogue barriers wait for the next pass's prologue unless
+                // something on this list must observe them first.
+                if (batch.external_finish != UINT32_MAX || batch.resolve_timestamps ||
+                    position + 1 == range.end)
+                    boundary_barriers.Flush();
                 if (batch.external_finish != UINT32_MAX && queries && pass_has_queries)
                     commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
                 if (batch.resolve_timestamps)
