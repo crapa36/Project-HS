@@ -257,6 +257,21 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
         }
     }
 
+    // Shadow-view error is distance independent (texel scale x world error), so
+    // the cut only moves when residency does: select it directly, without the
+    // per-view state read/write and crossfade the camera needs.
+    if (view != 0u)
+    {
+        const uint direct = SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
+        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+        {
+            selected[bucket] = source;
+            selected[bucket].MeshFlags &= ~0x120000u;
+            selected[bucket].LodThreshold = 1.0;
+        }
+        return 1u << direct;
+    }
+
     const uint address = (source.InstanceIndex * 4u + view) * 32u;
     const uint4 identity = LodStates.Load4(address);
     const uint4 temporal = LodStates.Load4(address + 16u);
