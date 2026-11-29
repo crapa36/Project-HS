@@ -897,7 +897,7 @@ struct FrameGraphLayout
     SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
     SingleOutputGraphLayout depth_pyramid, final_depth_pyramid;
     RetestGraphLayout retest;
-    SurfacePassGraphLayout gbuffer_retest, surface_resolve;
+    SurfacePassGraphLayout gbuffer_retest, surface_resolve, material_scatter_surface;
     SingleOutputGraphLayout raster_records, material_count;
     DoubleOutputGraphLayout material_prefix, material_scatter;
     LightingGraphLayout lighting;
