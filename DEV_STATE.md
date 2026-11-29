@@ -36,8 +36,8 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - SDK: Main resize still recreates SDK presentation; HDR/SDK failure boundary unverified (needs hardware).
 - A23/D21: product build-matrix reduction needs product decision.
 - Audit leftovers: SkillDefinition aliases still cooked; write-only hashed PlayerState fields (needs oracle change); dynamic casters validated twice (local + VSM); SSR closure differs from DeferredPS; lowbias32/IGN copied ~8 passes; `ProductAssetId` duplicates Core FNV-1a (must stay identical).
-- Visual cycle 2 done through ref05 (sun 6000, atmosphere 1/3, crown normals, grass transmission, turf undergrowth tint, wet film roughness floor .60). Open: ref05 clod-scale bank relief, puddle sky reflection; ref04 metal bands; motion stability unverified. Next: ref06.
+- Visual cycle 2 done through ref05 (sun 6000, atmosphere 1/3, crown normals, grass transmission, turf undergrowth tint, wet film roughness floor .60). Open: ref05 clod-scale bank relief, puddle sky reflection; ref04 metal bands; ref06 birch_field base tapers into white tusk cones (needs Blender edit of MeadowProps v004: radius profile + base UV into dark band); motion stability unverified. Next: ref07.
 
 ## Next steps
-- Continue visual cycle 2 at ref06 (cameras in Docs/visual_quality_iteration_ko.md).
+- Continue visual cycle 2 at ref07 (cameras in Docs/visual_quality_iteration_ko.md).
 - Perf work only when external load is clear.
