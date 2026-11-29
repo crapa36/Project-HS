@@ -126,9 +126,6 @@ struct EnemyDefinition
     float projectile_range{};
     float collision_radius{};
     float projectile_collision_radius{};
-    // Explicit authored fields; legacy range fields remain aliases until all
-    // gameplay call sites consume the typed values.
-    float ranged_projectile_radius{};
     float suicide_stop_distance{};
     float suicide_explosion_radius{};
 };
@@ -335,15 +332,6 @@ struct BossCommonRules
     std::uint32_t preferred_pattern_weight{};
     std::uint32_t other_pattern_weight{};
     std::uint32_t maximum_same_pattern_repeats{};
-    bool body_contact_damage{};
-    bool time_scaling{};
-    bool affected_by_damage{};
-    bool affected_by_bleed{};
-    bool affected_by_burn{};
-    bool affected_by_slow{};
-    bool immune_to_pull{};
-    bool immune_to_push{};
-    bool immune_to_alignment_move{};
     float projectile_range{};
     float projectile_collision_radius{};
 };

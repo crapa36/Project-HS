@@ -3384,14 +3384,12 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             const auto native_token = native_input_frame.AwaitSimulation();
             if (channels.stop_requested.load(std::memory_order_acquire)) break;
             std::uint32_t tick_count = 1;
-            FixedStepClock::Duration simulation_debt{};
             FixedStepClock::Clock::time_point first_tick_boundary{};
             if (realtime)
             {
                 now = FixedStepClock::Clock::now();
                 const auto advanced = clock.Advance(now);
                 tick_count = advanced.tick_count;
-                simulation_debt = advanced.debt;
                 first_tick_boundary = advanced.first_tick_boundary;
                 if (tick_count == 0)
                 {
@@ -3724,7 +3722,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     {
                         current_boundary = FixedStepClock::Clock::now();
                         clock.Realign(current_boundary);
-                        simulation_debt = {};
                         stop_remaining_admitted_steps = true;
                     }
                     if (new_session || next_clock_mode != display_clock_mode ||
@@ -3893,7 +3890,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                     if (new_rendered_session) rendered_playing_barrier = false;
                     if (tick.phase == SessionPhase::Playing) rendered_playing_barrier = true;
                     clock.Realign(FixedStepClock::Clock::now());
-                    simulation_debt = {};
                     stop_remaining_admitted_steps = true;
                 }
                 if (config.smoke_render_lockstep && !final_smoke_frame)
@@ -3924,7 +3920,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #endif
             }
 
-            if (native_token) native_input_frame.Simulated(native_token, simulation_debt);
+            if (native_token) native_input_frame.Simulated(native_token);
 #ifdef HS_DEVELOPMENT_TOOLS
             if (smoke_finished)
             {
