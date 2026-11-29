@@ -111,25 +111,61 @@ void StoreGeometryArguments(VisibilityRange range, uint bucket, uint view, uint 
     }
 }
 
-// Four ring slots x six channels x two 32-bit halves let each chunk run with one sync.
-groupshared uint compact_masks[4][6][2];
+// One group walks a bucket in input order, so larger groups shorten the
+// serial chunk chain of dense grass/foliage buckets fourfold versus 64 lanes.
+#define HS_VISIBILITY_GROUP_SIZE 256u
+#define HS_VISIBILITY_MASK_WORDS 8u
+// Four ring slots x six channels x eight 32-bit words let each chunk run with one sync.
+groupshared uint compact_masks[4][6][HS_VISIBILITY_MASK_WORDS];
 
-void AccumulateCompactMask(uint slot, uint channel, bool flag, uint half_index, uint lane_bit)
+void ClearCompactSlot(uint slot, uint channel_count, uint thread_id)
 {
-    const uint wave_lo = WaveActiveBitOr((flag && half_index == 0u) ? lane_bit : 0u);
-    const uint wave_hi = WaveActiveBitOr((flag && half_index == 1u) ? lane_bit : 0u);
+    if (thread_id < channel_count * HS_VISIBILITY_MASK_WORDS)
+        compact_masks[slot][thread_id / HS_VISIBILITY_MASK_WORDS]
+            [thread_id % HS_VISIBILITY_MASK_WORDS] = 0u;
+}
+
+// Waves cover contiguous SV_GroupIndex ranges; the first lane ORs its ballot
+// into the words it covers (any wave size from 4 to 128 lanes).
+void AccumulateCompactMask(uint slot, uint channel, bool flag, uint thread_id)
+{
+    const uint4 ballot = WaveActiveBallot(flag);
     if (WaveIsFirstLane())
     {
-        if (wave_lo != 0u) InterlockedOr(compact_masks[slot][channel][0u], wave_lo);
-        if (wave_hi != 0u) InterlockedOr(compact_masks[slot][channel][1u], wave_hi);
+        const uint first = thread_id - WaveGetLaneIndex();
+        const uint lanes = WaveGetLaneCount();
+        if (lanes < 32u)
+        {
+            if (ballot.x != 0u)
+                InterlockedOr(compact_masks[slot][channel][first >> 5u],
+                    ballot.x << (first & 31u));
+        }
+        else
+        {
+            [unroll] for (uint word = 0u; word < 4u; ++word)
+                if (word * 32u < lanes && ballot[word] != 0u)
+                    InterlockedOr(compact_masks[slot][channel][(first >> 5u) + word],
+                        ballot[word]);
+        }
     }
 }
 
-uint PrefixBitCount(uint lo, uint hi, uint half_index, uint lower_mask)
+uint PrefixBitCount(uint slot, uint channel, uint thread_id)
 {
-    return half_index == 0u
-        ? countbits(lo & lower_mask)
-        : (countbits(lo) + countbits(hi & lower_mask));
+    const uint own_word = thread_id >> 5u;
+    uint count = countbits(compact_masks[slot][channel][own_word] &
+        ((1u << (thread_id & 31u)) - 1u));
+    [unroll] for (uint word = 0u; word < HS_VISIBILITY_MASK_WORDS; ++word)
+        if (word < own_word) count += countbits(compact_masks[slot][channel][word]);
+    return count;
+}
+
+uint TotalBitCount(uint slot, uint channel)
+{
+    uint count = 0u;
+    [unroll] for (uint word = 0u; word < HS_VISIBILITY_MASK_WORDS; ++word)
+        count += countbits(compact_masks[slot][channel][word]);
+    return count;
 }
 
 struct LodPage
@@ -224,18 +260,24 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     const uint address = (source.InstanceIndex * 4u + view) * 32u;
     const uint4 identity = LodStates.Load4(address);
     const uint4 temporal = LodStates.Load4(address + 16u);
-    bool valid = LodClock.z != 0u && identity.x == source.InstanceGeneration &&
+    // Culled instances skip this state machine, so a state older than the
+    // previous frame is stale: re-entering instances snap to the desired cut.
+    bool known = LodClock.z != 0u && identity.x == source.InstanceGeneration &&
         identity.y == epoch && identity.z < 3u && identity.w < 3u;
-    if (valid)
-        valid = canonical[identity.z] == identity.z &&
+    if (known)
+        known = canonical[identity.z] == identity.z &&
             canonical[identity.w] == identity.w;
+    const bool valid = known && LodClock.x - temporal.y <= 1u;
 
     uint desired = near_bound ? finest :
         SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
     uint current = valid ? identity.z : desired;
     uint target = valid ? identity.w : desired;
     float progress = valid ? saturate(asfloat(temporal.x)) : 1.0;
-    bool invalidate_history = !valid;
+    // A stale state that settled on the cut it now re-enters with keeps the
+    // instance's history; any other snap starts without it.
+    bool invalidate_history = !valid &&
+        !(known && identity.z == identity.w && identity.z == desired);
     if (valid)
     {
         // The target is the cut toward which an active transition is moving.
@@ -503,15 +545,12 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
     const float4x4 view_projection = view == 0u ? ViewProjection : ShadowViewProjection[view - 1u];
     const PreparedFrustum frustum = PrepareFrustum(view_projection, view);
     const PreparedHzb hzb = PrepareHzb(PreviousViewProjection, view == 0u);
-    const uint half_index = thread_id >> 5u;
-    const uint lane_bit = 1u << (thread_id & 31u);
-    const uint lower_mask = lane_bit - 1u;
 
-    if (thread_id < 12u)
-        compact_masks[0u][thread_id >> 1u][thread_id & 1u] = 0u;
+    ClearCompactSlot(0u, 6u, thread_id);
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint chunk = 0u, iter = 0u; chunk < input_range.Count; chunk += 64u, ++iter)
+    for (uint chunk = 0u, iter = 0u; chunk < input_range.Count;
+         chunk += HS_VISIBILITY_GROUP_SIZE, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -527,11 +566,14 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            selected_mask = ResolveFamilyLod(input_range, view, pages, canonical, finest, epoch,
-                instance, center, radius, draw, selected);
+            // Frustum/HLOD-culled instances produce no command in any bucket,
+            // so they skip LOD evaluation and its 64-byte state traffic.
             visible = SphereInPreparedFrustum(center, radius, frustum) &&
                 (!check_hlod_leaf ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) != 0u);
+            if (visible)
+                selected_mask = ResolveFamilyLod(input_range, view, pages, canonical, finest, epoch,
+                    instance, center, radius, draw, selected);
             if (visible && hzb.enabled)
             {
                 rejected = SphereOccludedByPreparedHzb(
@@ -541,33 +583,28 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
         }
         const uint cur = iter & 3u;
         const uint nxt = (iter + 1u) & 3u;
-        if (thread_id < 12u)
-            compact_masks[nxt][thread_id >> 1u][thread_id & 1u] = 0u;
+        ClearCompactSlot(nxt, 6u, thread_id);
         [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
         {
             const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
-            AccumulateCompactMask(cur, bucket, visible && selected_bucket, half_index, lane_bit);
+            AccumulateCompactMask(cur, bucket, visible && selected_bucket, thread_id);
             if (hzb.enabled)
-                AccumulateCompactMask(cur, 3u + bucket, rejected && selected_bucket, half_index, lane_bit);
+                AccumulateCompactMask(cur, 3u + bucket, rejected && selected_bucket, thread_id);
         }
         GroupMemoryBarrierWithGroupSync();
         [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
         {
             const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
-            const uint vis_lo = compact_masks[cur][bucket][0u];
-            const uint vis_hi = compact_masks[cur][bucket][1u];
             if (visible && selected_bucket)
                 VisibleDraws[output_begin[bucket] + running_visible[bucket] +
-                    PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = selected[bucket];
-            running_visible[bucket] += countbits(vis_lo) + countbits(vis_hi);
+                    PrefixBitCount(cur, bucket, thread_id)] = selected[bucket];
+            running_visible[bucket] += TotalBitCount(cur, bucket);
             if (hzb.enabled)
             {
-                const uint rej_lo = compact_masks[cur][3u + bucket][0u];
-                const uint rej_hi = compact_masks[cur][3u + bucket][1u];
                 if (rejected && selected_bucket)
                     RejectedDraws[output_begin[bucket] + running_rejected[bucket] +
-                        PrefixBitCount(rej_lo, rej_hi, half_index, lower_mask)] = selected[bucket];
-                running_rejected[bucket] += countbits(rej_lo) + countbits(rej_hi);
+                        PrefixBitCount(cur, 3u + bucket, thread_id)] = selected[bucket];
+                running_rejected[bucket] += TotalBitCount(cur, 3u + bucket);
             }
         }
     }
@@ -592,7 +629,7 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
     }
 }
 
-[numthreads(64, 1, 1)]
+[numthreads(HS_VISIBILITY_GROUP_SIZE, 1, 1)]
 void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex)
 {
     const VisibilityRange range = Ranges[group_id.x];
@@ -629,16 +666,13 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
         (range.DrawRecordBase + group_id.y) * 64u + 20u);
     uint running_visible = 0u;
     uint running_rejected = 0u;
-    const uint half_index = thread_id >> 5u;
-    const uint lane_bit = 1u << (thread_id & 31u);
-    const uint lower_mask = lane_bit - 1u;
 
-    if (thread_id < 4u)
-        compact_masks[0u][thread_id >> 1u][thread_id & 1u] = 0u;
+    ClearCompactSlot(0u, 2u, thread_id);
     GroupMemoryBarrierWithGroupSync();
 
     // One group owns one bucket. Sequential chunks keep the input order stable.
-    for (uint chunk = 0u, iter = 0u; chunk < range.Count; chunk += 64u, ++iter)
+    for (uint chunk = 0u, iter = 0u; chunk < range.Count;
+         chunk += HS_VISIBILITY_GROUP_SIZE, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -667,26 +701,21 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
         }
         const uint cur = iter & 3u;
         const uint nxt = (iter + 1u) & 3u;
-        if (thread_id < 4u)
-            compact_masks[nxt][thread_id >> 1u][thread_id & 1u] = 0u;
-        AccumulateCompactMask(cur, 0u, visible, half_index, lane_bit);
+        ClearCompactSlot(nxt, 2u, thread_id);
+        AccumulateCompactMask(cur, 0u, visible, thread_id);
         if (hzb.enabled)
-            AccumulateCompactMask(cur, 1u, rejected, half_index, lane_bit);
+            AccumulateCompactMask(cur, 1u, rejected, thread_id);
         GroupMemoryBarrierWithGroupSync();
-        const uint vis_lo = compact_masks[cur][0u][0u];
-        const uint vis_hi = compact_masks[cur][0u][1u];
         if (visible)
             VisibleDraws[output_begin + running_visible +
-                PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = draw;
-        running_visible += countbits(vis_lo) + countbits(vis_hi);
+                PrefixBitCount(cur, 0u, thread_id)] = draw;
+        running_visible += TotalBitCount(cur, 0u);
         if (hzb.enabled)
         {
-            const uint rej_lo = compact_masks[cur][1u][0u];
-            const uint rej_hi = compact_masks[cur][1u][1u];
             if (rejected)
                 RejectedDraws[output_begin + running_rejected +
-                    PrefixBitCount(rej_lo, rej_hi, half_index, lower_mask)] = draw;
-            running_rejected += countbits(rej_lo) + countbits(rej_hi);
+                    PrefixBitCount(cur, 1u, thread_id)] = draw;
+            running_rejected += TotalBitCount(cur, 1u);
         }
     }
     if (thread_id == 0)
@@ -706,7 +735,7 @@ void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     }
 }
 
-[numthreads(64, 1, 1)]
+[numthreads(HS_VISIBILITY_GROUP_SIZE, 1, 1)]
 void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex)
 {
     const VisibilityRange range = Ranges[group_id.x];
@@ -727,15 +756,12 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     const bool check_hlod_leaf =
         (GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
     uint running_visible = 0u;
-    const uint half_index = thread_id >> 5u;
-    const uint lane_bit = 1u << (thread_id & 31u);
-    const uint lower_mask = lane_bit - 1u;
 
-    if (thread_id < 2u)
-        compact_masks[0u][0u][thread_id] = 0u;
+    ClearCompactSlot(0u, 1u, thread_id);
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint chunk = 0u, iter = 0u; chunk < candidate_count; chunk += 64u, ++iter)
+    for (uint chunk = 0u, iter = 0u; chunk < candidate_count;
+         chunk += HS_VISIBILITY_GROUP_SIZE, ++iter)
     {
         const uint local = chunk + thread_id;
         bool visible = false;
@@ -754,16 +780,13 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
         }
         const uint cur = iter & 3u;
         const uint nxt = (iter + 1u) & 3u;
-        if (thread_id < 2u)
-            compact_masks[nxt][0u][thread_id] = 0u;
-        AccumulateCompactMask(cur, 0u, visible, half_index, lane_bit);
+        ClearCompactSlot(nxt, 1u, thread_id);
+        AccumulateCompactMask(cur, 0u, visible, thread_id);
         GroupMemoryBarrierWithGroupSync();
-        const uint vis_lo = compact_masks[cur][0u][0u];
-        const uint vis_hi = compact_masks[cur][0u][1u];
         if (visible)
             VisibleDraws[output_begin + running_visible +
-                PrefixBitCount(vis_lo, vis_hi, half_index, lower_mask)] = draw;
-        running_visible += countbits(vis_lo) + countbits(vis_hi);
+                PrefixBitCount(cur, 0u, thread_id)] = draw;
+        running_visible += TotalBitCount(cur, 0u);
     }
     if (thread_id == 0)
     {
