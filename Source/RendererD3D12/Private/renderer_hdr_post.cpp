@@ -18,17 +18,18 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 constexpr std::uint32_t kSrvCount = HdrPostSrvCount, kUavCount = HdrPostUavCount, kTableSize = kSrvCount + kUavCount;
-constexpr std::uint32_t kPhaseCount = 6, kConstantStride = 512;
+constexpr std::uint32_t kPhaseCount = 7, kConstantStride = 512;
 constexpr std::uint32_t kLutEdge = 33;
 constexpr DXGI_FORMAT kColor = DXGI_FORMAT_R16G16B16A16_FLOAT, kGuide = DXGI_FORMAT_R32G32B32A32_FLOAT;
-enum Target : std::uint32_t { Guide, Motion, CoC, Dilated, DoF, Grade, Lut, Normal, TargetCount };
+enum Target : std::uint32_t { Guide, Motion, CoC, Dilated, DoF, Grade, Lut, Normal, CoCTiles, TargetCount };
 constexpr std::array<std::string_view, kPhaseCount> kProducts{
     "render/shader/hdr_post_guides_cs.dxil", "render/shader/hdr_post_motion_blur_cs.dxil",
     "render/shader/hdr_post_dilate_cs.dxil",
     "render/shader/hdr_post_dof_cs.dxil", "render/shader/hdr_post_lut_init_cs.dxil",
-    "render/shader/hdr_post_grade_cs.dxil"};
+    "render/shader/hdr_post_grade_cs.dxil", "render/shader/hdr_post_coc_tiles_cs.dxil"};
 constexpr std::array<DXGI_FORMAT, TargetCount> kFormats{
-    kGuide, kColor, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, kColor, kColor, kColor, DXGI_FORMAT_R16G16_FLOAT};
+    kGuide, kColor, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, kColor, kColor, kColor, DXGI_FORMAT_R16G16_FLOAT,
+    DXGI_FORMAT_R32_FLOAT};
 std::atomic<std::uint64_t> g_hdr_post_target_generation{};
 static_assert(sizeof(HdrPostConstants) <= kConstantStride);
 static_assert(kConstantStride % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT == 0);
@@ -173,14 +174,16 @@ struct HdrPostTargets
             inputs.transparent_guides_enabled ? inputs.transparent_history.resource : nullptr,
             inputs.transparent_guides_enabled ? inputs.transparent_classification.resource : nullptr,
             textures[Guide].resource.Get(), textures[CoC].resource.Get(), textures[Dilated].resource.Get(), textures[Lut].resource.Get(),
-            settings.motion_blur != GraphicsMotionBlur::Off ? inputs.normal.resource : nullptr, textures[Normal].resource.Get()};
+            settings.motion_blur != GraphicsMotionBlur::Off ? inputs.normal.resource : nullptr, textures[Normal].resource.Get(),
+            textures[CoCTiles].resource.Get()};
         constexpr std::array<DXGI_FORMAT, kSrvCount> formats{
 #define HS_HDR_POST_FORMAT(name, slot, type, format) format,
             HS_HDR_POST_SRVS(HS_HDR_POST_FORMAT)};
         for (std::uint32_t index = 0; index < kSrvCount; ++index)
             Srv(resources[index], formats[index], index == HdrPostSrvGradeLut, Cpu(inputs.frame_slot, phase, index));
         const std::array<ID3D12Resource *, kUavCount> outputs{colorOutput, textures[Guide].resource.Get(),
-            textures[CoC].resource.Get(), textures[Dilated].resource.Get(), textures[Lut].resource.Get(), textures[Normal].resource.Get()};
+            textures[CoC].resource.Get(), textures[Dilated].resource.Get(), textures[Lut].resource.Get(), textures[Normal].resource.Get(),
+            textures[CoCTiles].resource.Get()};
         constexpr std::array<DXGI_FORMAT, kUavCount> outputFormats{HS_HDR_POST_UAVS(HS_HDR_POST_FORMAT)};
 #undef HS_HDR_POST_FORMAT
         for (std::uint32_t index = 0; index < kUavCount; ++index)
@@ -274,12 +277,15 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
     if (!Enabled(settings)) { candidate.targets_ = std::move(next); return Result::Success(); }
     const std::array<bool, TargetCount> selected{GeometryEffects(settings), settings.motion_blur != GraphicsMotionBlur::Off,
         settings.depth_of_field, settings.depth_of_field, settings.depth_of_field, settings.color_grading, settings.color_grading,
-        settings.motion_blur != GraphicsMotionBlur::Off};
+        settings.motion_blur != GraphicsMotionBlur::Off, settings.depth_of_field};
+    // CoC tiles hold one texel per 8x8 dilate/tile-max dispatch group.
+    const ViewExtent tileCapacity{(outputCapacity.width + 7) / 8, (outputCapacity.height + 7) / 8};
     for (std::uint32_t index = 0; index < TargetCount; ++index)
         if (selected[index])
         {
             if (auto supported = CheckFormat(device, kFormats[index], index == Lut); !supported) return supported;
-            if (auto created = CreateTexture(allocator, outputCapacity, kFormats[index], index == Lut, next->textures[index]); !created) return created;
+            if (auto created = CreateTexture(allocator, index == CoCTiles ? tileCapacity : outputCapacity, kFormats[index],
+                    index == Lut, next->textures[index]); !created) return created;
         }
     D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, kHdrPostRegisterSpace, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, kHdrPostRegisterSpace, 0}};
@@ -305,7 +311,7 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
     native = device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&next->root));
     if (FAILED(native)) return NativeFailure("Create HDR post root", native);
     const std::array<bool, kPhaseCount> phases{GeometryEffects(settings), settings.motion_blur != GraphicsMotionBlur::Off,
-        settings.depth_of_field, settings.depth_of_field, settings.color_grading, settings.color_grading};
+        settings.depth_of_field, settings.depth_of_field, settings.color_grading, settings.color_grading, settings.depth_of_field};
     for (std::uint32_t index = 0; index < kPhaseCount; ++index)
         if (phases[index])
         {
@@ -420,9 +426,10 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
     const bool dof_enabled = storage->settings.depth_of_field;
     auto guide_pass = graph.AddOrBindNextPass(next_pass, 110, "HdrPostNearestGuides");
     auto motion_pass = motion_enabled ? graph.AddOrBindNextPass(next_pass, 111, "HdrPostMotionBlur") : std::nullopt;
+    auto tile_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 112, "HdrPostCoCTileMax") : std::nullopt;
     auto dilation_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 113, "HdrPostForegroundDilation") : std::nullopt;
     auto dof_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 114, "HdrPostDepthOfField") : std::nullopt;
-    if (!guide_pass || (motion_enabled && !motion_pass) || (dof_enabled && (!dilation_pass || !dof_pass)))
+    if (!guide_pass || (motion_enabled && !motion_pass) || (dof_enabled && (!tile_pass || !dilation_pass || !dof_pass)))
         return Failure(ErrorCode::InvalidState, "HDR motion retained pass changed.");
     if (auto started = impl_->Begin(graph, inputs,layout?&layout->imports:nullptr,
             retained?&retained->imports:nullptr); !started) return started;
@@ -456,9 +463,15 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
     }
     if (storage->settings.depth_of_field)
     {
+        storage->Table(inputs, constants, 6, sourceNative, nullptr);
+        auto &tiles = *tile_pass;
+        if(!retained)tiles.Read(pending.versions[CoC], Access::ComputeRead);
+        pending.versions[CoCTiles] = retained?retained->versions[CoCTiles]:tiles.Write(pending.versions[CoCTiles], Access::UnorderedWrite);
+        tiles.SetExecute(storage->Execute(inputs.frame_slot, 6, inputs.output_active, storage_ptr));
         storage->Table(inputs, constants, 2, sourceNative, nullptr);
         auto &dilate = *dilation_pass;
-        if(!retained)dilate.Read(pending.versions[CoC], Access::ComputeRead);
+        if(!retained){dilate.Read(pending.versions[CoC], Access::ComputeRead);
+            dilate.Read(pending.versions[CoCTiles], Access::ComputeRead);}
         pending.versions[Dilated] = retained?retained->versions[Dilated]:dilate.Write(pending.versions[Dilated], Access::UnorderedWrite);
         dilate.SetExecute(storage->Execute(inputs.frame_slot, 2, inputs.output_active, storage_ptr));
         storage->Table(inputs, constants, 3, sourceNative, storage->textures[DoF].resource.Get());
