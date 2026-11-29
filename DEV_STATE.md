@@ -483,6 +483,8 @@ in the full run; these final two passed separately under GPU validation.
 
 ## Remaining work
 
+**Feature ABI ownership, R-02 (2026-11-28).** Subsurface and adaptive shading now follow the AO/SSR pattern: `subsurface_abi.hlsli` and `adaptive_shading_abi.hlsli` own the constants layout, register space, SRV/UAV slots and formats, root parameter order and per-pass graph read/write roles. The native descriptor writer, root signature, `*Layout` guide capture, `MatchesLayout` and graph `Read`/`Write` iterate the same lists; the shaders include the same file. Preprocessed HLSL declarations are identical to the previous hand-written ones; not yet built or run on Windows. Remaining R-02 candidates with hand-numbered slots: lighting probe, local probes, HDR post, reconstruction guides, virtual shadows, translucency and HLOD.
+
 **Cleanup pass (2026-11-28, branch claude/project-thread-hpplmn).**
 - `FireProjectile` returns `ProjectileRow` and `SpawnArea` returns `AreaActor &`; ~30 dead checks removed. One `kNoSource` replaces three 0xFF sentinels.
 - RenderData codecs share `Private/byte_fields.hpp` (one LE Put/Get/float codec, uniform range check).
