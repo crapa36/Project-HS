@@ -1561,7 +1561,9 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Compute);
+        // One dispatch between Direct bank rasters and Direct ShadowDataReady:
+        // a Compute hop here is a pure bubble.
+        auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Direct);
         if(!retained)
         {
             graph.AddOrderingDependency(152, 154); graph.AddOrderingDependency(153, 154);
