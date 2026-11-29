@@ -51,8 +51,8 @@ struct HdrPostOutputs
 struct HdrPostMotionLayout
 {
     std::uint64_t target_generation{};
-    std::array<ResourceHandle, 8> imports{};
-    std::array<ResourceVersion, 8> versions{};
+    std::array<ResourceHandle, 9> imports{};
+    std::array<ResourceVersion, 9> versions{};
     std::array<ResourceVersion, 9> inputs{};
     ResourceVersion output{};
     std::uint32_t first_pass{};
@@ -61,7 +61,7 @@ struct HdrPostMotionLayout
 struct HdrPostGradeLayout
 {
     std::uint64_t target_generation{};
-    std::array<ResourceHandle, 8> imports{};
+    std::array<ResourceHandle, 9> imports{};
     ResourceVersion input{}, lut{}, output{};
     std::uint32_t first_pass{};
     bool enabled{}, imports_in_grade{}, initialize_lut{};

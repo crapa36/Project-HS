@@ -176,7 +176,8 @@ std::span<const ShaderFamily> ShaderFamilies()
         ProgramOutput{"hdr_post_dilate_cs.dxil", L"HdrPostDilateCS", L"cs_6_0"},
         ProgramOutput{"hdr_post_dof_cs.dxil", L"HdrPostDoFCS", L"cs_6_0"},
         ProgramOutput{"hdr_post_lut_init_cs.dxil", L"HdrPostLutInitCS", L"cs_6_0"},
-        ProgramOutput{"hdr_post_grade_cs.dxil", L"HdrPostGradeCS", L"cs_6_0"}};
+        ProgramOutput{"hdr_post_grade_cs.dxil", L"HdrPostGradeCS", L"cs_6_0"},
+        ProgramOutput{"hdr_post_coc_tiles_cs.dxil", L"HdrPostCoCTilesCS", L"cs_6_0"}};
     static constexpr std::array light_list_programs{
         ProgramOutput{"light_list_cs.dxil", L"BuildLightLists", L"cs_6_0"}};
     static constexpr std::array virtual_shadow_programs{

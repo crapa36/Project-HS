@@ -6,6 +6,7 @@
 // from issuing one global texture read for every candidate at every pixel.
 groupshared float CoCTile[72 * 72];
 groupshared uint CoCTileMaximum;
+groupshared uint CoCNeighborNear;
 
 int2 OutputPixel(float2 uv)
 {
@@ -196,6 +197,21 @@ void HdrPostMotionBlurCS(uint3 dispatch : SV_DispatchThreadID)
     }
     ColorOutput[dispatch.xy] = float4(normalization > 0.0 ? color / normalization : center, 1);
 }
+// One 8x8 group per dilate tile: the largest near radius in the tile, 0 when
+// none is positive. Out-of-range pixels count as 0, as in the dilate apron.
+[numthreads(8, 8, 1)]
+void HdrPostCoCTilesCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_GroupID,
+                       uint3 local : SV_GroupThreadID)
+{
+    if (local.x == 0u && local.y == 0u) CoCTileMaximum = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    const float near_radius = any(dispatch.xy >= uint2(OutputSize.xy)) ? 0.0 :
+        max(-SignedCoC.Load(int3(dispatch.xy, 0)), 0.0);
+    // Positive floats order as uints; a -0.0 bit pattern would not.
+    if (near_radius > 0.0) InterlockedMax(CoCTileMaximum, asuint(near_radius));
+    GroupMemoryBarrierWithGroupSync();
+    if (local.x == 0u && local.y == 0u) CoCTileOutput[group.xy] = asfloat(CoCTileMaximum);
+}
 [numthreads(8, 8, 1)]
 void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_GroupID,
                      uint3 local : SV_GroupThreadID)
@@ -203,10 +219,27 @@ void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_Grou
     const int budget = int(ceil(EffectParameters.x));
     const uint tile_width = 8u + 2u * uint(budget);
     const int2 tile_origin = int2(group.xy * 8u) - budget;
-    if (local.x == 0u && local.y == 0u) CoCTileMaximum = 0u;
+    if (local.x == 0u && local.y == 0u) { CoCTileMaximum = 0u; CoCNeighborNear = 0u; }
     GroupMemoryBarrierWithGroupSync();
+    // The apron spans pixels [8g - budget, 8g + 7 + budget], i.e. exactly tiles
+    // g - reach .. g + reach with reach = ceil(budget / 8) (5x5 at 12 px). Tiles
+    // past the active extent hold stale data and map to zero apron texels.
+    const int reach = (budget + 7) / 8;
+    const uint neighbor_width = 2u * uint(reach) + 1u;
+    const int2 last_tile = (int2(OutputSize.xy) - 1) / 8;
+    [loop] for (uint neighbor = local.y * 8u + local.x; neighbor < neighbor_width * neighbor_width; neighbor += 64u)
+    {
+        const int2 tile = int2(group.xy) - reach + int2(neighbor % neighbor_width, neighbor / neighbor_width);
+        if (all(tile >= 0) && all(tile <= last_tile) && CoCTileMax.Load(int3(tile, 0)) > 0.0)
+            InterlockedOr(CoCNeighborNear, 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    // Without a positive apron radius the search below can only produce 0.
+    // Barriers stay in uniform control flow; the apron loop just runs empty.
+    const bool near_present = CoCNeighborNear != 0u;
+    const uint apron_texels = near_present ? tile_width * tile_width : 0u;
     float lane_maximum = 0.0;
-    [loop] for (uint index = local.y * 8u + local.x; index < tile_width * tile_width; index += 64u)
+    [loop] for (uint index = local.y * 8u + local.x; index < apron_texels; index += 64u)
     {
         const int2 pixel = tile_origin + int2(index % tile_width,index / tile_width);
         CoCTile[index] = any(pixel < 0) || any(pixel >= int2(OutputSize.xy)) ? 0.0 :
@@ -216,6 +249,7 @@ void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_Grou
     InterlockedMax(CoCTileMaximum, asuint(lane_maximum));
     GroupMemoryBarrierWithGroupSync();
     if (any(dispatch.xy >= uint2(OutputSize.xy))) return;
+    if (!near_present) { ForegroundOutput[dispatch.xy] = 0.0; return; }
     float radius = 0.0;
     // No source circle in this tile can reach beyond its largest radius.
     const float tile_maximum = asfloat(CoCTileMaximum);
