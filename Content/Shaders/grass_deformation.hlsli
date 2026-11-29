@@ -125,4 +125,43 @@ void HsGrassDeformFrame(HsGrassDeformation deformation, inout float3 normal,
     handedness *= determinant < 0.0 ? -1.0 : 1.0;
 }
 
+// HsGrassDeformFrame for an unnormalized frame (any positive scale). The bent
+// normal is linear in the normal and the bent tangent is linear in the tangent
+// once the unit bent normal is fixed, and both are renormalized, so a scale
+// cancels. Only a rejected (degenerate) frame needs the plain normalized input.
+void HsGrassDeformFrameUnnormalized(HsGrassDeformation deformation, inout float3 normal,
+    inout float3 tangent, inout float handedness)
+{
+    const float3 cofactor_x = cross(deformation.dy, deformation.dz);
+    const float determinant = dot(deformation.dx, cofactor_x);
+    bool accepted = isfinite(determinant) && abs(determinant) >= 0.000001;
+    float3 bent_normal = 0.0, bent_tangent = 0.0;
+    if (accepted)
+    {
+        bent_normal = normal.x * cofactor_x + normal.y * cross(deformation.dz, deformation.dx) +
+            normal.z * cross(deformation.dx, deformation.dy);
+        bent_normal *= determinant < 0.0 ? -1.0 : 1.0;
+        const float normal_length = dot(bent_normal, bent_normal);
+        accepted = all(isfinite(bent_normal)) && isfinite(normal_length) && normal_length >= 0.000000000001;
+        if (accepted)
+        {
+            bent_normal *= rsqrt(normal_length);
+            bent_tangent = deformation.dx * tangent.x + deformation.dy * tangent.y + deformation.dz * tangent.z;
+            bent_tangent -= bent_normal * dot(bent_normal, bent_tangent);
+            const float tangent_length = dot(bent_tangent, bent_tangent);
+            accepted = all(isfinite(bent_tangent)) && isfinite(tangent_length) && tangent_length >= 0.000000000001;
+            bent_tangent *= rsqrt(tangent_length);
+        }
+    }
+    if (!accepted)
+    {
+        normal = normalize(normal);
+        tangent = normalize(tangent);
+        return;
+    }
+    normal = bent_normal;
+    tangent = bent_tangent;
+    handedness *= determinant < 0.0 ? -1.0 : 1.0;
+}
+
 #endif
