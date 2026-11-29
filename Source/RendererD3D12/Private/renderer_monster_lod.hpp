@@ -31,6 +31,12 @@ struct MonsterLodWorldSphere
     double radius{};
     bool pose_bounds_qualified{};
 };
+// Directional shadow taps span +-2 texels (shadow_filter.hlsli), so silhouette
+// error below two texels is filtered away. Shadow consumers therefore permit
+// that many texels per camera error pixel, as engines bias shadow LOD instead of
+// letting a fine clipmap level force the camera's mesh to full detail.
+inline constexpr double kMonsterLodShadowFilterTexels = 2.0;
+
 struct MonsterLodShadowWindow
 {
     std::array<double,3> right{}, up{};
@@ -204,7 +210,8 @@ template<class OutputExtentForView>
         for (double world_texel : texels)
             if (!std::isfinite(world_texel) || world_texel <= 0)
                 projection.valid = false;
-            else projection.Include(1.001/world_texel,inputs.maximum_error_pixels);
+            else projection.Include(1.001/world_texel,
+                inputs.maximum_error_pixels*kMonsterLodShadowFilterTexels);
     };
     if (inputs.csm_active && !inputs.csm_windows.empty())
         prepared.shadow_windows.assign(inputs.csm_windows.begin(),inputs.csm_windows.end());
@@ -278,7 +285,8 @@ template<class OutputExtentForView>
         { projection.valid=false; return projection; }
         if (x+radius>=window.min_x && x-radius<=window.max_x &&
             y+radius>=window.min_y && y-radius<=window.max_y)
-            projection.Include(1.001/window.world_texel,consumers.maximum_error_pixels);
+            projection.Include(1.001/window.world_texel,
+                consumers.maximum_error_pixels*kMonsterLodShadowFilterTexels);
     }
     for (const auto &light : consumers.local_lights)
         if (!monster_lod_detail::LocalShadowProjection(projection,sphere,light,
