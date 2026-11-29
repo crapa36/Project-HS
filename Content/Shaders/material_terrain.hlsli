@@ -103,6 +103,15 @@ uint TerrainParallaxSteps(float parallaxPixels)
     const float maximum=float(HS_MATERIAL_POM_STEPS);
     return uint(clamp(ceil(parallaxPixels),min(4.0,maximum),maximum));
 }
+// Each binary step halves the bracket the linear search left, which spans
+// parallaxPixels/steps pixels. Stop once it is a quarter pixel; the fixed
+// count kept refining sub-pixel brackets on every cell of every layer.
+uint TerrainParallaxRefinement(float parallaxPixels,uint steps)
+{
+    const float maximum=float(HS_MATERIAL_POM_REFINEMENT_STEPS);
+    const float bracket=parallaxPixels/float(max(steps,1u));
+    return uint(clamp(ceil(log2(max(bracket*4.0,1.0))),min(1.0,maximum),maximum));
+}
 
 struct TerrainCellSample
 {
@@ -166,7 +175,7 @@ void TerrainStochasticBasis(float2 world,uint layer,uint seed,float2 warp,
 }
 
 void TerrainParallaxCells(Texture2DArray<float4> height, SamplerState environment_wrap,
-    uint layer, float pomWeight, float clamp_mip, uint steps,
+    uint layer, float pomWeight, float clamp_mip, uint steps, uint refinement,
     inout TerrainCellSample x,inout TerrainCellSample y,inout TerrainCellSample z)
 {
     // TerrainSample records whole-texture MinMip with these same wrapped gradients at the final UV.
@@ -183,7 +192,7 @@ void TerrainParallaxCells(Texture2DArray<float4> height, SamplerState environmen
         if(z.active) { if(z.depth>=1-hz) z.active=false; else { z.previous=z.depth;z.depth+=step_depth;z.uv=z.start-z.ray*z.depth; } }
         if(!x.active && !y.active && !z.active) break;
     }
-    [loop] for(uint k=0;k<HS_MATERIAL_POM_REFINEMENT_STEPS;++k)
+    [loop] for(uint k=0;k<refinement;++k)
     {
         float mx=(x.previous+x.depth)*0.5,my=(y.previous+y.depth)*0.5,mz=(z.previous+z.depth)*0.5;
         float2 tx=x.start-x.ray*mx,ty=y.start-y.ray*my,tz=z.start-z.ray*mz;
@@ -262,18 +271,19 @@ HsMaterialTerrainResult TerrainLayer(
 {
 #ifdef HS_TERRAIN_PAGE_BAKE
     const float3 parallax=0;
-    const uint pom_steps=1u;
+    const uint pom_steps=1u,pom_refinement=HS_MATERIAL_POM_REFINEMENT_STEPS;
 #else
     float parallax_pixels;
     const float3 parallax=TerrainParallaxFootprint(dx,dy,TerrainTileSize(layer),TerrainHeightScale(layer),direction,distanceToEye,HS_MATERIAL_POM_STEPS,parallax_pixels);
     const uint pom_steps=TerrainParallaxSteps(parallax_pixels);
+    const uint pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
 #endif
 
     // Only the compact mapping basis survives the layer loop; POM state is layer-local.
     TerrainCellSample cellX=TerrainPrepareCell(basisX,dx,dy,parallax);
     TerrainCellSample cellY=TerrainPrepareCell(basisY,dx,dy,parallax);
     TerrainCellSample cellZ=TerrainPrepareCell(basisZ,dx,dy,parallax);
-    TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,pom_steps,cellX,cellY,cellZ);
+    TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,pom_steps,pom_refinement,cellX,cellY,cellZ);
     HsMaterialTerrainResult x=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellX,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
 #if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
     // Streaming consumes the whole-texture minimum. The three cells wrap the
@@ -589,7 +599,7 @@ float2 TerrainSectionLocal(float2 v,float2 rotation)
 }
 
 float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 gy,
-    float2 ray,float weight,uint plane,float clamp_mip,uint steps)
+    float2 ray,float weight,uint plane,float clamp_mip,uint steps,uint refinement_steps)
 {
     [branch] if(steps>0 && weight>0 && any(ray!=0))
     {
@@ -602,7 +612,7 @@ float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 
             previous=depth;
             depth=min(1.0,depth+1.0/steps);
         }
-        [loop] for(uint refinement=0;refinement<HS_MATERIAL_POM_REFINEMENT_STEPS;++refinement)
+        [loop] for(uint refinement=0;refinement<refinement_steps;++refinement)
         {
             const float middle=(previous+depth)*.5;
             const float surface=TerrainPageSample(page_sampler,plane,uv-ray*middle,gx,gy,clamp_mip).a;
@@ -692,7 +702,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
     const float2 direction=TerrainParallaxDirection(view,interpolated_normal);
     float2 uv=0,gx=0,gy=0,ray=0;
     float pom_weight=0;
-    uint pom_steps=HS_MATERIAL_POM_STEPS;
+    uint pom_steps=HS_MATERIAL_POM_STEPS,pom_refinement=HS_MATERIAL_POM_REFINEMENT_STEPS;
     float3 clamp_mips=0;
     float2 tile_span=section.span;
     uint slice=section.pageSlice;
@@ -734,6 +744,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         const float3 parallax=TerrainParallaxFootprint(dx.xz/parallax_tile,dy.xz/parallax_tile,parallax_tile,TerrainPageDepthRange,
             direction,distance_to_eye,HS_MATERIAL_POM_STEPS,parallax_pixels);
         pom_steps=TerrainParallaxSteps(parallax_pixels);
+        pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
         ray=TerrainSectionLocal(parallax.xy*parallax_tile,section.rotation)/tile_span*interior/extent;
         pom_weight=parallax.z;
         // Include the residual ray and trilinear/anisotropic prefilter support.
@@ -750,7 +761,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
             world,dx,dy,mesh,section.seed,direction,distance_to_eye,
             gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale);
     const float2 start_uv=uv;
-    uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y,pom_steps);
+    uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y,pom_steps,pom_refinement);
     const float4 color=TerrainPageSample(environment_wrap,slice,uv,gx,gy,clamp_mips.x);
     const float4 base=TerrainPageSample(environment_wrap,slice+1u,uv,gx,gy,clamp_mips.y);
     HsMaterialTerrainResult page=(HsMaterialTerrainResult)0;
