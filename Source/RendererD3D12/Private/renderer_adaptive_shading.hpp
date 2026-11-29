@@ -21,13 +21,10 @@ struct AdaptiveShadingProfile
     std::uint32_t frame_slots{3},maximum_materials{256};
     std::uint64_t byte_budget{32ull*1024*1024};
 };
-struct alignas(16) AdaptiveShadingConstants
-{
-    DirectX::XMUINT4 extent{}; // Active width/height, compute tile8, actual native VRS tile size.
-    DirectX::XMFLOAT4 depth_parameters{}; // Actual P33,P34,P43,P44, reversed hardware depth.
-    DirectX::XMUINT4 policy{}; // Actual material count, raster enabled, compute enabled, reserved.
-};
-static_assert(sizeof(AdaptiveShadingConstants)==48);
+// Shared with the shader: constants, descriptor slots and policy offset.
+#define HS_AD_NATIVE
+#include "../../../Content/Shaders/adaptive_shading_abi.hlsli"
+#undef HS_AD_NATIVE
 struct AdaptiveShadingInputs
 {
     AmbientOcclusionGuide depth,normal,base,material,metadata,motion;

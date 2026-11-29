@@ -92,7 +92,6 @@ void VisitSimulationRuleFields(const EnemyDefinition &value, Visitor &&visit)
     visit("projectile_range", value.projectile_range);
     visit("collision_radius", value.collision_radius);
     visit("projectile_collision_radius", value.projectile_collision_radius);
-    visit("ranged_projectile_radius", value.ranged_projectile_radius);
     visit("suicide_stop_distance", value.suicide_stop_distance);
     visit("suicide_explosion_radius", value.suicide_explosion_radius);
 }
@@ -310,15 +309,6 @@ void VisitSimulationRuleFields(const BossCommonRules &value, Visitor &&visit)
     visit("preferred_pattern_weight", value.preferred_pattern_weight);
     visit("other_pattern_weight", value.other_pattern_weight);
     visit("maximum_same_pattern_repeats", value.maximum_same_pattern_repeats);
-    visit("body_contact_damage", value.body_contact_damage);
-    visit("time_scaling", value.time_scaling);
-    visit("affected_by_damage", value.affected_by_damage);
-    visit("affected_by_bleed", value.affected_by_bleed);
-    visit("affected_by_burn", value.affected_by_burn);
-    visit("affected_by_slow", value.affected_by_slow);
-    visit("immune_to_pull", value.immune_to_pull);
-    visit("immune_to_push", value.immune_to_push);
-    visit("immune_to_alignment_move", value.immune_to_alignment_move);
     visit("projectile_range", value.projectile_range);
     visit("projectile_collision_radius", value.projectile_collision_radius);
 }

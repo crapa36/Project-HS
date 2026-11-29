@@ -11,16 +11,7 @@
     "spawn_location": "farthest_valid_arena_edge",
     "preferred_pattern_weight": 3,
     "other_pattern_weight": 1,
-    "maximum_same_pattern_repeats": 2,
-    "body_contact_damage": false,
-    "time_scaling": false,
-    "affected_by_damage": true,
-    "affected_by_bleed": true,
-    "affected_by_burn": true,
-    "affected_by_slow": true,
-    "immune_to_pull": true,
-    "immune_to_push": true,
-    "immune_to_alignment_move": true
+    "maximum_same_pattern_repeats": 2
   },
   "entries": [
     {
