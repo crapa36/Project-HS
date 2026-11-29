@@ -58,7 +58,7 @@ DomainSignalKind ProjectileImpactKind(ConstProjectileRow projectile) noexcept
 {
     if (projectile.combat.player_owned && projectile.combat.skill == SkillKind::ChargedShot)
         return DomainSignalKind::ChargedShotProjectileImpact;
-    if (!projectile.combat.player_owned && projectile.combat.source_enemy != kNoTelemetrySource)
+    if (!projectile.combat.player_owned && projectile.combat.source_enemy != kNoSource)
     {
         if (projectile.combat.source_enemy >= kBossTelemetryBase)
             return DomainSignalKind::BossVolleyProjectileImpact;
@@ -298,7 +298,7 @@ std::optional<ConstEnemyRow> GameSimulation::SimulationWorld::FindEnemy(std::uin
     return store[static_cast<std::size_t>(found - store.ids.begin())];
 }
 
-std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(SkillKind skill, Float2 position, Float2 direction,
+ProjectileRow GameSimulation::SimulationWorld::FireProjectile(SkillKind skill, Float2 position, Float2 direction,
                                 float coefficient, EffectOrigin origin,
                                 std::uint64_t cast_id,
                                 std::uint8_t applied_upgrade_mask,
@@ -312,6 +312,7 @@ std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(Ski
            (applied_upgrade_mask &
             ~actors.player.upgrades[static_cast<std::size_t>(skill)]) == 0);
     const auto &definition = rules.skills[static_cast<std::size_t>(skill)];
+    const auto &ranged = rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)];
     const auto projectile_speed =
         definition.projectile_speed > 0.0f
             ? definition.projectile_speed
@@ -324,17 +325,11 @@ std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(Ski
         projectile.motion.launch_position = position;
     projectile.combat.spawned_tick = tick;
     const auto normalized = Normalize(direction);
-    projectile.motion.speed = player_owned ? projectile_speed
-        : rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)].projectile_speed;
+    projectile.motion.speed = player_owned ? projectile_speed : ranged.projectile_speed;
     projectile.motion.velocity = Multiply(normalized, projectile.motion.speed);
-    projectile.motion.remaining_range = player_owned
-                                     ? definition.range
-                                     : rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)]
-                                           .projectile_range;
-    projectile.motion.radius = player_owned
-                             ? definition.collision_radius
-                             : rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)]
-                                   .ranged_projectile_radius;
+    projectile.motion.remaining_range = player_owned ? definition.range : ranged.projectile_range;
+    projectile.motion.radius =
+        player_owned ? definition.collision_radius : ranged.projectile_collision_radius;
     projectile.combat.damage = player_owned ? RoundFinalDamage(EffectiveAttack() * coefficient, rules)
                                      : RoundFinalDamage(coefficient, rules);
     projectile.combat.skill = skill;
@@ -390,7 +385,7 @@ std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(Ski
             DomainSignalKind::RetreatShotCast};
         const auto release_position = Add(position, Multiply(normalized, 0.65f));
         EmitVfx(effects[static_cast<std::size_t>(skill)], release_position, direction,
-                origin == EffectOrigin::Original ? 1.0f : 0.6f, 1.1f);
+                1.0f, 1.1f);
     }
     else if (!player_owned && source_enemy ==
                                   static_cast<std::uint8_t>(EnemyKind::Ranged))
@@ -402,7 +397,7 @@ std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireProjectile(Ski
     return storage.back();
 }
 
-AreaActor *GameSimulation::SimulationWorld::SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
+AreaActor &GameSimulation::SimulationWorld::SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
                      float coefficient, float duration, float activation_delay,
                      EffectOrigin origin, std::uint64_t cast_id,
                      std::uint8_t applied_upgrade_mask,
@@ -442,7 +437,7 @@ AreaActor *GameSimulation::SimulationWorld::SpawnArea(AreaKind kind, SkillKind s
     storage.push_back(area);
     RecordUpgradeEffect(skill, source_upgrade,
                         UpgradeEffectMetric::AreasCreated);
-    return &storage.back();
+    return storage.back();
 }
 
 void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &action)
@@ -539,7 +534,7 @@ void GameSimulation::SimulationWorld::QueueAreaDamage(Float2 position, float rad
         {
             QueueDamage(enemy.id.value, damage, skill, origin, cast_id, bleed, burn,
                        slow, slow_duration, source_upgrade, source_relic,
-                       kNoTelemetrySource, originating_area_id);
+                       kNoSource, originating_area_id);
         }
     }
 }
@@ -585,7 +580,7 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
     const auto mask = actors.player.upgrades[0];
     FindOrCreateCastRuntime(cast_id, SkillKind::BasicAttack).upgrade_mask = mask;
     const auto fire = [&](Float2 direction, float coefficient,
-                          std::uint8_t source_upgrade = kNoTelemetrySource,
+                          std::uint8_t source_upgrade = kNoSource,
                           bool empowered = false, float fan_angle = 0.0f) {
         auto arrow = ScheduledAction{tick + release_ticks, ScheduledKind::Projectile,
                   SkillKind::BasicAttack, actors.player.position, direction, coefficient,
@@ -606,7 +601,7 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
         {
             const auto angle = post_active.angles_degrees[index];
             fire(Rotate(actors.player.aim, angle), post_active.damage_multiplier_per_arrow,
-                 angle == 0.0f ? kNoTelemetrySource : 7, true, angle);
+                 angle == 0.0f ? kNoSource : 7, true, angle);
         }
         actors.player.active_basic_empower_until = 0;
     }
@@ -693,16 +688,16 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
         {
             const auto &trail = rules.upgrades.piercing_shot.damaging_slow_trail;
             const auto half_length = definition.range * 0.5f;
-            auto *area = SpawnArea(
+            auto &area = SpawnArea(
                 AreaKind::Damage, skill,
                 Add(actors.player.position, Multiply(actors.player.aim, half_length)), trail.width * 0.5f,
                 trail.damage_multiplier_per_tick, static_cast<float>(trail.duration_ticks) /
                     60.0f, 0.0f, EffectOrigin::Derived, cast_id, 0,
                 trail.slow_fraction, static_cast<float>(trail.slow_duration_ticks) / 60.0f);
-            area->interval = trail.tick_interval_ticks;
-            area->direction = actors.player.aim;
-            area->half_length = half_length;
-            area->source_upgrade = 3;
+            area.interval = trail.tick_interval_ticks;
+            area.direction = actors.player.aim;
+            area.half_length = half_length;
+            area.source_upgrade = 3;
         }
         break;
     case AbilityHandlerId::UniformFanProjectiles:
@@ -780,7 +775,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
     case AbilityHandlerId::TargetedPeriodicArea:
     {
         const auto &arrow_rain = rules.upgrades.arrow_rain;
-        auto *area = SpawnArea(AreaKind::Damage, skill, target, definition.area_radius,
+        auto &area = SpawnArea(AreaKind::Damage, skill, target, definition.area_radius,
                   definition.damage_coefficient,
                   HasUpgrade(mask, 8)
                       ? static_cast<float>(arrow_rain.extend_area_and_leave_slow.area_duration_ticks) / 60.0f
@@ -791,7 +786,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                   HasUpgrade(mask, 6)
                       ? static_cast<float>(arrow_rain.area_slow.slow_duration_ticks) / 60.0f
                       : 0.0f);
-        area->interval = definition.tick_interval_ticks;
+        area.interval = definition.tick_interval_ticks;
         EmitVfx(DomainSignalKind::ArrowRainCast, target, actors.player.aim, 1.0f, 0.1f);
         if (HasUpgrade(mask, 1))
         {
@@ -815,7 +810,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
             bool cast_cue_emitted = false;
             for (std::uint32_t index = 0; index < roll.trap_count; ++index)
             {
-                auto *area = SpawnArea(AreaKind::Trap, skill,
+                auto &area = SpawnArea(AreaKind::Trap, skill,
                           Add(origin, Multiply(actors.player.aim,
                                roll.spacing * static_cast<float>(index))),
                           trap_definition.detection_radius,
@@ -827,27 +822,24 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                           static_cast<float>(trap_definition.slow_duration_ticks) / 60.0f,
                           trap_definition.area_radius,
                           false, 0);
-                if (area)
+                if (!cast_cue_emitted)
                 {
-                    if (!cast_cue_emitted)
-                    {
-                        EmitVfx(DomainSignalKind::TrapCast, area->position,
-                                actors.player.aim, 0.8f, 1.05f);
-                        cast_cue_emitted = true;
-                        auto &signal = combat_state.domain_signals.back();
-                        signal.upgrade_skill = static_cast<std::uint8_t>(skill);
-                        signal.upgrade_index = 0;
-                        signal.upgrade_stage = UpgradeVisualStage::Spawn;
-                        signal.upgrade_cast_id = area->cast_id;
-                        signal.upgrade_owner_id = area->id.value;
-                    }
-                    else
-                    {
-                        EmitUpgradeVisual(skill, 1, UpgradeVisualStage::Spawn,
-                                          area->position, actors.player.aim,
-                                          area->cast_id, area->id.value);
-                        combat_state.domain_signals.back().scale = 0.8f;
-                    }
+                    EmitVfx(DomainSignalKind::TrapCast, area.position,
+                            actors.player.aim, 0.8f, 1.05f);
+                    cast_cue_emitted = true;
+                    auto &signal = combat_state.domain_signals.back();
+                    signal.upgrade_skill = static_cast<std::uint8_t>(skill);
+                    signal.upgrade_index = 0;
+                    signal.upgrade_stage = UpgradeVisualStage::Spawn;
+                    signal.upgrade_cast_id = area.cast_id;
+                    signal.upgrade_owner_id = area.id.value;
+                }
+                else
+                {
+                    EmitUpgradeVisual(skill, 1, UpgradeVisualStage::Spawn,
+                                      area.position, actors.player.aim,
+                                      area.cast_id, area.id.value);
+                    combat_state.domain_signals.back().scale = 0.8f;
                 }
             }
         }
@@ -894,7 +886,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                    EffectOrigin::Original, cast_id,
                    static_cast<std::uint8_t>(HasUpgrade(mask, 1)
                                                  ? 0
-                                                 : kNoTelemetrySource)};
+                                                 : kNoSource)};
         first_arrow.visual_fan_angle = HasUpgrade(mask, 1)
                                            ? retreat.replace_with_three_arrows.angles_degrees[0]
                                            : 0.0f;
@@ -940,7 +932,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
         {
             const auto &slow = retreat.slow_trail;
             const auto trail_radius = slow.radius;
-            const auto trail = SpawnArea(AreaKind::Slow, skill,
+            auto &trail = SpawnArea(AreaKind::Slow, skill,
                        Add(actors.player.position, Multiply(actors.player.retreat_velocity,
                            static_cast<float>(definition.forced_move_duration_ticks) *
                            kTickSeconds * 0.5f)), trail_radius,
@@ -948,11 +940,8 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                       EffectOrigin::Derived, cast_id, 0, slow.slow_fraction,
                        static_cast<float>(slow.slow_duration_ticks) / 60.0f,
                        0.0f, false, 2);
-            if (trail)
-            {
-                trail->direction = Normalize(actors.player.retreat_velocity);
-                trail->half_length = definition.forced_move_distance * 0.5f;
-            }
+            trail.direction = Normalize(actors.player.retreat_velocity);
+            trail.half_length = definition.forced_move_distance * 0.5f;
         }
         if (HasUpgrade(mask, 6))
         {
@@ -1099,36 +1088,36 @@ void GameSimulation::SimulationWorld::ReleaseChargedShot()
     auto &runtime = FindOrCreateCastRuntime(cast_id, SkillKind::ChargedShot);
     runtime.upgrade_mask = mask;
     runtime.full_charge = ratio >= 0.999f;
-    if (auto projectile = FireProjectile(SkillKind::ChargedShot, actors.player.position,
-                                          actors.player.aim, coefficient,
-                                          EffectOrigin::Original, cast_id, mask))
     {
-        projectile->motion.remaining_range = std::lerp(
+        auto projectile = FireProjectile(SkillKind::ChargedShot, actors.player.position,
+                                              actors.player.aim, coefficient,
+                                              EffectOrigin::Original, cast_id, mask);
+        projectile.motion.remaining_range = std::lerp(
             definition.minimum_range, definition.maximum_range,
             ratio);
-        projectile->motion.radius = std::lerp(definition.minimum_collision_radius,
+        projectile.motion.radius = std::lerp(definition.minimum_collision_radius,
                                        definition.maximum_collision_radius, ratio);
         if (HasUpgrade(mask, 4))
         {
-            projectile->combat.pierce_remaining +=
+            projectile.combat.pierce_remaining +=
                 static_cast<std::uint16_t>(upgrades.additional_pierce.additional_pierce);
         }
         if (HasUpgrade(mask, 5))
         {
-            projectile->combat.bleed_stacks = static_cast<std::uint8_t>(
+            projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
                 upgrades.charge_bleed_full_charge_rupture.bleed_stacks);
         }
         if (HasUpgrade(mask, 1) && ratio >= 0.999f)
         {
-            projectile->combat.explosion_radius = upgrades.extended_full_charge_explosion.explosion_radius;
-            projectile->combat.explosion_damage = RoundFinalDamage(
+            projectile.combat.explosion_radius = upgrades.extended_full_charge_explosion.explosion_radius;
+            projectile.combat.explosion_damage = RoundFinalDamage(
                 EffectiveAttack() *
                 upgrades.extended_full_charge_explosion
                     .full_charge_end_explosion_damage_multiplier, rules);
-            projectile->combat.explosion_source_upgrade = 0;
+            projectile.combat.explosion_source_upgrade = 0;
         }
-        projectile->combat.full_charge = ratio >= 0.999f;
-        projectile->combat.charge_ratio = ratio;
+        projectile.combat.full_charge = ratio >= 0.999f;
+        projectile.combat.charge_ratio = ratio;
     }
     StartSkillCooldown(SkillKind::ChargedShot);
     actors.player.active_animation_start = tick;
@@ -1201,17 +1190,17 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                     action.arc_degrees * index /
                         static_cast<float>(action.projectile_count - 1) +
                     action.angle_offset;
-                if (auto shot = FireProjectile(
-                        SkillKind::BasicAttack, boss->motion.position,
-                         Rotate(direction, angle), static_cast<float>(action.damage),
-                         EffectOrigin::Original, action.cast_id, 0, false,
-                         kNoTelemetrySource, kNoTelemetrySource,
-                         static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss))))
                 {
-                    shot->motion.speed = action.speed;
-                    shot->motion.velocity = Multiply(Normalize(shot->motion.velocity), shot->motion.speed);
-                    shot->motion.remaining_range = rules.boss_common.projectile_range;
-                    shot->motion.radius = rules.boss_common.projectile_collision_radius;
+                    auto shot = FireProjectile(
+                            SkillKind::BasicAttack, boss->motion.position,
+                             Rotate(direction, angle), static_cast<float>(action.damage),
+                             EffectOrigin::Original, action.cast_id, 0, false,
+                             kNoSource, kNoSource,
+                             static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
+                    shot.motion.speed = action.speed;
+                    shot.motion.velocity = Multiply(Normalize(shot.motion.velocity), shot.motion.speed);
+                    shot.motion.remaining_range = rules.boss_common.projectile_range;
+                    shot.motion.radius = rules.boss_common.projectile_collision_radius;
                 }
             }
         }
@@ -1225,15 +1214,15 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
             geometry.source_id = action.cast_id;
             EmitVfx(DomainSignalKind::BossAreaActivated, action.position, {},
                     action.radius / 2.2f, 0.12f, 0, 0, geometry);
-            auto *area = SpawnArea(AreaKind::EnemyDamage, SkillKind::Count, action.position,
+            auto &area = SpawnArea(AreaKind::EnemyDamage, SkillKind::Count, action.position,
                       action.radius,
                       static_cast<float>(action.damage) /
                           std::max(EffectiveAttack(), 1.0f),
                        action.duration, 0.0f, EffectOrigin::Original,
                        action.cast_id, 0, 0.0f, 0.0f, 0.0f, false,
-                       kNoTelemetrySource, kNoTelemetrySource,
+                       kNoSource, kNoSource,
                        static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
-            area->interval = std::max<Tick>(1, action.interval);
+            area.interval = std::max<Tick>(1, action.interval);
         }
         else
         {
@@ -1249,21 +1238,21 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
             geometry.source_id = action.cast_id;
             EmitVfx(DomainSignalKind::BossShockwaveReleased, action.position, {},
                     action.radius / 9.75f, 0.15f, 0, 0, geometry);
-            auto *area = SpawnArea(
+            auto &area = SpawnArea(
                 AreaKind::EnemyDamage, SkillKind::Count, action.position,
                 action.radius,
                 static_cast<float>(action.damage) /
                     std::max(EffectiveAttack(), 1.0f),
                 action.duration, 0.0f, EffectOrigin::Original,
                 action.cast_id, 0, 0.0f, 0.0f, 0.0f, false,
-                kNoTelemetrySource, kNoTelemetrySource,
+                kNoSource, kNoSource,
                 static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
-            area->ring_inner_radius = action.distance;
-            area->ring_outer_radius = action.radius;
-            area->ring_half_width = action.half_width;
-            area->safe_gap_count = action.safe_gap_count;
-            area->safe_gap_degrees = action.safe_gap_degrees;
-            area->interval = std::max<Tick>(1, action.interval);
+            area.ring_inner_radius = action.distance;
+            area.ring_outer_radius = action.radius;
+            area.ring_half_width = action.half_width;
+            area.safe_gap_count = action.safe_gap_count;
+            area.safe_gap_degrees = action.safe_gap_degrees;
+            area.interval = std::max<Tick>(1, action.interval);
         }
     }
     combat_state.boss_actions.erase(combat_state.boss_actions.begin(),
@@ -1283,11 +1272,11 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
         const auto action = combat_state.scheduled_actions[executed++];
         if (action.kind == ScheduledKind::Projectile)
         {
-                auto projectile = FireProjectile(
-                    action.skill, action.position, action.direction,
-                    action.damage_coefficient, action.origin, action.cast_id,
-                    action.upgrade_mask, true,
-                    action.source_upgrade, action.source_relic);
+            auto projectile = FireProjectile(
+                action.skill, action.position, action.direction,
+                action.damage_coefficient, action.origin, action.cast_id,
+                action.upgrade_mask, true,
+                action.source_upgrade, action.source_relic);
             const auto rear_fan = action.skill == SkillKind::MultiShot &&
                                   action.origin == EffectOrigin::Derived &&
                                   action.source_upgrade == 3;
@@ -1302,7 +1291,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                                       action.origin == EffectOrigin::Original &&
                                       HasUpgrade(action.upgrade_mask, 8) &&
                                       action.visual_owner_id == action.cast_id;
-            if (projectile && (rear_fan || triple_release || outer_fan || basic_triple) &&
+            if ((rear_fan || triple_release || outer_fan || basic_triple) &&
                 emitted_fan_casts.emplace(action.cast_id, action.skill,
                                           basic_triple ? std::uint8_t{7}
                                                        : action.source_upgrade).second)
@@ -1333,21 +1322,21 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                 }
                 geometry.start_tick = tick;
                 geometry.end_tick = tick;
-                geometry.source_id = projectile->id.value;
+                geometry.source_id = projectile.id.value;
                 EmitUpgradeVisual(action.skill,
                                   rear_fan ? 4 : triple_release ? 1 : outer_fan ? 7 : 8,
-                                  UpgradeVisualStage::Spawn, projectile->motion.position,
+                                  UpgradeVisualStage::Spawn, projectile.motion.position,
                                   Rotate(action.direction, -action.visual_fan_angle),
-                                  projectile->combat.cast_id, projectile->id.value, geometry);
+                                  projectile.combat.cast_id, projectile.id.value, geometry);
             }
-            if (projectile && action.skill == SkillKind::BasicAttack &&
+            if (action.skill == SkillKind::BasicAttack &&
                 action.origin == EffectOrigin::Original)
             {
                 if (action.source_upgrade == 0 && !HasUpgrade(action.upgrade_mask, 1))
                     EmitUpgradeVisual(SkillKind::BasicAttack, 1,
-                                      UpgradeVisualStage::Spawn, projectile->motion.position,
-                                      Normalize(projectile->motion.velocity), projectile->combat.cast_id,
-                                      projectile->id.value);
+                                      UpgradeVisualStage::Spawn, projectile.motion.position,
+                                      Normalize(projectile.motion.velocity), projectile.combat.cast_id,
+                                      projectile.id.value);
                 // The cast already counted this attack; the delayed third arrow is a follow-up,
                 // not another cast, so it must not advance the cadence counter again.
                 ++actors.player.basic_arrow_sequence;
@@ -1356,7 +1345,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                             rules.upgrades.basic_attack.direct_arrow_bleed.direct_arrow_interval ==
                         0)
                 {
-                    projectile->combat.bleed_stacks = static_cast<std::uint8_t>(
+                    projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
                         rules.upgrades.basic_attack.direct_arrow_bleed.bleed_stacks);
                 }
                 if (HasUpgrade(action.upgrade_mask, 5) &&
@@ -1364,34 +1353,34 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                             rules.upgrades.basic_attack.direct_arrow_burn.direct_arrow_interval ==
                         0)
                 {
-                    projectile->combat.burn = true;
+                    projectile.combat.burn = true;
                 }
             }
-            if (projectile && action.skill == SkillKind::PiercingShot &&
+            if (action.skill == SkillKind::PiercingShot &&
                 action.source_upgrade == 0)
             {
                 if (const auto target = NearestEnemy(
                         action.position,
                         rules.skills[static_cast<std::size_t>(SkillKind::PiercingShot)].range))
                 {
-                    projectile->combat.homing = true;
-                    projectile->combat.homing_target = target->id.value;
+                    projectile.combat.homing = true;
+                    projectile.combat.homing_target = target->id.value;
                 }
                 if (action.origin == EffectOrigin::Derived)
                     EmitUpgradeVisual(SkillKind::PiercingShot, 1,
                                       UpgradeVisualStage::Spawn,
-                                      projectile->motion.position,
-                                      Normalize(projectile->motion.velocity),
-                                      projectile->combat.cast_id, projectile->id.value);
+                                      projectile.motion.position,
+                                      Normalize(projectile.motion.velocity),
+                                      projectile.combat.cast_id, projectile.id.value);
             }
-            if (projectile && action.skill == SkillKind::RicochetArrow &&
+            if (action.skill == SkillKind::RicochetArrow &&
                 action.origin == EffectOrigin::Original)
             {
-                projectile->combat.homing = true;
+                projectile.combat.homing = true;
                 if (const auto target = NearestEnemy(
                         action.position,
                         rules.skills[static_cast<std::size_t>(SkillKind::RicochetArrow)].initial_range))
-                    projectile->combat.homing_target = target->id.value;
+                    projectile.combat.homing_target = target->id.value;
             }
         }
         else if (action.kind == ScheduledKind::Volley)
@@ -1434,17 +1423,17 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
             bool spawned_projectile{};
             for (std::uint32_t index = 0; index < action.projectile_count; ++index)
             {
-                if (auto projectile = FireProjectile(
-                        action.skill, action.position,
-                        Rotate(action.direction,
-                               -fan_angle * 0.5f + fan_step * index),
-                        action.damage_coefficient, action.origin, action.cast_id,
-                        action.upgrade_mask, true, action.source_upgrade,
-                        action.source_relic))
                 {
+                    auto projectile = FireProjectile(
+                            action.skill, action.position,
+                            Rotate(action.direction,
+                                   -fan_angle * 0.5f + fan_step * index),
+                            action.damage_coefficient, action.origin, action.cast_id,
+                            action.upgrade_mask, true, action.source_upgrade,
+                            action.source_relic);
                     if (!spawned_projectile)
                     {
-                        visual_owner_id = projectile->id.value;
+                        visual_owner_id = projectile.id.value;
                         spawned_projectile = true;
                     }
                 }
@@ -1494,21 +1483,21 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
         }
         else
         {
-            auto *area = SpawnArea(AreaKind::Damage, action.skill, action.position,
+            auto &area = SpawnArea(AreaKind::Damage, action.skill, action.position,
                                    action.radius, action.damage_coefficient,
                                    action.duration, 0.0f, action.origin,
                                    action.cast_id, action.upgrade_mask,
                                    0.0f, 0.0f, 0.0f, false,
                                    action.source_upgrade, action.source_relic);
             if (action.skill == SkillKind::ArrowRain)
-                area->interval = rules.skills[static_cast<std::size_t>(
+                area.interval = rules.skills[static_cast<std::size_t>(
                     SkillKind::ArrowRain)].tick_interval_ticks;
             else if (action.skill == SkillKind::ExplosiveArrow &&
                      action.source_upgrade == 3)
-                area->interval = rules.upgrades.explosive_arrow
+                area.interval = rules.upgrades.explosive_arrow
                                      .explosion_leaves_burning_area.tick_interval_ticks;
             else if (action.skill == SkillKind::Trap && action.source_upgrade == 4)
-                area->interval = rules.upgrades.trap.trigger_burn_and_fire_area
+                area.interval = rules.upgrades.trap.trigger_burn_and_fire_area
                                      .tick_interval_ticks;
         }
     }
@@ -1626,15 +1615,15 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                         SkillKind::RetreatShot)].range);
         if (target)
             direction = Normalize(Subtract(target->motion.position, actors.player.position));
-        if (auto arrow = FireProjectile(
-                SkillKind::RetreatShot, actors.player.position, direction,
-                rules.upgrades.retreat_shot.delayed_second_retreat_and_arrow
-                    .damage_multiplier,
-                EffectOrigin::Derived, actors.player.retreat_followup_cast, 0, true, 7);
-            arrow && target)
+        auto arrow = FireProjectile(
+            SkillKind::RetreatShot, actors.player.position, direction,
+            rules.upgrades.retreat_shot.delayed_second_retreat_and_arrow
+                .damage_multiplier,
+            EffectOrigin::Derived, actors.player.retreat_followup_cast, 0, true, 7);
+        if (target)
         {
-            arrow->combat.homing = true;
-            arrow->combat.homing_target = target->id.value;
+            arrow.combat.homing = true;
+            arrow.combat.homing_target = target->id.value;
         }
         actors.player.retreat_followup_tick = 0;
     }
@@ -1760,7 +1749,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
         {
             QueueDamage(0, enemy.action.dash_damage, SkillKind::Count,
                        EffectOrigin::Original, enemy.action.attack_cast_id, 0, false,
-                       0.0f, 0, kNoTelemetrySource, kNoTelemetrySource,
+                       0.0f, 0, kNoSource, kNoSource,
                        static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
                        Normalize(Subtract(actors.player.position, enemy.motion.position)));
             enemy.action.dash_hit = true;
@@ -1955,7 +1944,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
     auto bleed = projectile.combat.bleed_stacks;
     auto burn = projectile.combat.burn;
     auto damage_upgrade = projectile.combat.source_upgrade;
-    if (damage_upgrade == kNoTelemetrySource &&
+    if (damage_upgrade == kNoSource &&
         projectile.combat.skill == SkillKind::BasicAttack &&
         HasUpgrade(projectile.combat.upgrade_mask, 2) && projectile.combat.hit_count > 1)
     {
@@ -1964,7 +1953,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                           contact_position, Normalize(projectile.motion.velocity),
                           projectile.combat.cast_id, projectile.id.value);
     }
-    if (damage_upgrade == kNoTelemetrySource &&
+    if (damage_upgrade == kNoSource &&
         projectile.combat.skill == SkillKind::MultiShot)
     {
         if (HasUpgrade(projectile.combat.upgrade_mask, 3) && projectile.combat.hit_count > 2)
@@ -1975,7 +1964,7 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                               projectile.combat.cast_id, projectile.id.value);
         }
     }
-    if (damage_upgrade == kNoTelemetrySource &&
+    if (damage_upgrade == kNoSource &&
         projectile.combat.skill == SkillKind::ChargedShot &&
         HasUpgrade(projectile.combat.upgrade_mask, 4) && projectile.combat.hit_count > 4)
     {
@@ -1984,12 +1973,12 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                           contact_position, Normalize(projectile.motion.velocity),
                           projectile.combat.cast_id, projectile.id.value);
     }
-    if (damage_upgrade == kNoTelemetrySource &&
+    if (damage_upgrade == kNoSource &&
         projectile.combat.skill == SkillKind::RicochetArrow &&
         HasUpgrade(projectile.combat.upgrade_mask, 3) && projectile.combat.hit_count > 6)
         damage_upgrade = 2;
     if (damage_upgrade < kUpgradeCount &&
-        projectile.combat.source_upgrade == kNoTelemetrySource)
+        projectile.combat.source_upgrade == kNoSource)
         RecordUpgradeEffect(projectile.combat.skill, damage_upgrade,
                             UpgradeEffectMetric::ExtraTargetsHit);
     if (projectile.combat.skill == SkillKind::PiercingShot && HasUpgrade(projectile.combat.upgrade_mask, 3))
@@ -2002,10 +1991,11 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
     {
         bleed = std::max<std::uint8_t>(bleed, 1);
     }
-    const auto multi_hit_limit = projectile.combat.skill == SkillKind::MultiShot
-        ? unsigned{rules.skills[static_cast<std::size_t>(SkillKind::MultiShot)].maximum_hits_per_target}
-        : std::numeric_limits<unsigned>::max();
-    if (cast_hit <= multi_hit_limit)
+    // Authored per-cast hit cap (PiercingShot 1, MultiShot 2); zero means unlimited.
+    const auto authored_hit_limit = projectile.combat.skill < SkillKind::Count
+        ? unsigned{rules.skills[static_cast<std::size_t>(projectile.combat.skill)].maximum_hits_per_target}
+        : 0u;
+    if (authored_hit_limit == 0 || cast_hit <= authored_hit_limit)
     {
         if (projectile.combat.carried_burn_attack > 0.0f)
         {
@@ -2156,14 +2146,16 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         const auto direction = Normalize(projectile.motion.velocity);
         const auto &split = rules.upgrades.charged_shot.boss_or_fifth_pierce_split;
         for (std::uint32_t index = 0; index < split.projectile_count; ++index)
-            if (auto child = FireProjectile(projectile.combat.skill, projectile.motion.position,
-                           Rotate(direction, split.angles_degrees[index]),
-                           split.damage_multiplier,
-                           EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 5))
+            {
+                auto child = FireProjectile(projectile.combat.skill, projectile.motion.position,
+                               Rotate(direction, split.angles_degrees[index]),
+                               split.damage_multiplier,
+                               EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 5);
                 EmitUpgradeVisual(SkillKind::ChargedShot, 6,
-                                  UpgradeVisualStage::Spawn, child->motion.position,
-                                  Normalize(child->motion.velocity), projectile.combat.cast_id,
-                                  child->id.value);
+                                  UpgradeVisualStage::Spawn, child.motion.position,
+                                  Normalize(child.motion.velocity), projectile.combat.cast_id,
+                                  child.id.value);
+            }
     }
     if (projectile.combat.skill == SkillKind::ChargedShot &&
         HasUpgrade(projectile.combat.upgrade_mask, 7) && runtime.transfer_count == 0)
@@ -2213,28 +2205,28 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         }
         if (target)
         {
-            if (auto arrow = FireProjectile(
-                    projectile.combat.skill, enemy.motion.position,
-                    Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                    rules.upgrades.multishot.apply_burn_and_transfer_arrow
-                        .damage_multiplier,
-                    EffectOrigin::Derived, projectile.combat.cast_id,
-                    static_cast<std::uint8_t>(projectile.combat.upgrade_mask &
-                                              (std::uint8_t{1} << 7)),
-                    true, 5))
             {
-                arrow->combat.homing = true;
-                arrow->combat.homing_target = target->id.value;
-                arrow->combat.burn = true;
+                auto arrow = FireProjectile(
+                        projectile.combat.skill, enemy.motion.position,
+                        Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                        rules.upgrades.multishot.apply_burn_and_transfer_arrow
+                            .damage_multiplier,
+                        EffectOrigin::Derived, projectile.combat.cast_id,
+                        static_cast<std::uint8_t>(projectile.combat.upgrade_mask &
+                                                  (std::uint8_t{1} << 7)),
+                        true, 5);
+                arrow.combat.homing = true;
+                arrow.combat.homing_target = target->id.value;
+                arrow.combat.burn = true;
                 ++runtime.transfer_count;
                 EmitVfxLine(DomainSignalKind::BurnTransferred,
                             enemy.motion.position, target->motion.position);
                 BindUpgradeLink(combat_state.domain_signals.back(), projectile.combat.skill,
                                 5, projectile.combat.cast_id);
                 EmitUpgradeVisual(SkillKind::MultiShot, 6,
-                                  UpgradeVisualStage::Spawn, arrow->motion.position,
-                                  Normalize(arrow->motion.velocity), projectile.combat.cast_id,
-                                  arrow->id.value);
+                                  UpgradeVisualStage::Spawn, arrow.motion.position,
+                                  Normalize(arrow.motion.velocity), projectile.combat.cast_id,
+                                  arrow.id.value);
             }
         }
     }
@@ -2279,18 +2271,18 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                 tracking.search_radius,
                 std::span(projectile.combat.hit_ids)))
         {
-            if (auto arrow = FireProjectile(projectile.combat.skill, enemy.motion.position,
-                    Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                    tracking.damage_multiplier,
-                    EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 3))
             {
-                arrow->combat.homing = true;
-                arrow->combat.homing_target = target->id.value;
+                auto arrow = FireProjectile(projectile.combat.skill, enemy.motion.position,
+                        Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                        tracking.damage_multiplier,
+                        EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 3);
+                arrow.combat.homing = true;
+                arrow.combat.homing_target = target->id.value;
                 ++runtime.spawn_count;
                 EmitUpgradeVisual(SkillKind::RetreatShot, 4,
-                                  UpgradeVisualStage::Spawn, arrow->motion.position,
-                                  Normalize(arrow->motion.velocity), projectile.combat.cast_id,
-                                  arrow->id.value);
+                                  UpgradeVisualStage::Spawn, arrow.motion.position,
+                                  Normalize(arrow.motion.velocity), projectile.combat.cast_id,
+                                  arrow.id.value);
             }
         }
     }
@@ -2324,15 +2316,18 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
             Float2 first_child_velocity{};
             for (std::uint32_t index = 0; index < split.projectile_count; ++index)
             {
-                if (auto child = FireProjectile(
+                auto child = FireProjectile(
                         projectile.combat.skill, projectile.motion.position,
                         Rotate(direction, split.angles_degrees[index]),
                         split.damage_multiplier, EffectOrigin::Derived,
-                        projectile.combat.cast_id, 0, true, 2); child && first_child_id == 0)
+                        projectile.combat.cast_id, 0, true, 2);
+                // Split children must not re-hit enemies the parent already struck.
+                child.combat.hit_ids = projectile.combat.hit_ids;
+                if (first_child_id == 0)
                 {
-                    first_child_id = child->id.value;
-                    first_child_position = child->motion.position;
-                    first_child_velocity = child->motion.velocity;
+                    first_child_id = child.id.value;
+                    first_child_position = child.motion.position;
+                    first_child_velocity = child.motion.velocity;
                 }
             }
             if (first_child_id != 0)
@@ -2346,16 +2341,18 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
         {
             const auto &split = rules.upgrades.multishot.original_arrow_first_hit_split;
             for (std::uint32_t index = 0; index < split.projectile_count_per_original; ++index)
-                if (auto child = FireProjectile(projectile.combat.skill, projectile.motion.position,
-                               Rotate(direction, split.angles_degrees[index]),
-                               split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id,
-                               static_cast<std::uint8_t>(projectile.combat.upgrade_mask &
-                                                         (std::uint8_t{1} << 7)),
-                               true, 1))
+                {
+                    auto child = FireProjectile(projectile.combat.skill, projectile.motion.position,
+                                   Rotate(direction, split.angles_degrees[index]),
+                                   split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id,
+                                   static_cast<std::uint8_t>(projectile.combat.upgrade_mask &
+                                                             (std::uint8_t{1} << 7)),
+                                   true, 1);
                     EmitUpgradeVisual(SkillKind::MultiShot, 2,
-                                      UpgradeVisualStage::Spawn, child->motion.position,
-                                      Normalize(child->motion.velocity), projectile.combat.cast_id,
-                                      child->id.value);
+                                      UpgradeVisualStage::Spawn, child.motion.position,
+                                      Normalize(child.motion.velocity), projectile.combat.cast_id,
+                                      child.id.value);
+                }
         }
         if (projectile.combat.skill == SkillKind::PiercingShot &&
             HasUpgrade(projectile.combat.upgrade_mask, 5) &&
@@ -2367,13 +2364,16 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
             {
                 const auto angle = index == 0 ? -split.angle_from_direction
                                               : split.angle_from_direction;
-                if (auto child = FireProjectile(projectile.combat.skill, projectile.motion.position, Rotate(direction, angle),
-                               split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id,
-                               0, true, 4))
+                {
+                    auto child = FireProjectile(projectile.combat.skill, projectile.motion.position, Rotate(direction, angle),
+                                   split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id,
+                                   0, true, 4);
+                    child.combat.hit_ids = projectile.combat.hit_ids;
                     EmitUpgradeVisual(SkillKind::PiercingShot, 5,
-                                      UpgradeVisualStage::Spawn, child->motion.position,
-                                      Normalize(child->motion.velocity), projectile.combat.cast_id,
-                                      child->id.value);
+                                      UpgradeVisualStage::Spawn, child.motion.position,
+                                      Normalize(child.motion.velocity), projectile.combat.cast_id,
+                                      child.id.value);
+                }
             }
         }
     }
@@ -2514,20 +2514,20 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
             if (projectile.combat.origin == EffectOrigin::Original &&
                 HasUpgrade(projectile.combat.upgrade_mask, 2) && projectile.combat.hit_count == 1)
             {
-                if (auto branch = FireProjectile(
-                        projectile.combat.skill, projectile.motion.position,
-                         Normalize(Subtract(next->motion.position, projectile.motion.position)),
-                         ricochet_upgrades.first_ricochet_branch_chain.damage_multiplier,
-                        EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 1))
                 {
-                    branch->combat.homing = true;
-                    branch->combat.homing_target = next->id.value;
-                    branch->combat.bounce_remaining = static_cast<std::uint8_t>(
+                    auto branch = FireProjectile(
+                            projectile.combat.skill, projectile.motion.position,
+                             Normalize(Subtract(next->motion.position, projectile.motion.position)),
+                             ricochet_upgrades.first_ricochet_branch_chain.damage_multiplier,
+                            EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 1);
+                    branch.combat.homing = true;
+                    branch.combat.homing_target = next->id.value;
+                    branch.combat.bounce_remaining = static_cast<std::uint8_t>(
                         ricochet_upgrades.first_ricochet_branch_chain.maximum_targets - 1);
                     EmitUpgradeVisual(SkillKind::RicochetArrow, 2,
-                                      UpgradeVisualStage::Spawn, branch->motion.position,
-                                      Normalize(branch->motion.velocity), projectile.combat.cast_id,
-                                      branch->id.value);
+                                      UpgradeVisualStage::Spawn, branch.motion.position,
+                                      Normalize(branch.motion.velocity), projectile.combat.cast_id,
+                                      branch.id.value);
                 }
             }
             projectile.combat.homing = true;
@@ -2662,13 +2662,13 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
             const auto step = 360.0f / static_cast<float>(fragments.direction_count);
             for (std::uint32_t index = 0; index < fragments.direction_count; ++index)
             {
-                if (auto fragment = FireProjectile(
-                        projectile.combat.skill, projectile.motion.position,
-                        Rotate({0.0f, 1.0f}, index * step), fragments.damage_multiplier,
-                        EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 2))
                 {
-                    fragment->motion.radius *= fragments.collision_radius_multiplier;
-                    fragment->combat.pierce_remaining = static_cast<std::uint8_t>(fragments.pierce);
+                    auto fragment = FireProjectile(
+                            projectile.combat.skill, projectile.motion.position,
+                            Rotate({0.0f, 1.0f}, index * step), fragments.damage_multiplier,
+                            EffectOrigin::Derived, projectile.combat.cast_id, 0, true, 2);
+                    fragment.motion.radius *= fragments.collision_radius_multiplier;
+                    fragment.combat.pierce_remaining = static_cast<std::uint8_t>(fragments.pierce);
 
                     // The shard visual is emitted only after the projectile has
                     // been fully initialized.  Its owner is the actual child
@@ -2679,14 +2679,14 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                     signal.tick = tick;
                     signal.session_id = session_id;
                     signal.kind = DomainSignalKind::UpgradeVisual;
-                    signal.position = {fragment->motion.position.x, 1.05f, fragment->motion.position.y};
-                    const auto fragment_direction = Normalize(fragment->motion.velocity);
+                    signal.position = {fragment.motion.position.x, 1.05f, fragment.motion.position.y};
+                    const auto fragment_direction = Normalize(fragment.motion.velocity);
                     signal.direction = {fragment_direction.x, 0.0f, fragment_direction.y};
                     signal.upgrade_skill = static_cast<std::uint8_t>(projectile.combat.skill);
                     signal.upgrade_index = 2;
                     signal.upgrade_stage = UpgradeVisualStage::Spawn;
                     signal.upgrade_cast_id = projectile.combat.cast_id;
-                    signal.upgrade_owner_id = fragment->id.value;
+                    signal.upgrade_owner_id = fragment.id.value;
                     combat_state.domain_signals.push_back(signal);
                 }
             }
@@ -2845,7 +2845,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                             0.45f, 0, 0, ProjectileImpactGeometry(projectile));
                 QueueDamage(0, projectile.combat.damage, SkillKind::Count,
                            EffectOrigin::Original, projectile.combat.cast_id, 0, false, 0.0f, 0,
-                           kNoTelemetrySource, kNoTelemetrySource,
+                           kNoSource, kNoSource,
                            projectile.combat.source_enemy, 0, Normalize(projectile.motion.velocity));
                 projectile.combat.dead = true;
             }
@@ -2880,20 +2880,20 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     if (target)
                         child_direction = Normalize(Subtract(target->motion.position,
                                                              projectile.motion.position));
-                    if (auto branch = FireProjectile(
-                            projectile.combat.skill, projectile.motion.position, child_direction,
-                             split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id, 0,
-                            true, 1))
                     {
+                        auto branch = FireProjectile(
+                                projectile.combat.skill, projectile.motion.position, child_direction,
+                                 split.damage_multiplier, EffectOrigin::Derived, projectile.combat.cast_id, 0,
+                                true, 1);
                         if (target)
                         {
-                            branch->combat.homing = true;
-                            branch->combat.homing_target = target->id.value;
+                            branch.combat.homing = true;
+                            branch.combat.homing_target = target->id.value;
                         }
                         EmitUpgradeVisual(SkillKind::PiercingShot, 2,
-                                          UpgradeVisualStage::Spawn, branch->motion.position,
-                                          Normalize(branch->motion.velocity), projectile.combat.cast_id,
-                                          branch->id.value);
+                                          UpgradeVisualStage::Spawn, branch.motion.position,
+                                          Normalize(branch.motion.velocity), projectile.combat.cast_id,
+                                          branch.id.value);
                     }
                 }
                 projectile.combat.dead = true;
@@ -2905,19 +2905,19 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 const auto &retarget = rules.upgrades.multishot.missed_arrow_retarget;
                 if (auto target = NearestEnemy(projectile.motion.position, retarget.search_radius))
                 {
-                    if (auto arrow = FireProjectile(
-                            projectile.combat.skill, projectile.motion.position,
-                            Normalize(Subtract(target->motion.position,
-                                               projectile.motion.position)),
-                             retarget.damage_multiplier, EffectOrigin::Derived,
-                            projectile.combat.cast_id, 0, true, 7))
                     {
-                        arrow->combat.homing = true;
-                        arrow->combat.homing_target = target->id.value;
+                        auto arrow = FireProjectile(
+                                projectile.combat.skill, projectile.motion.position,
+                                Normalize(Subtract(target->motion.position,
+                                                   projectile.motion.position)),
+                                 retarget.damage_multiplier, EffectOrigin::Derived,
+                                projectile.combat.cast_id, 0, true, 7);
+                        arrow.combat.homing = true;
+                        arrow.combat.homing_target = target->id.value;
                         EmitUpgradeVisual(SkillKind::MultiShot, 8,
-                                          UpgradeVisualStage::Spawn, arrow->motion.position,
-                                          Normalize(arrow->motion.velocity), projectile.combat.cast_id,
-                                          arrow->id.value);
+                                          UpgradeVisualStage::Spawn, arrow.motion.position,
+                                          Normalize(arrow.motion.velocity), projectile.combat.cast_id,
+                                          arrow.id.value);
                     }
                 }
                 projectile.combat.dead = true;
@@ -2995,7 +2995,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
         if (area.kind == AreaKind::EnemyDamage)
         {
             if (area.ring_outer_radius <= 0.0f && area.source_enemy >= kBossTelemetryBase &&
-                area.source_enemy != kNoTelemetrySource)
+                area.source_enemy != kNoSource)
             {
                 DomainSignalGeometry geometry{};
                 geometry.kind = DomainSignalGeometryKind::Circle;
@@ -3033,7 +3033,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                 {
                     QueueDamage(0, area.damage, SkillKind::Count,
                                area.origin, area.cast_id, 0, false, 0.0f, 0,
-                               kNoTelemetrySource, kNoTelemetrySource,
+                               kNoSource, kNoSource,
                                area.source_enemy, 0,
                                Normalize(delta), true, actors.player.position);
                 }
@@ -3043,7 +3043,7 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
             {
                 QueueDamage(0, area.damage, SkillKind::Count,
                            area.origin, area.cast_id, 0, false, 0.0f, 0,
-                           kNoTelemetrySource, kNoTelemetrySource,
+                           kNoSource, kNoSource,
                            area.source_enemy, 0,
                            Normalize(Subtract(actors.player.position, area.position)));
             }
@@ -3291,18 +3291,18 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     const auto &tracking = rules.upgrades.arrow_rain.tracking_arrow_each_damage_tick;
                     if (auto target = NearestEnemy(area.position, tracking.search_radius))
                     {
-                        if (auto arrow = FireProjectile(
-                                area.skill, area.position,
-                                Normalize(Subtract(target->motion.position, area.position)),
-                                tracking.damage_multiplier, EffectOrigin::Derived, area.cast_id, 0, true, 4))
                         {
-                            arrow->combat.homing = true;
-                            arrow->combat.homing_target = target->id.value;
+                            auto arrow = FireProjectile(
+                                    area.skill, area.position,
+                                    Normalize(Subtract(target->motion.position, area.position)),
+                                    tracking.damage_multiplier, EffectOrigin::Derived, area.cast_id, 0, true, 4);
+                            arrow.combat.homing = true;
+                            arrow.combat.homing_target = target->id.value;
                             EmitUpgradeVisual(SkillKind::ArrowRain, 5,
                                               UpgradeVisualStage::Spawn,
-                                              arrow->motion.position,
-                                              Normalize(arrow->motion.velocity), area.cast_id,
-                                              arrow->id.value);
+                                              arrow.motion.position,
+                                              Normalize(arrow.motion.velocity), area.cast_id,
+                                              arrow.id.value);
                         }
                     }
                 }
@@ -3420,13 +3420,13 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
             assert(false && "unknown fire-area upgrade source");
             continue;
         }
-        auto *area = SpawnArea(AreaKind::Damage, pending.skill, pending.position,
+        auto &area = SpawnArea(AreaKind::Damage, pending.skill, pending.position,
                   radius, damage_multiplier,
                   static_cast<float>(duration) / 60.0f, 0.0f,
                   EffectOrigin::Derived, pending.cast_id, 0,
                   0.0f, 0.0f, 0.0f, false,
-                  pending.source_upgrade, kNoTelemetrySource);
-        area->interval = interval;
+                  pending.source_upgrade, kNoSource);
+        area.interval = interval;
     }
 }
 
@@ -4011,21 +4011,21 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
                         enemy.motion.position, small.search_radius,
                         std::span(excluded.data(), index + 1));
                     if (!target) break;
-                    if (auto arrow = FireProjectile(
-                            SkillKind::RicochetArrow, enemy.motion.position,
-                            Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                             small.damage_multiplier, EffectOrigin::Derived, runtime->cast_id, 0,
-                            true, 4))
                     {
-                        arrow->combat.homing = true;
-                        arrow->combat.homing_target = target->id.value;
+                        auto arrow = FireProjectile(
+                                SkillKind::RicochetArrow, enemy.motion.position,
+                                Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                                 small.damage_multiplier, EffectOrigin::Derived, runtime->cast_id, 0,
+                                true, 4);
+                        arrow.combat.homing = true;
+                        arrow.combat.homing_target = target->id.value;
                         excluded[index + 1] = target->id.value;
                         ++runtime->spawn_count;
                         if (first_small_arrow_id == 0)
                         {
-                            first_small_arrow_id = arrow->id.value;
-                            first_small_arrow_position = arrow->motion.position;
-                            first_small_arrow_velocity = arrow->motion.velocity;
+                            first_small_arrow_id = arrow.id.value;
+                            first_small_arrow_position = arrow.motion.position;
+                            first_small_arrow_velocity = arrow.motion.velocity;
                         }
                     }
                 }
@@ -4044,19 +4044,19 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
                 const auto &chain = rules.upgrades.ricochet_arrow.original_ricochet_kill_new_chain;
                 if (auto target = NearestEnemy(enemy.motion.position, chain.search_radius))
                 {
-                    if (auto arrow = FireProjectile(
-                            SkillKind::RicochetArrow, enemy.motion.position,
-                             Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                               chain.damage_multiplier, EffectOrigin::Derived, runtime->cast_id, 0, true, 5))
                     {
-                        arrow->combat.homing = true;
-                        arrow->combat.homing_target = target->id.value;
-                        arrow->combat.bounce_remaining = static_cast<std::uint8_t>(chain.new_chain_targets - 1);
+                        auto arrow = FireProjectile(
+                                SkillKind::RicochetArrow, enemy.motion.position,
+                                 Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                                   chain.damage_multiplier, EffectOrigin::Derived, runtime->cast_id, 0, true, 5);
+                        arrow.combat.homing = true;
+                        arrow.combat.homing_target = target->id.value;
+                        arrow.combat.bounce_remaining = static_cast<std::uint8_t>(chain.new_chain_targets - 1);
                         runtime->refund_triggered = true;
                         EmitUpgradeVisual(SkillKind::RicochetArrow, 6,
-                                          UpgradeVisualStage::Spawn, arrow->motion.position,
-                                          Normalize(arrow->motion.velocity), runtime->cast_id,
-                                          arrow->id.value);
+                                          UpgradeVisualStage::Spawn, arrow.motion.position,
+                                          Normalize(arrow.motion.velocity), runtime->cast_id,
+                                          arrow.id.value);
                     }
                 }
             }
@@ -4093,19 +4093,19 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
                     }
                     if (target)
                     {
-                        if (auto arrow = FireProjectile(
-                                SkillKind::ArrowRain, enemy.motion.position,
-                                 Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                                   rules.upgrades.arrow_rain.area_kill_arrow_outside.damage_multiplier,
-                                   EffectOrigin::Derived, runtime->cast_id, 0, true, 6))
                         {
-                            arrow->combat.homing = true;
-                            arrow->combat.homing_target = target->id.value;
+                            auto arrow = FireProjectile(
+                                    SkillKind::ArrowRain, enemy.motion.position,
+                                     Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                                       rules.upgrades.arrow_rain.area_kill_arrow_outside.damage_multiplier,
+                                       EffectOrigin::Derived, runtime->cast_id, 0, true, 6);
+                            arrow.combat.homing = true;
+                            arrow.combat.homing_target = target->id.value;
                             ++runtime->transfer_count;
                             EmitUpgradeVisual(SkillKind::ArrowRain, 7,
-                                              UpgradeVisualStage::Spawn, arrow->motion.position,
-                                              Normalize(arrow->motion.velocity), runtime->cast_id,
-                                              arrow->id.value);
+                                              UpgradeVisualStage::Spawn, arrow.motion.position,
+                                              Normalize(arrow.motion.velocity), runtime->cast_id,
+                                              arrow.id.value);
                         }
                     }
                 }
@@ -4120,17 +4120,17 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
                 if (auto target = NearestEnemy(
                         enemy.motion.position, std::numeric_limits<float>::max()))
                 {
-                    if (auto *small_trap = SpawnArea(AreaKind::Trap, SkillKind::Trap, target->motion.position,
-                              small.detection_radius, small.damage_multiplier,
-                              static_cast<float>(small.active_duration_ticks) / 60.0f,
-                              static_cast<float>(small.activation_delay_ticks) / 60.0f,
-                              EffectOrigin::Derived, runtime->cast_id, 0,
-                              0.0f, 0.0f, small.explosion_radius, false, 7))
                     {
+                        auto &small_trap = SpawnArea(AreaKind::Trap, SkillKind::Trap, target->motion.position,
+                                  small.detection_radius, small.damage_multiplier,
+                                  static_cast<float>(small.active_duration_ticks) / 60.0f,
+                                  static_cast<float>(small.activation_delay_ticks) / 60.0f,
+                                  EffectOrigin::Derived, runtime->cast_id, 0,
+                                  0.0f, 0.0f, small.explosion_radius, false, 7);
                         EmitUpgradeVisual(SkillKind::Trap, 8,
                                           UpgradeVisualStage::Spawn,
-                                          small_trap->position, {}, runtime->cast_id,
-                                          small_trap->id.value);
+                                          small_trap.position, {}, runtime->cast_id,
+                                          small_trap.id.value);
                     }
                     ++runtime->spawn_count;
                 }
@@ -4266,7 +4266,7 @@ void GameSimulation::SimulationWorld::HandleRadialBasicAttack(Tick release_ticks
                   SkillKind::BasicAttack, actors.player.position,
                   Rotate({0.0f, 1.0f}, index * 360.0f / relic.direction_count),
                   relic.damage_multiplier, 0.0f, 0.0f, 1, 0,
-                  EffectOrigin::Derived, cast_id, kNoTelemetrySource,
+                  EffectOrigin::Derived, cast_id, kNoSource,
                   static_cast<std::uint8_t>(RelicKind::RadialBasicAttack)});
     }
 }
@@ -4289,7 +4289,7 @@ void GameSimulation::SimulationWorld::HandleMovementEcho(Tick release_ticks, std
     ScheduleAction({tick + release_ticks, ScheduledKind::Projectile,
               SkillKind::BasicAttack, echo_position, actors.player.aim,
               relic.damage_multiplier, 0.0f, 0.0f, 1, 0,
-              EffectOrigin::Derived, cast_id, kNoTelemetrySource,
+              EffectOrigin::Derived, cast_id, kNoSource,
               static_cast<std::uint8_t>(RelicKind::MovementEcho)});
     EmitVfx(DomainSignalKind::AfterimageArrowFired, echo_position,
             actors.player.aim, 1.0f, 0.3f,
@@ -4331,7 +4331,7 @@ void GameSimulation::SimulationWorld::HandleDamageKnockback()
         BeginStatusEpisode(enemy, 2, tick);
         enemy.status.slows.push_back(
             {relic.slow_fraction, tick + relic.slow_duration_ticks,
-             SkillKind::Count, kNoEffectSource,
+             SkillKind::Count, kNoSource,
              static_cast<std::uint8_t>(RelicKind::DamageKnockback)});
         RecordRelicEffect(
             RelicKind::DamageKnockback,
@@ -4394,7 +4394,7 @@ void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &
         QueueDamage(target.id.value,
                    RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
                    SkillKind::Count, EffectOrigin::Derived, event.cast_id, 0,
-                   false, 0.0f, 0, kNoTelemetrySource,
+                   false, 0.0f, 0, kNoSource,
                    static_cast<std::uint8_t>(RelicKind::CombatHitChain));
         EmitVfx(DomainSignalKind::CombatChainHit, target.motion.position,
                 {}, 0.5f, 0.15f);
@@ -4584,15 +4584,15 @@ void GameSimulation::SimulationWorld::HandleDifferentSkillTracker(EnemyRow enemy
     {
         EmitVfxLine(DomainSignalKind::RelicChainLinked,
                     actors.player.position, enemy.motion.position);
-        if (auto arrow = FireProjectile(
-                event.skill, actors.player.position,
-                Normalize(Subtract(enemy.motion.position, actors.player.position)),
-                relic.damage_multiplier, EffectOrigin::Derived,
-                event.cast_id, 0, true, kNoTelemetrySource,
-                static_cast<std::uint8_t>(RelicKind::DifferentSkillTracker)))
         {
-            arrow->combat.homing = true;
-            arrow->combat.homing_target = enemy.id.value;
+            auto arrow = FireProjectile(
+                    event.skill, actors.player.position,
+                    Normalize(Subtract(enemy.motion.position, actors.player.position)),
+                    relic.damage_multiplier, EffectOrigin::Derived,
+                    event.cast_id, 0, true, kNoSource,
+                    static_cast<std::uint8_t>(RelicKind::DifferentSkillTracker));
+            arrow.combat.homing = true;
+            arrow.combat.homing_target = enemy.id.value;
             EmitVfx(DomainSignalKind::TrackingArrowFired, actors.player.position,
                     Normalize(Subtract(enemy.motion.position, actors.player.position)), 1.0f,
                     0.3f,
@@ -4651,15 +4651,15 @@ void GameSimulation::SimulationWorld::HandleBasicKillTracker(EnemyRow enemy, Cas
         }
     }
     if (!target) return;
-    if (auto arrow = FireProjectile(
-            SkillKind::BasicAttack, enemy.motion.position,
-            Normalize(Subtract(target->motion.position, enemy.motion.position)),
-            relic.damage_multiplier, EffectOrigin::Derived,
-            runtime->cast_id, 0, true, kNoTelemetrySource,
-            static_cast<std::uint8_t>(RelicKind::BasicKillTracker)))
     {
-        arrow->combat.homing = true;
-        arrow->combat.homing_target = target->id.value;
+        auto arrow = FireProjectile(
+                SkillKind::BasicAttack, enemy.motion.position,
+                Normalize(Subtract(target->motion.position, enemy.motion.position)),
+                relic.damage_multiplier, EffectOrigin::Derived,
+                runtime->cast_id, 0, true, kNoSource,
+                static_cast<std::uint8_t>(RelicKind::BasicKillTracker));
+        arrow.combat.homing = true;
+        arrow.combat.homing_target = target->id.value;
         EmitVfx(DomainSignalKind::TrackingArrowFired, enemy.motion.position,
                 Normalize(Subtract(target->motion.position, enemy.motion.position)), 1.0f,
                 0.3f,

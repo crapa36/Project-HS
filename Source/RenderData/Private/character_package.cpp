@@ -8,6 +8,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -18,33 +19,21 @@ void Require(bool valid, std::string_view message)
     if (!valid) throw std::runtime_error("character package: " + std::string(message));
 }
 
-void Put(std::span<std::byte> bytes, std::size_t offset, std::uint32_t value,
-         std::size_t width)
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "write range");
-    for (std::size_t i = 0; i < width; ++i)
-        bytes[offset + i] = std::byte((value >> (8 * i)) & 0xff);
+    detail::PutLe(bytes, offset, value, width);
 }
 
 std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
-                  std::size_t width)
+                  std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "read range");
-    std::uint32_t value = 0;
-    for (std::size_t i = 0; i < width; ++i)
-        value |= std::uint32_t(std::to_integer<unsigned>(bytes[offset + i])) << (8 * i);
-    return value;
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
 }
 
-void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value)
-{
-    Put(bytes, offset, std::bit_cast<std::uint32_t>(value), 4);
-}
+using detail::PutFloat;
 
-float GetFloat(std::span<const std::byte> bytes, std::size_t offset)
-{
-    return std::bit_cast<float>(Get(bytes, offset, 4));
-}
+using detail::GetFloat;
 
 template <typename Vertex>
 void ValidateVertices(std::span<const Vertex> vertices, std::uint32_t bone_count,

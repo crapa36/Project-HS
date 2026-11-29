@@ -1,5 +1,7 @@
 #pragma once
 
+#include "status_state.hpp"
+
 #include <hs/game_domain/game_types.hpp>
 
 #include <algorithm>
@@ -12,8 +14,6 @@
 namespace hs::gameplay_detail
 {
 
-inline constexpr std::uint8_t kNoCombatSource = 0xFF;
-
 struct DamageCommand
 {
     std::uint64_t sequence{};
@@ -22,9 +22,9 @@ struct DamageCommand
     SkillKind skill{SkillKind::BasicAttack};
     EffectOrigin origin{EffectOrigin::Original};
     std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoCombatSource};
-    std::uint8_t source_relic{kNoCombatSource};
-    std::uint8_t source_enemy{kNoCombatSource};
+    std::uint8_t source_upgrade{kNoSource};
+    std::uint8_t source_relic{kNoSource};
+    std::uint8_t source_enemy{kNoSource};
     std::uint8_t bleed_stacks{};
     bool burn{};
     float slow_reduction{};
