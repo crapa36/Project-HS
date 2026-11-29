@@ -438,6 +438,15 @@ HsMaterialTerrainResult EnvTerrain(
     float3 cell_weights=0;
     float2 layer_dx=0,layer_dy=0;
     float prepared_tile=0,layer_lod=0;
+#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
+    // Streaming consumes one whole-texture minimum across every slice, and each
+    // layer's gradient is worldD/tile. The active layer with the largest tile
+    // has the finest footprint, so only it reports; other layers repeat coarser
+    // demand into the same feedback maps.
+    float feedback_tile=0;
+    [unroll] for(uint candidate=0;candidate<4;++candidate)
+        if(w[candidate]>0.005) feedback_tile=max(feedback_tile,TerrainTileSize(candidate));
+#endif
     [loop] for(uint layer=0;layer<4;++layer)
     {
         if(w[layer]<=0.005) continue;
@@ -454,7 +463,16 @@ HsMaterialTerrainResult EnvTerrain(
 #endif
             prepared_tile=tile;
         }
-        HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
+        HsTextureGradState layer_gaussian=gaussian_state,layer_surface=surface_state,layer_normal=normal_state,
+            layer_detail=detail_state,layer_height=height_state;
+#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
+        if(tile<feedback_tile)
+        {
+            layer_gaussian.feedback_enabled=0;layer_surface.feedback_enabled=0;layer_normal.feedback_enabled=0;
+            layer_detail.feedback_enabled=0;layer_height.feedback_enabled=0;
+        }
+#endif
+        HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,layer_gaussian,layer_surface,layer_normal,layer_detail,layer_height);
         const float h_phys=lerp(n.height,n.height*(TerrainHeightScale(layer)/TerrainPageDepthRange),0.35);
         float weight=w[layer]*exp2((h_phys-0.5)*(6.0+11.0*shoulder));
         n.roughness=saturate(n.roughness+macro*0.04);
