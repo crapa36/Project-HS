@@ -25,7 +25,6 @@ Texture2D<float2> GBufferMotion : register(t22, space2);
 SamplerState EnvironmentWrap : register(s3);
 SamplerState FoliageClamp : register(s4);
 uint EnvHash(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ (x >> 16); }
-float EnvRandom(uint x) { return (EnvHash(x) & 0xffffff) / 16777216.0; }
 uint EnvCell(float2 p, uint seed) { return EnvHash(asuint((int)p.x) ^ EnvHash(asuint((int)p.y)) ^ seed); }
 float3 EnvDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float3 EnvRNM(float3 n,float3 d) { float3 t=n+float3(0,0,1),u=d*float3(-1,-1,1); return normalize(t*dot(t,u)/max(t.z,0.001)-u); }
@@ -125,23 +124,22 @@ float4(1586,583,397,404)
 };
 static const uint LeafPages[18] = {0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,2,0};
 // Group lists keep a single leaf species on every canopy instance.
-static const uint MapleEntries[3]={0,9,11};
-static const uint OakEntries[4]={2,4,7,12};
-static const uint OvalEntries[11]={1,3,5,6,8,10,13,14,15,16,17};
-uint FoliageEntry(uint mesh,uint seed,uint card)
+// One packed list (maple [0,3), oak [3,7), oval [7,18)) costs a single indexed fetch per corner.
+static const uint FoliageSpeciesEntries[18]={0,9,11, 2,4,7,12, 1,3,5,6,8,10,13,14,15,16,17};
+uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
 {
     uint h=EnvHash(seed+card*137);
     if(mesh==19) return h%30;
-    uint species=EnvHash(seed)%3;
-    return species==0?MapleEntries[h%3]:species==1?OakEntries[h%4]:OvalEntries[h%11];
+    uint species=seed_hash%3;
+    return FoliageSpeciesEntries[species==0?h%3:species==1?3+h%4:7+h%11];
 }
 void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,uint seed,out uint entry)
 {
     uint mesh=instance.Mesh&255;entry=0;
     if((instance.Mesh&0x10000)!=0) {entry=input.Material;return;}
     if(mesh!=16 && mesh!=17 && mesh!=19) return;
-    static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
-    uint card=vertex/6;float2 uv=corners[vertex%6];
+    // Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
+    uint card=vertex/6,corner=vertex%6;float2 uv=float2(float((0x32u>>corner)&1u),float((0x2Cu>>corner)&1u));
     if(mesh==16)
     {
         float u=(card+uv.x)/6.0,theta=u*6.2831853;float radius=lerp(0.36,0.21,uv.y);
@@ -151,12 +149,17 @@ void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,
         input.Uv=float2(u*max(1,round(3.14159265*0.57*(instance.Scale.x+instance.Scale.z)*0.5)),uv.y*instance.Scale.y);
         return;
     }
-    entry=FoliageEntry(mesh,seed,card);float4 rect=mesh==19?GrassRects[entry]:LeafRects[entry];
-    float angle=card*2.399963+EnvRandom(seed)*6.2831853;float3 tangent=float3(cos(angle),0,sin(angle));
+    // The card-angle random and the leaf species share one seed hash.
+    const uint seed_hash=EnvHash(seed);
+    entry=FoliageEntry(mesh,seed_hash,seed,card);
+    float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
+    float sine_angle,cosine_angle;sincos(angle,sine_angle,cosine_angle);
+    float3 tangent=float3(cosine_angle,0,sine_angle);
+    const float4 rect=mesh==19?GrassRects[entry]:LeafRects[entry];
     float aspect=rect.z/rect.w;
-    float height=mesh==19?0.65:0.68;float3 center=mesh==19?float3(0,-0.5,0):float3(cos(angle)*0.28,0.18+(card%3)*0.22,sin(angle)*0.28);
+    float height=mesh==19?0.65:0.68;float3 center=mesh==19?float3(0,-0.5,0):float3(cosine_angle*0.28,0.18+(card%3)*0.22,sine_angle*0.28);
     input.Position=center+tangent*((uv.x-0.5)*height*aspect)+float3(0,uv.y*height,0);
-    input.Normal=float3(-sin(angle),0,cos(angle)); input.Tangent=float4(tangent,-1);
+    input.Normal=float3(-sine_angle,0,cosine_angle); input.Tangent=float4(tangent,-1);
     input.Uv=float2(uv.x,1-uv.y);
 }
 Texture2D<float4> SceneAmbientOcclusion : register(t5, space9);

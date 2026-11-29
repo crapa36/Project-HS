@@ -49,6 +49,20 @@ uint4 LoadBoneIndices(uint base)
                  packed.y & 0xffffu, packed.y >> 16u);
 }
 
+// Only the affine 3x4 rows are consumed. A zero-weight influence adds a signed
+// zero, so skipping it saves its three row fetches without changing the blend.
+float3x4 BlendSkinMatrices(uint matrix_base, uint4 bone_indices, float4 bone_weights)
+{
+    float3x4 skin = (float3x4)SkinMatrices[matrix_base + bone_indices.x].value * bone_weights.x;
+    [branch] if (bone_weights.y != 0.0)
+        skin += (float3x4)SkinMatrices[matrix_base + bone_indices.y].value * bone_weights.y;
+    [branch] if (bone_weights.z != 0.0)
+        skin += (float3x4)SkinMatrices[matrix_base + bone_indices.z].value * bone_weights.z;
+    [branch] if (bone_weights.w != 0.0)
+        skin += (float3x4)SkinMatrices[matrix_base + bone_indices.w].value * bone_weights.w;
+    return skin;
+}
+
 [numthreads(64, 1, 1)]
 void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
 {
@@ -69,12 +83,8 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
 
     if (mesh == 0u)
     {
-        const float4x4 skin =
-            SkinMatrices[bone_indices.x].value * bone_weights.x +
-            SkinMatrices[bone_indices.y].value * bone_weights.y +
-            SkinMatrices[bone_indices.z].value * bone_weights.z +
-            SkinMatrices[bone_indices.w].value * bone_weights.w;
-        position = mul(skin, float4(position, 1.0)).xyz;
+        const float3x4 skin = BlendSkinMatrices(0u, bone_indices, bone_weights);
+        position = mul(skin, float4(position, 1.0));
         // Match the monster deformation path: blended/sheared skin matrices
         // require the cofactor inverse-transpose for correct normals.
         const float3x3 linear_skin = (float3x3)skin;
@@ -100,21 +110,16 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
                                   frame0 * clip_meta.w;
         const uint matrix_base1 = MonsterAssetMeta[asset].x + clip_meta.x +
                                   frame1 * clip_meta.w;
-        const float4x4 skin0 =
-            SkinMatrices[matrix_base0 + bone_indices.x].value * bone_weights.x +
-            SkinMatrices[matrix_base0 + bone_indices.y].value * bone_weights.y +
-            SkinMatrices[matrix_base0 + bone_indices.z].value * bone_weights.z +
-            SkinMatrices[matrix_base0 + bone_indices.w].value * bone_weights.w;
-        const float4x4 skin1 =
-            SkinMatrices[matrix_base1 + bone_indices.x].value * bone_weights.x +
-            SkinMatrices[matrix_base1 + bone_indices.y].value * bone_weights.y +
-            SkinMatrices[matrix_base1 + bone_indices.z].value * bone_weights.z +
-            SkinMatrices[matrix_base1 + bone_indices.w].value * bone_weights.w;
+        const float3x4 skin0 = BlendSkinMatrices(matrix_base0, bone_indices, bone_weights);
+        // The last clip frame clamps frame1 to frame0: reuse the blend (lerp(x, x, a) == x).
+        float3x4 skin1 = skin0;
+        [branch] if (matrix_base1 != matrix_base0)
+            skin1 = BlendSkinMatrices(matrix_base1, bone_indices, bone_weights);
         // Cached deformation is the authoritative raster/shadow/history input.
         // Interpolating the two authored matrix frames removes the stepped
         // clip sampling that the legacy VS fallback still uses.
-        const float4x4 skin = lerp(skin0, skin1, frame_alpha);
-        position = mul(skin, float4(position, 1.0)).xyz;
+        const float3x4 skin = lerp(skin0, skin1, frame_alpha);
+        position = mul(skin, float4(position, 1.0));
         const float3x3 linear_skin = (float3x3)skin;
         const float3x3 cofactor = float3x3(
             cross(linear_skin[1], linear_skin[2]),
