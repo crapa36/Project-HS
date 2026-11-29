@@ -27,7 +27,7 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - VSM/local shadows: wind ground cover (Grass, GroundDetail wind variants; `wind_capable`) casts into paged levels 0–1 only, never the coarse level or fixed root (`VirtualShadowFineLevelsOnly`, GPU caster flag 128; CPU demand/root counts mirror it). Within `cascade_extents[0]/2` of the clipmap center (enter at 0.75×, 1 m move threshold) it is `wind` (dynamic, sways); farther it joins the static layer. Shadow VS draws static-layer (record layer 0) grass and canopy in the rest pose (`restPose`).
 - Monster LOD: directional shadow consumers (CSM/VSM windows and fallbacks) permit `kMonsterLodShadowFilterTexels` (2) texels per error pixel, so VSM L0 (≈0.8 cm texel) no longer forces camera LOD0. Local light shadows unchanged.
 - Terrain sampler feedback: only the active layer with the largest tile (finest gradient) writes feedback; Consume keeps a whole-texture minimum.
-- Render graph: each pass boundary's planned barriers go out in one `Barrier`/`ResourceBarrier` call (`BarrierBatch`); texture UAV global barriers merge into one; alias activations flush first and stay separate.
+- Render graph: pass barriers go out through `BarrierBatch`, one `Barrier`/`ResourceBarrier` call per boundary. A pass's epilogue merges with the next pass's prologue on the same list (flushed early for external finish, timestamp resolve, list end). A repeated resource flushes first; texture UAV global barriers merge; alias activations flush and stay separate.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
