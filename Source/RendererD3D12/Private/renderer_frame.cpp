@@ -7640,10 +7640,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                      (base.height + 7u) / 8u, 1);
         context.UavBarrier(current_hzb);
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
-        for (std::uint32_t level = 1; level < owned_view.targets.hzb_layout.count; ++level)
+        // Each dispatch folds up to 4 levels through groupshared memory.
+        constexpr std::uint32_t kLevelsPerDispatch = 4u;
+        for (std::uint32_t level = 1; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
         {
             const auto &destination = owned_view.targets.hzb_layout.levels[level];
-            constants = {level, 0u};
+            constants = {level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level)};
             list->SetComputeRoot32BitConstants(
                 6, static_cast<UINT>(constants.size()), constants.data(), 0);
             list->Dispatch((destination.width + 7u) / 8u,
