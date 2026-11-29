@@ -7516,7 +7516,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
             layout.pass_index = impl_->graph.PassCount();
-            clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Compute);
+            // Direct: the G-buffer consumes these targets next, so a Compute hop
+            // would only add a submit/wait and a COMMON round trip on them.
+            clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Direct);
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
@@ -7664,7 +7666,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
     {
         depth_layout.pass_index = impl_->graph.PassCount();
-        depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Compute);
+        // GBuffer -> HZB -> retest -> GBufferRetest is a strict serial chain with
+        // nothing to overlap; Direct avoids two queue hops and depth COMMON trips.
+        depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Direct);
         depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
         current_hzb_version = depth_pyramid_pass->Write(current_hzb_version, Access::UnorderedWrite);
         depth_layout.output = current_hzb_version;
@@ -7689,7 +7693,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
     {
         retest_layout.pass_index = impl_->graph.PassCount();
-        retest_pass = impl_->graph.AddPass(19, kRenderPassNames[19], QueueHint::Compute);
+        retest_pass = impl_->graph.AddPass(19, kRenderPassNames[19], QueueHint::Direct);
         if (static_instances_buffer)
             retest_pass->Read(static_instances_version, Access::ComputeRead);
         if (static_refs_buffer)

@@ -499,7 +499,9 @@ Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint3
     const auto id=retest?53u:52u;
     auto pass=retained?graph.BindPass(retest?retained->retest_pass:retained->previous_occlusion_pass,id):
         std::optional<PassBuilder>(graph.AddPass(id,
-            retest?"ClusterCurrentDepthRetest":"ClusterPreviousHzbOcclusion",QueueHint::Compute));
+            retest?"ClusterCurrentDepthRetest":"ClusterPreviousHzbOcclusion",
+            // The retest sits in the serial HZB chain between Direct G-buffer passes.
+            retest?QueueHint::Direct:QueueHint::Compute));
     if(!pass) return GraphFailure("Cluster occlusion pass differs from retained plan.");
     if(!retained)
     {
