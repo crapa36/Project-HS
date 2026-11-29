@@ -3,9 +3,7 @@
 
 // Same authored scene-linear Rec709 radiance supplies the background and IBL.
 // Exposure/display conversion are later passes. The cube excludes the sun disk.
-TextureCube<float4> HsProbeRawCube : register(t0, space15);
-TextureCube<float4> HsProbeGgxCube : register(t1, space15);
-StructuredBuffer<float4> HsProbeCosineSh : register(t2, space15);
+#include "lighting_probe_abi.hlsli"
 
 float3 HsProbeLocalDirection(float3 worldDirection)
 {

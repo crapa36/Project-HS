@@ -1,16 +1,8 @@
 // Native static-scene cube convolution. Capture itself uses the renderer's
 // common material/opacity path and outputs clean HDR radiance plus hit distance.
 // No local probe sampling, camera exposure or screen histories are used.
-cbuffer HsLocalProbeBakeConstants : register(b0, space23)
-{
-    uint BakeEdge, BakeMipCount, BakeProbeCount, BakeSampleCount;
-    uint BakeWriteMip, BakeWriteEdge, BakeWriteProbe, BakeReserved;
-};
-TextureCubeArray<float4> HsLocalBakeRawCube : register(t0, space23);
-Texture2DArray<float4> HsLocalBakeRawFaces : register(t5, space23);
-RWTexture2DArray<float4> HsLocalBakeGgx : register(u0, space23);
-RWStructuredBuffer<float4> HsLocalBakeSh : register(u1, space23);
-SamplerState HsLocalBakeLinearClamp : register(s0, space23);
+#define HS_LOCAL_PROBE_BAKE
+#include "local_probe_abi.hlsli"
 static const float HsLocalBakePi=3.14159265358979323846;
 
 float3 HsLocalBakeDirection(uint face,float2 xy)

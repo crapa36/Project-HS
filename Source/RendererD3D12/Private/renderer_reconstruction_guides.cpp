@@ -17,7 +17,7 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr std::uint32_t kSrvCount = 15, kUavCount = 5, kConstantStride = 256;
+constexpr std::uint32_t kSrvCount = GuideSrvCount, kUavCount = GuideUavCount, kConstantStride = 256;
 std::atomic<std::uint64_t> g_reconstruction_guide_generation{};
 constexpr std::string_view kShaderProduct = "render/shader/reconstruction_guides_cs.dxil";
 Result GuideFailure(ErrorCode code, std::string message)
@@ -182,10 +182,10 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
         if (auto created = CreateTexture(device, allocator, capacity, DXGI_FORMAT_R8_UNORM, next->composition); !created) return created;
     }
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, 13, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, 13, 0};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, kGuideRegisterSpace, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, kGuideRegisterSpace, 0};
     D3D12_ROOT_PARAMETER parameters[3]{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, 13};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, kGuideRegisterSpace};
     parameters[1].ParameterType = parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {1, &ranges[0]}; parameters[2].DescriptorTable = {1, &ranges[1]};
     D3D12_ROOT_SIGNATURE_DESC rootDescription{};
@@ -215,11 +215,11 @@ Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Alloca
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->descriptors));
     if (FAILED(native)) return NativeFailure("Create reconstruction guide descriptors", native);
     next->descriptor_stride = device->GetDescriptorHandleIncrementSize(heap.Type);
-    next->Uav(0, next->motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT);
-    next->Uav(1, next->responsive.resource.Get(), DXGI_FORMAT_R8_UNORM);
-    next->Uav(2, next->exposure.resource.Get(), DXGI_FORMAT_R32_FLOAT);
-    next->Uav(3, next->composition.resource.Get(), DXGI_FORMAT_R8_UNORM);
-    next->Uav(4, next->depth.resource.Get(), DXGI_FORMAT_R32_FLOAT);
+    next->Uav(GuideUavMotionOutput, next->motion.resource.Get(), kGuideFormatMotionOutput);
+    next->Uav(GuideUavResponsiveOutput, next->responsive.resource.Get(), kGuideFormatResponsiveOutput);
+    next->Uav(GuideUavExposureOutput, next->exposure.resource.Get(), kGuideFormatExposureOutput);
+    next->Uav(GuideUavCompositionOutput, next->composition.resource.Get(), kGuideFormatCompositionOutput);
+    next->Uav(GuideUavDepthOutput, next->depth.resource.Get(), kGuideFormatDepthOutput);
     heap.NumDescriptors = 1; heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     native = device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&next->export_descriptors));
     if (FAILED(native)) return NativeFailure("Create reconstructed output SRV", native);
@@ -349,25 +349,25 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         return GuideFailure(ErrorCode::InvalidArgument, "Screen overlay alpha guide has an invalid extent or format.");
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
     const auto srvBase = kUavCount + inputs.frame_slot * kSrvCount;
-    storage->Srv(srvBase, inputs.depth.resource, DXGI_FORMAT_R32_FLOAT);
-    storage->Srv(srvBase + 1, inputs.motion.resource, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(srvBase + 2, inputs.metadata.resource, DXGI_FORMAT_R32_UINT);
-    storage->Srv(srvBase + 3, inputs.surface_history.resource, DXGI_FORMAT_R32G32_FLOAT);
-    storage->Srv(srvBase + 4, inputs.composite_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Srv(srvBase + 5, inputs.opaque_hdr.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    storage->Srv(srvBase + GuideSrvDepth, inputs.depth.resource, kGuideFormatDepth);
+    storage->Srv(srvBase + GuideSrvNativeMotion, inputs.motion.resource, kGuideFormatNativeMotion);
+    storage->Srv(srvBase + GuideSrvMetadata, inputs.metadata.resource, kGuideFormatMetadata);
+    storage->Srv(srvBase + GuideSrvSurfaceHistory, inputs.surface_history.resource, kGuideFormatSurfaceHistory);
+    storage->Srv(srvBase + GuideSrvComposite, inputs.composite_hdr.resource, kGuideFormatComposite);
+    storage->Srv(srvBase + GuideSrvOpaque, inputs.opaque_hdr.resource, kGuideFormatOpaque);
     D3D12_SHADER_RESOURCE_VIEW_DESC exposureView{};
     exposureView.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
     exposureView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     exposureView.Buffer.NumElements = 2; exposureView.Buffer.StructureByteStride = sizeof(float);
-    storage->device->CreateShaderResourceView(inputs.exposure.resource, &exposureView, storage->Cpu(srvBase + 6));
-    storage->Srv(srvBase + 7, inputs.transparency_revealage.resource, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(srvBase + 8, inputs.screen_overlay_alpha.resource, DXGI_FORMAT_R8_UNORM);
-    storage->Srv(srvBase + 9, inputs.transparent_depth.resource, DXGI_FORMAT_R32_FLOAT);
-    storage->Srv(srvBase + 10, inputs.transparent_motion.resource, DXGI_FORMAT_R16G16_FLOAT);
-    storage->Srv(srvBase + 11, inputs.transparent_history.resource, DXGI_FORMAT_R32G32_FLOAT);
-    storage->Srv(srvBase + 12, inputs.transparent_classification.resource, DXGI_FORMAT_R16G16B16A16_FLOAT);
-    storage->Srv(srvBase + 13, inputs.transparent_metadata.resource, DXGI_FORMAT_R32G32_UINT);
-    storage->Srv(srvBase + 14, inputs.transparent_transport.resource, DXGI_FORMAT_R16G16_FLOAT);
+    storage->device->CreateShaderResourceView(inputs.exposure.resource, &exposureView, storage->Cpu(srvBase + GuideSrvCurrentExposure));
+    storage->Srv(srvBase + GuideSrvRevealage, inputs.transparency_revealage.resource, kGuideFormatRevealage);
+    storage->Srv(srvBase + GuideSrvScreenOverlayAlpha, inputs.screen_overlay_alpha.resource, kGuideFormatScreenOverlayAlpha);
+    storage->Srv(srvBase + GuideSrvTransparentDepth, inputs.transparent_depth.resource, kGuideFormatTransparentDepth);
+    storage->Srv(srvBase + GuideSrvTransparentMotion, inputs.transparent_motion.resource, kGuideFormatTransparentMotion);
+    storage->Srv(srvBase + GuideSrvTransparentHistory, inputs.transparent_history.resource, kGuideFormatTransparentHistory);
+    storage->Srv(srvBase + GuideSrvTransparentClassification, inputs.transparent_classification.resource, kGuideFormatTransparentClassification);
+    storage->Srv(srvBase + GuideSrvTransparentMetadata, inputs.transparent_metadata.resource, kGuideFormatTransparentMetadata);
+    storage->Srv(srvBase + GuideSrvTransparentTransport, inputs.transparent_transport.resource, kGuideFormatTransparentTransport);
     Impl::Pending pending;
     pending.graph = &graph; pending.targets = storage; pending.slot = inputs.frame_slot;
     UINT import_index{};

@@ -109,7 +109,8 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        if (index == 2 || index == 3 || index == 5 || index == 6)
+        if (index == VirtualShadowGraphicsSrvStaticBank || index == VirtualShadowGraphicsSrvDynamicBank ||
+            index == VirtualShadowGraphicsSrvRootStatic || index == VirtualShadowGraphicsSrvRootDynamic)
         {
             view.Format = DXGI_FORMAT_R32_FLOAT;
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -118,8 +119,8 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         else
         {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer.NumElements = index == 0 ? sizeof(VirtualShadowConstants) / 4 : 1;
-            if (index == 0) { view.Format = DXGI_FORMAT_R32_TYPELESS; view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW; }
+            view.Buffer.NumElements = index == VirtualShadowGraphicsSrvMetadata ? sizeof(VirtualShadowConstants) / 4 : 1;
+            if (index == VirtualShadowGraphicsSrvMetadata) { view.Format = DXGI_FORMAT_R32_TYPELESS; view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW; }
             else view.Buffer.StructureByteStride = 32;
         }
         device->CreateShaderResourceView(nullptr, &view, shadow_null);

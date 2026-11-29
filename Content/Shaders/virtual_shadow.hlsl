@@ -1,19 +1,5 @@
-cbuffer VirtualShadowConstants : register(b0, space21)
-{
-    row_major float4x4 InverseViewProjection;
-    float4 LightRight, LightUp, LightForward;
-    float4 Bank, Depth, ViewOrigin;
-    float4 Clipmaps[3];
-    int4 Windows[3];
-    uint4 Counts, Limits, Identity, Frame, Options;
-    float4 BakedDepth; // Archive Z minimum/maximum, compatible enabled, actual CSM available.
-    int4 BakedDirectory; // Coarse minimum XY, width, height.
-    float4 RootBounds; // Fixed light-space XY minimum and maximum of the flattened root.
-    float4 RootExtent; // Texel width/height, world texel size, filter guard.
-    float4 RootDepth; // Fixed root Z minimum, inverse span, span.
-    uint4 RootOptions; // Root resource present, ready, compatible, current-root counter base.
-};
-cbuffer ClearConstants : register(b1, space21) { uint ClearEntry; };
+#define HS_VSM_COMPUTE
+#include "virtual_shadow_abi.hlsli"
 struct PageEntry
 {
     int x, y; uint level, physical;
@@ -37,25 +23,7 @@ struct DrawRecord
     uint geometry_record, source_ref, instance_index, instance_generation;
     uint page_entry, layer, draw_group, reserved;
 };
-Texture2D<float> ReceiverDepth : register(t0, space21);
-StructuredBuffer<Caster> Casters : register(t1, space21);
-StructuredBuffer<Receiver> Receivers : register(t2, space21);
-StructuredBuffer<PageEntry> ClearPageTable : register(t3, space21);
-Texture2D<float> CachedStaticDepth : register(t4, space21);
-RWStructuredBuffer<PageEntry> PageTable : register(u0, space21);
-ByteAddressBuffer BakedPages : register(t5, space21);
-// Per-frame {first, capacity, index count, first index, base vertex,
-// meshlet count, frontend, reserved}; each 32-byte segment repeats its group's
-// immutable draw template.
-ByteAddressBuffer CommandSegments : register(t6, space21);
-RWStructuredBuffer<ResidentPage> Residents : register(u1, space21);
-RWByteAddressBuffer Requests : register(u2, space21);
-RWStructuredBuffer<DrawRecord> DrawRecords : register(u3, space21);
-RWByteAddressBuffer IndexedCommands : register(u4, space21);
-RWByteAddressBuffer MeshCommands : register(u5, space21);
-RWByteAddressBuffer CommandCounts : register(u6, space21);
-RWByteAddressBuffer ClearCommands : register(u7, space21);
-RWByteAddressBuffer PageDrawCounts : register(u8, space21);
+HS_VSM_DECLARE_COMPUTE_BINDINGS
 groupshared uint AdmissionFirstFailure, AdmissionImpossible;
 
 // Page flags: requested 1, static redraw 2, dynamic redraw 4, overflow 8.

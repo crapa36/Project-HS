@@ -1,6 +1,6 @@
 #include "project_hs.hlsl"
 
-cbuffer LayeredTranslucencyConstants : register(b0, space14)
+cbuffer LayeredTranslucencyConstants : HS_TRANSLUCENCY_CBV_BINDING
 {
     uint4 LayeredTranslucencyInfo; // current layer, layer budget, phase, reserved.
 };

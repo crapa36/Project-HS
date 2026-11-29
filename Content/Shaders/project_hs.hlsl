@@ -1491,13 +1491,13 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
         const HsShadowPageEntry page = HsShadowPageTable[HsVirtualShadowLoadDraw(input.RasterDrawRecordId).page_entry];
         if (page.level < 3u)
         {
-            const uint columns = uint(HsShadowFloat4(112u).z);
+            const uint columns = uint(HsShadowFloat4(HS_VSM_OFFSET_Bank).z);
             const int2 local = texel - int2(page.physical % columns, page.physical / columns) * 132;
             texel = int2(page.x * 128 + local.x - 2, page.y * 128 + 129 - local.y);
         }
         else
         {
-            const int4 directory = asint(HsShadowMetadata.Load4(352u));
+            const int4 directory = asint(HsShadowMetadata.Load4(HS_VSM_OFFSET_BakedDirectory));
             texel = int2(directory.x * 128 + texel.x, (directory.y + directory.w) * 128 - 1 - texel.y);
         }
     }
@@ -1580,7 +1580,7 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
     // Only a CPU-proven complete VSM plan may omit CSM. Never read the old or
     // uncreated atlas in that mode; this guard does not establish coverage.
 #ifndef HS_LOCAL_PROBE_CAPTURE
-    if (HsShadowMetadata.Load(324u) != 0u && asfloat(HsShadowMetadata.Load(348u)) == 0.0)
+    if (HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 4u) != 0u && asfloat(HsShadowMetadata.Load(HS_VSM_OFFSET_BakedDepth + 12u)) == 0.0)
         return 1.0;
 #endif
     if (ShadowAtlasTexelSize.x <= 0.0 || ShadowAtlasTexelSize.y <= 0.0 || ShadowAtlasTexelSize.w <= 0.0)

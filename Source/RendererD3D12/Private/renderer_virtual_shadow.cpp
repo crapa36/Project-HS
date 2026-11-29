@@ -25,9 +25,9 @@ namespace hs
 using Microsoft::WRL::ComPtr;
 namespace
 {
-constexpr std::uint32_t kStaticDepthSrv = 4, kComputeSrvs = kStaticDepthSrv+1;
+constexpr std::uint32_t kComputeSrvs = VirtualShadowComputeSrvCount;
 constexpr std::uint32_t kResidentPageStride = 4 * sizeof(std::uint32_t);
-constexpr std::uint32_t kComputeUavs = 9, kComputeDescriptors = kComputeSrvs+kComputeUavs;
+constexpr std::uint32_t kComputeUavs = VirtualShadowComputeUavCount, kComputeDescriptors = kComputeSrvs+kComputeUavs;
 constexpr std::uint32_t kIndexedStride = 24, kMeshStride = 16, kClearStride = 20;
 constexpr std::uint32_t kGpuSegmentStride=32;
 constexpr std::uint32_t kSegmentMetadataOffset=512; // Preserve append-only root metadata before command segments.
@@ -292,18 +292,18 @@ Result Heap(VirtualShadowTargets &t, D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint3
 Result Pipelines(VirtualShadowTargets &t)
 {
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kComputeSrvs, 0, 21, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kComputeUavs, 0, 21, 0};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kComputeSrvs, 0, kVirtualShadowRegisterSpace, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kComputeUavs, 0, kVirtualShadowRegisterSpace, 0};
     std::array<D3D12_ROOT_PARAMETER, 6> parameters{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, 21};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; parameters[0].Descriptor = {0, kVirtualShadowRegisterSpace};
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {1, &ranges[0]};
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[2].DescriptorTable = {1, &ranges[1]};
     parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[3].Constants = {1, 21, 1};
-    parameters[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[4].Descriptor={5,21};
-    parameters[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[5].Descriptor={6,21};
+    parameters[3].Constants = {kVirtualShadowClearCbvRegister, kVirtualShadowRegisterSpace, 1};
+    parameters[4].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[4].Descriptor={VirtualShadowRootSrvBakedPages,kVirtualShadowRegisterSpace};
+    parameters[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV; parameters[5].Descriptor={VirtualShadowRootSrvCommandSegments,kVirtualShadowRegisterSpace};
     D3D12_ROOT_SIGNATURE_DESC description{};
     description.NumParameters = static_cast<UINT>(parameters.size()); description.pParameters = parameters.data();
     ComPtr<ID3DBlob> serialized, errors;
@@ -795,20 +795,20 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
     for (std::uint32_t slot = 0; slot < profile.frame_slots; ++slot)
     {
         auto &f = t->frames[slot]; const auto compute_base = slot*kComputeDescriptors, main_base = slot*kVirtualShadowDescriptorCount;
-        StructuredSrv(device, f.casters.resource.Get(), sizeof(GpuCaster), Cpu(t->compute_heap.Get(), compute_base+1, t->descriptor_stride));
-        StructuredSrv(device, f.receivers.resource.Get(), sizeof(VirtualShadowReceiver), Cpu(t->compute_heap.Get(), compute_base+2, t->descriptor_stride));
-        StructuredSrv(device, f.pages.resource.Get(), sizeof(GpuShadowPageEntry), Cpu(t->compute_heap.Get(), compute_base+3, t->descriptor_stride));
-        TextureSrv(device, t->static_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->compute_heap.Get(), compute_base+kStaticDepthSrv, t->descriptor_stride));
+        StructuredSrv(device, f.casters.resource.Get(), sizeof(GpuCaster), Cpu(t->compute_heap.Get(), compute_base+VirtualShadowComputeSrvCasters, t->descriptor_stride));
+        StructuredSrv(device, f.receivers.resource.Get(), sizeof(VirtualShadowReceiver), Cpu(t->compute_heap.Get(), compute_base+VirtualShadowComputeSrvReceivers, t->descriptor_stride));
+        StructuredSrv(device, f.pages.resource.Get(), sizeof(GpuShadowPageEntry), Cpu(t->compute_heap.Get(), compute_base+VirtualShadowComputeSrvClearPageTable, t->descriptor_stride));
+        TextureSrv(device, t->static_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->compute_heap.Get(), compute_base+VirtualShadowComputeSrvCachedStaticDepth, t->descriptor_stride));
         const std::array<AllocationResource *, kComputeUavs> uavs{&f.pages, &t->residents, &f.requests, &f.draws, &f.indexed, &f.mesh, &f.counts, &f.clear, &f.page_draw_counts};
         constexpr std::array<std::uint32_t, kComputeUavs> strides{sizeof(GpuShadowPageEntry),kResidentPageStride,0,32,0,0,0,0,0};
         for (std::uint32_t i = 0; i < kComputeUavs; ++i) Uav(device, uavs[i]->resource.Get(), strides[i], Cpu(t->compute_heap.Get(), compute_base+kComputeSrvs+i, t->descriptor_stride));
-        RawSrv(device, f.metadata.resource.Get(), Cpu(t->srv_heap.Get(), main_base, t->descriptor_stride));
-        StructuredSrv(device, f.pages.resource.Get(), 32, Cpu(t->srv_heap.Get(), main_base+1, t->descriptor_stride));
-        TextureSrv(device, t->static_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->srv_heap.Get(), main_base+2, t->descriptor_stride));
-        TextureSrv(device, t->dynamic_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->srv_heap.Get(), main_base+3, t->descriptor_stride));
-        StructuredSrv(device, f.draws.resource.Get(), 32, Cpu(t->srv_heap.Get(), main_base+4, t->descriptor_stride));
-        TextureSrv(device,t->root_static.resource.Get(),DXGI_FORMAT_R32_FLOAT,Cpu(t->srv_heap.Get(),main_base+5,t->descriptor_stride));
-        TextureSrv(device,t->root_dynamic.resource.Get(),DXGI_FORMAT_R32_FLOAT,Cpu(t->srv_heap.Get(),main_base+6,t->descriptor_stride));
+        RawSrv(device, f.metadata.resource.Get(), Cpu(t->srv_heap.Get(), main_base+VirtualShadowGraphicsSrvMetadata, t->descriptor_stride));
+        StructuredSrv(device, f.pages.resource.Get(), 32, Cpu(t->srv_heap.Get(), main_base+VirtualShadowGraphicsSrvPageTable, t->descriptor_stride));
+        TextureSrv(device, t->static_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->srv_heap.Get(), main_base+VirtualShadowGraphicsSrvStaticBank, t->descriptor_stride));
+        TextureSrv(device, t->dynamic_bank.resource.Get(), DXGI_FORMAT_R32_FLOAT, Cpu(t->srv_heap.Get(), main_base+VirtualShadowGraphicsSrvDynamicBank, t->descriptor_stride));
+        StructuredSrv(device, f.draws.resource.Get(), 32, Cpu(t->srv_heap.Get(), main_base+VirtualShadowGraphicsSrvDrawRecords, t->descriptor_stride));
+        TextureSrv(device,t->root_static.resource.Get(),DXGI_FORMAT_R32_FLOAT,Cpu(t->srv_heap.Get(),main_base+VirtualShadowGraphicsSrvRootStatic,t->descriptor_stride));
+        TextureSrv(device,t->root_dynamic.resource.Get(),DXGI_FORMAT_R32_FLOAT,Cpu(t->srv_heap.Get(),main_base+VirtualShadowGraphicsSrvRootDynamic,t->descriptor_stride));
     }
     if (auto result = Pipelines(*t); !result) return result;
     candidate.targets_ = std::move(t); return Result::Success();
@@ -1301,7 +1301,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         f.batch_counts[layer]=f.batches.size()-f.batch_begins[layer];
     }
     TextureSrv(t->device.Get(), depth, DXGI_FORMAT_R32_FLOAT,
-        Cpu(t->compute_heap.Get(), in.frame_slot*kComputeDescriptors, t->descriptor_stride));
+        Cpu(t->compute_heap.Get(), in.frame_slot*kComputeDescriptors+VirtualShadowComputeSrvReceiverDepth, t->descriptor_stride));
     for(auto *resource:{&f.metadata,&f.casters,&f.receivers,&f.pages,&f.requests,
             &t->residents,&f.draws,&f.indexed,&f.mesh,&f.counts,&f.clear,
             &f.page_draw_counts,&t->baked_staging,&t->root_static,

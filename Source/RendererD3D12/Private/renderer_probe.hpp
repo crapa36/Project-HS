@@ -13,6 +13,11 @@
 
 namespace hs
 {
+// Shared with the shader: descriptor slots, register space and graph roles.
+#define HS_PROBE_NATIVE
+#include "../../../Content/Shaders/lighting_probe_abi.hlsli"
+#undef HS_PROBE_NATIVE
+
 [[nodiscard]] Result SelectProbeCubeStorage(ID3D12Device *, float max_radiance, DXGI_FORMAT &);
 void PackProbeCubeRow(std::byte *destination, const std::byte *source, std::uint32_t width, DXGI_FORMAT);
 
@@ -34,16 +39,16 @@ struct LightingProbeOutputs
 {
     ResourceVersion radiance, prefiltered, irradiance;
     ID3D12Resource *radiance_resource{}, *prefiltered_resource{}, *irradiance_resource{};
-    // Copy these immutable CPU descriptors into the existing native table's
-    // space15 range t0/t1/t2. No additional root parameter is needed.
-    std::array<D3D12_CPU_DESCRIPTOR_HANDLE,3> srvs{};
+    // Copy these immutable CPU descriptors, in ProbeSrvSlot order, into the
+    // existing native table's kProbeRegisterSpace range.
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE,ProbeSrvCount> srvs{};
     DirectX::XMFLOAT4 options{}; // cosYaw,sinYaw,prefilter maximum mip,enabled.
 };
 struct LightingProbeLayout
 {
     std::uint64_t storage_generation{};
     std::array<ResourceHandle,4> imports{}; // cubes, SH, optional staging
-    std::array<ResourceVersion,3> outputs{};
+    std::array<ResourceVersion,ProbeSrvCount> outputs{};
     std::uint32_t upload_pass_index{};
     bool upload{};
 };

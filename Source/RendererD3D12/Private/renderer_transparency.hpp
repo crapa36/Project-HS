@@ -17,7 +17,7 @@
 #include <vector>
 
 #define HS_RENDER_BINDING_NATIVE
-#include "../../../Content/Shaders/render_binding_contract.hlsli"
+#include "../../../Content/Shaders/layered_translucency_abi.hlsli"
 #undef HS_RENDER_BINDING_NATIVE
 
 namespace hs
@@ -26,6 +26,7 @@ class RendererPipelineCache;
 struct AllocationResource;
 constexpr std::uint32_t kLayeredTranslucencyMaxLayers = 4;
 // Native root parameter 36: CBV followed by contiguous SRVs.
+constexpr std::uint32_t kLayeredTranslucencyRegisterSpace = HS_TRANSLUCENCY_SPACE;
 constexpr std::uint32_t kLayeredTranslucencySrvCount = HS_TRANSLUCENCY_SRV_COUNT;
 constexpr std::uint32_t kLayeredTranslucencyTableSize = HS_TRANSLUCENCY_TABLE_SIZE;
 constexpr std::uint32_t kLayeredTranslucencyPhaseCount = HS_TRANSLUCENCY_PHASE_COUNT;

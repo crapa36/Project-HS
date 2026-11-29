@@ -29,7 +29,7 @@ using Microsoft::WRL::ComPtr;
 constexpr std::string_view kProduct="render/lighting/local_probes.spkg";
 std::atomic<std::uint64_t> g_local_probe_generation{};
 constexpr std::array<std::string_view,2> kShaders{"lighting/producer/local_probe_sh_cs.dxil","lighting/producer/local_probe_ggx_cs.dxil"};
-constexpr std::uint32_t kBakeSrvCount=6;
+constexpr std::uint32_t kBakeSrvCount=LocalProbeBakeSrvCount;
 Result Failure(ErrorCode code,std::string message)
 { return Result::Failure(code,"hs_renderer_local_probe",std::move(message)); }
 Result NativeFailure(std::string_view operation,HRESULT error)
@@ -78,11 +78,7 @@ struct alignas(16) GpuProbeRecord
         projection_max_capture_distance,parameters,reserved0,reserved1;
 };
 static_assert(sizeof(GpuProbeRecord)==kLocalProbeGpuRecordStride);
-struct alignas(16) BakeConstants
-{
-    std::uint32_t edge{},mip_count{},probe_count{},sample_count{};
-    std::uint32_t write_mip{},write_edge{},write_probe{},reserved1{};
-};
+using BakeConstants=LocalProbeBakeConstants;
 bool ValidRevisions(render_data::SceneProbeRevisions r)
 { return r.environment && r.material && r.light && r.static_layout; }
 bool BakedRevisionsMatch(render_data::SceneProbeRevisions a,render_data::SceneProbeRevisions b)
@@ -182,20 +178,20 @@ Result PrepareCaptureResources(const std::shared_ptr<LocalProbeStorage> &s,const
     for(std::uint32_t probe=0;probe<s->probes.size();++probe) for(std::uint32_t mip=0;mip<s->mip_count;++mip)
     { const BakeConstants c{edge,s->mip_count,static_cast<std::uint32_t>(s->probes.size()),s->description.ggx_samples,mip,std::max(1u,edge>>mip),probe,0}; std::memcpy(mapped+(SIZE_T(probe)*s->mip_count+mip)*256,&c,sizeof(c)); }
     s->constants.resource->Unmap(0,nullptr);
-    heap.NumDescriptors=kBakeSrvCount+2*s->mip_count; heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    heap.NumDescriptors=kBakeSrvCount+LocalProbeBakeUavCount*s->mip_count; heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     hr=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&s->bake_descriptors)); if(FAILED(hr)) return NativeFailure("Create local probe bake descriptors",hr);
-    device->CopyDescriptorsSimple(5,s->Cpu(s->bake_descriptors.Get(),0,s->srv_stride),s->Export(0),heap.Type);
+    device->CopyDescriptorsSimple(kLocalProbeSrvCount,s->Cpu(s->bake_descriptors.Get(),LocalProbeBakeSrvRawCube,s->srv_stride),s->Export(LocalProbeSrvRawCube),heap.Type);
     D3D12_SHADER_RESOURCE_VIEW_DESC arrayView{}; arrayView.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
     arrayView.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY; arrayView.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     arrayView.Texture2DArray.MipLevels=1; arrayView.Texture2DArray.ArraySize=layers;
-    device->CreateShaderResourceView(s->raw.resource.Get(),&arrayView,s->Cpu(s->bake_descriptors.Get(),5,s->srv_stride));
+    device->CreateShaderResourceView(s->raw.resource.Get(),&arrayView,s->Cpu(s->bake_descriptors.Get(),LocalProbeBakeSrvRawFaces,s->srv_stride));
     for(std::uint32_t mip=0;mip<s->mip_count;++mip)
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format=DXGI_FORMAT_R32G32B32A32_FLOAT; u.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
         u.Texture2DArray.MipSlice=mip; u.Texture2DArray.ArraySize=s->reflection_count*6;
-        device->CreateUnorderedAccessView(s->ggx.resource.Get(),nullptr,&u,s->Cpu(s->bake_descriptors.Get(),kBakeSrvCount+2*mip,s->srv_stride));
+        device->CreateUnorderedAccessView(s->ggx.resource.Get(),nullptr,&u,s->Cpu(s->bake_descriptors.Get(),kBakeSrvCount+LocalProbeBakeUavCount*mip+LocalProbeBakeUavGgx,s->srv_stride));
         u={}; u.ViewDimension=D3D12_UAV_DIMENSION_BUFFER; u.Buffer.NumElements=static_cast<UINT>(s->probes.size()*9); u.Buffer.StructureByteStride=16;
-        device->CreateUnorderedAccessView(s->sh.resource.Get(),nullptr,&u,s->Cpu(s->bake_descriptors.Get(),kBakeSrvCount+2*mip+1,s->srv_stride));
+        device->CreateUnorderedAccessView(s->sh.resource.Get(),nullptr,&u,s->Cpu(s->bake_descriptors.Get(),kBakeSrvCount+LocalProbeBakeUavCount*mip+LocalProbeBakeUavSh,s->srv_stride));
     }
     heap={}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV; heap.NumDescriptors=layers*2;
     hr=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&s->rtvs)); if(FAILED(hr)) return NativeFailure("Create local probe RTVs",hr);
@@ -211,13 +207,13 @@ Result PrepareCaptureResources(const std::shared_ptr<LocalProbeStorage> &s,const
     hr=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&s->dsv)); if(FAILED(hr)) return NativeFailure("Create local probe DSV",hr);
     D3D12_DEPTH_STENCIL_VIEW_DESC depthView{}; depthView.Format=DXGI_FORMAT_D32_FLOAT; depthView.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
     device->CreateDepthStencilView(s->depth.resource.Get(),&depthView,s->dsv->GetCPUDescriptorHandleForHeapStart());
-    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kBakeSrvCount,0,23,0},{D3D12_DESCRIPTOR_RANGE_TYPE_UAV,2,0,23,0}};
-    D3D12_ROOT_PARAMETER roots[3]{}; roots[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV; roots[0].Descriptor={0,23};
+    D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,kBakeSrvCount,0,kLocalProbeRegisterSpace,0},{D3D12_DESCRIPTOR_RANGE_TYPE_UAV,LocalProbeBakeUavCount,0,kLocalProbeRegisterSpace,0}};
+    D3D12_ROOT_PARAMETER roots[3]{}; roots[0].ParameterType=D3D12_ROOT_PARAMETER_TYPE_CBV; roots[0].Descriptor={0,kLocalProbeRegisterSpace};
     for(UINT i=0;i<2;++i) { roots[i+1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; roots[i+1].DescriptorTable={1,&ranges[i]}; }
     D3D12_STATIC_SAMPLER_DESC sampler{}; sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU=sampler.AddressV=sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_ALWAYS; sampler.MaxAnisotropy=1;
-    sampler.ShaderRegister=0; sampler.RegisterSpace=23; sampler.MaxLOD=D3D12_FLOAT32_MAX; sampler.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
+    sampler.ShaderRegister=0; sampler.RegisterSpace=kLocalProbeRegisterSpace; sampler.MaxLOD=D3D12_FLOAT32_MAX; sampler.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
     D3D12_ROOT_SIGNATURE_DESC rootDesc{}; rootDesc.NumParameters=3; rootDesc.pParameters=roots; rootDesc.NumStaticSamplers=1; rootDesc.pStaticSamplers=&sampler;
     ComPtr<ID3DBlob> signature,diagnostics; hr=D3D12SerializeRootSignature(&rootDesc,D3D_ROOT_SIGNATURE_VERSION_1,&signature,&diagnostics);
     if(FAILED(hr)) return NativeFailure("Serialize local probe bake root",hr);
@@ -351,21 +347,21 @@ Result LocalProbeSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloca
             v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; v.Buffer.NumElements=count; v.Buffer.StructureByteStride=stride;
             device->CreateShaderResourceView(resource,&v,handle);
         };
-        cubeView(s->raw.resource.Get(),cube_format,1,s->Export(0));
-        cubeView(s->ggx.resource.Get(),cube_format,s->mip_count,s->Export(1));
-        bufferView(s->sh.resource.Get(),static_cast<UINT>(s->sh_bytes/16),16,s->Export(2));
+        cubeView(s->raw.resource.Get(),cube_format,1,s->Export(LocalProbeSrvRawCube));
+        cubeView(s->ggx.resource.Get(),cube_format,s->mip_count,s->Export(LocalProbeSrvGgxCube));
+        bufferView(s->sh.resource.Get(),static_cast<UINT>(s->sh_bytes/16),16,s->Export(LocalProbeSrvData));
         auto distanceView=[&](ID3D12Resource *resource,D3D12_CPU_DESCRIPTOR_HANDLE handle) {
             D3D12_SHADER_RESOURCE_VIEW_DESC v{}; v.Format=DXGI_FORMAT_R32_FLOAT; v.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             v.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; v.Texture2DArray.MipLevels=1;
             v.Texture2DArray.ArraySize=resource?resource->GetDesc().DepthOrArraySize:1;
             device->CreateShaderResourceView(resource,&v,handle);
         };
-        distanceView(s->distance.resource.Get(),s->Export(3));
-        bufferView(s->records.resource.Get(),static_cast<UINT>(s->probes.size()),kLocalProbeGpuRecordStride,s->Export(4));
-        cubeView(nullptr,cube_format,1,s->Export(kLocalProbeSrvCount));
-        cubeView(nullptr,cube_format,1,s->Export(kLocalProbeSrvCount+1));
-        bufferView(nullptr,1,16,s->Export(kLocalProbeSrvCount+2)); distanceView(nullptr,s->Export(kLocalProbeSrvCount+3));
-        bufferView(s->disabled_records.resource.Get(),1,kLocalProbeGpuRecordStride,s->Export(kLocalProbeSrvCount+4));
+        distanceView(s->distance.resource.Get(),s->Export(LocalProbeSrvDistance));
+        bufferView(s->records.resource.Get(),static_cast<UINT>(s->probes.size()),kLocalProbeGpuRecordStride,s->Export(LocalProbeSrvRecords));
+        cubeView(nullptr,cube_format,1,s->Export(kLocalProbeSrvCount+LocalProbeSrvRawCube));
+        cubeView(nullptr,cube_format,1,s->Export(kLocalProbeSrvCount+LocalProbeSrvGgxCube));
+        bufferView(nullptr,1,16,s->Export(kLocalProbeSrvCount+LocalProbeSrvData)); distanceView(nullptr,s->Export(kLocalProbeSrvCount+LocalProbeSrvDistance));
+        bufferView(s->disabled_records.resource.Get(),1,kLocalProbeGpuRecordStride,s->Export(kLocalProbeSrvCount+LocalProbeSrvRecords));
 #if defined(HS_OFFLINE_PROBE_BAKER)
         if(!s->package_baked)
             if(auto ready=PrepareCaptureResources(s,reader);!ready) return ready;
@@ -1005,7 +1001,7 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
                     for(std::uint32_t mip=0;mip<s->mip_count;++mip)
                     {
                         c->SetComputeRootConstantBufferView(0,s->constants.resource->GetGPUVirtualAddress()+constantBase+UINT64(mip)*256);
-                        c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount+2*mip)); const auto e=std::max(1u,s->description.edge>>mip);
+                        c->SetComputeRootDescriptorTable(2,s->Gpu(kBakeSrvCount+LocalProbeBakeUavCount*mip)); const auto e=std::max(1u,s->description.edge>>mip);
                         c->Dispatch((e+7)/8,(e+7)/8,6);
                     }
                     return Result::Success();

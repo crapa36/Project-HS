@@ -1,44 +1,7 @@
 // Output-resolution, pre-exposed scene-linear effects. Display transforms and
 // UI encoding remain in the existing post graph. Primary algorithm references:
 // GPU Gems 3 chapters 27/28; GPU Gems 2 chapter24 (3D LUT sampling/shaping).
-cbuffer HdrPostCB : register(b0, space17)
-{
-    row_major float4x4 InverseJitteredViewProjection;
-    float4 CameraRelativePosition;
-    float4 CameraForward;
-    float4 RenderSize;
-    float4 OutputSize;
-    float4 JitterUv;
-    float4 FrameParameters;
-    float4 Lens;
-    float4 GradeLift;
-    float4 GradeContrast;
-    float4 GradeGain;
-    float4 EffectParameters;
-    uint4 Options;
-    row_major float4x4 PreviousUnjitteredViewProjection;
-};
-Texture2D<float4> SourceHdr : register(t0, space17);
-Texture2D<float> OpaqueDepth : register(t1, space17);
-Texture2D<float2> OpaqueMotion : register(t2, space17);
-Texture2D<float2> OpaqueHistory : register(t3, space17);
-Texture2D<float> TransparentDepth : register(t4, space17);
-Texture2D<float2> TransparentMotion : register(t5, space17);
-Texture2D<float2> TransparentHistory : register(t6, space17);
-Texture2D<float4> TransparentClassification : register(t7, space17);
-Texture2D<float4> DisplayGuide : register(t8, space17); // positive view distance, motion UV xy, confidence.
-Texture2D<float> SignedCoC : register(t9, space17);
-Texture2D<float> ForegroundRadius : register(t10, space17);
-Texture3D<float4> GradeLut : register(t11, space17);
-Texture2D<float2> OpaqueNormal : register(t12, space17);
-Texture2D<float2> DisplayNormal : register(t13, space17);
-RWTexture2D<float4> ColorOutput : register(u0, space17);
-RWTexture2D<float4> GuideOutput : register(u1, space17);
-RWTexture2D<float> CoCOutput : register(u2, space17);
-RWTexture2D<float> ForegroundOutput : register(u3, space17);
-RWTexture3D<float4> LutOutput : register(u4, space17);
-RWTexture2D<float2> NormalOutput : register(u5, space17);
-SamplerState LinearClamp : register(s0, space17);
+#include "hdr_post_abi.hlsli"
 // Prepare limits the radius to32. Cooperative loading keeps foreground dilation
 // from issuing one global texture read for every candidate at every pixel.
 groupshared float CoCTile[72 * 72];
