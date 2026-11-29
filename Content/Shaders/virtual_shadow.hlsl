@@ -15,7 +15,7 @@ struct Caster
 {
     float4 current_bounds, previous_bounds;
     uint4 draw; // instance, generation, source ref, canonical geometry record
-    uint4 properties; // flags, draw group, packed world half extents (zero uses sphere), next changed static caster
+    uint4 properties; // flags (present 1, previous 2, static 4, baked 64, fine levels only 128), draw group, packed world half extents (zero uses sphere), next changed static caster
 };
 struct Receiver { float4 minimum, maximum; };
 struct DrawRecord
@@ -393,7 +393,9 @@ void CullCasterCandidates(uint caster_index)
         const float3 extent = float3(uint3(packed, packed >> 10u, packed >> 20u) & 1023u) * (radius / 1023.0);
         span = min(span, float2(dot(abs(LightRight.xyz), extent), dot(abs(LightUp.xyz), extent)) + projection_pad);
     }
-    [unroll(3)] for (uint level = 0u; level < (RootOptions.w != 0u ? 2u : 3u); ++level)
+    // Wind ground cover (flag 128) is sub-texel at the coarse level and root.
+    const uint levels = RootOptions.w != 0u || (caster.properties.x & 128u) != 0u ? 2u : 3u;
+    [unroll(3)] for (uint level = 0u; level < levels; ++level)
     {
         const int side = Windows[level].z;
         const float page_side = Clipmaps[level].x, guard = Clipmaps[level].y * 2.0;
@@ -514,7 +516,8 @@ void CullCS(uint3 tid : SV_DispatchThreadID)
         if (tid.x >= Counts.x) return;
         const Caster caster = Casters[tid.x];
         // Baked static geometry already occupies the root's static bank.
-        if ((caster.properties.x & 65u) != 1u) return;
+        // Wind ground cover (128) never draws into the root.
+        if ((caster.properties.x & 193u) != 1u) return;
         const uint group = caster.properties.y;
         if (group >= Frame.w / 2u)
         {

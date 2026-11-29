@@ -498,7 +498,7 @@ struct VirtualShadowSystem::Impl
             for(std::size_t index=0;index<in.casters.stable.size();++index)
             {
                 const auto &caster=in.casters.stable[index];
-                if(!caster.present || caster.baked_source)continue;
+                if(!caster.present || caster.baked_source || VirtualShadowFineLevelsOnly(caster))continue;
                 if(caster.draw_group>=kVirtualShadowMaxDrawGroups || stable_root_count>=capacity ||
                     !ShadowRootContainsCaster({caster.current_bounds.x,caster.current_bounds.y,
                         caster.current_bounds.z,caster.current_bounds.w},domain))
@@ -1044,7 +1044,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         const auto caster_range=[&](std::span<const VirtualShadowCaster> casters) {
             for(const auto &caster:casters)
             {
-                if(!caster.present || caster.baked_source)continue;
+                if(!caster.present || caster.baked_source || VirtualShadowFineLevelsOnly(caster))continue;
                 if(root_caster_count>=t->profile.max_casters)return false;
                 ++root_caster_count;
                 if(!ShadowRootContainsCaster({caster.current_bounds.x,caster.current_bounds.y,
@@ -1202,7 +1202,8 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         const bool is_static = c.immutable_source && !c.skin && !c.wind;
         const bool was_static = c.previous_immutable_source && !c.previous_skin && !c.previous_wind;
         const std::uint32_t flags = (c.present ? 1u : 0u) | (c.previous_present ? 2u : 0u) |
-            (is_static ? 4u : 0u) | (c.baked_source ? 64u : 0u);
+            (is_static ? 4u : 0u) | (c.baked_source ? 64u : 0u) |
+            (VirtualShadowFineLevelsOnly(c) ? 128u : 0u);
         GpuCaster gpu{c.current_bounds, c.previous_bounds,
             {c.instance_index, c.instance_generation, c.source_ref, c.geometry_record},
             {flags, c.draw_group, c.packed_half_extents, head}};
@@ -1252,7 +1253,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         auto *root_segments=gpu_segments+segment_count;
         f.root_groups.assign(in.draw_groups.size(),{});
         const auto fresh=[](const VirtualShadowCaster &caster) {
-            return caster.present && !caster.baked_source;
+            return caster.present && !caster.baked_source && !VirtualShadowFineLevelsOnly(caster);
         };
         // Stable counts are revision-owned; only the dynamic suffix is counted here.
         // Current GPU caster records supply IDs and native command payloads.

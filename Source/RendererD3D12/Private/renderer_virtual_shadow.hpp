@@ -147,6 +147,13 @@ struct VirtualShadowCaster
     bool previous_skin{}, previous_wind{};
     std::uint32_t packed_half_extents{}; // Three UNORM10 world half extents relative to the current radius.
 };
+// Wind ground cover (grass, ground detail) redraws every frame. Its blades are
+// sub-texel at the coarsest clipmap level and the fixed root, so it casts into
+// the two fine paged levels only. GPU flag 128 mirrors this predicate.
+[[nodiscard]] constexpr bool VirtualShadowFineLevelsOnly(const VirtualShadowCaster &caster) noexcept
+{
+    return caster.wind;
+}
 // The immutable source prefix is retained between frames; only the dynamic suffix
 // is rebuilt. Iteration preserves one logical caster sequence without copying it.
 struct ShadowCasterRange
