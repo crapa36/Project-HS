@@ -92,7 +92,8 @@ float3 HsBsdfToWorld(float3 value, float3 tangent, float3 bitangent, float3 norm
 
 struct HsBsdfGgxView
 {
-    float no_v, alpha_squared, view_smith_denominator;
+    // view_fresnel = (1-NoV)^5: per-view Schlick weight shared by every light.
+    float no_v, alpha_squared, view_smith_denominator, view_fresnel;
 };
 
 HsBsdfGgxView HsBsdfPrepareGgxView(HsSurfaceClosure surface, float3 normal, float3 view)
@@ -103,6 +104,7 @@ HsBsdfGgxView HsBsdfPrepareGgxView(HsSurfaceClosure surface, float3 normal, floa
     result.alpha_squared = alpha * alpha;
     result.view_smith_denominator = result.no_v + sqrt(result.alpha_squared +
         (1.0 - result.alpha_squared) * result.no_v * result.no_v);
+    result.view_fresnel = HsBsdfPow5(1.0 - saturate(result.no_v));
     return result;
 }
 
@@ -147,9 +149,10 @@ void HsBsdfBaseEvaluateOpticalComponentsView(HsSurfaceClosure surface, float3 no
     // single-scatter diffuse approximation; half-vector Fresnel belongs to
     // the reflected microfacet path and overcounts diffuse energy at grazing.
     // Hammon, PBR Diffuse Lighting for GGX+Smith Microsurfaces, GDC 2017.
-    float3 diffuse_transmission =
-        (1.0 - HsBsdfSchlickFresnel(f0, no_v)) *
-        (1.0 - HsBsdfSchlickFresnel(f0, no_l));
+    // 1 - Schlick(f0, c) = (1 - f0)(1 - (1 - c)^5); the view factor is prepared once.
+    const float3 one_minus_f0 = 1.0 - f0;
+    float3 diffuse_transmission = one_minus_f0 * one_minus_f0 *
+        ((1.0 - prepared.view_fresnel) * (1.0 - HsBsdfPow5(1.0 - no_l)));
     diffuse = diffuse_transmission * ((1.0 - metallic) * surface.base_color) * HsBsdfInvPi;
     specular = distribution * fresnel / (view_smith_denominator * light_smith_denominator);
 }
