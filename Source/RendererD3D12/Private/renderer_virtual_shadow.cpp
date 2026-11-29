@@ -1419,7 +1419,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             BindCompute(list, *t, t->frames[slot], slot, 2); list->Dispatch((t->profile.physical_pages+63)/64, 1, 1);
-            ctx.UavBarrier(resident_handle); ctx.UavBarrier(page_handle);
+            ctx.UavBarriers({resident_handle, page_handle});
             list->SetComputeRoot32BitConstant(3, 1, 0); list->Dispatch(1, 1, 1);
         });
     }
@@ -1480,7 +1480,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             BindCompute(list,*t,t->frames[slot],slot,3);
             list->SetComputeRoot32BitConstant(3,3,0);
             list->Dispatch((std::max(group_count,1u)+63)/64,1,1);
-            ctx.UavBarrier(count_handle); ctx.UavBarrier(page_handle);
+            ctx.UavBarriers({count_handle, page_handle});
             list->SetComputeRoot32BitConstant(3,4,0);
             if(caster_count)list->Dispatch((caster_count+63)/64,1,1);
         });
