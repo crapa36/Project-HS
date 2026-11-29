@@ -35,6 +35,7 @@ SkinCacheSample SkinCache::Resolve(RenderSceneInstanceKey key,
                                  std::abs(instance.scale.z)});
     sample.conservative_radius = std::max(undeformed_radius * scale, 0.001f);
 
+    const auto content = MakeRenderContentKey(instance);
     const auto found = reset_history_ ? entries_.end() : entries_.find(key);
     if (found != entries_.end())
     {
@@ -43,13 +44,23 @@ SkinCacheSample SkinCache::Resolve(RenderSceneInstanceKey key,
         sample.previous_clip = entry.clip;
         sample.previous_time = entry.time;
         sample.history_valid =
-            key.stable_id != 0 && entry.content == MakeRenderContentKey(instance);
+            key.stable_id != 0 && entry.content == content;
     }
-    const auto [entry, inserted] = pending_.insert_or_assign(
-        key, Entry{pose_key, MakeRenderContentKey(instance), clip, time});
-    static_cast<void>(entry);
-    if (inserted)
+    const Entry value{pose_key, content, clip, time};
+    if (const auto pending = pending_.find(key); pending != pending_.end())
+        pending->second = value;
+    else
     {
+        if (!spare_nodes_.empty())
+        {
+            auto node = std::move(spare_nodes_.back());
+            spare_nodes_.pop_back();
+            node.key() = key;
+            node.mapped() = value;
+            pending_.insert(std::move(node));
+        }
+        else
+            pending_.emplace(key, value);
         ++active_count_;
     }
     return sample;
@@ -59,14 +70,27 @@ void SkinCache::Commit() noexcept
 {
     if (!preparing_) return;
     entries_.swap(pending_);
-    pending_.clear();
+    RecyclePending();
     preparing_ = false;
 }
 
 void SkinCache::Abort() noexcept
 {
-    pending_.clear();
+    RecyclePending();
     preparing_ = false;
+}
+
+void SkinCache::RecyclePending() noexcept
+{
+    try
+    {
+        spare_nodes_.reserve(spare_nodes_.size() + pending_.size());
+        while (!pending_.empty()) spare_nodes_.push_back(pending_.extract(pending_.begin()));
+    }
+    catch (...)
+    {
+        pending_.clear();
+    }
 }
 
 void SkinCache::Clear() noexcept
