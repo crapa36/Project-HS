@@ -3,22 +3,7 @@
 #include "deferred_materials.generated.hlsli"
 #include "surface_metadata.hlsli"
 
-cbuffer SubsurfaceConstants : register(b0, space13)
-{
-    row_major float4x4 SssInverseViewProjection;
-    float4 SssRenderSize;
-    uint4 SssMaterialParameterBases[4];
-    uint4 SssCharacterMaterialParameterBases[2];
-    uint4 SssQualityOptions; // x: maximum half-kernel samples.
-};
-Texture2D<float> SssDepth : register(t0, space13);
-Texture2D<float2> SssNormal : register(t1, space13);
-Texture2D<uint> SssMetadata : register(t2, space13);
-Texture2D<float4> SssOriginalDiffuse : register(t3, space13);
-Texture2D<float4> SssHdr : register(t4, space13);
-Texture2D<float4> SssHorizontal : register(t5, space13);
-RWTexture2D<float4> SssHorizontalOutput : register(u0, space13);
-RWTexture2D<float4> SssCorrectedOutput : register(u1, space13);
+#include "subsurface_abi.hlsli"
 
 struct SssGuide
 {

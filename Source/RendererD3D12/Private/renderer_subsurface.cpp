@@ -16,7 +16,7 @@ namespace hs
 namespace
 {
 using Microsoft::WRL::ComPtr;
-constexpr std::uint32_t kSrvCount = 6, kUavCount = 2, kDescriptorCount = 8;
+constexpr std::uint32_t kSrvCount = SssSrvCount, kUavCount = SssUavCount, kDescriptorCount = kSrvCount + kUavCount;
 constexpr std::uint32_t kConstantStride = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 constexpr DXGI_FORMAT kColorFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr std::array<std::string_view, 2> kShaderProducts{
@@ -53,6 +53,12 @@ Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, Allocatio
     if (FAILED(result)) return NativeFailure("Create subsurface texture", result);
     texture.graph_access = Access::Common;
     return Result::Success();
+}
+std::array<ResourceVersion, 6> GuideVersions(const SubsurfaceInputs &inputs) noexcept
+{
+#define HS_SSS_VERSION(name) HS_SSS_GRAPH_##name,
+    return {HS_SSS_LAYOUT_GUIDES(HS_SSS_VERSION)};
+#undef HS_SSS_VERSION
 }
 } // namespace
 
@@ -96,10 +102,10 @@ struct SubsurfaceTargets
         view.Texture2D.MipLevels = 1;
         device->CreateShaderResourceView(resource, &view, Cpu(slot, offset));
     }
-    void Uav(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource)
+    void Uav(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-        view.Format = kColorFormat; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        view.Format = format; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
         device->CreateUnorderedAccessView(resource, nullptr, &view, Cpu(slot, kSrvCount + offset));
     }
 };
@@ -150,18 +156,19 @@ Result SubsurfaceSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *alloc
     if (auto created = CreateTexture(allocator, capacity, next->corrected); !created) return created;
 
     D3D12_DESCRIPTOR_RANGE ranges[2]{};
-    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, 13, 0};
-    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, 13, 0};
-    D3D12_ROOT_PARAMETER parameters[4]{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    parameters[0].Descriptor = {0, 13};
-    parameters[1].ParameterType = parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[1].DescriptorTable = {1, &ranges[0]};
-    parameters[2].DescriptorTable = {1, &ranges[1]};
-    parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[3].Descriptor = {0, 8};
+    ranges[0] = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kSrvCount, 0, kSssRegisterSpace, 0};
+    ranges[1] = {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kUavCount, 0, kSssRegisterSpace, 0};
+    D3D12_ROOT_PARAMETER parameters[SssRootCount]{};
+    parameters[SssRootConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    parameters[SssRootConstants].Descriptor = {kSssConstantsRegister, kSssRegisterSpace};
+    parameters[SssRootSrvs].ParameterType = parameters[SssRootUavs].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[SssRootSrvs].DescriptorTable = {1, &ranges[0]};
+    parameters[SssRootUavs].DescriptorTable = {1, &ranges[1]};
+    // MaterialParameters: t0/space8 in material_parameters.hlsli.
+    parameters[SssRootMaterialParameters].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    parameters[SssRootMaterialParameters].Descriptor = {0, 8};
     D3D12_ROOT_SIGNATURE_DESC rootDescription{};
-    rootDescription.NumParameters = 4; rootDescription.pParameters = parameters;
+    rootDescription.NumParameters = SssRootCount; rootDescription.pParameters = parameters;
     ComPtr<ID3DBlob> signature, diagnostics;
     native = D3D12SerializeRootSignature(&rootDescription, D3D_ROOT_SIGNATURE_VERSION_1,
                                         &signature, &diagnostics);
@@ -247,8 +254,7 @@ bool SubsurfaceSystem::MatchesShape(const SubsurfaceLayout &layout) const noexce
 bool SubsurfaceSystem::MatchesLayout(const SubsurfaceInputs &inputs, const SubsurfaceLayout &layout) const noexcept
 {
     return MatchesShape(layout) && (!impl_->targets->enabled ||
-        layout.guides == std::array{inputs.depth.version, inputs.normal.version,
-            inputs.metadata.version, inputs.material_parameters.version, inputs.diffuse.version, inputs.hdr.version});
+        layout.guides == GuideVersions(inputs));
 }
 
 Result SubsurfaceSystem::BindRetained(RenderGraphBuilder &graph, const SubsurfaceInputs &inputs,
@@ -281,20 +287,16 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         return SssFailure(ErrorCode::InvalidArgument, "Subsurface active extent or completed frame slot is invalid.");
     assert(inputs.depth.resource && inputs.normal.resource && inputs.metadata.resource &&
            inputs.material_parameters.resource && inputs.diffuse.resource && inputs.hdr.resource);
-    const std::array guides{inputs.depth.version, inputs.normal.version, inputs.metadata.version,
-        inputs.material_parameters.version, inputs.diffuse.version, inputs.hdr.version};
-    if (capture) capture->guides = guides;
+    if (capture) capture->guides = GuideVersions(inputs);
     constants.render_size = {static_cast<float>(active.width), static_cast<float>(active.height),
         1.0f / static_cast<float>(active.width), 1.0f / static_cast<float>(active.height)};
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
-    storage->Srv(inputs.frame_slot, 0, inputs.depth.resource, DXGI_FORMAT_R32_FLOAT);
-    storage->Srv(inputs.frame_slot, 1, inputs.normal.resource, DXGI_FORMAT_R16G16_SNORM);
-    storage->Srv(inputs.frame_slot, 2, inputs.metadata.resource, DXGI_FORMAT_R32_UINT);
-    storage->Srv(inputs.frame_slot, 3, inputs.diffuse.resource, kColorFormat);
-    storage->Srv(inputs.frame_slot, 4, inputs.hdr.resource, kColorFormat);
-    storage->Srv(inputs.frame_slot, 5, storage->horizontal.resource.Get(), kColorFormat);
-    storage->Uav(inputs.frame_slot, 0, storage->horizontal.resource.Get());
-    storage->Uav(inputs.frame_slot, 1, storage->corrected.resource.Get());
+#define HS_SSS_WRITE_SRV(name, slot, type, shader, resource, format) storage->Srv(inputs.frame_slot, SssSrv##name, resource, format);
+    HS_SSS_SRVS(HS_SSS_WRITE_SRV)
+#undef HS_SSS_WRITE_SRV
+#define HS_SSS_WRITE_UAV(name, slot, type, shader, resource, format) storage->Uav(inputs.frame_slot, SssUav##name, resource, format);
+    HS_SSS_UAVS(HS_SSS_WRITE_UAV)
+#undef HS_SSS_WRITE_UAV
 
     auto &pending = impl_->pending;
     pending.imports.clear();
@@ -329,19 +331,17 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
             commands->SetDescriptorHeaps(1, heaps);
             commands->SetComputeRootSignature(storage_ptr->root.Get());
             commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
-            commands->SetComputeRootConstantBufferView(0, storage_ptr->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
-            commands->SetComputeRootDescriptorTable(1, storage_ptr->Gpu(slot, 0));
-            commands->SetComputeRootDescriptorTable(2, storage_ptr->Gpu(slot, kSrvCount));
-            commands->SetComputeRootShaderResourceView(3, parameterAddress);
+            commands->SetComputeRootConstantBufferView(SssRootConstants, storage_ptr->constants.resource->GetGPUVirtualAddress() + UINT64(slot) * kConstantStride);
+            commands->SetComputeRootDescriptorTable(SssRootSrvs, storage_ptr->Gpu(slot, 0));
+            commands->SetComputeRootDescriptorTable(SssRootUavs, storage_ptr->Gpu(slot, kSrvCount));
+            commands->SetComputeRootShaderResourceView(SssRootMaterialParameters, parameterAddress);
             commands->Dispatch((active.width + 7) / 8, (active.height + 7) / 8, 1);
         };
     };
     auto readGuides = [&](PassBuilder &pass) {
-        pass.Read(inputs.depth.version, Access::ComputeRead);
-        pass.Read(inputs.normal.version, Access::ComputeRead);
-        pass.Read(inputs.metadata.version, Access::ComputeRead);
-        pass.Read(inputs.material_parameters.version, Access::ComputeRead);
-        pass.Read(inputs.diffuse.version, Access::ComputeRead);
+#define HS_SSS_READ(name) pass.Read(HS_SSS_GRAPH_##name, Access::ComputeRead);
+        HS_SSS_GUIDES(HS_SSS_READ)
+#undef HS_SSS_READ
     };
     if (capture) capture->passes[0] = graph.PassCount();
     auto horizontalBinding = retained ? graph.BindPass(retained->passes[0], 60) :
@@ -351,7 +351,9 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     if (!retained)
     {
         readGuides(horizontalPass);
-        horizontal = horizontalPass.Write(horizontal, Access::UnorderedWrite);
+#define HS_SSS_WRITE(name) HS_SSS_GRAPH_##name = horizontalPass.Write(HS_SSS_GRAPH_##name, Access::UnorderedWrite);
+        HS_SSS_HORIZONTAL_WRITES(HS_SSS_WRITE)
+#undef HS_SSS_WRITE
     }
     horizontalPass.SetExecute(execute(0));
     if (capture) capture->passes[1] = graph.PassCount();
@@ -363,9 +365,12 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     else
     {
         readGuides(verticalPass);
-        verticalPass.Read(horizontal, Access::ComputeRead);
-        verticalPass.Read(inputs.hdr.version, Access::ComputeRead);
-        corrected = verticalPass.Write(corrected, Access::UnorderedWrite);
+#define HS_SSS_READ(name) verticalPass.Read(HS_SSS_GRAPH_##name, Access::ComputeRead);
+#define HS_SSS_WRITE(name) HS_SSS_GRAPH_##name = verticalPass.Write(HS_SSS_GRAPH_##name, Access::UnorderedWrite);
+        HS_SSS_VERTICAL_READS(HS_SSS_READ)
+        HS_SSS_VERTICAL_WRITES(HS_SSS_WRITE)
+#undef HS_SSS_READ
+#undef HS_SSS_WRITE
     }
     if (capture) capture->corrected = corrected;
     verticalPass.SetExecute(execute(1));
