@@ -17,7 +17,7 @@ namespace hs
 {
 inline constexpr std::uint32_t kEnvironmentLayoutAbi = 2;
 inline constexpr Float3 kEnvironmentSunDirection{-0.40f, -0.59f, -0.70136f};
-inline constexpr float kEnvironmentSunIlluminanceLux = 4300.0f;
+inline constexpr float kEnvironmentSunIlluminanceLux = 6000.0f;
 
 [[nodiscard]] constexpr LightView EnvironmentSun() noexcept
 {
