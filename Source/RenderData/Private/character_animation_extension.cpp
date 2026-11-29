@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -23,31 +24,18 @@ void Require(bool value, std::string_view message)
 void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
          std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "write range");
-    for (std::size_t i = 0; i < width; ++i)
-        bytes[offset + i] = std::byte((value >> (8 * i)) & 0xff);
+    detail::PutLe(bytes, offset, value, width);
 }
 
 std::uint64_t Get(std::span<const std::byte> bytes, std::size_t offset,
                   std::size_t width = 4)
 {
-    Require(offset <= bytes.size() && width <= bytes.size() - offset, "read range");
-    std::uint64_t value{};
-    for (std::size_t i = 0; i < width; ++i)
-        value |= std::uint64_t(std::to_integer<unsigned>(bytes[offset + i])) << (8 * i);
-    return value;
+    return detail::GetLe(bytes, offset, width);
 }
 
-void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value)
-{
-    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-    Put(bytes, offset, std::bit_cast<std::uint32_t>(value));
-}
+using detail::PutFloat;
 
-float GetFloat(std::span<const std::byte> bytes, std::size_t offset)
-{
-    return std::bit_cast<float>(static_cast<std::uint32_t>(Get(bytes, offset)));
-}
+using detail::GetFloat;
 
 // Keep exact FBX labels, including namespaces and non-ASCII labels, while
 // rejecting malformed UTF-8, embedded NULs and control characters.

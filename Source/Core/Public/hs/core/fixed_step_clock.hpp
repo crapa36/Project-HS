@@ -19,7 +19,6 @@ class FixedStepClock
     struct AdvanceResult
     {
         std::uint32_t tick_count{};
-        Duration debt{};
         Clock::time_point first_tick_boundary{};
     };
 
