@@ -852,15 +852,33 @@ bool PreparedPairFacts::Prepare(Key key,
     const bool identified = key.current_publication != 0 &&
         (previous.empty() || key.previous_publication != 0);
     if (prepared_ && identified && key_ == key) return false;
+    // The pair usually slides by one publication: the new previous rows are
+    // the rows indexed as current last time. Reuse that index instead of
+    // rebuilding it when every row key matches.
+    const bool slide = prepared_ && identified && !previous.empty() &&
+        previous.size() == current_keys_.size() &&
+        std::equal(previous.begin(), previous.end(), current_keys_.begin(),
+            [](const PersistentVfxVisual &row, const VisualKey &key) noexcept {
+                return row.stable_id == key.stable_id && row.kind == key.kind;
+            });
     prepared_ = false;
-    previous_.clear(); current_.clear(); current_aliases_.clear(); instances_.clear(); captures_.clear();
-    previous_.reserve(previous.size()); current_.reserve(current.size());
-    current_aliases_.reserve(current.size());
+    if (slide) previous_.swap(current_);
+    else
+    {
+        previous_.clear();
+        previous_.reserve(previous.size());
+        for (std::size_t i = 0; i < previous.size(); ++i)
+            previous_.try_emplace({previous[i].stable_id, previous[i].kind}, i);
+    }
+    current_.clear(); current_aliases_.clear(); current_keys_.clear(); instances_.clear(); captures_.clear();
+    current_.reserve(current.size());
+    current_aliases_.reserve(current.size()); current_keys_.reserve(current.size());
     instances_.reserve(instances.size()); captures_.reserve(captures.size());
-    for (std::size_t i = 0; i < previous.size(); ++i)
-        previous_.try_emplace({previous[i].stable_id, previous[i].kind}, i);
     for (std::size_t i = 0; i < current.size(); ++i)
-        current_aliases_.push_back(current_.try_emplace({current[i].stable_id, current[i].kind}, i).first->second);
+    {
+        current_keys_.push_back({current[i].stable_id, current[i].kind});
+        current_aliases_.push_back(current_.try_emplace(current_keys_.back(), i).first->second);
+    }
     for (std::size_t i = 0; i < instances.size(); ++i)
         instances_.try_emplace(instances[i].stable_id, i);
     for (std::size_t i = 0; i < captures.size(); ++i)
