@@ -1289,8 +1289,11 @@ void AppendVfxTypedEventGroundBirthSuppression(
     const VfxImage &image, VfxEventView inputs,
     std::vector<VfxGroundBirthSuppressionFacts> &result)
 {
-    std::vector<VfxGroundSpawnInput> discard;
-    std::vector<float> gap_scratch;
+    // Rows are discarded; keep their capacity across frames on this thread.
+    thread_local std::vector<VfxGroundSpawnInput> discard;
+    thread_local std::vector<float> gap_scratch;
+    discard.clear();
+    gap_scratch.clear();
     GroundCommandOutput output(discard, gap_scratch);
     const auto first = result.size();
     if (inputs.size() > result.max_size() - first)

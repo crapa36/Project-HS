@@ -110,8 +110,18 @@ void BuildVfxTypedFrameInputs(
 
 struct SnapshotParticleScratch
 {
+    struct StatusEpisodes
+    {
+        std::uint64_t entity_render_id{};
+        std::array<const PersistentVfxVisual *, 4> rows{};
+        std::uint32_t covered{};
+    };
     RenderInstanceLookup previous, current;
     std::vector<std::uint8_t> ground_routes;
+    // Reused every world step: sorted ids and per-entity status rows instead
+    // of per-call node containers.
+    std::vector<std::uint64_t> ribbon_head_ids, ribbon_projectile_ids;
+    std::vector<StatusEpisodes> status_episodes;
 };
 
 // Expand snapshot births once for the native batch, after decoded births.
