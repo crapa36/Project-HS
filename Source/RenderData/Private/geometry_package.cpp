@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include "byte_fields.hpp"
 
 namespace hs::render_data
 {
@@ -17,12 +18,18 @@ namespace
 {
 void Require(bool ok, std::string_view why)
 { if (!ok) throw std::runtime_error("geometry package: " + std::string(why)); }
-void Put(std::span<std::byte> b, std::size_t o, std::uint32_t v, std::size_t n = 4)
-{ Require(o <= b.size() && n <= b.size()-o, "write range"); for (std::size_t i=0;i<n;++i) b[o+i]=std::byte((v>>(i*8))&255); }
-std::uint32_t Get(std::span<const std::byte> b, std::size_t o, std::size_t n=4)
-{ Require(o<=b.size() && n<=b.size()-o,"read range"); std::uint32_t v=0; for(std::size_t i=0;i<n;++i)v|=std::uint32_t(std::to_integer<unsigned>(b[o+i]))<<(i*8); return v; }
-void PF(std::span<std::byte> b,std::size_t o,float v){Put(b,o,std::bit_cast<std::uint32_t>(v));}
-float GF(std::span<const std::byte>b,std::size_t o){return std::bit_cast<float>(Get(b,o));}
+void Put(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value,
+         std::size_t width = 4)
+{
+    detail::PutLe(bytes, offset, value, width);
+}
+std::uint32_t Get(std::span<const std::byte> bytes, std::size_t offset,
+                  std::size_t width = 4)
+{
+    return static_cast<std::uint32_t>(detail::GetLe(bytes, offset, width));
+}
+void PF(std::span<std::byte> b, std::size_t o, float v) { detail::PutFloat(b, o, v); }
+float GF(std::span<const std::byte> b, std::size_t o) { return detail::GetFloat(b, o); }
 bool Range(std::uint32_t first,std::uint32_t count,std::size_t size){return first<=size && count<=size-first;}
 void Bounds(const GeometryBounds& b)
 {

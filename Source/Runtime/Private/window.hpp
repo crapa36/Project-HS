@@ -110,6 +110,8 @@ class Window
     std::uint32_t windowed_client_height_{720};
     std::uint32_t client_width_{1};
     std::uint32_t client_height_{1};
+    bool in_size_move_{};
+    bool size_changed_during_move_{};
 };
 
 } // namespace hs
