@@ -344,6 +344,11 @@ struct HsResolveInstanceParams
     bool previousStaticInstance;
     bool deformedHistory;
     bool computePerVertexHistory;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // Mesh 17/19 card terms shared by all three corners of one card triangle.
+    bool sharedFoliageCard;
+    HsFoliageCard foliageCard;
+#endif
 };
 
 HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsResolveInstanceParams p)
@@ -352,7 +357,10 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
     const InstanceData instance = p.instance;
     uint environment_entry = 0u;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    EnvironmentVertex(input, instance, vertex_id, p.environmentSeed, environment_entry);
+    if (p.sharedFoliageCard)
+        HsFoliageCardVertex(input, vertex_id % 6u, p.foliageCard, environment_entry);
+    else
+        EnvironmentVertex(input, instance, vertex_id, p.environmentSeed, environment_entry);
     corner.material = (p.mesh == 17u || p.mesh == 19u) ? environment_entry : input.Material;
 #else
     corner.material = input.Material;
@@ -594,6 +602,18 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     }
 #endif
 
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    {
+        // Same gates as EnvironmentVertex's mesh 17/19 card path.
+        const uint foliageMesh = p.instance.Mesh & 255u;
+        const uint foliageCard = indices.x / 6u;
+        p.sharedFoliageCard = (p.instance.Mesh & 0x10000u) == 0u &&
+            (foliageMesh == 17u || foliageMesh == 19u) &&
+            indices.y / 6u == foliageCard && indices.z / 6u == foliageCard;
+        if (p.sharedFoliageCard)
+            p.foliageCard = HsPrepareFoliageCard(foliageMesh, p.environmentSeed, foliageCard);
+    }
+#endif
     const HsResolveCorner c0 = HsEvaluateResolveCorner(input0, indices.x, p);
     const HsResolveCorner c1 = HsEvaluateResolveCorner(input1, indices.y, p);
     const HsResolveCorner c2 = HsEvaluateResolveCorner(input2, indices.z, p);
