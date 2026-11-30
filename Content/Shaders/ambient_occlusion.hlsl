@@ -343,13 +343,13 @@ void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
             float4 sample = AoTemporal.Load(int3(p, 0));
             if (sample.y <= 0.0) continue;
             float2 delta = float2(p) - samplePixel;
-            float spatial = exp2(-0.75 * dot(delta, delta));
-            float depthWeight = exp2(abs(sample.y - g.position.z) * depthWeightScale);
+            // Spatial and depth Gaussians as one exp2: exp2(a) * exp2(b) = exp2(a + b).
+            float spatialDepth = exp2(mad(-0.75, dot(delta, delta), abs(sample.y - g.position.z) * depthWeightScale));
             // pow(x, 16) by repeated squaring instead of exp2/log2.
             float normalCos = saturate(dot(HsDecodeSurfaceNormal(AoUnpackOct(sample.z)), g.normal));
             normalCos *= normalCos; normalCos *= normalCos; normalCos *= normalCos;
             float normalWeight = normalCos * normalCos;
-            float weight = spatial * depthWeight * normalWeight;
+            float weight = spatialDepth * normalWeight;
             sum += sample.x * weight;
             bentSum += HsDecodeSurfaceNormal(AoUnpackOct(sample.w)) * weight;
             weightSum += weight;
