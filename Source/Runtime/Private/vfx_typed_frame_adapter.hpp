@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <memory_resource>
 #include <unordered_map>
 #include <vector>
 
@@ -87,12 +88,16 @@ class PreparedPairFacts
     };
     Key key_{};
     bool prepared_{};
-    std::unordered_map<VisualKey, std::size_t, VisualHash> previous_;
-    std::unordered_map<VisualKey, std::size_t, VisualHash> current_;
+    // Every publication clears and refills these maps; a pool keeps their
+    // nodes across publications instead of one malloc/free per row.
+    // Declared before the maps so it outlives them.
+    std::pmr::unsynchronized_pool_resource node_pool_;
+    std::pmr::unordered_map<VisualKey, std::size_t, VisualHash> previous_{&node_pool_};
+    std::pmr::unordered_map<VisualKey, std::size_t, VisualHash> current_{&node_pool_};
     std::vector<std::size_t> current_aliases_;
     std::vector<VisualKey> current_keys_;
-    std::unordered_map<std::uint64_t, std::size_t> instances_;
-    std::unordered_map<CaptureKey, std::size_t, CaptureHash> captures_;
+    std::pmr::unordered_map<std::uint64_t, std::size_t> instances_{&node_pool_};
+    std::pmr::unordered_map<CaptureKey, std::size_t, CaptureHash> captures_{&node_pool_};
 };
 
 // Convert the presentation contracts into typed v4 renderer inputs. The
