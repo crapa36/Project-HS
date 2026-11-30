@@ -1454,6 +1454,10 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
+        // Dynamic draw counts and the residents' dynamic-occupied bit decide
+        // whether each accepted page reseeds its dynamic tile.
+        pass.Read(page_draw_counts, Access::UnorderedRead);
+        residents = pass.ReadWrite(residents, Access::UnorderedWrite);
         counts = pass.ReadWrite(counts, Access::UnorderedWrite); clear = pass.Write(clear, Access::UnorderedWrite);
         draws = pass.Write(draws, Access::UnorderedWrite);
         indexed = pass.ReadWrite(indexed, Access::UnorderedWrite); mesh = pass.Write(mesh, Access::UnorderedWrite);
