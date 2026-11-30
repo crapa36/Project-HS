@@ -247,10 +247,15 @@ void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
     {
         const int2 first=int2(floor(float2(p.xy)*VmRenderSize.xy*VmFroxelSize.zw));
         const int2 last=min(int2(ceil(float2(p.xy+1u)*VmRenderSize.xy*VmFroxelSize.zw)),int2(VmRenderSize.xy));
-        float nearest=VmDepthRange.x;
+        // View depth depends on reversed-Z device depth alone and decreases with
+        // it, so the nearest pixel is the largest device depth: reconstruct once.
+        float nearest_device=0.0; int2 nearest_pixel=first;
         [loop] for(int y=first.y;y<last.y;++y) [loop] for(int x=first.x;x<last.x;++x)
-            nearest=min(nearest,VmPixelDepth(int2(x,y)));
-        VmDepthOutput[p.xy]=nearest;
+        {
+            const float device=VmDepth.Load(int3(x,y,0));
+            if(device>nearest_device) { nearest_device=device; nearest_pixel=int2(x,y); }
+        }
+        VmDepthOutput[p.xy]=nearest_device>0.0 ? VmPixelDepth(nearest_pixel) : VmDepthRange.x;
     }
 }
 [numthreads(4,4,4)]
