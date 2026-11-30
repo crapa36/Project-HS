@@ -3477,8 +3477,11 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
             coverage *= saturate((scene_depth - flash_depth) / CameraForwardSoftness.w);
         }
     }
-    return float4(HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) *
-        input.Color.a * coverage, 0.0);
+    // Zero coverage adds nothing; the fog prefix is skipped with the surface loads.
+    float3 emission = 0.0;
+    [branch] if (coverage != 0.0)
+        emission = HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) * input.Color.a * coverage;
+    return float4(emission, 0.0);
 }
 
 float AuthoredSpriteFbm(float2 uv, uint octaves)
