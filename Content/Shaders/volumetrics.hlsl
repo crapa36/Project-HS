@@ -255,7 +255,7 @@ void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
             const float device=VmDepth.Load(int3(x,y,0));
             if(device>nearest_device) { nearest_device=device; nearest_pixel=int2(x,y); }
         }
-        VmDepthOutput[p.xy]=nearest_device>0.0 ? VmPixelDepth(nearest_pixel) : VmDepthRange.x;
+        VmDepthOutput[p.xy]=nearest_device>0.0 ? min(VmDepthRange.x,VmPixelDepth(nearest_pixel)) : VmDepthRange.x;
     }
 }
 [numthreads(4,4,4)]
