@@ -253,7 +253,7 @@ struct HsBsdfVndfView
 
 HsBsdfVndfView HsBsdfPrepareVndfView(float3 view_local, float2 alpha)
 {
-    HsBsdfVndfView result;
+    HsBsdfVndfView result = (HsBsdfVndfView)0;
     result.alpha = alpha;
     result.stretched_view = normalize(float3(alpha.x * view_local.x, alpha.y * view_local.y, view_local.z));
     float lensq = result.stretched_view.x * result.stretched_view.x + result.stretched_view.y * result.stretched_view.y;

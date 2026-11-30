@@ -74,7 +74,7 @@ struct HsBsdfAnisotropicView
 
 HsBsdfAnisotropicView HsBsdfPrepareAnisotropicView(HsSurfaceClosure surface, float3 normal, float3 view)
 {
-    HsBsdfAnisotropicView result;
+    HsBsdfAnisotropicView result = (HsBsdfAnisotropicView)0;
     HsBsdfAnisotropicFrame(surface, normal, result.tangent, result.bitangent);
     result.alpha = HsBsdfAnisotropicAlpha(surface);
     result.view_smith_denominator = HsBsdfAnisotropicSmithDenominator(
@@ -160,7 +160,7 @@ float HsBsdfCharlieLambda(float cosine, HsBsdfCharlieView fit)
 
 HsBsdfCharlieView HsBsdfPrepareCharlieView(HsSurfaceClosure surface, float3 normal, float3 view)
 {
-    HsBsdfCharlieView result;
+    HsBsdfCharlieView result = (HsBsdfCharlieView)0;
     result.alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
     result.inverse_alpha = 1.0 / result.alpha;
     const float interpolation = (1.0 - result.alpha) * (1.0 - result.alpha);
@@ -169,9 +169,7 @@ HsBsdfCharlieView HsBsdfPrepareCharlieView(HsSurfaceClosure surface, float3 norm
     result.c = lerp(0.19823, 0.16801, interpolation);
     result.d = lerp(-1.97760, -1.27393, interpolation);
     result.e = lerp(-4.32054, -4.85967, interpolation);
-    result.half_fit = 0.0;
     result.half_fit = HsBsdfCharlieLambdaFit(0.5, result);
-    result.view_lambda = 0.0;
     result.view_lambda = HsBsdfCharlieLambda(dot(normal, view), result);
     return result;
 }
