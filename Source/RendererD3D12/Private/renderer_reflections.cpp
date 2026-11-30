@@ -19,8 +19,8 @@ namespace
 using Microsoft::WRL::ComPtr;
 constexpr std::uint32_t kSrvCount = SsrSrvCount, kUavCount = SsrUavCount, kDescriptorCount = kSrvCount + kUavCount;
 constexpr std::uint32_t kConstantStride = 768;
-constexpr std::array<std::string_view, 5> kShaderProducts{
-    "render/shader/ssr_depth_init_cs.dxil", "render/shader/ssr_depth_reduce_cs.dxil",
+constexpr std::array<std::string_view, 4> kShaderProducts{
+    "render/shader/ssr_depth_reduce_cs.dxil",
     "render/shader/ssr_trace_cs.dxil", "render/shader/ssr_temporal_cs.dxil",
     "render/shader/ssr_spatial_cs.dxil"};
 
@@ -449,21 +449,19 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             commands->SetComputeRootShaderResourceView(SsrRootMaterial, inputs.material_parameters.resource->GetGPUVirtualAddress());
             const SsrPassConstants pass{0, inputs.ambient_visibility_enabled ? 1u : 0u, inputs.sidecar_plane_count, 0};
             commands->SetComputeRoot32BitConstants(SsrRootPass, SsrPassCount, &pass, 0);
-            if (pipeline == 2)
+            if (pipeline == 1)
             {
                 // The reflection pyramid is closest-depth MAX in reversed Z,
                 // rebuilt after the complete opaque surface, unlike culling HZB.
+                // Each group reduces three levels without cross-group reads of
+                // its new outputs; the level-0 dispatch also copies depth.
                 commands->SetPipelineState(storage_ptr->pipelines[0].Get());
-                commands->Dispatch((inputs.render_active.width + 7) / 8, (inputs.render_active.height + 7) / 8, 1);
-                context.UavBarrier(hierarchyHandle);
-                // Each group reduces three levels without cross-group reads of its new outputs.
-                for (std::uint32_t level = 1; level < storage_ptr->hierarchy_count; level += 3)
+                for (std::uint32_t level = 0; level < storage_ptr->hierarchy_count; level += 3)
                 {
                     const auto scale = 1u << level;
                     const ViewExtent levelActive{(inputs.render_active.width + scale - 1) / scale,
                                                  (inputs.render_active.height + scale - 1) / scale};
                     commands->SetComputeRoot32BitConstant(SsrRootPass, level, SsrPassHierarchyLevel);
-                    commands->SetPipelineState(storage_ptr->pipelines[1].Get());
                     commands->Dispatch((levelActive.width + 7) / 8, (levelActive.height + 7) / 8, 1);
                     context.UavBarrier(hierarchyHandle);
                 }
@@ -498,7 +496,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_READ
 #undef HS_SSR_WRITE
     }
-    trace.SetExecute(execute(2, traceActive));
+    trace.SetExecute(execute(1, traceActive));
     auto temporalBinding = pass_binding(1,71,"SSRTemporal");
     if (!temporalBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained temporal pass is missing.");
     auto &temporal = *temporalBinding;
@@ -514,7 +512,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
     }
-    temporal.SetExecute(execute(3, traceActive));
+    temporal.SetExecute(execute(2, traceActive));
     auto spatialBinding = pass_binding(2,72,"SSRSpatialCompose");
     if (!spatialBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained spatial pass is missing.");
     auto &spatial = *spatialBinding;
@@ -532,7 +530,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
         graph.SetFinalAccess(current, Access::UnorderedRead); graph.SetFinalAccess(validation, Access::UnorderedRead);
         graph.SetFinalAccess(composed, Access::ComputeRead);
     }
-    spatial.SetExecute(execute(4, active));
+    spatial.SetExecute(execute(3, active));
     outputs = {composed, storage->composed.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart()};
     pending.graph = &graph;
