@@ -710,6 +710,9 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
         HsClearSurfacePixel(pixel);
         return;
     }
+#ifdef HS_TEXTURE_FEEDBACK_SET_PIXEL
+    HS_TEXTURE_FEEDBACK_SET_PIXEL(pixel);
+#endif
     const GBufferOutput surface = HsCharacterEvaluateSceneSurface(input, front, gradients);
 #else
     if (variant >= HsCharacterVisibilityVariantBegin)
@@ -717,6 +720,9 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
         HsClearSurfacePixel(pixel);
         return;
     }
+#ifdef HS_TEXTURE_FEEDBACK_SET_PIXEL
+    HS_TEXTURE_FEEDBACK_SET_PIXEL(pixel);
+#endif
     const GBufferOutput surface = HsEvaluateSceneSurface(input, front, false, gradients, record.materialWord);
 #endif
     HsSurfaceBaseWrite[pixel] = surface.BaseColor;

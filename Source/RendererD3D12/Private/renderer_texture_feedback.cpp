@@ -201,12 +201,16 @@ Result RendererTextureFeedback::PrepareFrame(std::uint32_t slot, const Completio
     std::array<TextureStreamView, kTextureFeedbackBindingCount> views{};
     bool reuse = previous && std::equal(terrain_planes.begin(), terrain_planes.end(),
         previous->terrain_planes.begin(), previous->terrain_planes.end());
+    // Bayer order so consecutive frames cover distant pixels of each 4x4 block.
+    static constexpr std::array<std::uint32_t, kTextureFeedbackPixelPhaseCount> kPhaseOrder{
+        0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12};
+    const auto enabled_word = 1u + kPhaseOrder[pixel_phase_++ % kTextureFeedbackPixelPhaseCount];
     for (UINT index = 0; index < bindings.size(); ++index)
     {
         views[index] = streaming.View(bindings[index]);
         const auto &view = views[index];
         if (view.resource) metadata[index] = {view.first_mip, view.resident_min_mip,
-            view.logical_description.mip_count, static_cast<UINT>(hardware_ && view.reserved && view.feedback_supported)};
+            view.logical_description.mip_count, hardware_ && view.reserved && view.feedback_supported ? enabled_word : 0u};
         if (!previous) continue;
         const auto alias = previous->aliases[index];
         if (!metadata[index].feedback_enabled) { reuse = reuse && alias == UINT32_MAX; continue; }
