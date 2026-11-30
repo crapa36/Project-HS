@@ -775,6 +775,7 @@ struct FrameUploadGraphLayout
     ResourceVersion dynamic_lod{}, static_lod{}, geometry_records{}, dynamic_instances{};
     ResourceVersion static_instances{}, static_refs{};
     std::vector<ResourceVersion> geometry_streams;
+    std::uint32_t geometry_pass_index{UINT32_MAX};
 };
 
 struct ParticleGraphLayout
