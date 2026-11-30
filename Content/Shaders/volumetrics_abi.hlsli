@@ -69,7 +69,7 @@
 #define HS_VM_DENSITY_WRITES(W) W(Medium) W(Phase) W(ColumnDepth)
 #define HS_VM_HERO_READS(R) R(Heroes) R(ColumnDepth) R(BlueNoise)
 #define HS_VM_HERO_WRITES(W) W(Medium) W(Phase) W(Raw)
-#define HS_VM_LIGHTING_READS(R) R(Medium) R(Phase)
+#define HS_VM_LIGHTING_READS(R) R(Medium) R(Phase) R(Volumes)
 #define HS_VM_TEMPORAL_READS(R) R(Raw) R(ColumnDepth)
 #define HS_VM_HISTORY_READS(R) R(Previous) R(PreviousDepth)
 #define HS_VM_SPATIAL_READS(R) R(Current) R(ColumnDepth)

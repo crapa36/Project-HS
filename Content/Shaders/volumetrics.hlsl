@@ -200,10 +200,11 @@ float VmHeroGradientAlpha(VmHeroVolume volume)
     return max(0.0,lerp(VmHeroGradient.Load(int3(left,row,0)).a,
         VmHeroGradient.Load(int3(min(left+1u,width-1u),row,0)).a,frac(x)));
 }
-[numthreads(4,4,4)]
-void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
+// Authored media at one froxel. Without hero volumes the lighting pass
+// evaluates this in place: it reads only its own froxel, so writing medium and
+// phase volumes for it to read back was a full froxel-volume round trip.
+float4 VmEvaluateMedium(uint3 p,out float g)
 {
-    if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
     const float depth=VmBoundaryDepth(float(p.z)+0.5);
     const float3 world=VmRelativeAtDepth((float2(p.xy)+0.5)*VmFroxelSize.zw,depth)+VmOriginNear.xyz;
     // Like a fog start distance: media fade in only around the aerial start (the camera
@@ -225,8 +226,19 @@ void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
         const float weight=volume.density_extinction.y*density;
         phase+=volume.density_extinction.z*weight; phase_weight+=weight;
     }
-    VmMediumOutput[p]=medium; VmPhaseOutput[p]=phase_weight>0.0?phase/phase_weight:0.0;
-    if(VmHeroInfo.x!=0u)VmRawOutput[p]=0.0;
+    g=phase_weight>0.0?phase/phase_weight:0.0;
+    return medium;
+}
+[numthreads(4,4,4)]
+void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
+{
+    if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
+    if(VmHeroInfo.x!=0u)
+    {
+        float g;
+        VmMediumOutput[p]=VmEvaluateMedium(p,g); VmPhaseOutput[p]=g;
+        VmRawOutput[p]=0.0;
+    }
     if(p.z==0u)
     {
         const int2 first=int2(floor(float2(p.xy)*VmRenderSize.xy*VmFroxelSize.zw));
@@ -257,7 +269,9 @@ void VolumetricHeroDensityCS(uint3 p:SV_DispatchThreadID)
 void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    const float4 medium=VmMedium.Load(int4(p,0));
+    float g=0.0;float4 medium;
+    [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
+    else medium=VmEvaluateMedium(p,g);
     const float3 emission=VmHeroInfo.x!=0u?VmRawOutput[p].xyz:0.0;
     // Zero scattering still carries absorption and independent hero emission.
     [branch] if(all(medium.xyz==0.0))
@@ -270,7 +284,7 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     const float3 world=VmRayAtDepth(ray,VmBoundaryDepth(float(p.z)+0.5))+VmOriginNear.xyz;
     // ray(near)-ray(far) = per_depth*(near-far), with near<far.
     const float3 view=-normalize(ray.per_depth);
-    const float g=VmPhase.Load(int4(p,0)); float3 lighting=VmSkyAmbient.xyz;
+    float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
     {
         const HsProbeGridCell cell=HsLocateProbeCell(world);
@@ -286,7 +300,7 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     {
         const HsGpuLightRecord light=HsLightRecords[index];
         float3 direction,incident;
-        if(!HsLightIncident(index,world,direction,incident)) continue;
+        if(!HsLightIncident(light,world,direction,incident)) continue;
         const float visibility=light.identity.w==0u?VmDirectionalVisibility(light,world):
             (VmHeroInfo.z!=0u?HsLocalShadowVisibility(light,world,0.0.xxx):1.0);
         const float cos_theta=dot(-direction,view);
