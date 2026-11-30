@@ -305,7 +305,8 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         float3 sample_position = a + delta * cursor;
         if (any(sample_position.xy < 0.0) || any(sample_position.xy >= 1.0)) break;
         float cellScale = float(1u << level);
-        float2 cells = sample_position.xy * SsrRenderSize.xy / cellScale;
+        // 2^-level built from its exponent bits: scaling by it is exactly the old divide.
+        float2 cells = sample_position.xy * SsrRenderSize.xy * asfloat((127u - level) << 23u);
         uint2 cell = uint2(floor(cells));
         if (any(cell >= SsrLevelActive(level))) break;
         float2 boundary = (float2(cell) + boundaryStep) * cellScale * SsrRenderSize.zw;
