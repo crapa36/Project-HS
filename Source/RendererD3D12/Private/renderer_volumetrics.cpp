@@ -604,14 +604,17 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     retain(in.probe_sh.resource);retain(in.probe_records.resource);
     if(!in.hero_volumes.empty()){retain(in.hero_blue_noise.resource);retain(in.hero_gradient.resource);
         retain(in.hero_noise_volume.resource);}
-    auto execute=[s,binder,froxel=p.froxel,active=p.active](UINT stage)
+    // Without hero volumes the lighting pass evaluates media in place, so
+    // density only writes the slice-0 column depth.
+    auto execute=[s,binder,froxel=p.froxel,active=p.active,heroes=!in.hero_volumes.empty()](UINT stage)
     {
-        return [s,binder,froxel,active,stage](RenderPassContext &ctx)->Result
+        return [s,binder,froxel,active,stage,heroes](RenderPassContext &ctx)->Result
         {
             auto *cmd=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             cmd->SetComputeRootSignature(s->root.Get());cmd->SetPipelineState(s->pipelines[stage].Get());
             if(auto result=binder(cmd);!result)return result;
-            if(stage<4)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,(s->budget.slices+3)/4);
+            if(stage==0&&!heroes)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,1);
+            else if(stage<4)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,(s->budget.slices+3)/4);
             else if(stage==4)cmd->Dispatch((froxel.width+7)/8,(froxel.height+7)/8,1);
             else cmd->Dispatch((active.width+7)/8,(active.height+7)/8,1);
             return Result::Success();

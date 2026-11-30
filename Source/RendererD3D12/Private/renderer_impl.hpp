@@ -897,7 +897,7 @@ struct FrameGraphLayout
     SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
     SingleOutputGraphLayout depth_pyramid, final_depth_pyramid;
     RetestGraphLayout retest;
-    SurfacePassGraphLayout gbuffer_retest, surface_resolve;
+    SurfacePassGraphLayout gbuffer_retest, surface_resolve, material_scatter_surface;
     SingleOutputGraphLayout raster_records, material_count;
     DoubleOutputGraphLayout material_prefix, material_scatter;
     LightingGraphLayout lighting;
@@ -2078,7 +2078,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> particle_compute_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_pipeline;
     ComPtr<ID3D12PipelineState> visibility_retest_pipeline;
-    ComPtr<ID3D12PipelineState> depth_pyramid_init_pipeline;
     ComPtr<ID3D12PipelineState> depth_pyramid_reduce_pipeline;
     ComPtr<ID3D12PipelineState> skin_cache_pipeline;
     ComPtr<ID3D12PipelineState> skin_bounds_pipeline;
