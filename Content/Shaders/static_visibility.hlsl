@@ -493,11 +493,16 @@ bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_proj
     // variation, underestimating the HZB rectangle near/off the view axis.
     const float2 uv_radius = 0.5 * radius *
         (hzb.len_xy + abs(clip.xy / clip.w) * hzb.len_w) / minimum_w;
-    const float2 uv_min = uv - uv_radius;
-    const float2 uv_max = uv + uv_radius;
-    // Near-screen-edge bounds are uncertain and must stay visible.
+    float2 uv_min = uv - uv_radius;
+    float2 uv_max = uv + uv_radius;
     if (!all(isfinite(uv_min)) || !all(isfinite(uv_max)) ||
-        any(uv_min <= 0.0) || any(uv_max >= 1.0)) return false;
+        any(uv_min >= 1.0) || any(uv_max <= 0.0)) return false;
+    // Test only the on-screen part of edge-crossing bounds (as Unity's
+    // occlusion culler does). Against the current HZB that is exact; against
+    // the previous HZB a newly revealed part may be missed, and the current
+    // depth retest of every rejected candidate restores it.
+    uv_min = max(uv_min, 0.0);
+    uv_max = min(uv_max, 1.0 - 1.0 / float2(hzb.extent));
 
     const uint2 base_min = (uint2)floor(uv_min * float2(hzb.extent));
     const uint2 base_max = (uint2)floor(uv_max * float2(hzb.extent));
@@ -766,10 +771,7 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     }
     const uint candidate_count = RejectedArgs.Load(group_id.x * 24u + 8u);
     const uint output_begin = GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 20u);
-    const PreparedFrustum frustum = PrepareFrustum(ViewProjection, 0u);
     const PreparedHzb hzb = PrepareHzb(ViewProjection, true);
-    const bool check_hlod_leaf =
-        (GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
     uint running_visible = 0u;
 
     ClearCompactSlot(0u, 1u, thread_id);
@@ -788,10 +790,9 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            visible = (!check_hlod_leaf ||
-                (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & 1u) != 0u) &&
-                SphereInPreparedFrustum(center, radius, frustum) &&
-                !SphereOccludedByPreparedHzb(center, radius, ViewProjection, hzb);
+            // Phase 1 rejected only candidates that already passed this
+            // frame's camera frustum and HLOD leaf mask; only depth is new.
+            visible = !SphereOccludedByPreparedHzb(center, radius, ViewProjection, hzb);
         }
         const uint cur = iter & 3u;
         const uint nxt = (iter + 1u) & 3u;
