@@ -1705,6 +1705,7 @@ Result D3D12Renderer::Shutdown()
     impl_->retired_static_gpu_scenes.clear();
     impl_->dynamic_scene_slots.Clear();
     impl_->sampler_heap.Reset();
+    impl_->frame_sampler_written = {};
     impl_->geometry_page_descriptor_banks = {};
     impl_->srv_heap.Reset();
     impl_->srv_cpu_heap.Reset();

@@ -281,6 +281,7 @@ void D3D12Renderer::Impl::WriteGeometryPageDescriptors(std::uint32_t frame_slot)
             view.Buffer.NumElements = page ? static_cast<UINT>(page->sizes[slice] / 4) : 1;
             view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
             device->CreateShaderResourceView(resource, &view, descriptor);
+            bank.publish_dirty = true;
             view_cache = {offset, size};
             descriptor.ptr += srv_stride;
         }
