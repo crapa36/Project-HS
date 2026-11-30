@@ -502,13 +502,14 @@ void ScreenReflectionSpatialCS(uint3 dispatch : SV_DispatchThreadID)
             if (!SsrCompatiblePacked(guide, g.normal, g.roughness, packedMetadata,
                     g.view_depth, depthTolerance, ndotg)) continue;
             float2 delta = float2(p) - samplePixel;
-            float depthWeight = exp2(-abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance);
             float n = saturate(ndotg);
             float n2 = n * n;
             float n4 = n2 * n2;
             float n8 = n4 * n4;
             float normalWeight = n8 * n8;
-            float weight = exp2(-inv_sigma2 * dot(delta, delta)) * depthWeight * normalWeight;
+            // Spatial and depth weights as one exp2: exp2(a) * exp2(b) = exp2(a + b).
+            float weight = exp2(-inv_sigma2 * dot(delta, delta) - abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance) *
+                normalWeight;
             sum += SsrCurrentRadiance[p] * weight; weightSum += weight;
         }
     }
