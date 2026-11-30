@@ -546,7 +546,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     std::vector<std::byte> particle_compute;
     std::vector<std::byte> static_visibility_compute;
     std::vector<std::byte> visibility_retest_compute;
-    std::vector<std::byte> depth_pyramid_init_compute;
     std::vector<std::byte> depth_pyramid_reduce_compute;
     std::vector<std::byte> skin_cache_compute;
     std::vector<std::byte> skin_bounds_compute;
@@ -596,7 +595,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
              std::pair{"particle_cs.dxil", &particle_compute},
              std::pair{"static_visibility_sparse_v2_cs.dxil", &static_visibility_compute},
              std::pair{"visibility_retest_sparse_v2_cs.dxil", &visibility_retest_compute},
-             std::pair{"depth_pyramid_init_cs.dxil", &depth_pyramid_init_compute},
              std::pair{"depth_pyramid_reduce_cs.dxil", &depth_pyramid_reduce_compute},
              std::pair{"skin_cache_cs.dxil", &skin_cache_compute},
              std::pair{"skin_bounds_cs.dxil", &skin_bounds_compute},
@@ -1111,10 +1109,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     result = pipeline_cache.CreateCompute(
         &compute, IID_PPV_ARGS(&visibility_retest_pipeline));
     if (FAILED(result)) return HResultFailure("Create visibility retest PSO", result);
-    compute.CS = {depth_pyramid_init_compute.data(), depth_pyramid_init_compute.size()};
-    result = pipeline_cache.CreateCompute(
-        &compute, IID_PPV_ARGS(&depth_pyramid_init_pipeline));
-    if (FAILED(result)) return HResultFailure("Create depth pyramid init PSO", result);
     compute.CS = {depth_pyramid_reduce_compute.data(), depth_pyramid_reduce_compute.size()};
     result = pipeline_cache.CreateCompute(
         &compute, IID_PPV_ARGS(&depth_pyramid_reduce_pipeline));
