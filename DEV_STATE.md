@@ -57,6 +57,8 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Next visual pass: start cycle 3 with parallel subagent comparisons per reference.
 - Perf work only when external load is clear.
 - Props: stump_roots(8), fallen_log(17), log_fresh(24), log_rotten(25) placed at 2× in `place_detail`; level.json collision doubled (stumps r .56; logs two end discs at 2× offset r .48 + center disc). 183/192 obstacles.
-- Birch: preview-camera "cone trunks" are HsTreeCutoutCovered (camera→actor see-through), not geometry. Branch UVs (off-axis bark verts) remapped to the cell's brown band.
+- Birch: cone trunks came from cluster hierarchy simplification collapsing thin stems; birch_field (like haystack) skips the hierarchy and uses authored LODs. Branch UVs use the bark cell brown band.
 - Player move: click = straight if SegmentClear2D else `player_navigation` flow waypoint (rebuilt per target cell, player radius clearance); held right button (`PlayerState::move_steering`) steers straight at cursor with slide, switches to the flow waypoint when slide progress < 50% of step.
 - Perf pass-structure candidates (unmeasured): fold BloomPS into ToneMapPS when no HDR post runs between; share one depth read for culling HZB and SSR closest-depth hierarchy. Decide async compute layout from the `--single-queue` A/B, then delete the flag.
+- Fallen logs (17/24/25) repeat the bark cell 3× in-cell in EnvironmentMaterialContext. Spent fire (22) placed 2× (collision .9, ash ring radius ×2 in material_terrain), sacks (16) 1.5×.
+- Birch look (variant 27): stems split into a V at cook source (components offset ±(0.12+0.075·y) m in environment_meshes.json; level.json radius .5). DeferredPS post block draws procedural lenticel dashes on bark (world height rows 7 cm, fade by world footprint) over chalk paper; leaves get per-cell shade/yellowing and rim darkening. Visibility resolve forces HsResolveWorld|WorldGradients for variant 27.

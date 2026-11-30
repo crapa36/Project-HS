@@ -269,6 +269,36 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.uv = input.Uv;
     ctx.d_uv_dx = gradients.uvDx;
     ctx.d_uv_dy = gradients.uvDy;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // Fallen-log bark islands are authored at ~600 px/m into one 464 px atlas cell; the
+    // seamless bark tile repeats three times inside its cell so bark keeps photo scale.
+    if (input.Mesh == 21u && (input.AnimationClip == 17u || input.AnimationClip == 24u || input.AnimationClip == 25u))
+    {
+        const float2 cell_min = float2(1560.0, 1048.0) / 2048.0;
+        const float cell_size = 464.0 / 2048.0;
+        const float2 local = (input.Uv - cell_min) / cell_size;
+        if (all(local >= 0.0) && all(local <= 1.0))
+        {
+            ctx.uv = cell_min + frac(local * 3.0) * cell_size;
+            ctx.d_uv_dx = gradients.uvDx * 3.0;
+            ctx.d_uv_dy = gradients.uvDy * 3.0;
+        }
+    }
+    // Birch bark: the white part of the cell (above its brown base band) repeats 2x3 so the
+    // dark horizontal lenticels keep real birch density on tall stems.
+    if (input.Mesh == 21u && input.AnimationClip == 27u)
+    {
+        const float2 cell_min = float2(1560.0, 1560.0) / 2048.0;
+        const float cell_size = 464.0 / 2048.0;
+        const float2 local = (input.Uv - cell_min) / cell_size;
+        if (all(local >= 0.0) && local.x <= 1.0 && local.y < 0.84)
+        {
+            ctx.uv = cell_min + float2(frac(local.x * 2.0), frac(local.y * 3.0 / 0.84) * 0.84) * cell_size;
+            ctx.d_uv_dx = gradients.uvDx * float2(2.0, 3.0);
+            ctx.d_uv_dy = gradients.uvDy * float2(2.0, 3.0);
+        }
+    }
+#endif
     const float2 card_uv = saturate(input.Uv);
     const float2 card_dx = HsSaturateGradient(input.Uv, gradients.uvDx);
     const float2 card_dy = HsSaturateGradient(input.Uv, gradients.uvDy);
@@ -1362,6 +1392,52 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         material_context.actual_world_position.y * 0.25);
                     m.color *= 1.0 + macro * 0.07;
                     m.roughness = saturate(m.roughness + macro * 0.05);
+                }
+                if (input.Mesh == 21u && input.AnimationClip == 27u)
+                {
+                    if (all(input.Uv >= 0.755) && input.Uv.y < 0.957) // Branches use the brown band.
+                    {
+                        // Birch bark: chalk-white paper with crisp near-black horizontal lenticels.
+                        // The atlas cell is too coarse for them, so they are drawn along the stem
+                        // (stable height x cell-local circumference) and fade out with footprint.
+                        const float3 paper = float3(0.66, 0.65, 0.60);
+                        m.color = lerp(paper, m.color, 0.30);
+                        const float2 cell_local = (input.Uv - float2(1560.0, 1560.0) / 2048.0) / (464.0 / 2048.0);
+                        const float height = input.WorldPosition.y;
+                        const float around = cell_local.x * 0.55;
+                        const float row_pitch = 0.07;
+                        const float row = floor(height / row_pitch);
+                        const uint row_hash = EnvHash(asuint(row) ^ 0x9e3779b9u ^ (input.EnvironmentSeed * 747796405u));
+                        const float row_offset = ((row_hash & 0xffu) / 255.0 - 0.5) * 0.5 * row_pitch;
+                        const float thickness = row_pitch * lerp(0.15, 0.42, ((row_hash >> 8u) & 0xffu) / 255.0);
+                        const float in_row = 1.0 - smoothstep(thickness * 0.5, thickness, abs(frac(height / row_pitch) * row_pitch - 0.5 * row_pitch - row_offset));
+                        const float dash_len = lerp(0.04, 0.15, ((row_hash >> 16u) & 0xffu) / 255.0);
+                        const float dash_coord = around / dash_len + ((row_hash >> 24u) & 0xffu) / 255.0;
+                        const uint dash_hash = EnvHash(row_hash ^ asuint(floor(dash_coord)));
+                        const float dash_t = frac(dash_coord);
+                        const float in_dash = ((dash_hash & 0xffu) < 110u)
+                            ? smoothstep(0.0, 0.15, dash_t) * (1.0 - smoothstep(0.75, 0.95, dash_t)) : 0.0;
+                        const float footprint = max(length(material_context.d_actual_world_dx), length(material_context.d_actual_world_dy));
+                        const float detail = 1.0 - smoothstep(0.012, 0.04, footprint);
+                        const float lenticel = in_row * in_dash;
+                        m.color = lerp(m.color, float3(0.035, 0.032, 0.03), lerp(0.18 * 0.25, lenticel * 0.9, detail));
+                        m.roughness = lerp(m.roughness, 0.92, lenticel * detail);
+                    }
+                    else
+                    {
+                        // Birch leaves: darker green with per-cluster shade and light yellowing.
+                        const uint3 cell = (uint3)(int3)floor(input.WorldPosition * 4.0);
+                        const uint h = EnvHash(cell.x ^ EnvHash(cell.y ^ EnvHash(cell.z)));
+                        const float shade = (h & 0xffu) / 255.0;
+                        const float yellow = ((h >> 8u) & 0xffu) / 255.0;
+                        m.color *= float3(0.72, 0.88, 0.62) * lerp(0.75, 1.15, shade);
+                        m.color = lerp(m.color, m.color * float3(1.25, 1.08, 0.70), 0.35 * yellow * yellow);
+                        m.roughness = min(m.roughness, 0.55);
+                        // Each leaf darkens toward its rim so cards read as separate leaves.
+                        const float2 leaf_local = (input.Uv - float2(1048.0, 536.0) / 2048.0) / (464.0 / 2048.0);
+                        const float rim = smoothstep(0.28, 0.5, max(abs(leaf_local.x - 0.5), abs(leaf_local.y - 0.5)));
+                        m.color *= lerp(1.06, 0.72, rim);
+                    }
                 }
                 const float micro_dist = material_context.eye_distance > 0.0
                     ? material_context.eye_distance : rcp(max(input.Position.w, 1e-4));
