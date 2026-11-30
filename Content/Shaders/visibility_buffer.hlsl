@@ -565,6 +565,9 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     p.canopyDeformed = HsCanopyWind(p.instance.Mesh);
 #endif
     p.demand = HsResolveVaryingDemand(variant, p.mesh);
+    // Birch bark lenticels and leaf shading read world position and its footprint.
+    if (p.mesh == 21u && ((p.instance.Mesh >> 8u) & 0xffu) == 27u)
+        p.demand |= HsResolveWorld | HsResolveWorldGradients;
     sincos(p.instance.Yaw, p.sineYaw, p.cosineYaw);
     const float3 scale_sign = float3(
         p.instance.Scale.x < 0.0 ? -1.0 : 1.0,
