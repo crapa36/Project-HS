@@ -62,12 +62,12 @@ struct CombatState
     EnemySpatialGrid enemy_grid;
     // Reused as scratch by the const NearestEnemy read overload.
     mutable EnemyQuery nearest_query;
-    EnemyQuery area_query, chain_query, collision_query;
+    EnemyQuery area_query, chain_query, collision_query, explosion_query, knockback_query;
     struct ChainCandidate { float distance_squared; std::size_t query_ordinal; };
     std::vector<ChainCandidate> chain_candidates;
     // Transient compact working set for the ordered separation pass; never authoritative.
     std::vector<Float2> separation_positions;
-    struct CollisionHit { std::size_t enemy; float time; };
+    struct CollisionHit { std::size_t enemy; float time; std::uint64_t id; };
     std::vector<CollisionHit> collision_hits;
     struct PendingFireArea
     {
@@ -83,6 +83,7 @@ struct NavigationState
 {
     NavigationGrid enemy_navigation;
     NavigationGrid boss_navigation;
+    ArenaCollisionCache arena;
     std::pair<int, int> enemy_navigation_target{-1, -1};
     NavigationGrid player_navigation;
     std::pair<int, int> player_navigation_target{-1, -1};

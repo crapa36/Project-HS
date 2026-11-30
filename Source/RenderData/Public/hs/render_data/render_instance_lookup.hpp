@@ -20,13 +20,18 @@ inline RenderContentKey MakeRenderContentKey(const RenderInstance &instance) noe
 class RenderInstanceLookup
 {
   public:
+    // True when Update(instances) would keep the current index unchanged.
+    [[nodiscard]] bool Matches(std::span<const RenderInstance> instances) const noexcept
+    {
+        return valid_ && instances.size() == previous_ids_.size() &&
+            std::equal(instances.begin(), instances.end(), previous_ids_.begin(),
+                [](const auto &instance, auto id) { return instance.stable_id == id; });
+    }
+
     void Update(std::span<const RenderInstance> instances)
     {
         sources_ = instances;
-        if (valid_ && instances.size() == previous_ids_.size() &&
-            std::equal(instances.begin(), instances.end(), previous_ids_.begin(),
-                [](const auto &instance, auto id) { return instance.stable_id == id; }))
-            return;
+        if (Matches(instances)) return;
         valid_ = false;
         ++generation_;
         if (instances.size() > previous_ids_.capacity())

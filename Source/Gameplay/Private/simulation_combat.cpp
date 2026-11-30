@@ -1585,11 +1585,11 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                                 .delayed_second_retreat_and_arrow
                                                 .additional_move_distance),
                                   rules.stats.player_collision_radius,
-                                  rules.arena_boundary, {}, &actors.player.tick_motion);
+                                  navigation.arena, {}, &actors.player.tick_motion);
             actors.player.position = ProjectOutsideObstacles(
-                ClampToArena(rules.arena_boundary, actors.player.position,
-                             rules.stats.player_collision_radius),
-                rules.stats.player_collision_radius, ArenaObstacles());
+                navigation.arena.Clamp(actors.player.position,
+                                       rules.stats.player_collision_radius),
+                rules.stats.player_collision_radius, navigation.arena, ArenaObstacles());
         }
         RecordUpgradeDisplacement(SkillKind::RetreatShot, 7, before,
                                   actors.player.position);
@@ -1633,7 +1633,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
         actors.player.position = MoveDisc2D(actors.player.position,
                                      Multiply(actors.player.retreat_velocity, kTickSeconds),
                                      rules.stats.player_collision_radius,
-                                     rules.arena_boundary, {}, &actors.player.tick_motion);
+                                     navigation.arena, {}, &actors.player.tick_motion);
     }
     else if (!second_retreat && !config.scenario.player_stationary && actors.player.has_move_target && !stationary_attack)
     {
@@ -1662,12 +1662,12 @@ void GameSimulation::SimulationWorld::MovementPhase()
                 return navigation.player_navigation.NextWaypoint(before, actors.player.move_target);
             };
             const auto direct = SegmentClear2D(before, actors.player.move_target, radius,
-                                               rules.arena_boundary, obstacles);
+                                               navigation.arena, obstacles);
             auto heading = Normalize(target_delta);
             if (!direct && !actors.player.move_steering)
                 heading = Normalize(Subtract(route_waypoint(), before), heading);
             actors.player.position = MoveDisc2D(before, Multiply(heading, step), radius,
-                                         rules.arena_boundary, obstacles, &actors.player.tick_motion);
+                                         navigation.arena, obstacles, &actors.player.tick_motion);
             auto moved = Subtract(actors.player.position, before);
             const auto progress = moved.x * heading.x + moved.y * heading.y;
             if (!direct && actors.player.move_steering && progress < step * 0.5f)
@@ -1675,7 +1675,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
                 // The held direction is walled off: route around it this tick instead.
                 heading = Normalize(Subtract(route_waypoint(), before), heading);
                 actors.player.position = MoveDisc2D(before, Multiply(heading, step), radius,
-                                             rules.arena_boundary, obstacles, &actors.player.tick_motion);
+                                             navigation.arena, obstacles, &actors.player.tick_motion);
                 moved = Subtract(actors.player.position, before);
             }
             // No route and no slide out of the pocket: stop instead of pushing in place.
@@ -1687,7 +1687,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
         {
             actors.player.position = MoveDisc2D(actors.player.position, target_delta,
                                          rules.stats.player_collision_radius,
-                                         rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
+                                         navigation.arena, ArenaObstacles(), &actors.player.tick_motion);
             if (LengthSquared(Subtract(actors.player.move_target, actors.player.position)) <= step * step)
                 actors.player.has_move_target = false;
         }
@@ -1696,8 +1696,8 @@ void GameSimulation::SimulationWorld::MovementPhase()
     {
         actors.player.facing = actors.player.aim;
     }
-    actors.player.position = ClampToArena(rules.arena_boundary, actors.player.position,
-                                   rules.stats.player_collision_radius);
+    actors.player.position = navigation.arena.Clamp(actors.player.position,
+                                                    rules.stats.player_collision_radius);
     actors.player.tick_motion.final_position = actors.player.position;
     const auto displacement_squared = LengthSquared(Subtract(actors.player.position, actors.player.previous_position));
     const auto moved = std::sqrt(displacement_squared);
@@ -1755,16 +1755,16 @@ void GameSimulation::SimulationWorld::MovementPhase()
         {
             enemy.motion.velocity = Multiply(enemy.motion.displacement_per_tick, 1.0f / kTickSeconds);
             enemy.motion.position = MoveDisc2D(enemy.motion.position, enemy.motion.displacement_per_tick,
-                                        enemy_radius, rules.arena_boundary, ArenaObstacles(), &enemy.motion.tick_motion);
+                                        enemy_radius, navigation.arena, ArenaObstacles(), &enemy.motion.tick_motion);
             if (--enemy.motion.displacement_ticks == 0) enemy.motion.displacement_per_tick = {};
         }
         else
         {
             enemy.motion.position = MoveDisc2D(enemy.motion.position,
                                         Multiply(enemy.motion.velocity, kTickSeconds), enemy_radius,
-                                        rules.arena_boundary, ArenaObstacles(), &enemy.motion.tick_motion);
+                                        navigation.arena, ArenaObstacles(), &enemy.motion.tick_motion);
         }
-        enemy.motion.position = ClampToArena(rules.arena_boundary, enemy.motion.position, enemy_radius);
+        enemy.motion.position = navigation.arena.Clamp(enemy.motion.position, enemy_radius);
         enemy.motion.tick_motion.final_position = enemy.motion.position;
         if (enemy.life.boss && tick < enemy.action.dash_until && !enemy.action.dash_hit &&
             SegmentCircle(enemy.motion.previous_position, enemy.motion.position,
@@ -1885,8 +1885,8 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
         enemy.motion.position = positions[index];
         const auto radius = EnemyCollisionRadius(rules, enemy.life);
         enemy.motion.position = ProjectOutsideObstacles(
-            ClampToArena(rules.arena_boundary, enemy.motion.position, radius),
-            radius, ArenaObstacles());
+            navigation.arena.Clamp(enemy.motion.position, radius),
+            radius, navigation.arena, ArenaObstacles());
         enemy.motion.tick_motion.final_position = enemy.motion.position;
     }
     // Separation uses final centers once; only projectile collision needs swept bounds.
@@ -2626,8 +2626,11 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                           UpgradeVisualStage::Resolve, projectile.motion.position, {},
                           projectile.combat.cast_id, projectile.id.value,
                           geometry);
-        for (auto enemy : actors.enemies)
+        CollectEnemiesWithin(projectile.motion.position, pull.pull_radius,
+                             combat_state.explosion_query);
+        for (const auto row : combat_state.explosion_query.rows)
         {
+            auto enemy = actors.enemies[row];
             if (!enemy.life.dead && !enemy.life.boss &&
                 DistanceSquared(projectile.motion.position, enemy.motion.position) <=
                     pull.pull_radius * pull.pull_radius)
@@ -2729,8 +2732,11 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
         {
             const auto &blood = rules.upgrades.explosive_arrow.apply_bleed_and_blood_explosions;
             std::uint8_t blood_explosions{};
-            for (auto enemy : actors.enemies)
+            CollectEnemiesWithin(projectile.motion.position, blood.radius,
+                                 combat_state.explosion_query);
+            for (const auto row : combat_state.explosion_query.rows)
             {
+                auto enemy = actors.enemies[row];
                 if (blood_explosions >= blood.maximum_explosions_per_cast) break;
                 if (!enemy.life.dead &&
                     DistanceSquared(projectile.motion.position, enemy.motion.position) <=
@@ -2816,13 +2822,16 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     const auto enemy = actors.enemies[index];
                     if(enemy.life.dead||AlreadyHit(projectile,enemy.id.value)) continue;
                     const auto radius = EnemyCollisionRadius(rules, enemy.life);
+                    const auto hit_radius = projectile.motion.radius + radius;
+                    if (MovingDiscCannotHit(segment_start, segment_end,
+                                            enemy.motion.tick_motion, hit_radius)) continue;
                     const auto hit_time=MovingDiscHitTime(segment_start,segment_end,
-                        enemy.motion.tick_motion,projectile.motion.radius+radius,elapsed_fraction);
-                    if(hit_time<=1.0f) hits.push_back({index,hit_time});
+                        enemy.motion.tick_motion,hit_radius,elapsed_fraction);
+                    if(hit_time<=1.0f) hits.push_back({index,hit_time,enemy.id.value});
                 }
-                std::ranges::sort(hits, [&](const auto &left, const auto &right) {
+                std::ranges::sort(hits, [](const auto &left, const auto &right) {
                     if (left.time != right.time) return left.time < right.time;
-                    return actors.enemies[left.enemy].id.value < actors.enemies[right.enemy].id.value;
+                    return left.id < right.id;
                 });
                 // Hit displacement is deferred over eight ticks; this segment's motion stays fixed.
                 for (const auto hit : hits)
@@ -4345,8 +4354,10 @@ void GameSimulation::SimulationWorld::HandleDamageKnockback()
     const auto &relic = rules.relics.damage_knockback;
     EmitVfx(DomainSignalKind::DamagePush, actors.player.position, {}, 1.0f, 0.15f);
     std::uint64_t affected{};
-    for (auto enemy : actors.enemies)
+    CollectEnemiesWithin(actors.player.position, relic.radius, combat_state.knockback_query);
+    for (const auto row : combat_state.knockback_query.rows)
     {
+        auto enemy = actors.enemies[row];
         if (enemy.life.dead || enemy.life.boss ||
             DistanceSquared(actors.player.position, enemy.motion.position) >
                 relic.radius * relic.radius) continue;
@@ -4665,11 +4676,11 @@ void GameSimulation::SimulationWorld::HandleBasicKillTracker(EnemyRow enemy, Cas
     auto best = relic.search_radius * relic.search_radius;
     for (auto candidate : actors.enemies)
     {
-        if (candidate.life.dead || candidate.id.value == enemy.id.value ||
-            combat_state.cast_hit_index.contains(
-                std::pair{runtime->cast_id, candidate.id.value})) continue;
+        if (candidate.life.dead || candidate.id.value == enemy.id.value) continue;
         const auto distance = DistanceSquared(enemy.motion.position, candidate.motion.position);
-        if (distance < best)
+        // Cheap distance first; the hash lookup only gates a would-be improvement.
+        if (distance < best &&
+            !combat_state.cast_hit_index.contains(std::pair{runtime->cast_id, candidate.id.value}))
         {
             target.emplace(candidate);
             best = distance;

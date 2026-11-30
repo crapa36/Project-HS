@@ -7,6 +7,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -29,6 +30,9 @@ struct NavigationGrid
 {
     std::array<std::uint8_t, kNavigationGridCells> blocked{};
     std::array<int, kNavigationGridCells> distance{};
+    // Derived from blocked in Rebuild: bit k set when neighbour k (dy-major, dx-minor
+    // over -1..1, centre skipped) is in bounds, clear, and not a cut corner.
+    std::array<std::uint8_t, kNavigationGridCells> passable{};
     Float2 origin{-60.5f, -60.5f};
     float cell_size{1.0f};
     int width{kNavigationGridDimension};
@@ -38,6 +42,7 @@ struct NavigationGrid
     Float2 requested_target{};
     bool flow_dirty{};
 
+    NavigationGrid() noexcept { RebuildPassable(); }
     int Index(int x, int y) const noexcept { return y * width + x; }
     bool In(int x, int y) const noexcept { return x >= 0 && y >= 0 && x < width && y < height; }
     Float2 Center(int x, int y) const noexcept
@@ -67,7 +72,28 @@ struct NavigationGrid
             }
             blocked[Index(x, y)] = clear ? 0 : 1;
         }
+        RebuildPassable();
     }
+    void RebuildPassable() noexcept
+    {
+        for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x)
+        {
+            std::uint8_t mask{};
+            int bit = 0;
+            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+            {
+                if (dx == 0 && dy == 0) continue;
+                const auto nx = x + dx, ny = y + dy;
+                if (In(nx, ny) && !blocked[Index(nx, ny)] && !(dx != 0 && dy != 0 &&
+                    (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)])))
+                    mask = static_cast<std::uint8_t>(mask | (1u << bit));
+                ++bit;
+            }
+            passable[Index(x, y)] = mask;
+        }
+    }
+    static constexpr std::array<std::array<int, 2>, 8> kNeighbourOffsets{{
+        {-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}}};
     int NearestClearCell(Float2 point) const noexcept
     {
         const auto [x, y] = Cell(point);
@@ -111,15 +137,12 @@ struct NavigationGrid
             bucket.pop_back();
             --pending_count;
             if (queued_cost != distance[current]) continue;
-            const auto x = current % width, y = current / width;
-            for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+            const auto mask = passable[current];
+            for (int bit = 0; bit < 8; ++bit)
             {
-                if (dx == 0 && dy == 0) continue;
-                const auto nx = x + dx, ny = y + dy;
-                if (!In(nx, ny)) continue;
-                const auto next = Index(nx, ny);
-                if (blocked[next] || (dx != 0 && dy != 0 &&
-                    (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)]))) continue;
+                if (!(mask & (1u << bit))) continue;
+                const auto dx = kNeighbourOffsets[bit][0], dy = kNeighbourOffsets[bit][1];
+                const auto next = current + dy * width + dx;
                 const auto next_cost = cost + (dx != 0 && dy != 0 ? 14 : 10);
                 if (next_cost >= distance[next]) continue;
                 distance[next] = next_cost;
@@ -137,14 +160,12 @@ struct NavigationGrid
         if (!In(x, y)) return fallback;
         auto best = Index(x, y);
         if (distance[best] == kUnreachableNavigationDistance) return fallback;
-        for (int dy = -1; dy <= 1; ++dy) for (int dx = -1; dx <= 1; ++dx)
+        const auto origin_index = best;
+        const auto mask = passable[origin_index];
+        for (int bit = 0; bit < 8; ++bit)
         {
-            if (dx == 0 && dy == 0) continue;
-            const auto nx = x + dx, ny = y + dy;
-            if (!In(nx, ny)) continue;
-            const auto next = Index(nx, ny);
-            if (blocked[next] || (dx != 0 && dy != 0 &&
-                (blocked[Index(x + dx, y)] || blocked[Index(x, y + dy)]))) continue;
+            if (!(mask & (1u << bit))) continue;
+            const auto next = origin_index + kNeighbourOffsets[bit][1] * width + kNeighbourOffsets[bit][0];
             if (distance[next] < distance[best] || (distance[next] == distance[best] && next < best)) best = next;
         }
         return best == Index(x, y) ? fallback : Center(best % width, best / width);
@@ -217,11 +238,151 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     return first;
 }
 
+// Conservative reject for MovingDiscHitTime: true only when every relative position the
+// sweep can evaluate stays separated on one axis by radius plus a margin that dwarfs the
+// float error of SegmentDiscHitTime (including its near-tangent sqrt cancellation), so
+// MovingDiscHitTime must return 2. NaN/infinite inputs never reject.
+inline bool MovingDiscCannotHit(Float2 from, Float2 to, const DiscMotion2D &motion,
+                                float radius) noexcept
+{
+    float min_x = motion.final_position.x, max_x = min_x;
+    float min_y = motion.final_position.y, max_y = min_y;
+    for (std::uint8_t index = 0; index < motion.count; ++index)
+    {
+        const auto &segment = motion.segments[index];
+        min_x = std::min({min_x, segment.from.x, segment.to.x});
+        max_x = std::max({max_x, segment.from.x, segment.to.x});
+        min_y = std::min({min_y, segment.from.y, segment.to.y});
+        max_y = std::max({max_y, segment.from.y, segment.to.y});
+    }
+    const float p_min_x = std::min(from.x, to.x), p_max_x = std::max(from.x, to.x);
+    const float p_min_y = std::min(from.y, to.y), p_max_y = std::max(from.y, to.y);
+    const float extent = (p_max_x - p_min_x) + (p_max_y - p_min_y) +
+                         (max_x - min_x) + (max_y - min_y);
+    const float scale = std::max({std::fabs(p_min_x), std::fabs(p_max_x), std::fabs(p_min_y),
+                                  std::fabs(p_max_y), std::fabs(min_x), std::fabs(max_x),
+                                  std::fabs(min_y), std::fabs(max_y)});
+    const float limit = radius + 1.0e-2f * (1.0f + std::fabs(radius) + extent) + 1.0e-4f * scale;
+    return p_min_x - max_x > limit || min_x - p_max_x > limit ||
+           p_min_y - max_y > limit || min_y - p_max_y > limit;
+}
+
+// Static arena geometry derived once per Initialize; never authoritative.
+// Edge lengths reproduce ContainsArenaPoint's per-call sqrt values exactly, and the
+// coarse occupancy grid only proves that no obstacle can touch a query region.
+struct ArenaCollisionCache
+{
+    static constexpr int kDimension = 128;
+    // Far above float rounding and the solvers' 1e-4 surface tolerance.
+    static constexpr float kMargin = 0.5f;
+    ArenaBoundary boundary{};
+    std::array<float, kArenaBoundaryMaxPoints> edge_length{};
+    std::array<std::uint8_t, kDimension * kDimension> occupied{};
+    Float2 origin{};
+    float cell_size{1.0f};
+    std::size_t obstacle_count{};
+
+    void Rebuild(const ArenaBoundary &arena, std::span<const ArenaObstacle2D> obstacles) noexcept
+    {
+        boundary = arena;
+        edge_length.fill(0.0f);
+        for (std::size_t i = 0; i < boundary.count && i < kArenaBoundaryMaxPoints; ++i)
+        {
+            const Float2 a = boundary.points[i];
+            const Float2 b = boundary.points[(i + 1) % boundary.count];
+            edge_length[i] = std::sqrt((b.x - a.x) * (b.x - a.x) +
+                                       (b.y - a.y) * (b.y - a.y));
+        }
+        obstacle_count = obstacles.size();
+        occupied.fill(0);
+        origin = {};
+        cell_size = 1.0f;
+        if (obstacles.empty()) return;
+        Float2 minimum{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+        Float2 maximum{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+        for (const auto &obstacle : obstacles)
+        {
+            const auto grow = std::max(obstacle.radius, 0.0f) + kMargin;
+            if (!(std::isfinite(obstacle.center.x) && std::isfinite(obstacle.center.y) && std::isfinite(grow)))
+            {
+                occupied.fill(1);
+                return;
+            }
+            minimum = {std::min(minimum.x, obstacle.center.x - grow), std::min(minimum.y, obstacle.center.y - grow)};
+            maximum = {std::max(maximum.x, obstacle.center.x + grow), std::max(maximum.y, obstacle.center.y + grow)};
+        }
+        origin = minimum;
+        cell_size = std::max(2.0f, std::max(maximum.x - minimum.x, maximum.y - minimum.y) /
+                                       static_cast<float>(kDimension));
+        for (const auto &obstacle : obstacles)
+        {
+            const auto grow = std::max(obstacle.radius, 0.0f) + kMargin;
+            const auto x0 = Coordinate(obstacle.center.x - grow, origin.x);
+            const auto x1 = Coordinate(obstacle.center.x + grow, origin.x);
+            const auto y0 = Coordinate(obstacle.center.y - grow, origin.y);
+            const auto y1 = Coordinate(obstacle.center.y + grow, origin.y);
+            for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x)
+                occupied[static_cast<std::size_t>(y * kDimension + x)] = 1;
+        }
+    }
+    // Monotonic in value, so overlapping intervals always share a clamped cell.
+    int Coordinate(float value, float origin_value) const noexcept
+    {
+        const auto scaled = (value - origin_value) / cell_size;
+        if (!(scaled > 0.0f)) return 0;
+        if (scaled >= static_cast<float>(kDimension - 1)) return kDimension - 1;
+        return static_cast<int>(scaled);
+    }
+    // Same values and early-out order as ContainsArenaPoint(boundary, point, inset).
+    bool Contains(Float2 point, float inset = 0.0f) const noexcept
+    {
+        if (boundary.count < 3) return false;
+        for (std::size_t i = 0; i < boundary.count; ++i)
+        {
+            const Float2 a = boundary.points[i];
+            const Float2 b = boundary.points[(i + 1) % boundary.count];
+            const float cross = (b.x - a.x) * (point.y - a.y) -
+                                (b.y - a.y) * (point.x - a.x);
+            const float edge = std::max(0.0f, inset) * edge_length[i];
+            if (cross > -edge) return false;
+        }
+        return true;
+    }
+    Float2 Clamp(Float2 point, float inset = 0.0f) const noexcept
+    {
+        if (boundary.count < 3) return point;
+        if (Contains(point, inset)) return point;
+        return ClampToArena(boundary, point, inset);
+    }
+    // Full span when any obstacle may lie within radius of [minimum, maximum], else empty.
+    // Only obstacles that cannot change a full-span result are ever dropped.
+    std::span<const ArenaObstacle2D> Near(Float2 minimum, Float2 maximum, float radius,
+                                          std::span<const ArenaObstacle2D> obstacles) const noexcept
+    {
+        if (obstacles.empty()) return {};
+        if (obstacles.size() != obstacle_count) return obstacles;
+        const auto grow = std::max(radius, 0.0f) + kMargin;
+        const Float2 low{minimum.x - grow, minimum.y - grow};
+        const Float2 high{maximum.x + grow, maximum.y + grow};
+        if (!(std::isfinite(low.x) && std::isfinite(low.y) &&
+              std::isfinite(high.x) && std::isfinite(high.y))) return obstacles;
+        const auto x0 = Coordinate(low.x, origin.x), x1 = Coordinate(high.x, origin.x);
+        const auto y0 = Coordinate(low.y, origin.y), y1 = Coordinate(high.y, origin.y);
+        // Long queries cost more to prove empty than to test every obstacle.
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) return obstacles;
+        for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x)
+            if (occupied[static_cast<std::size_t>(y * kDimension + x)]) return obstacles;
+        return {};
+    }
+};
+
 inline bool SegmentClear2D(Float2 from, Float2 to, float radius,
-                           const ArenaBoundary &boundary,
+                           const ArenaCollisionCache &arena,
                            std::span<const ArenaObstacle2D> obstacles) noexcept
 {
-    if (!ContainsArenaPoint(boundary, from, radius) || !ContainsArenaPoint(boundary, to, radius)) return false;
+    if (!arena.Contains(from, radius) || !arena.Contains(to, radius)) return false;
+    obstacles = arena.Near({std::min(from.x, to.x), std::min(from.y, to.y)},
+                           {std::max(from.x, to.x), std::max(from.y, to.y)}, radius, obstacles);
     const Float2 segment{to.x - from.x, to.y - from.y};
     const auto length_squared = segment.x * segment.x + segment.y * segment.y;
     for (const auto &obstacle : obstacles)
@@ -258,21 +419,32 @@ inline Float2 ProjectOutsideObstacles(Float2 point, float radius,
     return point;
 }
 
+inline Float2 ProjectOutsideObstacles(Float2 point, float radius, const ArenaCollisionCache &arena,
+                                      std::span<const ArenaObstacle2D> obstacles) noexcept
+{
+    return ProjectOutsideObstacles(point, radius, arena.Near(point, point, radius, obstacles));
+}
+
 inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
-                         const ArenaBoundary &boundary,
+                         const ArenaCollisionCache &arena,
                          std::span<const ArenaObstacle2D> obstacles,
                          DiscMotion2D *motion = nullptr) noexcept
 {
-    auto position = ClampToArena(boundary, ProjectOutsideObstacles(from, radius, obstacles), radius);
+    auto position = arena.Clamp(ProjectOutsideObstacles(from, radius, arena, obstacles), radius);
     if (motion) motion->Reset(position);
     auto elapsed = 0.0f;
     auto remaining = delta;
+    // A first sweep that reaches no obstacle ends the loop with or without the span.
+    const Float2 sweep_end{position.x + delta.x, position.y + delta.y};
+    const auto sweep_obstacles = arena.Near(
+        {std::min(position.x, sweep_end.x), std::min(position.y, sweep_end.y)},
+        {std::max(position.x, sweep_end.x), std::max(position.y, sweep_end.y)}, radius, obstacles);
     for (int iteration = 0; iteration < 3; ++iteration)
     {
         auto hit_time = 1.0f;
         const ArenaObstacle2D *hit = nullptr;
         const auto a = remaining.x * remaining.x + remaining.y * remaining.y;
-        if (!(a <= 1.0e-8f)) for (const auto &obstacle : obstacles)
+        if (!(a <= 1.0e-8f)) for (const auto &obstacle : sweep_obstacles)
         {
             const Float2 offset{position.x - obstacle.center.x, position.y - obstacle.center.y};
             const auto combined = radius + obstacle.radius;
@@ -312,7 +484,7 @@ inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
         const auto into_surface = remaining.x * normal.x + remaining.y * normal.y;
         if (into_surface < 0.0f) { remaining.x -= normal.x * into_surface; remaining.y -= normal.y * into_surface; }
     }
-    const auto result = ProjectOutsideObstacles(ClampToArena(boundary, position, radius), radius, obstacles);
+    const auto result = ProjectOutsideObstacles(arena.Clamp(position, radius), radius, arena, obstacles);
     if (motion)
     {
         motion->Record(position, position, elapsed, 1.0f);

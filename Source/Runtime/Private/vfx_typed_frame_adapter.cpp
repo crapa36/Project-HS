@@ -852,15 +852,33 @@ bool PreparedPairFacts::Prepare(Key key,
     const bool identified = key.current_publication != 0 &&
         (previous.empty() || key.previous_publication != 0);
     if (prepared_ && identified && key_ == key) return false;
+    // The pair usually slides by one publication: the new previous rows are
+    // the rows indexed as current last time. Reuse that index instead of
+    // rebuilding it when every row key matches.
+    const bool slide = prepared_ && identified && !previous.empty() &&
+        previous.size() == current_keys_.size() &&
+        std::equal(previous.begin(), previous.end(), current_keys_.begin(),
+            [](const PersistentVfxVisual &row, const VisualKey &key) noexcept {
+                return row.stable_id == key.stable_id && row.kind == key.kind;
+            });
     prepared_ = false;
-    previous_.clear(); current_.clear(); current_aliases_.clear(); instances_.clear(); captures_.clear();
-    previous_.reserve(previous.size()); current_.reserve(current.size());
-    current_aliases_.reserve(current.size());
+    if (slide) previous_.swap(current_);
+    else
+    {
+        previous_.clear();
+        previous_.reserve(previous.size());
+        for (std::size_t i = 0; i < previous.size(); ++i)
+            previous_.try_emplace({previous[i].stable_id, previous[i].kind}, i);
+    }
+    current_.clear(); current_aliases_.clear(); current_keys_.clear(); instances_.clear(); captures_.clear();
+    current_.reserve(current.size());
+    current_aliases_.reserve(current.size()); current_keys_.reserve(current.size());
     instances_.reserve(instances.size()); captures_.reserve(captures.size());
-    for (std::size_t i = 0; i < previous.size(); ++i)
-        previous_.try_emplace({previous[i].stable_id, previous[i].kind}, i);
     for (std::size_t i = 0; i < current.size(); ++i)
-        current_aliases_.push_back(current_.try_emplace({current[i].stable_id, current[i].kind}, i).first->second);
+    {
+        current_keys_.push_back({current[i].stable_id, current[i].kind});
+        current_aliases_.push_back(current_.try_emplace(current_keys_.back(), i).first->second);
+    }
     for (std::size_t i = 0; i < instances.size(); ++i)
         instances_.try_emplace(instances[i].stable_id, i);
     for (std::size_t i = 0; i < captures.size(); ++i)
@@ -1802,18 +1820,24 @@ void AppendPersistentSnapshotParticleBirths(
                 static_cast<PersistentVfxKind>(ground.source_visual_kind), snapshot.persistent_vfx))
             scratch.ground_routes[static_cast<std::size_t>(owner - snapshot.persistent_vfx.data())] |= route;
     }
-    std::unordered_set<std::uint64_t> ribbon_head_ids, ribbon_projectile_ids;
-    for (const auto &source : typed.ribbons.sources) ribbon_head_ids.insert(source.owner_id);
+    const auto sort_unique = [](std::vector<std::uint64_t> &ids) {
+        std::ranges::sort(ids);
+        ids.erase(std::ranges::unique(ids).begin(), ids.end());
+    };
+    auto &ribbon_head_ids = scratch.ribbon_head_ids;
+    auto &ribbon_projectile_ids = scratch.ribbon_projectile_ids;
+    ribbon_head_ids.clear();
+    ribbon_projectile_ids.clear();
+    for (const auto &source : typed.ribbons.sources) ribbon_head_ids.push_back(source.owner_id);
+    sort_unique(ribbon_head_ids);
     for (const auto &visual : snapshot.persistent_vfx)
         if (visual.kind == PersistentVfxKind::ProjectileHead &&
-            ribbon_head_ids.contains(visual.stable_id))
-            ribbon_projectile_ids.insert(visual.projectile_owner_id);
-    struct StatusEpisodes
-    {
-        std::array<const PersistentVfxVisual *, 4> rows{};
-        std::uint32_t covered{};
-    };
-    std::unordered_map<std::uint64_t, StatusEpisodes> status_episodes;
+            std::ranges::binary_search(ribbon_head_ids, visual.stable_id))
+            ribbon_projectile_ids.push_back(visual.projectile_owner_id);
+    sort_unique(ribbon_projectile_ids);
+    using StatusEpisodes = SnapshotParticleScratch::StatusEpisodes;
+    auto &status_episodes = scratch.status_episodes;
+    status_episodes.clear();
     for (std::size_t row = 0; row < snapshot.persistent_vfx.size(); ++row)
     {
         const auto &visual = snapshot.persistent_vfx[row];
@@ -1826,13 +1850,34 @@ void AppendPersistentSnapshotParticleBirths(
         case PersistentVfxKind::EnemyMarkStatus: index = 3; break;
         default: continue;
         }
-        auto &episodes = status_episodes[visual.entity_render_id];
-        if (!episodes.rows[index]) episodes.rows[index] = &visual;
+        StatusEpisodes episode{.entity_render_id = visual.entity_render_id};
+        episode.rows[index] = &visual;
         if ((index == 2 || index == 3) && (scratch.ground_routes[aliases[row]] & polar_rune))
-            episodes.covered |= 1u << index;
+            episode.covered = 1u << index;
+        status_episodes.push_back(episode);
     }
+    // Stable by id keeps snapshot row order inside one entity, so the first
+    // row of each status still wins when entries are merged.
+    std::ranges::stable_sort(status_episodes, {}, &StatusEpisodes::entity_render_id);
+    if (!status_episodes.empty())
+    {
+        auto out = status_episodes.begin();
+        for (auto it = std::next(out); it != status_episodes.end(); ++it)
+        {
+            if (it->entity_render_id != out->entity_render_id) { *++out = *it; continue; }
+            for (std::size_t i = 0; i < out->rows.size(); ++i)
+                if (!out->rows[i]) out->rows[i] = it->rows[i];
+            out->covered |= it->covered;
+        }
+        status_episodes.erase(std::next(out), status_episodes.end());
+    }
+    const auto find_episodes = [&](std::uint64_t id) -> const StatusEpisodes * {
+        const auto found = std::ranges::lower_bound(
+            status_episodes, id, {}, &StatusEpisodes::entity_render_id);
+        return found != status_episodes.end() && found->entity_render_id == id ? &*found : nullptr;
+    };
     const auto emit_status = [&](const RenderInstance &source) {
-        const auto episodes = status_episodes.find(source.stable_id);
+        const auto *episodes = find_episodes(source.stable_id);
         const auto add_status = [&](StatusVisual status,
                                     const ParticleSpriteBinding &binding,
                                     ParticleFacing facing, VfxRenderer renderer,
@@ -1843,8 +1888,8 @@ void AppendPersistentSnapshotParticleBirths(
             if (!preview &&
                 (status == StatusVisual::Slow || status == StatusVisual::Mark))
             {
-                if (episodes != status_episodes.end() &&
-                    (episodes->second.covered & static_cast<std::uint32_t>(status))) return;
+                if (episodes &&
+                    (episodes->covered & static_cast<std::uint32_t>(status))) return;
             }
             ParticleSpawnCommand command;
             command.position = {source.position.x, source.position.y + height,
@@ -1897,8 +1942,8 @@ void AppendPersistentSnapshotParticleBirths(
                 command.end_size_max = size * 0.6f;
                 command.gravity = -0.4f;
             }
-            const auto *episode = episodes == status_episodes.end() ? nullptr
-                : episodes->second.rows[std::countr_zero(static_cast<std::uint32_t>(status))];
+            const auto *episode = !episodes ? nullptr
+                : episodes->rows[std::countr_zero(static_cast<std::uint32_t>(status))];
             const auto births = StatusParticleBirths(episode,
                 source.stable_id, status, stateful_target, last_accepted_target,
                 reset,
@@ -1994,7 +2039,7 @@ void AppendPersistentSnapshotParticleBirths(
         if ((visual.kind == PersistentVfxKind::ProjectileTrail ||
              visual.kind == PersistentVfxKind::ProjectileTrailOuter ||
              visual.kind == PersistentVfxKind::RicochetProjectileTrail) &&
-            ribbon_projectile_ids.contains(visual.projectile_owner_id)) continue;
+            std::ranges::binary_search(ribbon_projectile_ids, visual.projectile_owner_id)) continue;
         if ((visual.kind == PersistentVfxKind::DamageTrail ||
              visual.kind == PersistentVfxKind::ChargeGuide) &&
             (routes & line_border)) continue;

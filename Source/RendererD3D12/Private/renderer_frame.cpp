@@ -1154,9 +1154,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             // RenderAllViews sets this ID once before its sequential view loop;
             // a submitted first view publishes the matching canonical skin frame.
             bool committed_package_choice{};
+            const auto *current_range = impl_->canonical_skin_current
+                ? impl_->canonical_skin_current->vertex_ranges.Find(key) : nullptr;
             if (impl_->canonical_skin_current &&
                 impl_->canonical_skin_current->package_id == impl_->active_render_package_id)
-                if (const auto *committed = impl_->canonical_skin_current->vertex_ranges.Find(key))
+                if (const auto *committed = current_range)
                     for (std::uint16_t lod = 0; lod < asset.geometry_lods.size(); ++lod)
                     {
                         const GeometryPageGpu &page = lod == 0
@@ -1180,7 +1182,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (selected && impl_->canonical_skin_current)
             {
                 std::uint16_t previous_lod{};
-                if (const auto *previous = impl_->canonical_skin_current->vertex_ranges.Find(key))
+                if (const auto *previous = current_range)
                     for (std::uint16_t lod = 1; lod < asset.geometry_lods.size(); ++lod)
                     {
                         const auto &page = impl_->monster_reduced_geometry[family][lod - 1u];
@@ -1216,7 +1218,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ordered_instances.push_back(canonical_instances[source_index]);
             ordered_monster_lods.push_back(selected_monster_lods[source_index]);
         }
-        prepared_scene.instance_lookup.Update(ordered_instances);
+        // Only fresnel shells read it; Update revalidates by id when they return.
+        if (!typed_fresnels.empty()) prepared_scene.instance_lookup.Update(ordered_instances);
         auto &attachment_ids = prepared_scene.skin_attachment_ids;
         attachment_ids.clear();
         attachment_ids.reserve(typed_fresnels.size() + typed_entity_surfaces.size());
@@ -2879,7 +2882,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             std::abs(view_position.y) - view_position.z * vfx_tangent_y > source.radius * vfx_plane_y_scale) on_screen = false;
         light_candidates.push_back({&source, on_screen ? std::min(1.0f, source.radius * source.radius / (distance * distance)) : 0.0f});
     }
-    std::sort(light_candidates.begin(), light_candidates.end(), [](const auto &a, const auto &b) {
+    // Total order (ends on stable_id) and one light per candidate: only the
+    // selected prefix needs ordering.
+    const auto light_prefix = light_candidates.begin() + static_cast<std::ptrdiff_t>(
+        std::min<std::size_t>(light_candidates.size(), vfx_light_limit));
+    std::partial_sort(light_candidates.begin(), light_prefix, light_candidates.end(), [](const auto &a, const auto &b) {
         if (a.light->importance != b.light->importance) return a.light->importance > b.light->importance;
         if (a.screen_area != b.screen_area) return a.screen_area > b.screen_area;
         return a.light->stable_id < b.light->stable_id;
@@ -3981,11 +3988,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else if (source_material != ordinal) source_material = ambiguous_shadow_material;
     };
     std::vector<ShadowBinding> bindings;
-    std::vector<VirtualShadowDrawGroup> groups;
-    std::vector<VirtualShadowCaster> casters;
-    std::vector<VirtualShadowReceiver> receivers;
-    std::vector<ShadowSurfaceReceiver> dynamic_surface_receivers;
-    std::vector<VirtualShadowNativeRead> reads;
+    auto &groups = owned_view.scratch_shadow_groups;
+    auto &casters = owned_view.scratch_shadow_caster_rows;
+    auto &receivers = owned_view.scratch_shadow_receivers;
+    auto &dynamic_surface_receivers = owned_view.scratch_shadow_surface_receivers;
+    auto &reads = owned_view.scratch_shadow_reads;
+    groups.clear(); casters.clear(); receivers.clear();
+    dynamic_surface_receivers.clear(); reads.clear();
     VirtualShadowInputs inputs;
     VirtualShadowFramePlan shadow_plan;
     bool csm_required = primary_sun != nullptr;
@@ -7042,13 +7051,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             bind_compute(list);
             list->SetPipelineState(impl_->skin_cache_pipeline.Get());
+            // Family-major order keeps source and palette constant over long
+            // runs; root bindings persist across dispatches.
+            const auto skin_vertices_base = frame.skin_cache_vertices.resource
+                ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
+            bool skin_roots_bound = false;
+            D3D12_GPU_VIRTUAL_ADDRESS bound_source{}, bound_palette{};
             for (const auto &dispatch : skin_dispatches)
             {
-                list->SetComputeRootShaderResourceView(16, dispatch.source);
-                list->SetComputeRootShaderResourceView(17, dispatch.palette);
+                if (!skin_roots_bound || dispatch.source != bound_source)
+                    list->SetComputeRootShaderResourceView(16, bound_source = dispatch.source);
+                if (!skin_roots_bound || dispatch.palette != bound_palette)
+                    list->SetComputeRootShaderResourceView(17, bound_palette = dispatch.palette);
+                skin_roots_bound = true;
                 list->SetComputeRootUnorderedAccessView(
-                    3, frame.skin_cache_vertices.resource->GetGPUVirtualAddress() +
-                           dispatch.output);
+                    3, skin_vertices_base + dispatch.output);
                 list->SetComputeRoot32BitConstants(
                     6, static_cast<UINT>(dispatch.constants.size()), dispatch.constants.data(), 0);
                 list->Dispatch((dispatch.vertex_count + 63u) / 64u, 1, 1);
@@ -7057,15 +7074,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             // reduction reads it back through the same UAV root binding.
             context.UavBarrier(skin_cache_buffer);
             list->SetPipelineState(impl_->skin_bounds_pipeline.Get());
+            const auto skin_bounds_base = frame.skin_cache_bounds.resource
+                ? frame.skin_cache_bounds.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
             for (const auto &dispatch : skin_dispatches)
             {
                 if (!dispatch.reduce_bounds) continue;
-                list->SetComputeRootUnorderedAccessView(
-                    3, frame.skin_cache_vertices.resource->GetGPUVirtualAddress() +
-                           dispatch.output);
-                list->SetComputeRootUnorderedAccessView(
-                    21, frame.skin_cache_bounds.resource->GetGPUVirtualAddress() +
-                            dispatch.bounds);
+                list->SetComputeRootUnorderedAccessView(3, skin_vertices_base + dispatch.output);
+                list->SetComputeRootUnorderedAccessView(21, skin_bounds_base + dispatch.bounds);
                 list->SetComputeRoot32BitConstants(
                     6, static_cast<UINT>(dispatch.constants.size()),
                     dispatch.constants.data(), 0);
@@ -7130,17 +7145,22 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                         kGeometryArgumentStride); !result)
                 throw std::runtime_error(std::string(result.Message()));
         };
+        bool visible_draws_bound = false;
         if (archer_range.second != 0 &&
             (shadow_draw || impl_->geometry_material_domains[kArcherVisibilityBucket].opaque))
         {
             bind_visible_draws();
+            visible_draws_bound = true;
             draw_bucket(kArcherVisibilityBucket, false, hero_pipeline);
         }
         for (std::size_t asset = 0; asset < monster_bucket_ranges.size(); ++asset)
         {
             const auto [begin, count] = monster_bucket_ranges[asset];
             if (count == 0 || (!shadow_draw && !impl_->geometry_material_domains[kMonsterVisibilityBucketBegin + asset].opaque)) continue;
-            bind_visible_draws();
+            // Only DrawGeometry's root 6 and pipeline change between buckets.
+            if (!visible_draws_bound) bind_visible_draws();
+            else list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
+            visible_draws_bound = true;
             draw_bucket(kMonsterVisibilityBucketBegin + asset, false, hero_pipeline);
         }
         for (std::size_t asset = 0; asset < environment_ranges.size(); ++asset)
@@ -7148,9 +7168,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto [begin, count] = environment_ranges[asset];
             if (count == 0 || !impl_->geometry_material_domains[asset].opaque) continue;
             set_environment_material(asset, 1);
-            list->SetGraphicsRootShaderResourceView(34, base);
-            list->SetGraphicsRootShaderResourceView(
-                35, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
+            if (!visible_draws_bound)
+            {
+                list->SetGraphicsRootShaderResourceView(34, base);
+                list->SetGraphicsRootShaderResourceView(
+                    35, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
+                visible_draws_bound = true;
+            }
             draw_bucket(asset, false, environment_pipeline(asset, shadow_draw));
         }
         list->SetPipelineState(generic_pipeline);
@@ -7160,13 +7184,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->SetGraphicsRootShaderResourceView(
                 34, impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress());
             list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
+            bool static_refs_bound = false;
             for (std::size_t asset = 0; asset < static_environment_ranges.size(); ++asset)
             {
                 const auto [begin, count] = static_environment_ranges[asset];
                 if (count == 0 || visibility_ranges[asset].count == 0 || !impl_->geometry_material_domains[asset].opaque) continue;
                 set_environment_material(asset, 1);
-                list->SetGraphicsRootShaderResourceView(
-                    35, frame.static_visible_refs.resource->GetGPUVirtualAddress());
+                if (!static_refs_bound)
+                    list->SetGraphicsRootShaderResourceView(
+                        35, frame.static_visible_refs.resource->GetGPUVirtualAddress());
+                static_refs_bound = true;
                 draw_bucket(asset, true, environment_pipeline(asset, shadow_draw));
             }
             list->SetPipelineState(generic_pipeline);
@@ -8177,7 +8204,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         };
         inputs.depth = depth_version;
         inputs.native_reads = reads;
-        const auto draw_shadows = [&, bindings](RenderPassContext &context, const auto &outputs,
+        const auto draw_shadows = [&](RenderPassContext &context, const auto &outputs,
                 std::span<const VirtualShadowDrawBatch> batches) -> Result {
             if (batches.empty()) return Result::Success();
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -8187,14 +8214,24 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if constexpr (requires { outputs.counts_resource; })
                 mesh_counts = outputs.counts_resource;
             bind_scene_deformation_roots(list, true, false);
+            // Batches mostly share scene tables, pipeline and page: skip
+            // identical rebinds. Root 6 stays per batch because the indirect
+            // signature rewrites it.
+            int bound_scene = -1;
+            ID3D12PipelineState *bound_pipeline{};
+            const GeometryPageGpu *bound_page{};
             for (const auto &batch : batches)
             {
                 const auto &binding = bindings[batch.group_index];
-                list->SetGraphicsRootShaderResourceView(34, binding.immutable
-                    ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress() : dynamic_instance_base);
-                list->SetGraphicsRootShaderResourceView(35, binding.immutable
-                    ? static_ref_resource->GetGPUVirtualAddress()
-                    : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
+                if (static_cast<int>(binding.immutable) != bound_scene)
+                {
+                    list->SetGraphicsRootShaderResourceView(34, binding.immutable
+                        ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress() : dynamic_instance_base);
+                    list->SetGraphicsRootShaderResourceView(35, binding.immutable
+                        ? static_ref_resource->GetGPUVirtualAddress()
+                        : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
+                    bound_scene = static_cast<int>(binding.immutable);
+                }
                 list->SetGraphicsRoot32BitConstant(6, binding.material, 1);
                 const bool mesh = batch.group.frontend == VirtualShadowFrontend::Mesh;
                 const auto &pipelines = mesh
@@ -8202,9 +8239,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 const auto pipeline = pipelines.find(binding.pipeline);
                 if (pipeline == pipelines.end()) return Result::Failure(ErrorCode::InvalidState,
                     "hs_renderer_d3d12", "Virtual draw has no zero-bias native shadow pipeline.");
-                list->SetPipelineState(pipeline->second.Get());
-                if (!mesh)
+                if (pipeline->second.Get() != bound_pipeline)
                 {
+                    bound_pipeline = pipeline->second.Get();
+                    list->SetPipelineState(bound_pipeline);
+                }
+                if (!mesh && binding.page != bound_page)
+                {
+                    bound_page = binding.page;
                     list->IASetVertexBuffers(0, 1, &binding.page->vertex_view);
                     list->IASetIndexBuffer(&binding.page->index_view);
                 }
@@ -8859,13 +8901,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             list->SetPipelineState(impl_->fresnel_shell_pipeline.Get());
             list->SetGraphicsRootDescriptorTable(5, texture_table);
+            list->SetGraphicsRootShaderResourceView(
+                34, dynamic_instance_base);
+            list->SetGraphicsRootShaderResourceView(
+                35, frame.upload.resource->GetGPUVirtualAddress() +
+                        dynamic_ref_data_offset);
             for (const auto &draw : fresnel_draws)
             {
-                list->SetGraphicsRootShaderResourceView(
-                    34, dynamic_instance_base);
-                list->SetGraphicsRootShaderResourceView(
-                    35, frame.upload.resource->GetGPUVirtualAddress() +
-                            dynamic_ref_data_offset);
                 list->SetGraphicsRootShaderResourceView(
                     31, frame.upload.resource->GetGPUVirtualAddress() + fresnel_data_offset +
                             draw.command_index * sizeof(GpuFresnelShell));

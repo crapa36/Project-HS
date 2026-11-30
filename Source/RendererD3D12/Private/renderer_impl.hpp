@@ -1147,6 +1147,12 @@ struct D3D12Renderer::Impl
         VolumetricCamera previous_volumetric_camera;
         ShadowCasterMap previous_shadow_casters;
         ShadowCasterMap scratch_shadow_casters;
+        // Per-frame shadow preparation lists: cleared each frame, capacity kept.
+        std::vector<VirtualShadowDrawGroup> scratch_shadow_groups;
+        std::vector<VirtualShadowCaster> scratch_shadow_caster_rows;
+        std::vector<VirtualShadowReceiver> scratch_shadow_receivers;
+        std::vector<ShadowSurfaceReceiver> scratch_shadow_surface_receivers;
+        std::vector<VirtualShadowNativeRead> scratch_shadow_reads;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
         // Clipmap center of the last near/far wind shadow classification (XZ).

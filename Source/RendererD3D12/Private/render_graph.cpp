@@ -61,6 +61,17 @@ using render_graph::ResourceUse;
     return D3D12_COMMAND_LIST_TYPE_DIRECT;
 }
 
+[[nodiscard]] constexpr std::string_view QueueWaitName(QueueHint queue) noexcept
+{
+    switch (queue)
+    {
+    case QueueHint::Direct: return "Wait for Direct fence";
+    case QueueHint::Compute: return "Wait for Compute fence";
+    case QueueHint::Copy: return "Wait for Copy fence";
+    }
+    return "Wait for Unknown fence";
+}
+
 [[nodiscard]] constexpr const char *QueueName(QueueHint queue) noexcept
 {
     switch (queue)
@@ -1134,11 +1145,17 @@ struct RenderGraphQueueExecutor::Impl
         std::array<std::vector<PassRecorder>, 3> recorders;
     };
 
+    // One retirement fence per foreign provider queue, shared by every
+    // retention on that queue; values stay monotonic per queue.
+    struct RetirementTimeline
+    {
+        Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+        std::uint64_t next{1};
+    };
     struct ExternalRetention
     {
         Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue;
-        Microsoft::WRL::ComPtr<ID3D12Fence> retirement_fence;
-        std::uint64_t next_value{1};
+        std::shared_ptr<RetirementTimeline> retirement;
         ExternalQueueCompletion provider;
         std::shared_ptr<ExternalOperation> operation;
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
@@ -1204,6 +1221,9 @@ struct RenderGraphQueueExecutor::Impl
     CompletionSet submitted{};
     GraphExecutionStats stats{};
     std::vector<ExternalRetention> external_retained;
+    // The queue ComPtr pins its address so a released queue cannot alias an entry.
+    std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12CommandQueue>,
+                          std::shared_ptr<RetirementTimeline>>> retirement_timelines;
     // Only CPU values survive Execute; recording tasks join before these are reused.
     // Keep synthesized batch capacity; Execute exposes only its current active prefix.
     std::vector<Batch> batches;
@@ -1362,7 +1382,7 @@ Result RenderGraphQueueExecutor::Wait(const CompletionSet &completion)
                                    "RenderGraph queue executor is missing a queue fence.");
         }
         if (auto waited = WaitForFence(impl_->device.Get(), state.fence.Get(), required,
-                impl_->completion_event, std::string("Wait for ") + QueueName(queue_hint) + " fence");
+                impl_->completion_event, QueueWaitName(queue_hint));
             !waited) return waited;
     }
     impl_->ReleaseCompletedExternal(Completed());
@@ -1410,13 +1430,13 @@ Result RenderGraphQueueExecutor::Drain()
                 !waited) return waited;
             continue;
         }
-        if (!retained.retirement_fence) continue; // The owned queue is drained below.
-        if (retained.retirement_fence->GetCompletedValue() == UINT64_MAX)
+        if (!retained.retirement) continue; // The owned queue is drained below.
+        if (retained.retirement->fence->GetCompletedValue() == UINT64_MAX)
             return RemovedFenceFailure(impl_->device.Get(), "RenderGraph provider drain");
-        const auto value = retained.next_value++;
-        const auto signaled = retained.queue->Signal(retained.retirement_fence.Get(), value);
+        const auto value = retained.retirement->next++;
+        const auto signaled = retained.queue->Signal(retained.retirement->fence.Get(), value);
         if (FAILED(signaled)) return QueueFailure("RenderGraph provider drain Signal", signaled);
-        if (auto waited = WaitForFence(impl_->device.Get(), retained.retirement_fence.Get(), value,
+        if (auto waited = WaitForFence(impl_->device.Get(), retained.retirement->fence.Get(), value,
                 impl_->completion_event, "RenderGraph provider drain");
             !waited) return waited;
     }
@@ -1462,6 +1482,7 @@ void RenderGraphQueueExecutor::Clear() noexcept
         if (!drained && impl_->device && SUCCEEDED(impl_->device->GetDeviceRemovedReason())) return;
     }
     impl_->external_retained.clear();
+    impl_->retirement_timelines.clear();
     impl_->lists.clear();
     impl_->frames.clear();
     for (auto &state : impl_->queues)
@@ -2251,9 +2272,23 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         for (const auto resource : batch.Resources())
             pending.resources.emplace_back(static_cast<ID3D12Resource *>(g.resources[resource].native));
         if (pending.queue.Get() == impl_->queues[QueueIndex(batch.queue)].queue.Get()) continue;
+        auto &timelines = impl_->retirement_timelines;
+        const auto found = std::ranges::find_if(timelines, [&](const auto &entry) {
+            return entry.first.Get() == pending.queue.Get();
+        });
+        if (found != timelines.end())
+        {
+            pending.retirement = found->second;
+            continue;
+        }
+        // Drop timelines of queues no retention still references.
+        std::erase_if(timelines, [](const auto &entry) { return entry.second.use_count() == 1; });
+        auto timeline = std::make_shared<Impl::RetirementTimeline>();
         const auto result = impl_->device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
-                                                      IID_PPV_ARGS(&pending.retirement_fence));
+                                                      IID_PPV_ARGS(&timeline->fence));
         if (FAILED(result)) return QueueFailure("Create graph provider retirement fence", result);
+        timelines.emplace_back(pending.queue, timeline);
+        pending.retirement = std::move(timeline);
     }
     for (std::size_t resource = 0; has_external_imports && resource < g.resources.size(); ++resource)
     {
@@ -2360,7 +2395,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 retain(index, UINT64_MAX);
                 return QueueFailure(operation, result);
             };
-            if (retained.retirement_fence)
+            if (retained.retirement)
             {
                 const auto incoming = retained.queue->Wait(state.fence.Get(), value);
                 if (FAILED(incoming)) return external_failure("RenderGraph provider incoming Wait", incoming);
@@ -2382,10 +2417,10 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                     cpu_timing->cpu_provider_submit_end_qpc >= cpu_timing->cpu_provider_submit_begin_qpc;
             }
             const bool valid_provider = ValidExternalCompletion(retained.provider, impl_->device.Get());
-            const auto retirement_value = retained.next_value++;
-            if (retained.retirement_fence)
+            const auto retirement_value = retained.retirement ? retained.retirement->next++ : 0;
+            if (retained.retirement)
             {
-                const auto retirement = retained.queue->Signal(retained.retirement_fence.Get(), retirement_value);
+                const auto retirement = retained.queue->Signal(retained.retirement->fence.Get(), retirement_value);
                 if (FAILED(retirement)) return external_failure("RenderGraph provider retirement Signal", retirement);
             }
             if (valid_provider && retained.provider.native_fence_owner)
@@ -2395,9 +2430,9 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 if (FAILED(waited)) return external_failure("RenderGraph provider completion Wait", waited);
                 ++impl_->stats.cross_queue_waits;
             }
-            if (retained.retirement_fence)
+            if (retained.retirement)
             {
-                const auto retired = state.queue->Wait(retained.retirement_fence.Get(), retirement_value);
+                const auto retired = state.queue->Wait(retained.retirement->fence.Get(), retirement_value);
                 if (FAILED(retired)) return external_failure("RenderGraph provider retirement Wait", retired);
                 ++impl_->stats.cross_queue_waits;
             }

@@ -677,7 +677,9 @@ Result ProjectDynamicTick(const TickReadView &model,
         add_instance(projected.instance);
         constexpr std::array status_kinds{PersistentVfxKind::EnemyBleedStatus, PersistentVfxKind::EnemyBurnStatus,
             PersistentVfxKind::EnemySlowStatus, PersistentVfxKind::EnemyMarkStatus};
-        constexpr std::array status_names{"persistent.status.bleed", "persistent.status.burn", "persistent.status.slow", "persistent.status.mark"};
+        // Hashed once: these run per enemy per tick.
+        static const std::array status_assets{MakeAssetId("persistent.status.bleed"), MakeAssetId("persistent.status.burn"),
+            MakeAssetId("persistent.status.slow"), MakeAssetId("persistent.status.mark")};
         for(std::size_t i=0;i<enemy.status_episodes.size();++i) {
             const auto &episode=enemy.status_episodes[i];
             if(episode.generation==0||episode.started>model.tick||episode.expires<=model.tick||episode.expires<=episode.started||enemy.footprint_radius<=0) continue;
@@ -686,7 +688,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             status.position={enemy.position.x,0,enemy.position.y};status.yaw=std::atan2(facing.x,facing.y);
             status.radius=enemy.footprint_radius;status.kind=status_kinds[i];status.stable_id=StableVisualId({model.session_id,enemy.id.value,static_cast<std::uint64_t>(i),episode.generation});
             status.status_episode_generation=episode.generation;
-            status.active_tick=episode.started;status.expires=episode.expires;status.effect_asset=MakeAssetId(status_names[i]);
+            status.active_tick=episode.started;status.expires=episode.expires;status.effect_asset=status_assets[i];
             status.entity_health_fraction=enemy.max_health>0?std::clamp(static_cast<float>(enemy.health)/enemy.max_health,0.0f,1.0f):0.0f;
             status.entity_state_flags=1u<<i;
             status.entity_render_id=kEnemyRenderId | enemy.id.value;
@@ -870,19 +872,25 @@ Result ProjectDynamicTick(const TickReadView &model,
         if (projectile.dead) continue;
         const auto owner_id = projectile.id.value;
         const auto render_height = projectile.player_owned ? 1.05f : 0.45f;
+        static const AssetId boss_volley = MakeAssetId("persistent.boss.volley_projectile_visual");
+        static const AssetId enemy_projectile = MakeAssetId("persistent.enemy.projectile_visual");
+        static const AssetId charged_shot = MakeAssetId("particle.skill.charged_shot");
+        static const AssetId explosive_arrow = MakeAssetId("particle.skill.explosive_arrow");
+        static const AssetId piercing_shot = MakeAssetId("particle.skill.piercing_shot");
+        static const AssetId ricochet_arrow = MakeAssetId("particle.skill.ricochet_arrow");
+        static const AssetId basic_attack = MakeAssetId("particle.basic_attack");
         const auto effect_asset = [&]() noexcept {
             if (!projectile.player_owned)
-                return MakeAssetId(projectile.source_enemy != 0xFF &&
-                                   projectile.source_enemy >= kBossTelemetryBase
-                                       ? "persistent.boss.volley_projectile_visual"
-                                       : "persistent.enemy.projectile_visual");
+                return projectile.source_enemy != 0xFF &&
+                       projectile.source_enemy >= kBossTelemetryBase
+                           ? boss_volley : enemy_projectile;
             switch (projectile.skill)
             {
-            case SkillKind::ChargedShot: return MakeAssetId("particle.skill.charged_shot");
-            case SkillKind::ExplosiveArrow: return MakeAssetId("particle.skill.explosive_arrow");
-            case SkillKind::PiercingShot: return MakeAssetId("particle.skill.piercing_shot");
-            case SkillKind::RicochetArrow: return MakeAssetId("particle.skill.ricochet_arrow");
-            default: return MakeAssetId("particle.basic_attack");
+            case SkillKind::ChargedShot: return charged_shot;
+            case SkillKind::ExplosiveArrow: return explosive_arrow;
+            case SkillKind::PiercingShot: return piercing_shot;
+            case SkillKind::RicochetArrow: return ricochet_arrow;
+            default: return basic_attack;
             }
         }();
         auto scale = projectile.player_owned ? Float3{0.24f, 0.24f, 0.825f}
@@ -1466,9 +1474,8 @@ Result ProjectDynamicTick(const TickReadView &model,
         constexpr std::array idle_kinds{
             PersistentVfxKind::PickupXpIdle, PersistentVfxKind::PickupHealIdle,
             PersistentVfxKind::PickupMagnetIdle, PersistentVfxKind::PickupRelicIdle};
-        constexpr std::array idle_assets{
-            "particle.pickup.xp.idle", "particle.pickup.heal.idle",
-            "particle.pickup.magnet.idle", "particle.pickup.relic_chest.idle"};
+        static const std::array idle_assets{
+            MakeAssetId("particle.pickup.xp.idle"), MakeAssetId("particle.pickup.heal.idle"), MakeAssetId("particle.pickup.magnet.idle"), MakeAssetId("particle.pickup.relic_chest.idle")};
         const auto kind_index = static_cast<std::size_t>(pickup.kind);
         PersistentVfxVisual idle{};
         idle.kind = idle_kinds[kind_index];
@@ -1479,7 +1486,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         idle.radius = std::max(instance.scale.x, instance.scale.z);
         idle.active_tick = pickup.spawned_tick;
         idle.expires = 0;
-        idle.effect_asset = MakeAssetId(idle_assets[kind_index]);
+        idle.effect_asset = idle_assets[kind_index];
         idle.entity_render_id = instance.stable_id;
         add_visual(idle);
         if (pickup.kind == PickupKind::Experience && pickup.moving_to_player &&
