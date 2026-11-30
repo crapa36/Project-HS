@@ -18,13 +18,16 @@ float3 SssPosition(float2 pixel, float depth)
         SssInverseViewProjection);
     return p.xyz/p.w;
 }
-SssGuide SssLoadGuide(int2 pixel)
+// required_material 0 accepts any material. Kernel taps reject every other
+// material anyway, so they skip its normal fetch and unprojection here.
+SssGuide SssLoadGuide(int2 pixel,uint required_material)
 {
     SssGuide guide=(SssGuide)0;
     if(any(pixel<0) || any(pixel>=int2(SssRenderSize.xy))) return guide;
     const float depth=SssDepth.Load(int3(pixel,0));
     guide.material=HsUnpackSurfaceMetadata(SssMetadata.Load(int3(pixel,0))).x;
-    guide.valid=depth>0.0 && guide.material!=0u;
+    guide.valid=depth>0.0 && guide.material!=0u &&
+        (required_material==0u || guide.material==required_material);
     if(guide.valid)
     {
         guide.position=SssPosition(float2(pixel),depth);
@@ -101,7 +104,7 @@ float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool verti
             const int2 neighbor_pixel=pixel+axis*offset;
             // The center guide is identical across the channel kernels.
             SssGuide neighbor=center;
-            if(offset!=0) neighbor=SssLoadGuide(neighbor_pixel);
+            if(offset!=0) neighbor=SssLoadGuide(neighbor_pixel,center.material);
             // Same material means the same uniform radius/weight/thickness
             // profile and selected parameter base. Never cross another profile.
             if(!neighbor.valid || neighbor.material!=center.material) continue;
@@ -132,7 +135,7 @@ void SubsurfaceHorizontalCS(uint3 dispatch : SV_DispatchThreadID)
     float3 diffuse=orig.rgb;
     if(orig.a>0.0)
     {
-        const SssGuide guide=SssLoadGuide(pixel);
+        const SssGuide guide=SssLoadGuide(pixel,0u);
         const HsSurfaceClosure profile=SssLoadProfile(guide.material);
         if(guide.valid && SssProfileValid(profile)) diffuse=SssDiffuse(pixel,guide,profile,false);
     }
@@ -147,7 +150,7 @@ void SubsurfaceVerticalCS(uint3 dispatch : SV_DispatchThreadID)
     float4 hdr=SssHdr.Load(int3(pixel,0));
     if(orig.a>0.0)
     {
-        const SssGuide guide=SssLoadGuide(pixel);
+        const SssGuide guide=SssLoadGuide(pixel,0u);
         const HsSurfaceClosure profile=SssLoadProfile(guide.material);
         if(guide.valid && SssProfileValid(profile))
         {
