@@ -30,8 +30,11 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 - Terrain POM: linear-search steps = clamp(ceil(parallax pixels), 4, quality max) per layer (`TerrainParallaxSteps`), on both source and page paths; binary refinement stops once the bracket (pixels/steps) reaches 1/4 px, clamped to [1, quality refinement max] (`TerrainParallaxRefinement`).
 - Terrain sampler feedback: only the active layer with the largest tile (finest gradient) writes feedback; Consume keeps a whole-texture minimum.
 - Render graph: pass barriers go out through `BarrierBatch`, one `Barrier`/`ResourceBarrier` call per boundary. A pass's epilogue merges with the next pass's prologue on the same list (flushed early for external finish, timestamp resolve, list end). A repeated resource flushes first; texture UAV global barriers merge; alias activations flush and stay separate.
-- Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), so a build is init + ceil((levels-1)/4) dispatches instead of one dispatch and UAV barrier per level.
-- Dev A/B: `--single-queue` (play capture `-SingleQueue`) folds graph Compute passes onto Direct at `AddPass` (`RenderGraphBuilder::SetFoldComputeQueue`), to measure the async compute hop cost. Development builds only.
+- Culling HZB: `DepthPyramidReduceCS` writes up to 4 levels per dispatch (groupshared 8x8 fold; out-of-range threads hold clamped values), and the first dispatch also copies level 0 from depth (no init pass), so a build is ceil(levels/4) dispatches instead of one dispatch and UAV barrier per level.
+- Dev A/B: `--single-queue` (play capture `-SingleQueue`) folds graph Compute passes onto Direct at `AddPass` (`RenderGraphBuilder::SetFoldComputeQueue`), to measure the async compute hop cost. Development builds only. Temporary: remove after the A/B decides the queue layout (AGENTS: no permanent before/after tools).
+- Visibility G-buffer clear: `ClearVisibilityCS` clears only visibility/face/counts. `ClassifyScatterCS` zeroes surface planes for unclassified in-bounds pixels; `HsSurfaceResolveImpl` zeroes them on every rejection return (`HsClearSurfacePixel`). Every pixel is written exactly once per frame by scatter or resolve.
+- Material classification: `ClassifyCountCS` stores each in-bounds pixel's variant (sentinel `0xffffffff` if unclassified) in the R32_UINT metadata plane; `ClassifyScatterCS` reads it back instead of reclassifying (no record/geometry/vertex loads). Metadata is rewritten by scatter or resolve before any reader.
+- Volumetric media: without hero volumes `VolumetricLightingCS` evaluates `VmEvaluateMedium` in place and density dispatches one z group (slice-0 column depth only); with heroes, density/hero still write medium/phase volumes for lighting to load.
 - Content fixed at startup; no runtime reload. Simulation/presentation cooked data stay separate.
 
 ## Open technical issues
@@ -49,3 +52,4 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 ## Next steps
 - Continue visual cycle 2 from ref03 remaining items, then ref04.
 - Perf work only when external load is clear.
+- Perf pass-structure candidates (unmeasured): fold BloomPS into ToneMapPS when no HDR post runs between; share one depth read for culling HZB and SSR closest-depth hierarchy. Decide async compute layout from the `--single-queue` A/B, then delete the flag.
