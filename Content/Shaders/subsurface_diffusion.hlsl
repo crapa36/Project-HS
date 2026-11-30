@@ -11,16 +11,21 @@ struct SssGuide
     uint material;
     bool valid;
 };
-float3 SssPosition(float2 pixel, float depth)
+// Unprojection without its depth term. It is affine in the pixel, so taps
+// along one axis add a constant step instead of a full 4x4 multiply.
+float4 SssRayHomogeneous(float2 pixel)
 {
     const float2 uv=(pixel+0.5)*SssRenderSize.zw;
-    const float4 p=mul(float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),depth,1.0),
-        SssInverseViewProjection);
+    return mul(float4(uv*float2(2.0,-2.0)+float2(-1.0,1.0),0.0,1.0),SssInverseViewProjection);
+}
+float3 SssPosition(float4 ray_homogeneous,float depth)
+{
+    const float4 p=ray_homogeneous+depth*SssInverseViewProjection[2];
     return p.xyz/p.w;
 }
 // required_material 0 accepts any material. Kernel taps reject every other
 // material anyway, so they skip its normal fetch and unprojection here.
-SssGuide SssLoadGuide(int2 pixel,uint required_material)
+SssGuide SssLoadGuide(int2 pixel,uint required_material,float4 ray_homogeneous)
 {
     SssGuide guide=(SssGuide)0;
     if(any(pixel<0) || any(pixel>=int2(SssRenderSize.xy))) return guide;
@@ -30,7 +35,7 @@ SssGuide SssLoadGuide(int2 pixel,uint required_material)
         (required_material==0u || guide.material==required_material);
     if(guide.valid)
     {
-        guide.position=SssPosition(float2(pixel),depth);
+        guide.position=SssPosition(ray_homogeneous,depth);
         guide.normal=HsSidecarDecodeTangent(SssNormal.Load(int3(pixel,0)));
         guide.valid=all(isfinite(guide.position)) && all(isfinite(guide.normal));
     }
@@ -74,11 +79,13 @@ float SssSampleChannel(int2 pixel,uint channel,bool vertical)
     return vertical ? SssHorizontal.Load(int3(pixel,0))[channel] :
         SssOriginalDiffuse.Load(int3(pixel,0))[channel];
 }
-float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool vertical)
+float3 SssDiffuse(int2 pixel,SssGuide center,float4 center_ray,HsSurfaceClosure profile,bool vertical)
 {
     const int2 axis=vertical ? int2(0,1) : int2(1,0);
+    const float4 ray_step=mul(float4(float2(axis)*SssRenderSize.zw*float2(2.0,-2.0),0.0,0.0),
+        SssInverseViewProjection);
     const float depth=SssDepth.Load(int3(pixel,0));
-    const float pixel_m=length(SssPosition(float2(pixel+axis),depth)-center.position);
+    const float pixel_m=length(SssPosition(center_ray+ray_step,depth)-center.position);
     const uint max_half_samples=clamp(SssQualityOptions.x,2u,8u);
     const int extent=vertical ? int(SssRenderSize.y) : int(SssRenderSize.x);
     // Channel-independent: per-pixel jitter hash and slab falloff reciprocal.
@@ -104,7 +111,7 @@ float3 SssDiffuse(int2 pixel,SssGuide center,HsSurfaceClosure profile,bool verti
             const int2 neighbor_pixel=pixel+axis*offset;
             // The center guide is identical across the channel kernels.
             SssGuide neighbor=center;
-            if(offset!=0) neighbor=SssLoadGuide(neighbor_pixel,center.material);
+            if(offset!=0) neighbor=SssLoadGuide(neighbor_pixel,center.material,center_ray+float(offset)*ray_step);
             // Same material means the same uniform radius/weight/thickness
             // profile and selected parameter base. Never cross another profile.
             if(!neighbor.valid || neighbor.material!=center.material) continue;
@@ -135,9 +142,10 @@ void SubsurfaceHorizontalCS(uint3 dispatch : SV_DispatchThreadID)
     float3 diffuse=orig.rgb;
     if(orig.a>0.0)
     {
-        const SssGuide guide=SssLoadGuide(pixel,0u);
+        const float4 center_ray=SssRayHomogeneous(float2(pixel));
+        const SssGuide guide=SssLoadGuide(pixel,0u,center_ray);
         const HsSurfaceClosure profile=SssLoadProfile(guide.material);
-        if(guide.valid && SssProfileValid(profile)) diffuse=SssDiffuse(pixel,guide,profile,false);
+        if(guide.valid && SssProfileValid(profile)) diffuse=SssDiffuse(pixel,guide,center_ray,profile,false);
     }
     SssHorizontalOutput[pixel]=float4(diffuse,orig.a>0.0 ? 1.0 : 0.0);
 }
@@ -150,11 +158,12 @@ void SubsurfaceVerticalCS(uint3 dispatch : SV_DispatchThreadID)
     float4 hdr=SssHdr.Load(int3(pixel,0));
     if(orig.a>0.0)
     {
-        const SssGuide guide=SssLoadGuide(pixel,0u);
+        const float4 center_ray=SssRayHomogeneous(float2(pixel));
+        const SssGuide guide=SssLoadGuide(pixel,0u,center_ray);
         const HsSurfaceClosure profile=SssLoadProfile(guide.material);
         if(guide.valid && SssProfileValid(profile))
         {
-            const float3 blurred=SssDiffuse(pixel,guide,profile,true);
+            const float3 blurred=SssDiffuse(pixel,guide,center_ray,profile,true);
             hdr.rgb+=saturate(profile.sss_weight)*(blurred-orig.rgb);
         }
     }
