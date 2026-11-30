@@ -57,12 +57,40 @@ HsVolumetricTransport VmCompose(HsVolumetricTransport near_segment,HsVolumetricT
     near_segment.radiance+=near_segment.transmittance*far_segment.radiance;
     near_segment.transmittance*=far_segment.transmittance; return near_segment;
 }
-HsVolumetricTransport VmColumnTransport(int2 column,float depth)
+// A ray's per-depth step is affine in UV (perspective and orthographic alike),
+// so one unprojected ray and two one-column steps give the step, and with it
+// the metric, of every neighbouring column without unprojecting each column.
+struct VmColumnBasis { VmRay ray; float3 step_x,step_y; float2 column; };
+void VmCompleteColumnBasis(inout VmColumnBasis basis,float2 uv)
+{
+    basis.step_x=VmPrepareRay(uv+float2(VmFroxelSize.z,0.0)).per_depth-basis.ray.per_depth;
+    basis.step_y=VmPrepareRay(uv+float2(0.0,VmFroxelSize.w)).per_depth-basis.ray.per_depth;
+    basis.column=uv*VmFroxelSize.xy;
+}
+VmRayMetric VmColumnMetric(VmColumnBasis basis,int2 column)
+{
+    const float2 offset=float2(column)+0.5-basis.column;
+    VmRayMetric metric;
+    metric.meters_per_view_depth=length(basis.ray.per_depth+basis.step_x*offset.x+basis.step_y*offset.y);
+    return metric;
+}
+float VmTransportCoordinate(float depth)
+{
+    return clamp(log2(min(depth,VmDepthRange.x)/VmOriginNear.w)*float(VmCounts.y)/VmDepthRange.y,0.0,float(VmCounts.y));
+}
+// The partial-slice condition depends only on depth, so it is shared by all columns.
+bool VmTransportHasPartial(float depth)
+{
+    if(depth<=VmOriginNear.w) return false;
+    const float coordinate=VmTransportCoordinate(depth);
+    const uint lower=min((uint)floor(coordinate),VmCounts.y);
+    return lower<VmCounts.y && coordinate>float(lower);
+}
+HsVolumetricTransport VmColumnTransport(int2 column,float depth,VmColumnBasis basis)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
     if(depth<=VmOriginNear.w) return result;
-    const float coordinate=clamp(log2(min(depth,VmDepthRange.x)/VmOriginNear.w)*float(VmCounts.y)/VmDepthRange.y,
-        0.0,float(VmCounts.y));
+    const float coordinate=VmTransportCoordinate(depth);
     const uint lower=min((uint)floor(coordinate),VmCounts.y);
     const float4 cumulative=VmCumulativeTransport.Load(int4(column,lower,0));
     result.radiance=cumulative.rgb;
@@ -71,11 +99,9 @@ HsVolumetricTransport VmColumnTransport(int2 column,float depth)
     {
         // Integrate the actual partial physical interval; interpolating L/T
         // linearly in logarithmic texture Z produces incorrect optical depths.
-        const float2 column_uv=(float2(column)+0.5)*VmFroxelSize.zw;
-        const VmRayMetric ray_metric=VmPrepareRayMetric(column_uv);
         const float4 source=VmFilteredScattering.Load(int4(column,lower,0));
         result=VmCompose(result,VmIntegrateCoefficient(source,
-            VmSegmentMeters(ray_metric,VmBoundaryDepth(float(lower)),min(depth,VmDepthRange.x))));
+            VmSegmentMeters(VmColumnMetric(basis,column),VmBoundaryDepth(float(lower)),min(depth,VmDepthRange.x))));
     }
     return result;
 }
@@ -87,14 +113,17 @@ float VmPhaseFunction(float cosine,float g)
     return (1.0-g*g)*0.07957747154594767*rsqrt(denominator*denominator*denominator);
 }
 float VmRayleighPhase(float cosine) { return 0.0596831*(1.0+cosine*cosine); }
-HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)
+bool VmAerialActive(float depth)
+{
+    return !(VmSkyAmbient.w<=0.0 || depth>=VmDepthRange.x*0.999 || depth<=VmAerialParams.z);
+}
+// The caller has prepared this pixel's ray; samplers share it with their columns.
+HsVolumetricTransport VmAerialAlongRay(VmRay ray,float depth)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
+    if(!VmAerialActive(depth)) return result;
     const float sigma_t=VmSkyAmbient.w;
-    if(sigma_t<=0.0 || depth>=VmDepthRange.x*0.999) return result;
     const float start_z=VmAerialParams.z;
-    if(depth<=start_z) return result;
-    const VmRay ray=VmPrepareRay(uv);
     const float3 p0=VmRayAtDepth(ray,start_z);
     const float3 p1=VmRayAtDepth(ray,depth);
     const float3 seg=p1-p0;
@@ -119,12 +148,22 @@ HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)
     result.radiance=max(in_scatter,0.0)*VmOneMinusExp(tau);
     return result;
 }
+HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)
+{
+    if(!VmAerialActive(depth)) return HsVolumetricIdentity();
+    return VmAerialAlongRay(VmPrepareRay(uv),depth);
+}
 // Depth-aware four-column reconstruction. Depth is positive camera view-Z in
 // meters. The caller supplies the actual fragment depth, including OIT layers.
 HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
     if(VmCounts.y==0u || depth<=VmOriginNear.w) return result;
+    // One unprojection serves the aerial term and all four column metrics.
+    const bool partial=VmTransportHasPartial(depth);
+    VmColumnBasis basis=(VmColumnBasis)0;
+    [branch] if(partial || VmAerialActive(depth)) basis.ray=VmPrepareRay(uv);
+    [branch] if(partial) VmCompleteColumnBasis(basis,uv);
     const float2 coordinate=saturate(uv)*VmFroxelSize.xy-0.5;
     const int2 base=int2(floor(coordinate)); const float2 fraction=frac(coordinate);
     const int2 extent=int2(VmFroxelSize.xy);
@@ -138,25 +177,24 @@ HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
         // Clear farther columns remain usable for transparent fragments.
         const float gap=max(depth-opaque_depth,0.0)/max(depth,VmOriginNear.w);
         const float weight=component.x*component.y*exp(-gap/max(VmFilterParameters.y,1e-6));
-        const HsVolumetricTransport value=VmColumnTransport(column,depth);
+        const HsVolumetricTransport value=VmColumnTransport(column,depth,basis);
         sum_l+=value.radiance*weight; sum_t+=value.transmittance*weight; sum_weight+=weight;
     }
     if(sum_weight>0.0) { result.radiance=sum_l/sum_weight; result.transmittance=sum_t/sum_weight; }
     else
     {
         const int2 nearest=clamp(int2(round(coordinate)),int2(0,0),extent-1);
-        result=VmColumnTransport(nearest,depth);
+        result=VmColumnTransport(nearest,depth,basis);
     }
-    return VmCompose(result,HsEvaluateAerialPerspective(uv,depth));
+    return VmCompose(result,VmAerialAlongRay(basis.ray,depth));
 }
-HsVolumetricTransport VmColumnInterval(int2 column,float near_depth,float far_depth)
+HsVolumetricTransport VmColumnInterval(int2 column,float near_depth,float far_depth,VmColumnBasis basis)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
     const float first=max(near_depth,VmOriginNear.w),last=min(far_depth,VmDepthRange.x);
     if(last<=first) return result;
     const uint first_slice=min((uint)floor(log2(first/VmOriginNear.w)*float(VmCounts.y)/VmDepthRange.y),VmCounts.y-1u);
-    const float2 column_uv=(float2(column)+0.5)*VmFroxelSize.zw;
-    const VmRayMetric ray_metric=VmPrepareRayMetric(column_uv);
+    const VmRayMetric ray_metric=VmColumnMetric(basis,column);
     float slice_start=VmBoundaryDepth(float(first_slice));
     [loop] for(uint slice=first_slice;slice<VmCounts.y;++slice)
     {
@@ -173,6 +211,12 @@ HsVolumetricTransport VmColumnInterval(int2 column,float near_depth,float far_de
 HsVolumetricTransport HsSampleVolumetricInterval(float2 uv,float near_depth,float far_depth)
 {
     if(VmCounts.y==0u || far_depth<=near_depth) return HsVolumetricIdentity();
+    // Every column metric (both partial slices and the interval fallback) needs
+    // the interval to overlap the froxel range; both aerial terms share the ray.
+    const bool overlaps=far_depth>VmOriginNear.w && near_depth<VmDepthRange.x;
+    VmColumnBasis basis=(VmColumnBasis)0;
+    [branch] if(overlaps || VmAerialActive(near_depth) || VmAerialActive(far_depth)) basis.ray=VmPrepareRay(uv);
+    [branch] if(overlaps) VmCompleteColumnBasis(basis,uv);
     const float2 coordinate=saturate(uv)*VmFroxelSize.xy-0.5;
     const int2 base=int2(floor(coordinate)); const float2 fraction=frac(coordinate);
     HsVolumetricTransport result;
@@ -185,24 +229,24 @@ HsVolumetricTransport HsSampleVolumetricInterval(float2 uv,float near_depth,floa
         const float gap=max(far_depth-opaque_depth,0.0)/max(far_depth,VmOriginNear.w);
         const float weight=(x!=0?fraction.x:1.0-fraction.x)*(y!=0?fraction.y:1.0-fraction.y)*
             exp(-gap/max(VmFilterParameters.y,1e-6));
-        const HsVolumetricTransport near_value=VmColumnTransport(column,near_depth);
+        const HsVolumetricTransport near_value=VmColumnTransport(column,near_depth,basis);
         HsVolumetricTransport value;
         if(near_value.transmittance>=0.001)
         {
-            const HsVolumetricTransport far_value=VmColumnTransport(column,far_depth);
+            const HsVolumetricTransport far_value=VmColumnTransport(column,far_depth,basis);
             value.transmittance=saturate(far_value.transmittance/near_value.transmittance);
             value.radiance=max(far_value.radiance-near_value.radiance,0.0)/near_value.transmittance;
         }
-        else value=VmColumnInterval(column,near_depth,far_depth);
+        else value=VmColumnInterval(column,near_depth,far_depth,basis);
         result.radiance+=value.radiance*weight; result.transmittance+=value.transmittance*weight;
         sum_weight+=weight;
     }
     if(sum_weight>0.0) { result.radiance/=sum_weight; result.transmittance/=sum_weight; }
-    else result=VmColumnInterval(clamp(int2(round(coordinate)),int2(0,0),int2(VmFroxelSize.xy)-1),near_depth,far_depth);
+    else result=VmColumnInterval(clamp(int2(round(coordinate)),int2(0,0),int2(VmFroxelSize.xy)-1),near_depth,far_depth,basis);
     // Match HsSampleVolumetricTransport: the aerial term of this sub-interval is
     // its camera-to-far transport divided by the camera-to-near prefix.
-    const HsVolumetricTransport aerial_near=HsEvaluateAerialPerspective(uv,near_depth);
-    HsVolumetricTransport aerial=HsEvaluateAerialPerspective(uv,far_depth);
+    const HsVolumetricTransport aerial_near=VmAerialAlongRay(basis.ray,near_depth);
+    HsVolumetricTransport aerial=VmAerialAlongRay(basis.ray,far_depth);
     if(aerial_near.transmittance>=0.001)
     {
         aerial.radiance=max(aerial.radiance-aerial_near.radiance,0.0)/aerial_near.transmittance;
