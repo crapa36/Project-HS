@@ -96,6 +96,7 @@ struct PlayerState
     Float2 facing{0.0f, 1.0f};
     Float2 move_target{};
     bool has_move_target{};
+    bool move_steering{}; // Right button held this tick: steer toward the cursor.
     std::int32_t health{100};
     std::int32_t max_health{100};
     float attack{10.0f};

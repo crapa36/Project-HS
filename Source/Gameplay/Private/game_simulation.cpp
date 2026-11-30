@@ -106,6 +106,9 @@ void GameSimulation::SimulationWorld::RebuildNavigation()
     navigation.boss_navigation.Rebuild(rules.arena_boundary, obstacles,
                                         rules.boss_common.collision_radius);
     navigation.enemy_navigation_target = {-1, -1};
+    navigation.player_navigation.Rebuild(rules.arena_boundary, obstacles,
+                                          rules.stats.player_collision_radius);
+    navigation.player_navigation_target = {-1, -1};
 }
 
 Result GameSimulation::Initialize(const SimulationConfig &config)

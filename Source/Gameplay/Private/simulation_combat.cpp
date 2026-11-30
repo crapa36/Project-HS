@@ -1637,30 +1637,55 @@ void GameSimulation::SimulationWorld::MovementPhase()
     }
     else if (!second_retreat && !config.scenario.player_stationary && actors.player.has_move_target && !stationary_attack)
     {
-        // Head straight for the target and slide along whatever obstacle is in the way.
-        const auto delta = Subtract(actors.player.move_target, actors.player.position);
+        // A click takes the shortest route: straight when the segment is clear, otherwise the
+        // flow field. Holding the button steers straight at the cursor and slides along
+        // obstacles; once a wall stalls the slide it falls back to the same shortest route.
+        const auto target_delta = Subtract(actors.player.move_target, actors.player.position);
         const auto charge_multiplier = actors.player.charging
                                            ? rules.skills[static_cast<std::size_t>(
                                                  SkillKind::ChargedShot)]
                                                  .movement_speed_multiplier_while_charging
                                            : 1.0f;
         const auto step = EffectiveMoveSpeed() * charge_multiplier * kTickSeconds;
-        if (LengthSquared(delta) > step * step)
+        if (LengthSquared(target_delta) > step * step)
         {
+            const auto obstacles = ArenaObstacles();
+            const auto radius = rules.stats.player_collision_radius;
             const auto before = actors.player.position;
-            actors.player.position = MoveDisc2D(actors.player.position,
-                                         Multiply(Normalize(delta), step),
-                                         rules.stats.player_collision_radius,
-                                         rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
-            const auto moved = Subtract(actors.player.position, before);
-            // Pressed into a pocket the slide cannot leave: stop instead of pushing in place.
+            const auto route_waypoint = [&] {
+                const auto target_cell = navigation.player_navigation.Cell(actors.player.move_target);
+                if (target_cell != navigation.player_navigation_target)
+                {
+                    navigation.player_navigation.RebuildFlow(actors.player.move_target);
+                    navigation.player_navigation_target = target_cell;
+                }
+                return navigation.player_navigation.NextWaypoint(before, actors.player.move_target);
+            };
+            const auto direct = SegmentClear2D(before, actors.player.move_target, radius,
+                                               rules.arena_boundary, obstacles);
+            auto heading = Normalize(target_delta);
+            if (!direct && !actors.player.move_steering)
+                heading = Normalize(Subtract(route_waypoint(), before), heading);
+            actors.player.position = MoveDisc2D(before, Multiply(heading, step), radius,
+                                         rules.arena_boundary, obstacles, &actors.player.tick_motion);
+            auto moved = Subtract(actors.player.position, before);
+            const auto progress = moved.x * heading.x + moved.y * heading.y;
+            if (!direct && actors.player.move_steering && progress < step * 0.5f)
+            {
+                // The held direction is walled off: route around it this tick instead.
+                heading = Normalize(Subtract(route_waypoint(), before), heading);
+                actors.player.position = MoveDisc2D(before, Multiply(heading, step), radius,
+                                             rules.arena_boundary, obstacles, &actors.player.tick_motion);
+                moved = Subtract(actors.player.position, before);
+            }
+            // No route and no slide out of the pocket: stop instead of pushing in place.
             if (LengthSquared(moved) < step * step * 0.01f)
                 actors.player.has_move_target = false;
-            actors.player.facing = Normalize(moved, Normalize(delta, actors.player.facing));
+            actors.player.facing = Normalize(moved, Normalize(target_delta, actors.player.facing));
         }
         else
         {
-            actors.player.position = MoveDisc2D(actors.player.position, delta,
+            actors.player.position = MoveDisc2D(actors.player.position, target_delta,
                                          rules.stats.player_collision_radius,
                                          rules.arena_boundary, ArenaObstacles(), &actors.player.tick_motion);
             if (LengthSquared(Subtract(actors.player.move_target, actors.player.position)) <= step * step)

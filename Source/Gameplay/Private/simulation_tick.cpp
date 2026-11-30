@@ -377,6 +377,7 @@ bool GameSimulation::SimulationWorld::ProcessInput()
             rules.stats.player_collision_radius);
         actors.player.has_move_target = true;
     }
+    actors.player.move_steering = current_input.held.move_held && session_phase == SessionPhase::Playing;
     for (const auto &edge : current_input.ordered_edges)
     {
         if (edge.action == GameAction::CharacterPage &&

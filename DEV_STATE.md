@@ -41,3 +41,6 @@ AI-only. Terse facts; replace stale lines, no history. Module map: `ARCHITECTURE
 ## Next steps
 - Next visual pass: start cycle 3 with parallel subagent comparisons per reference.
 - Perf work only when external load is clear.
+- Props: stump_roots(8), fallen_log(17), log_fresh(24), log_rotten(25) placed at 2× in `place_detail`; level.json collision doubled (stumps r .56; logs two end discs at 2× offset r .48 + center disc). 183/192 obstacles.
+- Birch: preview-camera "cone trunks" are HsTreeCutoutCovered (camera→actor see-through), not geometry. Branch UVs (off-axis bark verts) remapped to the cell's brown band.
+- Player move: click = straight if SegmentClear2D else `player_navigation` flow waypoint (rebuilt per target cell, player radius clearance); held right button (`PlayerState::move_steering`) steers straight at cursor with slide, switches to the flow waypoint when slide progress < 50% of step.

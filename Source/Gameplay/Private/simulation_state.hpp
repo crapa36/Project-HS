@@ -84,6 +84,8 @@ struct NavigationState
     NavigationGrid enemy_navigation;
     NavigationGrid boss_navigation;
     std::pair<int, int> enemy_navigation_target{-1, -1};
+    NavigationGrid player_navigation;
+    std::pair<int, int> player_navigation_target{-1, -1};
 };
 
 struct ProgressionState
