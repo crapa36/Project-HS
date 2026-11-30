@@ -25,7 +25,6 @@ Texture2D<float2> GBufferMotion : register(t22, space2);
 SamplerState EnvironmentWrap : register(s3);
 SamplerState FoliageClamp : register(s4);
 uint EnvHash(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ (x >> 16); }
-float EnvRandom(uint x) { return (EnvHash(x) & 0xffffff) / 16777216.0; }
 uint EnvCell(float2 p, uint seed) { return EnvHash(asuint((int)p.x) ^ EnvHash(asuint((int)p.y)) ^ seed); }
 float3 EnvDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float3 EnvRNM(float3 n,float3 d) { float3 t=n+float3(0,0,1),u=d*float3(-1,-1,1); return normalize(t*dot(t,u)/max(t.z,0.001)-u); }
@@ -125,25 +124,58 @@ float4(1586,583,397,404)
 };
 static const uint LeafPages[18] = {0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,2,0};
 // Group lists keep a single leaf species on every canopy instance.
-static const uint MapleEntries[3]={0,9,11};
-static const uint OakEntries[4]={2,4,7,12};
-static const uint OvalEntries[11]={1,3,5,6,8,10,13,14,15,16,17};
-uint FoliageEntry(uint mesh,uint seed,uint card)
+// One packed list (maple [0,3), oak [3,7), oval [7,18)) costs a single indexed fetch per corner.
+static const uint FoliageSpeciesEntries[18]={0,9,11, 2,4,7,12, 1,3,5,6,8,10,13,14,15,16,17};
+uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
 {
     uint h=EnvHash(seed+card*137);
     if(mesh==19) return h%30;
-    uint species=EnvHash(seed)%3;
-    return species==0?MapleEntries[h%3]:species==1?OakEntries[h%4]:OvalEntries[h%11];
+    uint species=seed_hash%3;
+    return FoliageSpeciesEntries[species==0?h%3:species==1?3+h%4:7+h%11];
+}
+// Per-card terms of a mesh 17/19 foliage card. A card is six consecutive
+// vertices, so the visibility resolve prepares them once per triangle; the
+// raster VS and the resolve share these exact expressions.
+struct HsFoliageCard
+{
+    uint entry;
+    float sine_angle, cosine_angle, height, aspect;
+    float3 center, tangent;
+};
+HsFoliageCard HsPrepareFoliageCard(uint mesh,uint seed,uint card)
+{
+    HsFoliageCard result;
+    // The card-angle random and the leaf species share one seed hash.
+    const uint seed_hash=EnvHash(seed);
+    result.entry=FoliageEntry(mesh,seed_hash,seed,card);
+    float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
+    sincos(angle,result.sine_angle,result.cosine_angle);
+    result.tangent=float3(result.cosine_angle,0,result.sine_angle);
+    const float4 rect=mesh==19?GrassRects[result.entry]:LeafRects[result.entry];
+    result.aspect=rect.z/rect.w;
+    result.height=mesh==19?0.65:0.68;
+    result.center=mesh==19?float3(0,-0.5,0):float3(result.cosine_angle*0.28,0.18+(card%3)*0.22,result.sine_angle*0.28);
+    return result;
+}
+// Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
+float2 HsFoliageCornerUv(uint corner) { return float2(float((0x32u>>corner)&1u),float((0x2Cu>>corner)&1u)); }
+void HsFoliageCardVertex(inout SceneInput input,uint corner,HsFoliageCard card,out uint entry)
+{
+    const float2 uv=HsFoliageCornerUv(corner);
+    entry=card.entry;
+    input.Position=card.center+card.tangent*((uv.x-0.5)*card.height*card.aspect)+float3(0,uv.y*card.height,0);
+    input.Normal=float3(-card.sine_angle,0,card.cosine_angle); input.Tangent=float4(card.tangent,-1);
+    input.Uv=float2(uv.x,1-uv.y);
 }
 void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,uint seed,out uint entry)
 {
     uint mesh=instance.Mesh&255;entry=0;
     if((instance.Mesh&0x10000)!=0) {entry=input.Material;return;}
     if(mesh!=16 && mesh!=17 && mesh!=19) return;
-    static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
-    uint card=vertex/6;float2 uv=corners[vertex%6];
+    uint card=vertex/6,corner=vertex%6;
     if(mesh==16)
     {
+        const float2 uv=HsFoliageCornerUv(corner);
         float u=(card+uv.x)/6.0,theta=u*6.2831853;float radius=lerp(0.36,0.21,uv.y);
         input.Position=float3(cos(theta)*radius,uv.y-0.5,sin(theta)*radius);
         input.Normal=normalize(float3(cos(theta),0.15,sin(theta)));
@@ -151,13 +183,7 @@ void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,
         input.Uv=float2(u*max(1,round(3.14159265*0.57*(instance.Scale.x+instance.Scale.z)*0.5)),uv.y*instance.Scale.y);
         return;
     }
-    entry=FoliageEntry(mesh,seed,card);float4 rect=mesh==19?GrassRects[entry]:LeafRects[entry];
-    float angle=card*2.399963+EnvRandom(seed)*6.2831853;float3 tangent=float3(cos(angle),0,sin(angle));
-    float aspect=rect.z/rect.w;
-    float height=mesh==19?0.65:0.68;float3 center=mesh==19?float3(0,-0.5,0):float3(cos(angle)*0.28,0.18+(card%3)*0.22,sin(angle)*0.28);
-    input.Position=center+tangent*((uv.x-0.5)*height*aspect)+float3(0,uv.y*height,0);
-    input.Normal=float3(-sin(angle),0,cos(angle)); input.Tangent=float4(tangent,-1);
-    input.Uv=float2(uv.x,1-uv.y);
+    HsFoliageCardVertex(input,corner,HsPrepareFoliageCard(mesh,seed,card),entry);
 }
 Texture2D<float4> SceneAmbientOcclusion : register(t5, space9);
 Texture2D<float> SceneContactShadow : register(t6, space9);
@@ -285,15 +311,21 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         uint valid_work_samples=0u;
 #endif
         const uint sample_count=32u;
-#ifdef HS_LOCAL_PROBE_CAPTURE
-        const HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
-#else
-        const HsLocalProbeBlend local_probe_blend=HsLocalProbePrepareBlend(world,ProbeOptions.w>0.0 && indirect_specular_enabled);
-#endif
         const bool local_diffuse=ProbeOptions.w>0.0 && diffuse_consumed && indirect_diffuse_enabled;
         const bool local_specular=ProbeOptions.w>0.0 && indirect_specular_enabled;
         const bool baseline_needed=!local_specular || (diffuse_consumed && !local_diffuse);
+#ifdef HS_LOCAL_PROBE_CAPTURE
+        const HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
         const float3 diffuse_field=local_diffuse?HsSceneProbeIrradiance(world,irr_n)*HsBsdfInvPi:0;
+#else
+        // One grid cell lookup serves both the specular blend and the diffuse field.
+        HsProbeGridCell sampled_probe_cell=(HsProbeGridCell)0;
+        if(local_specular || local_diffuse) sampled_probe_cell=HsLocateProbeCell(world);
+        HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
+        local_probe_blend.global_weight=1;
+        if(local_specular) local_probe_blend=HsLocalProbePrepareBlend(world,sampled_probe_cell);
+        const float3 diffuse_field=local_diffuse?HsLocalProbeIrradiance(sampled_probe_cell,irr_n,1.0.xxx)*HsBsdfInvPi:0;
+#endif
         const HsBsdfSamplingContext bsdf_sampling=HsBsdfPrepareSampling(closure,v);
         [loop] for(uint index=0u;index<sample_count;++index)
         {
@@ -312,7 +344,8 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             [branch] if(baseline_needed) baseline_sky=EnvironmentSkyRadiance(sample.wi);
             const float3 local_sky=local_specular ?
                 HsSceneProbeRadiance(world,sample.wi,local_probe_blend) : 0.0;
-            float3 diffuse_sky=local_diffuse ? diffuse_field : baseline_sky;
+            // The local diffuse field is constant over the samples, so it scales the sum once after the loop.
+            const float3 diffuse_sky=local_diffuse ? 1.0.xxx : baseline_sky;
             float3 specular_sky=local_specular ? local_sky : baseline_sky;
             float3 weight=abs(dot(n,sample.wi))/sample.pdf;
             if(diffuse_consumed)ambient_diffuse+=sample_diffuse*diffuse_sky*weight;
@@ -325,6 +358,7 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         HsTranslucencyDiagnosticsAdd(23u,sample_count-valid_work_samples);
 #endif
         const float inv_samples=rcp(float(sample_count));
+        if(local_diffuse) ambient_diffuse*=diffuse_field;
         ambient_diffuse*=diffuse_ao*inv_samples;
         ambient_specular*=HsSpecularOcclusion(nv,ao,saturate(closure.roughness))*inv_samples;
         return;

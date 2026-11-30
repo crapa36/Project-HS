@@ -25,28 +25,28 @@ float3 HsLocalProbeProjectedDirection(HsLocalProbeRecord p,float3 worldPosition,
 float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
 {
     const float3 unit_n=normalize(normal);
-    const float3 global_irr=HsProbeIrradiance(unit_n,kernel);
-    if(!c.inside || c.border_fade<=0.0) return global_irr;
+    if(!c.inside || c.border_fade<=0.0) return HsProbeIrradiance(unit_n,kernel);
     float basis[9]; HsProbeShBasis(unit_n,basis);
     [unroll] for(uint k=0;k<9;++k) basis[k]*=kernel[k==0?0:k<4?1:2];
     const float3 local=HsLocalProbeGridIrradiance(c,basis,unit_n);
-    return lerp(global_irr,local,c.border_fade);
+    // The grid interior has unit fade; the global SH only weights the border.
+    if(c.border_fade>=1.0) return local;
+    return lerp(HsProbeIrradiance(unit_n,kernel),local,c.border_fade);
 }
 void HsLocalProbeIrradiancePair(HsProbeGridCell c,float3 normal,out float3 front,out float3 back)
 {
     const float3 unit_n=normalize(normal);
-    const float3 global_front=HsProbeIrradiance(unit_n);
-    const float3 global_back=HsProbeIrradiance(-unit_n);
     if(!c.inside || c.border_fade<=0.0)
     {
-        front=global_front;
-        back=global_back;
+        front=HsProbeIrradiance(unit_n);
+        back=HsProbeIrradiance(-unit_n);
         return;
     }
     float basis[9]; HsProbeShBasis(unit_n,basis);
     HsLocalProbeGridIrradiancePair(c,basis,unit_n,front,back);
-    front=lerp(global_front,front,c.border_fade);
-    back=lerp(global_back,back,c.border_fade);
+    if(c.border_fade>=1.0) return;
+    front=lerp(HsProbeIrradiance(unit_n),front,c.border_fade);
+    back=lerp(HsProbeIrradiance(-unit_n),back,c.border_fade);
 }
 float3 HsLocalProbeIrradiance(float3 world,float3 normal,float3 kernel)
 {
@@ -108,7 +108,8 @@ void HsLocalProbeEvaluateIbl(float3 world,HsProbeGridCell cell,float3 normal,flo
     float total=0;
     if(local_specular && cell.dims.x)
     {
-        const float3 projected_direction=normalize(reflected);
+        // The box projection is invariant to the ray's length, and reflect() of unit vectors is unit.
+        const float3 projected_direction=reflected;
         const uint2 candidates=asuint(HsLocalProbeData[cell.metadata+4u].xy);
         [unroll] for(uint word=0;word<2;++word)
         {
@@ -164,7 +165,8 @@ float3 HsLocalProbeRadiance(float3 world,float3 direction,HsLocalProbeBlend blen
     float3 result=0;
     if(blend.global_weight>0) result=blend.global_weight*HsProbeRadiance(direction);
     if(blend.count==0u) return result;
-    const float3 projected_direction=normalize(direction);
+    // The box projection scales out the ray length; the sampled directions are already unit.
+    const float3 projected_direction=direction;
     [loop] for(uint i=0;i<blend.count;++i)
     {
         const uint id=blend.indices[i];

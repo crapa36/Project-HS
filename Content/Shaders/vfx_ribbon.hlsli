@@ -175,11 +175,19 @@ RibbonOutput RibbonVS(uint vertex : SV_VertexID)
     float4 newer=RibbonSample(slot,header,ordinal>0?ordinal-1:0);
     float4 older=RibbonSample(slot,header,ordinal+1);
     uint physical=(header.x+RibbonHistorySamples-ordinal)%RibbonHistorySamples;
-    uint tick=RibbonHistoryRead.Load(RibbonPointOffset(slot,physical)+16);
     const bool analytic = material.Analytic.z != 0;
-    const float total_arc = RibbonSample(slot,header,0).w;
-    float age = analytic ? (total_arc > 0.000001 ? saturate(sample.w/total_arc) : 1.0-float(ordinal)/float(max(header.y-1,1u)))
-        : float(asuint(material.PreviousEye.w)-tick)/(material.Material.y*60.0);
+    float age;
+    [branch] if (analytic)
+    {
+        // RibbonSample(slot,header,0).w: only the head point's arc length is used.
+        const float total_arc = asfloat(RibbonHistoryRead.Load(RibbonPointOffset(slot,header.x%RibbonHistorySamples)+12));
+        age = total_arc > 0.000001 ? saturate(sample.w/total_arc) : 1.0-float(ordinal)/float(max(header.y-1,1u));
+    }
+    else
+    {
+        const uint tick=RibbonHistoryRead.Load(RibbonPointOffset(slot,physical)+16);
+        age = float(asuint(material.PreviousEye.w)-tick)/(material.Material.y*60.0);
+    }
     if(!analytic && age>1 && ordinal>0)
     {
         uint newer_tick=RibbonHistoryRead.Load(RibbonPointOffset(slot,(physical+1)%RibbonHistorySamples)+16);
@@ -255,7 +263,8 @@ float4 RibbonAddPS(RibbonOutput input) : SV_Target0
 OitOutput RibbonOitPS(RibbonOutput input)
 {
     float4 energy=RibbonEnergy(input);
-    float weight=clamp(pow(energy.a+0.01,3.0)*1e8,1e-2,3e3);
+    const float weight_base=energy.a+0.01;
+    float weight=clamp(weight_base*weight_base*weight_base*1e8,1e-2,3e3);
     OitOutput output;
     const HsVolumetricTransport prefix=HsFogPrefix(input.WorldPosition,input.Position.xy);
     output.Accumulation=float4((prefix.transmittance*energy.rgb+prefix.radiance*energy.a)*weight,

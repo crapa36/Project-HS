@@ -132,7 +132,7 @@ def pass_feature_group(row):
     # Current SceneGeometry preparation is consumed only by SoftwareHybrid GI.
     if name.startswith("SceneGeometry"): return "gi"
     if name.startswith(("RayScene", "RayGeometry", "OpacityMicromap")): return "ray_scene"
-    if name.startswith(("HdrPostSignedCoC", "HdrPostForegroundDilation", "HdrPostDepthOfField")): return "depth_of_field"
+    if name.startswith(("HdrPostSignedCoC", "HdrPostCoCTileMax", "HdrPostForegroundDilation", "HdrPostDepthOfField")): return "depth_of_field"
     if name == "HdrPostMotionBlur": return "motion_blur"
     if name in ("HdrPostColorGrade", "HdrPostLutInitialize"): return "color_grading"
     if name == "HdrPostNearestGuides": return "shared_post_guides"

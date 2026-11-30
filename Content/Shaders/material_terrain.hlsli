@@ -43,8 +43,12 @@ uint TerrainCell(float2 p, uint seed) { return TerrainHash(asuint((int)p.x) ^ Te
 float TerrainNoise(float2 p, uint seed)
 {
     float2 i=floor(p), f=frac(p); float2 u=f*f*f*(f*(f*6-15)+10);
-    return lerp(lerp(TerrainRandom(TerrainCell(i,seed)),TerrainRandom(TerrainCell(i+float2(1,0),seed)),u.x),
-      lerp(TerrainRandom(TerrainCell(i+float2(0,1),seed)),TerrainRandom(TerrainCell(i+1,seed)),u.x),u.y)*2-1;
+    // TerrainCell hashes the row once per corner; both corners of a row share
+    // it, so hash each row once (same integer conversions, bit-identical).
+    const uint x0=asuint((int)i.x),x1=asuint((int)(i.x+1));
+    const uint y0=TerrainHash(asuint((int)i.y))^seed,y1=TerrainHash(asuint((int)(i.y+1)))^seed;
+    return lerp(lerp(TerrainRandom(TerrainHash(x0^y0)),TerrainRandom(TerrainHash(x1^y0)),u.x),
+      lerp(TerrainRandom(TerrainHash(x0^y1)),TerrainRandom(TerrainHash(x1^y1)),u.x),u.y)*2-1;
 }
 float2 TerrainRotate(float2 p,uint r) { return r==0?p:r==1?float2(-p.y,p.x):r==2?-p:float2(p.y,-p.x); }
 float3 TerrainDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
@@ -227,7 +231,9 @@ HsMaterialTerrainResult TerrainSample(
     if(detail_enabled)
     {
         d=TerrainDecode(HsTextureSampleGradPrepared(detail,detail_slot,environment_wrap,float3(uv,layer),dx,dy,detail_state).rg);
-        d=normalize(lerp(float3(0,0,1),d,detail_weight));
+        // Only the slope d.xy/d.z is consumed (TerrainLayer), which a positive
+        // normalize scale leaves unchanged; z>=1-detail_weight keeps it bounded.
+        d=lerp(float3(0,0,1),d,detail_weight);
     }
     n.xy=TerrainRotate(n.xy,(4-rotation)&3);d.xy=TerrainRotate(d.xy,(4-rotation)&3);m.normal=n;m.detail=d;
     m.height=HsTextureSampleGradPrepared(height,height_slot,environment_wrap,float3(uv,layer),dx,dy,height_state).r;return m;
@@ -305,9 +311,11 @@ HsMaterialTerrainResult TerrainLayer(
     float3 hw=w*exp2((float3(x.height,y.height,z.height)-0.5)*4.0);
     hw/=max(dot(hw,float3(1,1,1)),1e-5);
     const float2 n_slope=(x.normal.xy/max(x.normal.z,1e-3))*hw.x+(y.normal.xy/max(y.normal.z,1e-3))*hw.y+(z.normal.xy/max(z.normal.z,1e-3))*hw.z;
-    x.normal=normalize(float3(n_slope,1.0));
+    // EnvTerrain, the only consumer, re-derives the slope xy/z; returning the
+    // z=1 slope form skips a normalize that the division would undo.
+    x.normal=float3(n_slope,1.0);
     const float2 d_slope=(x.detail.xy/max(x.detail.z,1e-3))*hw.x+(y.detail.xy/max(y.detail.z,1e-3))*hw.y+(z.detail.xy/max(z.detail.z,1e-3))*hw.z;
-    x.detail=normalize(float3(d_slope,1.0));
+    x.detail=float3(d_slope,1.0);
     x.roughness=x.roughness*hw.x+y.roughness*hw.y+z.roughness*hw.z;
     x.ao=x.ao*hw.x+y.ao*hw.y+z.ao*hw.z;
     x.height=x.height*hw.x+y.height*hw.y+z.height*hw.z;
@@ -519,8 +527,9 @@ HsMaterialTerrainResult EnvTerrain(
         else if(layer==3u) n.base_color*=float3(.64,.57,.48);
         else n.base_color*=float3(.64,.49,.34);
         m.base_color+=n.base_color*weight;
-        m.normal.xy+=(n.normal.xy/max(n.normal.z,1e-3))*weight;
-        m.detail.xy+=(n.detail.xy/max(n.detail.z,1e-3))*weight;
+        // TerrainLayer returns slope-form vectors (z=1).
+        m.normal.xy+=n.normal.xy*weight;
+        m.detail.xy+=n.detail.xy*weight;
         m.roughness+=n.roughness*weight;m.ao+=n.ao*weight;total+=weight;
         m.height+=n.height*weight;
 #ifdef HS_TERRAIN_PAGE_BAKE
@@ -556,7 +565,7 @@ HsMaterialTerrainResult EnvTerrain(
         [branch] if(distance_squared<1.55)
         {
             const float char_pattern=TerrainNoise(world.xz/.108,seed+4881);
-            const float footprint=max(length(worldDx.xz),length(worldDy.xz));
+            const float footprint=sqrt(max(dot(worldDx.xz,worldDx.xz),dot(worldDy.xz,worldDy.xz)));
             const float detail_weight=1-smoothstep(.011,.039,footprint);
             const float grit=TerrainNoise(world.xz/.023,seed+4883)*detail_weight;
             // Bake the dark crust and fine charcoal grains into the same soil pages.
@@ -641,7 +650,8 @@ float3 TerrainPageDetailCell(Texture2DArray<float4> detail,SamplerState samp,
     uint detail_slot,HsTextureGradState detail_state,uint layer,TerrainCellSample cell,float weight)
 {
     float3 n=TerrainDecode(HsTextureSampleGradPrepared(detail,detail_slot,samp,float3(cell.uv,layer),cell.dx,cell.dy,detail_state).rg);
-    n=normalize(lerp(float3(0,0,1),n,weight));
+    // The caller consumes only the slope xy/z, invariant under normalize.
+    n=lerp(float3(0,0,1),n,weight);
     n.xy=TerrainRotate(n.xy,(4-cell.rotation)&3);
     return n;
 }

@@ -400,6 +400,11 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
         return;
     }
     float transmission = HsBsdfThinTransmissionWeight(surface);
+    // A back light reaches only the thin-transmission lobe; sheen and coat need NoL > 0.
+    if (no_l < 0.0 && transmission <= 0.0)
+    {
+        return;
+    }
     float3 substrate_diffuse = 0.0;
     float3 substrate_specular = 0.0;
     if (no_l > 0.0)
@@ -411,14 +416,18 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
         if (transmission > 0.0)
         {
             const float3 scatter_dir = normalize(light + normal * 0.45);
-            const float wrap_scatter = pow(saturate(dot(view, -scatter_dir)), 4.0) * 0.18 * saturate(1.0 - no_l);
+            const float scatter_cosine = saturate(dot(view, -scatter_dir));
+            const float scatter_squared = scatter_cosine * scatter_cosine;
+            const float wrap_scatter = scatter_squared * scatter_squared * 0.18 * saturate(1.0 - no_l);
             substrate_diffuse += transmission * HsBsdfThinTransmissionColor(surface) * (HsBsdfInvPi * wrap_scatter);
         }
     }
     else
     {
         const float3 back_dir = normalize(light + normal * 0.35);
-        const float view_scatter = pow(saturate(dot(view, -back_dir)), 4.0) * 0.65;
+        const float back_cosine = saturate(dot(view, -back_dir));
+        const float back_squared = back_cosine * back_cosine;
+        const float view_scatter = back_squared * back_squared * 0.65;
         const float back_wrap = saturate((-no_l + 0.25) / 1.25);
         substrate_diffuse = transmission * HsBsdfThinTransmissionColor(surface) *
             (HsBsdfInvPi * (0.75 + view_scatter) * back_wrap / max(-no_l, 0.25));

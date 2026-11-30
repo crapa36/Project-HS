@@ -81,7 +81,9 @@ constexpr std::array kProjectPrograms{
     ProgramOutput{"vfx_flash_vs.dxil", L"VfxFlashVS", L"vs_6_0"},
     ProgramOutput{"vfx_flash_ps.dxil", L"VfxFlashPS", L"ps_6_0"},
     ProgramOutput{"vfx_sprite_oit_ps.dxil", L"VfxSpriteOitPS", L"ps_6_0"},
-    ProgramOutput{"particle_ps.dxil", L"ParticlePS", L"ps_6_0"},
+    ProgramOutput{"particle_billboard_ps.dxil", L"ParticleBillboardPS", L"ps_6_0"},
+    ProgramOutput{"particle_mesh_ps.dxil", L"ParticleMeshPS", L"ps_6_0"},
+    ProgramOutput{"particle_ground_ps.dxil", L"ParticleGroundPS", L"ps_6_0"},
     ProgramOutput{"ribbon_update_cs.dxil", L"RibbonUpdateCS", L"cs_6_0"},
     ProgramOutput{"ribbon_args_cs.dxil", L"RibbonArgsCS", L"cs_6_0"},
     ProgramOutput{"ribbon_vs.dxil", L"RibbonVS", L"vs_6_0"},
@@ -173,7 +175,8 @@ std::span<const ShaderFamily> ShaderFamilies()
         ProgramOutput{"hdr_post_dilate_cs.dxil", L"HdrPostDilateCS", L"cs_6_0"},
         ProgramOutput{"hdr_post_dof_cs.dxil", L"HdrPostDoFCS", L"cs_6_0"},
         ProgramOutput{"hdr_post_lut_init_cs.dxil", L"HdrPostLutInitCS", L"cs_6_0"},
-        ProgramOutput{"hdr_post_grade_cs.dxil", L"HdrPostGradeCS", L"cs_6_0"}};
+        ProgramOutput{"hdr_post_grade_cs.dxil", L"HdrPostGradeCS", L"cs_6_0"},
+        ProgramOutput{"hdr_post_coc_tiles_cs.dxil", L"HdrPostCoCTilesCS", L"cs_6_0"}};
     static constexpr std::array light_list_programs{
         ProgramOutput{"light_list_cs.dxil", L"BuildLightLists", L"cs_6_0"}};
     static constexpr std::array virtual_shadow_programs{

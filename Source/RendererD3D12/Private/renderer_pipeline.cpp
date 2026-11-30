@@ -539,7 +539,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     std::vector<std::byte> vfx_flash_vertex;
     std::vector<std::byte> vfx_flash_pixel;
     std::vector<std::byte> vfx_sprite_oit_pixel;
-    std::vector<std::byte> particle_pixel;
+    std::vector<std::byte> particle_pixel, particle_mesh_pixel, particle_ground_pixel;
     std::vector<std::byte> slime_pixel;
     std::vector<std::byte> fresnel_shell_vertex;
     std::vector<std::byte> fresnel_shell_pixel;
@@ -588,7 +588,9 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
              std::pair{"vfx_flash_vs.dxil", &vfx_flash_vertex},
              std::pair{"vfx_flash_ps.dxil", &vfx_flash_pixel},
              std::pair{"vfx_sprite_oit_ps.dxil", &vfx_sprite_oit_pixel},
-             std::pair{"particle_ps.dxil", &particle_pixel},
+             std::pair{"particle_billboard_ps.dxil", &particle_pixel},
+             std::pair{"particle_mesh_ps.dxil", &particle_mesh_pixel},
+             std::pair{"particle_ground_ps.dxil", &particle_ground_pixel},
              std::pair{"slime_ps.dxil", &slime_pixel},
              std::pair{"fresnel_shell_vs.dxil", &fresnel_shell_vertex},
              std::pair{"fresnel_shell_ps.dxil", &fresnel_shell_pixel},
@@ -1004,8 +1006,14 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         return HResultFailure("Create particle PSO", result);
     }
 
+    auto particle_mesh = particle;
+    particle_mesh.PS = {particle_mesh_pixel.data(), particle_mesh_pixel.size()};
+    result = pipeline_cache.CreateGraphics(&particle_mesh, IID_PPV_ARGS(&particle_mesh_pipeline));
+    if (FAILED(result)) return HResultFailure("Create particle mesh PSO", result);
+
     auto ground_ring = particle;
     ground_ring.VS = {ground_ring_vertex.data(), ground_ring_vertex.size()};
+    ground_ring.PS = {particle_ground_pixel.data(), particle_ground_pixel.size()};
     result = pipeline_cache.CreateGraphics(&ground_ring,
                                                  IID_PPV_ARGS(&ground_ring_pipeline));
     if (FAILED(result))

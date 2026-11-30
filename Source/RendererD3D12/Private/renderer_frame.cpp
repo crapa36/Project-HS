@@ -8789,8 +8789,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             impl_->particle_alive[particle_output_index].resource->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         // Reuse the existing root-constant + draw signature for all exact-size bins.
-        list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), kParticleDrawBinCount,
+        // Bin 0 holds every quad renderer; bins 1.. are renderer-3 meshes with their own PS.
+        list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), 1,
             impl_->indirect_arguments.resource.Get(), 0, nullptr, 0);
+        list->SetPipelineState(impl_->particle_mesh_pipeline.Get());
+        list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), kParticleDrawBinCount - 1u,
+            impl_->indirect_arguments.resource.Get(), kRibbonArgumentStride, nullptr, 0);
         list->SetGraphicsRoot32BitConstant(6, 0, 0);
         if (ground_ring_count != 0)
         {

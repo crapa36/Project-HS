@@ -75,6 +75,51 @@ void HsVirtualShadowRasterClip(float2 pixel, uint pass)
 }
 
 static const uint HsShadowOutside = 0u, HsShadowMissing = 1u, HsShadowReady = 2u;
+bool HsVirtualShadowGatherSamples(uint samples) { return samples == 8u || samples == 12u || samples == 16u; }
+// Gather lanes are lower-left, lower-right, upper-right, upper-left (+Y is the
+// next texel row). A zero caster is cleared depth and always lit, like the taps.
+float HsVirtualShadowGatherLit(float4 caster, uint lane_mask, float reference, float2 slope)
+{
+    const float4 tap = reference - slope.x * float4(0.0, 1.0, 1.0, 0.0) - slope.y * float4(1.0, 1.0, 0.0, 0.0);
+    const float4 lit = max(float4(caster == 0.0), float4(tap >= caster));
+    const float4 weights = float4(lane_mask & 1u, (lane_mask >> 1u) & 1u, (lane_mask >> 2u) & 1u, (lane_mask >> 3u) & 1u);
+    return dot(lit, weights);
+}
+// center_offset is the center texel's (texel + 0.5 - receiver position); slope
+// maps texel steps to receiver depth. Same tap set as HsShadowFilterOffsets.
+float HsVirtualShadowGatherFilter(int2 center, uint samples, float2 inverse_extent,
+    float2 center_offset, float2 slope, float reference, bool root)
+{
+    float sum = 0.0;
+    const uint group_count = samples == 16u ? 6u : 4u;
+    const uint group_base = samples == 16u ? 4u : 0u;
+    [loop] for (uint group = 0u; group < group_count; ++group)
+    {
+        const int4 footprint = HsShadowGatherFootprints[group + group_base];
+        const uint lane_mask = uint(samples == 12u ? footprint.w : footprint.z);
+        const float2 uv = (float2(center + footprint.xy) + 1.0) * inverse_extent;
+        float4 caster;
+        if (root)
+        {
+#if defined(HS_LOCAL_PROBE_CAPTURE)
+            caster = HsShadowRootStatic.GatherRed(LinearClamp, uv);
+#else
+            caster = max(HsShadowRootStatic.GatherRed(LinearClamp, uv), HsShadowRootDynamic.GatherRed(LinearClamp, uv));
+#endif
+        }
+        else
+        {
+#if defined(HS_LOCAL_PROBE_CAPTURE)
+            caster = HsShadowStaticBank.GatherRed(LinearClamp, uv);
+#else
+            caster = HsShadowDynamicBank.GatherRed(LinearClamp, uv);
+#endif
+        }
+        sum += HsVirtualShadowGatherLit(caster, lane_mask,
+            reference - dot(slope, center_offset + float2(footprint.xy)), slope);
+    }
+    return sum;
+}
 uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     out float visibility, out float blend_weight)
 {
@@ -127,7 +172,17 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     float sum = 0.0;
     const float receiver_bias = max(depth.z, map.y * 0.35 * depth.y);
     const uint samples = HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 12u);
-    [loop] for (uint sample_index = 0; sample_index < samples; ++sample_index)
+    // Interior footprints never clamp, so 2x2 gathers return the same texels
+    // as the 8/12/16 point taps with their exact per-texel receiver planes.
+    if (HsVirtualShadowGatherSamples(samples) && all(center - 2 >= origin) && all(center + 2 <= origin + 131))
+    {
+        const float2 slope = depth_gradient * float2(map.y, -map.y) * depth.y;
+        sum = HsVirtualShadowGatherFilter(center, samples, rcp(bank.xy),
+            float2(center - origin) + 0.5 - position, slope, receiver + receiver_bias, false);
+    }
+    else
+    {
+        [loop] for (uint sample_index = 0; sample_index < samples; ++sample_index)
         {
             // Guard texels contain this page's enlarged projection. Never sample
             // a neighboring physical tile, even at floating-point boundaries.
@@ -141,6 +196,7 @@ uint HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
             const float tap_receiver = receiver - dot(depth_gradient, delta) * depth.y;
             sum += caster == 0.0 || tap_receiver + receiver_bias >= caster ? 1.0 : 0.0;
         }
+    }
     visibility = sum / float(samples);
     return HsShadowReady;
 }
@@ -167,22 +223,31 @@ bool HsVirtualShadowLookupRoot(float3 light, float2 depth_gradient, out float vi
     const float receiver_bias=max(HsShadowFloat4(HS_VSM_OFFSET_Depth).z,extent.z*0.35*depth.y);
     const uint samples=HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 12u);
     float sum=0.0;
-    [loop] for(uint sample_index=0;sample_index<samples;++sample_index)
+    if(HsVirtualShadowGatherSamples(samples) && all(center-2>=0) && all(center+2<dimensions))
     {
-        const int2 pixel=center+HsShadowFilterOffsets[sample_index];
-        float caster=0.0;
-        if(all(pixel>=0) && all(pixel<dimensions))
+        const float2 slope=depth_gradient*float2(extent.z,-extent.z)*depth.y;
+        sum=HsVirtualShadowGatherFilter(center,samples,rcp(extent.xy),
+            float2(center)+0.5-position,slope,receiver+receiver_bias,true);
+    }
+    else
+    {
+        [loop] for(uint sample_index=0;sample_index<samples;++sample_index)
         {
-            const float static_caster=HsShadowRootStatic.Load(int3(pixel,0));
+            const int2 pixel=center+HsShadowFilterOffsets[sample_index];
+            float caster=0.0;
+            if(all(pixel>=0) && all(pixel<dimensions))
+            {
+                const float static_caster=HsShadowRootStatic.Load(int3(pixel,0));
 #if defined(HS_LOCAL_PROBE_CAPTURE)
-            caster=static_caster;
+                caster=static_caster;
 #else
-            caster=max(static_caster,HsShadowRootDynamic.Load(int3(pixel,0)));
+                caster=max(static_caster,HsShadowRootDynamic.Load(int3(pixel,0)));
 #endif
+            }
+            const float2 delta=(float2(pixel)+0.5-position)*float2(extent.z,-extent.z);
+            const float tap_receiver=receiver-dot(depth_gradient,delta)*depth.y;
+            sum+=caster==0.0 || tap_receiver+receiver_bias>=caster ? 1.0 : 0.0;
         }
-        const float2 delta=(float2(pixel)+0.5-position)*float2(extent.z,-extent.z);
-        const float tap_receiver=receiver-dot(depth_gradient,delta)*depth.y;
-        sum+=caster==0.0 || tap_receiver+receiver_bias>=caster ? 1.0 : 0.0;
     }
     visibility=sum/float(samples);
     return true;

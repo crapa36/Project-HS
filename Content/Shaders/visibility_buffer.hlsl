@@ -350,6 +350,11 @@ struct HsResolveInstanceParams
     bool previousStaticInstance;
     bool deformedHistory;
     bool computePerVertexHistory;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // Mesh 17/19 card terms shared by all three corners of one card triangle.
+    bool sharedFoliageCard;
+    HsFoliageCard foliageCard;
+#endif
 };
 
 HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsResolveInstanceParams p)
@@ -358,7 +363,10 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
     const InstanceData instance = p.instance;
     uint environment_entry = 0u;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    EnvironmentVertex(input, instance, vertex_id, p.environmentSeed, environment_entry);
+    if (p.sharedFoliageCard)
+        HsFoliageCardVertex(input, vertex_id % 6u, p.foliageCard, environment_entry);
+    else
+        EnvironmentVertex(input, instance, vertex_id, p.environmentSeed, environment_entry);
     corner.material = (p.mesh == 17u || p.mesh == 19u) ? environment_entry : input.Material;
 #else
     corner.material = input.Material;
@@ -399,19 +407,26 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
 #endif
     local_normal *= p.invNormalScale;
     local_tangent *= instance.Scale.xyz;
-    float3 normal = normalize(float3(
+    float3 normal = float3(
         local_normal.x * p.cosineYaw + local_normal.z * p.sineYaw,
         local_normal.y,
-        -local_normal.x * p.sineYaw + local_normal.z * p.cosineYaw));
-    float3 tangent = normalize(float3(
+        -local_normal.x * p.sineYaw + local_normal.z * p.cosineYaw);
+    float3 tangent = float3(
         local_tangent.x * p.cosineYaw + local_tangent.z * p.sineYaw,
         local_tangent.y,
-        -local_tangent.x * p.sineYaw + local_tangent.z * p.cosineYaw));
+        -local_tangent.x * p.sineYaw + local_tangent.z * p.cosineYaw);
     float tangent_handedness = input.Tangent.w * p.handednessScale;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // The bent frame renormalizes both vectors, so wind-deformed corners skip
+    // the pre-normalize (it only falls back to it on a degenerate frame).
     if (p.windDeformed)
-        HsGrassDeformFrame(grass_deformation, normal, tangent, tangent_handedness);
+        HsGrassDeformFrameUnnormalized(grass_deformation, normal, tangent, tangent_handedness);
+    else
 #endif
+    {
+        normal = normalize(normal);
+        tangent = normalize(tangent);
+    }
     corner.clipPosition = mul(float4(world, 1.0), ViewProjection);
     corner.worldPosition = world;
     corner.worldNormal = normal;
@@ -605,6 +620,18 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     }
 #endif
 
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    {
+        // Same gates as EnvironmentVertex's mesh 17/19 card path.
+        const uint foliageMesh = p.instance.Mesh & 255u;
+        const uint foliageCard = indices.x / 6u;
+        p.sharedFoliageCard = (p.instance.Mesh & 0x10000u) == 0u &&
+            (foliageMesh == 17u || foliageMesh == 19u) &&
+            indices.y / 6u == foliageCard && indices.z / 6u == foliageCard;
+        if (p.sharedFoliageCard)
+            p.foliageCard = HsPrepareFoliageCard(foliageMesh, p.environmentSeed, foliageCard);
+    }
+#endif
     const HsResolveCorner c0 = HsEvaluateResolveCorner(input0, indices.x, p);
     const HsResolveCorner c1 = HsEvaluateResolveCorner(input1, indices.y, p);
     const HsResolveCorner c2 = HsEvaluateResolveCorner(input2, indices.z, p);

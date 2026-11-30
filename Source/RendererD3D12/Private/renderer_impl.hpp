@@ -2061,6 +2061,7 @@ struct D3D12Renderer::Impl
     std::array<ComPtr<ID3D12PipelineState>, kAuthoredMaterialNames.size()>
         environment_material_shadow_pipelines;
     ComPtr<ID3D12PipelineState> particle_pipeline;
+    ComPtr<ID3D12PipelineState> particle_mesh_pipeline;
     ComPtr<ID3D12PipelineState> ground_ring_pipeline;
     ComPtr<ID3D12PipelineState> ground_add_pipeline;
     ComPtr<ID3D12PipelineState> owner_mesh_pipeline;

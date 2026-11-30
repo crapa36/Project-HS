@@ -121,13 +121,16 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
         const float normal_weight=(has_normal && dist2>1e-6) ? (dir_dot*dir_dot+0.05) : 1.0;
         const float weight=trilinear_weight*vis*normal_weight;
         const uint first=7u*(node.x+c.dims.x*(node.y+c.dims.y*node.z));
-        float3 front_value=0,back_value=0;
+        float3 front_value=0,back_value=0,odd_value=0;
         [unroll] for(uint block=0;block<7;++block)
         {
             const float4 row=HsLocalProbeData[first+block];
             HsAccumulateProbeShBlock(front_value,row,block,basis,1.0);
-            if(need_back) HsAccumulateProbeShBlock(back_value,row,block,basis,-1.0);
+            // Only band 1 (blocks 0..2) flips under -n: back = front - 2*odd.
+            if(need_back && block==0u) odd_value.x+=row.w*basis[1];
+            else if(need_back && block<3u) HsAccumulateProbeShBlock(odd_value,row,block,basis,1.0);
         }
+        if(need_back) back_value=front_value-2.0*odd_value;
         front_unmasked+=trilinear_weight*front_value;
         if(need_back) back_unmasked+=trilinear_weight*back_value;
         if(weight>0.0)

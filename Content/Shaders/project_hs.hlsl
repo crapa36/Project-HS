@@ -1626,14 +1626,15 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
         const float3 ndc_dy = (projected_dy.xyz - projected.xyz * projected_dy.w) / projected.w;
         const float3 uv_dx = ndc_dx * float3(0.5, -0.5, 1.0);
         const float3 uv_dy = ndc_dy * float3(0.5, -0.5, 1.0);
-        const float2 gradient = HsShadowPlaneGradient(uv_dx, uv_dy);
+        // Receiver slope per atlas UV, hoisted out of the tap loop.
+        const float2 gradient = HsShadowPlaneGradient(uv_dx, uv_dy) / tile.xy;
         float filtered = 0.0;
         const uint samples = uint(ShadowAtlasTexelSize.w);
         [loop] for (uint sample_index = 0; sample_index < samples; ++sample_index)
         {
                 const float2 sample_uv = clamp(
                     atlas_uv + float2(HsShadowFilterOffsets[sample_index]) * ShadowAtlasTexelSize.xy, lower, upper);
-                const float tap_depth = sample.z + dot(gradient, (sample_uv - atlas_uv) / tile.xy);
+                const float tap_depth = sample.z + dot(gradient, sample_uv - atlas_uv);
                 filtered += ShadowMap.SampleCmpLevelZero(ShadowCompare, sample_uv, tap_depth);
         }
         visibility = lerp(visibility, filtered / float(samples), cascade_weights[cascade]);
@@ -1662,8 +1663,9 @@ float3 JellyLighting(float3 base, float3 normal, float3 world, float roughness, 
     const float nv = saturate(dot(normal, view));
     const float nl = dot(normal, light);
     const float visibility = lerp(0.42, 1.0, ShadowVisibility(world,world_dx,world_dy));
-    const float fresnel = 0.035 + 0.965 * pow(1.0 - nv, 5.0);
-    const float thickness = pow(nv, 1.5);
+    const float grazing = 1.0 - nv, grazing2 = grazing * grazing;
+    const float fresnel = 0.035 + 0.965 * (grazing2 * grazing2 * grazing);
+    const float thickness = nv * sqrt(nv);
     const float internal = thickness * (0.05 + 0.15 * saturate(-nl) + charge * 0.45);
     HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(base,normal,roughness,0.0,1.0,1.0);
     surface.normal_is_world=true;
@@ -1794,7 +1796,8 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
             coherent ? world_dx : 0.0.xxx, coherent ? world_dy : 0.0.xxx),1.0);
         return output;
     }
-    float rim = pow(1.0 - saturate(normal.y), 3.0);
+    const float rim_base = 1.0 - saturate(normal.y);
+    float rim = rim_base * rim_base * rim_base;
     float visibility = base.a > 0.0 ? lerp(0.42, 1.0, ShadowVisibility(world,
         coherent ? world_dx : 0.0.xxx, coherent ? world_dy : 0.0.xxx)) : 1.0;
     visibility *= LightingOptions.y > 0.0 ? SceneContactShadow.Load(int3(surface.pixel, 0)) : 1.0;
@@ -2128,6 +2131,14 @@ struct OitOutput
     float4 Revealage : SV_Target1;
 };
 
+// Weighted-blended OIT weight; cubes are explicit multiplies (bases stay positive).
+float HsOitWeight(float alpha, float z)
+{
+    const float coverage = min(1.0, alpha * 10.0) + 0.01;
+    const float depth = 1.0 - z * 0.9;
+    return clamp(coverage * coverage * coverage * 1e8 * (depth * depth * depth), 1e-2, 3e3);
+}
+
 float FlameHash(float2 p)
 {
     return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
@@ -2217,8 +2228,7 @@ OitOutput SlimePS(SceneOutput input)
     // Keep authored opaque features in the depth pass; the jelly body transmits the floor.
     const float alpha = base.a * 0.52;
     const float z = saturate(length(input.WorldPosition - CameraTime.xyz) / 180.0);
-    const float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) *
-        1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    const float weight = HsOitWeight(alpha, z);
     OitOutput output;
     output.Accumulation = float4(color * alpha * weight, alpha * weight);
     output.Revealage = alpha.xxxx;
@@ -2261,6 +2271,13 @@ float GroundMarkerSegmentDistance(float2 p, float2 a, float2 b)
 {
     const float2 segment = b - a;
     return length(p - a - segment * saturate(dot(p - a, segment) / max(dot(segment, segment), 0.000001)));
+}
+
+// Signed angle difference wrapped to [-pi, pi]; equals atan2(sin(delta), cos(delta))
+// up to float rounding without the sin/cos/atan2 round trip.
+float HsWrapAngle(float delta)
+{
+    return delta - 6.28318530718 * round(delta * 0.159154943092);
 }
 
 float GroundExactRingMask(ParticleOutput input, out float gradient_coordinate)
@@ -2368,8 +2385,7 @@ float GroundBossSignatureMask(ParticleOutput input, out float gradient_coordinat
     float gap_coverage = 1.0;
     for (uint gap = 0; gap < input.GapRange.y; ++gap)
     {
-        const float delta = abs(atan2(sin(angle - GroundGapAngles[input.GapRange.x + gap]),
-                                      cos(angle - GroundGapAngles[input.GapRange.x + gap])));
+        const float delta = abs(HsWrapAngle(angle - GroundGapAngles[input.GapRange.x + gap]));
         const float gap_distance = (delta - input.RingGeometry.w) * radius;
         if (gap_distance < 0.0) return 0.0;
         gap_coverage = min(gap_coverage, saturate(gap_distance / aa));
@@ -2425,8 +2441,7 @@ float GroundBrokenHexMask(ParticleOutput input, out float gradient_coordinate)
     const float aa = max(fwidth(p.x) + fwidth(p.y), 0.0001) * 0.5;
     gradient_coordinate = 1.0;
     if (radial > gameplay_radius) return 0.0;
-    const float angle_to_break = atan2(sin(atan2(p.y, p.x) - break_direction),
-                                       cos(atan2(p.y, p.x) - break_direction));
+    const float angle_to_break = HsWrapAngle(atan2(p.y, p.x) - break_direction);
     float hex_distance = 1000000.0;
     [unroll] for (uint segment = 0; segment < 6; ++segment)
     {
@@ -2561,10 +2576,13 @@ float GroundClosedCrownMask(ParticleOutput input, out float gradient_coordinate)
     return rim * pulse;
 }
 
-OitOutput ParticlePS(ParticleOutput input)
+// Each particle PSO passes a literal renderer class, so DXC folds the branches it
+// can never take and only the mesh PSO pays the light-list register budget.
+OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
 {
+    const bool mesh = mesh_renderer && renderer == 3u;
     float mask = 1.0;
-    if (input.Renderer == 0)
+    if (renderer == 0)
     {
         if (input.Primitive == 17)
         {
@@ -2584,7 +2602,7 @@ OitOutput ParticlePS(ParticleOutput input)
             mask = VfxMasks.Sample(MaterialSampler, float3(mask_uv, input.Sprite));
         }
     }
-    else if (input.Renderer == 1)
+    else if (renderer == 1)
     {
         float2 p = input.LocalUv;
         if (input.Primitive == 38)
@@ -2703,8 +2721,7 @@ OitOutput ParticlePS(ParticleOutput input)
             float gap_coverage = 1.0;
             for (uint gap = 0; gap < input.GapRange.y; ++gap)
             {
-                const float delta = abs(atan2(sin(angle - GroundGapAngles[input.GapRange.x + gap]),
-                                             cos(angle - GroundGapAngles[input.GapRange.x + gap])));
+                const float delta = abs(HsWrapAngle(angle - GroundGapAngles[input.GapRange.x + gap]));
                 const float gap_distance = (delta - input.RingGeometry.w) * radius;
                 if (gap_distance < 0.0) discard;
                 gap_coverage = min(gap_coverage, saturate(gap_distance / aa));
@@ -2754,8 +2771,7 @@ OitOutput ParticlePS(ParticleOutput input)
             float gap_coverage = 1.0;
             for (uint gap = 0; gap < input.GapRange.y; ++gap)
             {
-                float delta = abs(atan2(sin(angle - GroundGapAngles[input.GapRange.x + gap]),
-                                       cos(angle - GroundGapAngles[input.GapRange.x + gap])));
+                float delta = abs(HsWrapAngle(angle - GroundGapAngles[input.GapRange.x + gap]));
                 float gap_distance = (delta - input.RingGeometry.w) * radius;
                 if (gap_distance < 0.0) discard;
                 gap_coverage = min(gap_coverage, saturate(gap_distance / aa));
@@ -2913,7 +2929,7 @@ OitOutput ParticlePS(ParticleOutput input)
         }
         }
     }
-    else if (input.Renderer == 2)
+    else if (renderer == 2)
     {
         float half_width = input.Primitive == 16
             ? lerp(0.08, 0.68, saturate(input.LocalUv.y * 0.5 + 0.5))
@@ -2950,27 +2966,29 @@ OitOutput ParticlePS(ParticleOutput input)
         float core = saturate(1.0 - abs(input.LocalUv.x) * 1.7) * saturate(input.LocalUv.y * 0.5 + 0.5);
         input.Color.rgb = lerp(float3(4.2, 0.12, 0.01), float3(7.0, 2.2, 0.18), core);
     }
-    if (input.Renderer == 3 && input.AuthoredBallistic != 0)
+    if (mesh && input.AuthoredBallistic != 0)
     {
         const float4 gradient = SampleVfxGradient(input.GroundGradient.x, input.Progress);
         input.Color = float4(gradient.rgb * input.GroundGradient.y, gradient.a * input.Color.a);
     }
     float alpha = input.Color.a * mask;
-    if (input.Renderer == 3)
+    if (mesh)
     {
         float3 view_direction = normalize(CameraTime.xyz - input.WorldPosition);
         if (input.Primitive == 11)
         {
-            float fresnel = pow(1.0 - saturate(abs(dot(input.Normal, view_direction))), 1.5);
-            alpha *= 0.25 + 0.75 * fresnel;
+            float fresnel_base = 1.0 - saturate(abs(dot(input.Normal, view_direction)));
+            alpha *= 0.25 + 0.75 * (fresnel_base * sqrt(fresnel_base));
         }
+        // Lighting never feeds alpha; reject before the light-list walk.
+        clip(alpha - 0.001);
         HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(input.Color.rgb,normalize(input.Normal),1.0,0.0,1.0,1.0);
         surface.normal_is_world=true;
         input.Color.rgb=(input.Color.rgb*0.35)+HsLightListEvaluate(surface,input.WorldPosition,
             CameraTime.xyz,1.0,HsLightAllMask,true)*0.65;
     }
     clip(alpha - 0.001);
-    if (input.Renderer == 0 || input.Renderer == 3)
+    if (renderer == 0 || mesh)
     {
         float2 screen_uv = input.Position.xy / ScreenSize.xy;
         const HsSurfaceSample surface = HsLoadSurface(screen_uv);
@@ -2984,13 +3002,30 @@ OitOutput ParticlePS(ParticleOutput input)
     }
     float linear_depth = length(input.WorldPosition - CameraTime.xyz);
     float z = saturate(linear_depth / 180.0);
-    float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) *
-                         1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    float weight = HsOitWeight(alpha, z);
     OitOutput output;
     output.Accumulation = float4(HsFogSurface(input.Color.rgb, input.WorldPosition,
         input.Position.xy) * alpha * weight, alpha * weight);
     output.Revealage = alpha.xxxx;
     return output;
+}
+
+// Pool quads (bin 0): camera sprites, ground decals and segments; never renderer 3.
+OitOutput ParticleBillboardPS(ParticleOutput input)
+{
+    return ShadeParticle(input, input.Renderer, false);
+}
+
+// Pool meshes (bins 1..8): ParticleDrawBin routes every renderer-3 particle here.
+OitOutput ParticleMeshPS(ParticleOutput input)
+{
+    return ShadeParticle(input, 3u, true);
+}
+
+// Persistent ground outputs: GroundRingVS always emits renderer 1.
+OitOutput ParticleGroundPS(ParticleOutput input)
+{
+    return ShadeParticle(input, 1u, false);
 }
 
 float4 GroundAddPS(ParticleOutput input) : SV_Target0
@@ -3033,7 +3068,8 @@ OitOutput OwnerMeshPS(ParticleOutput input)
 
     const float3 normal = normalize(input.Normal);
     const float3 view_direction = normalize(CameraTime.xyz - input.WorldPosition);
-    const float fresnel = pow(1.0 - saturate(abs(dot(normal, view_direction))), 1.5);
+    const float fresnel_base = 1.0 - saturate(abs(dot(normal, view_direction)));
+    const float fresnel = fresnel_base * sqrt(fresnel_base);
     const float3 base=gradient.rgb*input.GroundGradient.y;
     HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(base,normal,1.0,0.0,1.0,1.0);
     surface.normal_is_world=true;
@@ -3042,8 +3078,7 @@ OitOutput OwnerMeshPS(ParticleOutput input)
         base*fresnel*input.SegmentMetadata.x;
     const float linear_depth = length(input.WorldPosition - CameraTime.xyz);
     const float z = saturate(linear_depth / 180.0);
-    const float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) *
-                              1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    const float weight = HsOitWeight(alpha, z);
     OitOutput output;
     output.Accumulation = float4(HsFogSurface(color, input.WorldPosition, input.Position.xy) * alpha * weight,
         alpha * weight);
@@ -3081,14 +3116,18 @@ float4 CompositePS(FullScreenOutput input) : SV_Target0
     offset *= smoothstep(0.0,0.04,min(border.x,border.y));
     float2 warped_uv = saturate(input.Uv + offset);
     // Reject displaced samples which cross foreground geometry in front of the distortion.
-    const HsSurfaceSample warped_surface = HsLoadSurface(warped_uv);
     float visibility = 1.0;
-    if (HsSurfaceValid(warped_surface) && vectors.w > 0.0)
+    // Undistorted pixels never read the warped surface; skip its depth/metadata loads.
+    [branch] if (vectors.w > 0.0)
     {
-        const float3 warped_world = HsSurfaceWorldPosition(warped_surface);
-        const float warped_depth = dot(warped_world-CameraTime.xyz,CameraForwardSoftness.xyz);
-        const float source_depth = vectors.z/vectors.w;
-        visibility = saturate((warped_depth-source_depth)/0.35);
+        const HsSurfaceSample warped_surface = HsLoadSurface(warped_uv);
+        if (HsSurfaceValid(warped_surface))
+        {
+            const float3 warped_world = HsSurfaceWorldPosition(warped_surface);
+            const float warped_depth = dot(warped_world-CameraTime.xyz,CameraForwardSoftness.xyz);
+            const float source_depth = vectors.z/vectors.w;
+            visibility = saturate((warped_depth-source_depth)/0.35);
+        }
     }
     warped_uv = saturate(input.Uv + offset*visibility);
     uint hdr_width, hdr_height, accumulation_width, accumulation_height;
@@ -3166,8 +3205,7 @@ OitOutput FresnelShellPS(FresnelShellOutput input)
     clip(alpha - 0.001);
     const float3 color = shell.Color.rgb * gradient.rgb * shell.Geometry.w;
     const float z = saturate(length(input.WorldPosition - CameraTime.xyz) / 180.0);
-    const float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) *
-        1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    const float weight = HsOitWeight(alpha, z);
     OitOutput output;
     output.Accumulation = float4(HsFogSurface(color, input.WorldPosition, input.Position.xy) * alpha * weight,
         alpha * weight);
@@ -3428,14 +3466,18 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
         float mask = VfxAuthoredMask.Sample(LinearClamp, float3(p * 0.5 + 0.5, input.ShapeMask.y));
         coverage *= lerp(1.0, mask, input.Detail.x);
     }
-    float2 screen_uv = input.Position.xy * ScreenSize.zw;
-    const HsSurfaceSample surface = HsLoadSurface(screen_uv);
-    if (HsSurfaceValid(surface))
+    // Zero coverage stays zero under the soft-depth factor; skip its surface loads.
+    [branch] if (coverage != 0.0)
     {
-        float3 scene_world = HsSurfaceWorldPosition(surface);
-        float scene_depth = dot(scene_world - CameraTime.xyz, CameraForwardSoftness.xyz);
-        float flash_depth = dot(input.WorldPosition - CameraTime.xyz, CameraForwardSoftness.xyz);
-        coverage *= saturate((scene_depth - flash_depth) / CameraForwardSoftness.w);
+        float2 screen_uv = input.Position.xy * ScreenSize.zw;
+        const HsSurfaceSample surface = HsLoadSurface(screen_uv);
+        if (HsSurfaceValid(surface))
+        {
+            float3 scene_world = HsSurfaceWorldPosition(surface);
+            float scene_depth = dot(scene_world - CameraTime.xyz, CameraForwardSoftness.xyz);
+            float flash_depth = dot(input.WorldPosition - CameraTime.xyz, CameraForwardSoftness.xyz);
+            coverage *= saturate((scene_depth - flash_depth) / CameraForwardSoftness.w);
+        }
     }
     return float4(HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) *
         input.Color.a * coverage, 0.0);
@@ -3490,13 +3532,17 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
         const float3 forward = LodViewForward.xyz;
         const float3 right = LodViewRight.xyz;
         const float3 up = LodViewUp.xyz;
-        // Shadow palette colors the scattering; only baked emissive follows the hot gradient.
-        const float3 scattering=HsLightListSixWay(input.WorldPosition,right,up,forward,
-            positive.rgb,negative.rgb,HsLightAllMask,false);
-        color = ((input.Color.rgb * 0.18) + input.Color.rgb * scattering +
-                 gradient.rgb * input.Gradient.y * negative.a) * detail;
         // Artistic mask modulates RGB only; baked positive alpha is the smoke silhouette.
         alpha *= positive.a * input.SurfaceData.y;
+        // Final alpha is saturated after non-negative fades, so a non-positive
+        // value here writes zero whatever the color: skip the six-way light walk.
+        // Shadow palette colors the scattering; only baked emissive follows the hot gradient.
+        float3 scattering = 0.0;
+        [branch] if (alpha * (1.0 - smoothstep(0.72, 1.0, age)) > 0.0)
+            scattering=HsLightListSixWay(input.WorldPosition,right,up,forward,
+                positive.rgb,negative.rgb,HsLightAllMask,false);
+        color = ((input.Color.rgb * 0.18) + input.Color.rgb * scattering +
+                 gradient.rgb * input.Gradient.y * negative.a) * detail;
     }
     else
     {
@@ -3528,18 +3574,22 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
         alpha *= coverage * input.SurfaceData.y * detail;
     }
     alpha *= 1.0 - smoothstep(0.72, 1.0, age);
-    const float2 screen_uv = input.Position.xy * ScreenSize.zw;
-    const HsSurfaceSample surface = HsLoadSurface(screen_uv);
-    if (HsSurfaceValid(surface))
+    // The soft-depth factor is in [0, 1] and alpha is saturated below.
+    [branch] if (alpha > 0.0)
     {
-        const float3 scene = HsSurfaceWorldPosition(surface);
-        const float scene_depth = dot(scene - CameraTime.xyz, CameraForwardSoftness.xyz);
-        const float sprite_depth = dot(input.WorldPosition - CameraTime.xyz, CameraForwardSoftness.xyz);
-        alpha *= saturate((scene_depth - sprite_depth) / CameraForwardSoftness.w);
+        const float2 screen_uv = input.Position.xy * ScreenSize.zw;
+        const HsSurfaceSample surface = HsLoadSurface(screen_uv);
+        if (HsSurfaceValid(surface))
+        {
+            const float3 scene = HsSurfaceWorldPosition(surface);
+            const float scene_depth = dot(scene - CameraTime.xyz, CameraForwardSoftness.xyz);
+            const float sprite_depth = dot(input.WorldPosition - CameraTime.xyz, CameraForwardSoftness.xyz);
+            alpha *= saturate((scene_depth - sprite_depth) / CameraForwardSoftness.w);
+        }
     }
     alpha = saturate(alpha);
     const float z = saturate(length(input.WorldPosition - CameraTime.xyz) / 180.0);
-    const float weight = clamp(pow(min(1.0, alpha * 10.0) + 0.01, 3.0) * 1e8 * pow(1.0 - z * 0.9, 3.0), 1e-2, 3e3);
+    const float weight = HsOitWeight(alpha, z);
     OitOutput output;
     output.Accumulation = float4(HsFogSurface(color, input.WorldPosition, input.Position.xy) * alpha * weight,
         alpha * weight);
@@ -3842,16 +3892,22 @@ float4 VfxDistortionPS(VfxDistortionOutput input) : SV_Target0
             for (uint gap = 0; gap < input.GapRange.y; ++gap)
             {
                 const float authored = GroundGapAngles[input.GapRange.x+gap];
-                const float delta = abs(atan2(sin(angle-authored),cos(angle-authored)));
+                const float delta = abs(HsWrapAngle(angle-authored));
                 if (delta < input.Geometry.z) discard;
                 coverage *= saturate((delta-input.Geometry.z)*max(distance_world,.001)/aa);
             }
         }
     }
     else if(shape == 0)
-        coverage *= exp(-pow((r-lerp(.12,.86,age))*12,2));
+    {
+        const float band = (r-lerp(.12,.86,age))*12;
+        coverage *= exp(-band*band);
+    }
     else if(shape == 1 || shape == 2)
-        coverage *= exp(-pow((r-lerp(.08,.7,age))*6,2));
+    {
+        const float band = (r-lerp(.08,.7,age))*6;
+        coverage *= exp(-band*band);
+    }
     else if(shape == 3)
         coverage *= saturate(.8+.2*input.Local.x);
     else

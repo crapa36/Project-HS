@@ -80,9 +80,21 @@ void RequestBits(uint word, uint mask)
     if (word < 64u) InterlockedOr(FeedbackRequests[word], mask, ignored);
     else Requests.InterlockedOr(word * 4u, mask, ignored);
 }
-void Request(uint entry)
+// Coherent receiver tiles map to a few request words. Merge lanes sharing a word
+// before one groupshared OR; OR is order independent, so the flushed map is unchanged.
+void WaveRequest(uint entry)
 {
-    if (entry != 0xffffffffu) RequestBits(entry >> 5u, 1u << (entry & 31u));
+    if (entry == 0xffffffffu) return;
+    const uint word = entry >> 5u, bit = 1u << (entry & 31u);
+    [loop] for (;;)
+    {
+        if (WaveReadLaneFirst(word) == word)
+        {
+            const uint bits = WaveActiveBitOr(bit);
+            if (WaveIsFirstLane()) RequestBits(word, bits);
+            break;
+        }
+    }
 }
 void FlushFeedbackRequests(uint lane)
 {
@@ -207,6 +219,8 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     if (Options.y == 0u) return;
     const uint paged_levels = RootOptions.w != 0u ? 2u : 3u;
     BeginFeedbackRequests(lane);
+    // Collect this texel's (at most three) entries, then merge them across the wave.
+    uint coarse_request = 0xffffffffu, fine_request = 0xffffffffu, blend_request = 0xffffffffu;
     if (tid.x < Limits.z && tid.y < Limits.w)
     {
         const float depth = ReceiverDepth.Load(int3(tid.xy, 0));
@@ -217,24 +231,28 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             if (abs(position.w) > 1e-8 && all(isfinite(position)))
             {
                 const float3 light = LightPosition(position.xyz / position.w + ViewOrigin.xyz);
-                if(BakedDepth.z!=0.0 && paged_levels==3u) Request(EntryForKey(int2(floor(light.xy/Clipmaps[2].x)),2u));
+                if(BakedDepth.z!=0.0 && paged_levels==3u) coarse_request = EntryForKey(int2(floor(light.xy/Clipmaps[2].x)),2u);
                 [unroll(3)] for (uint level = 0; level < paged_levels; ++level)
                 {
-                    const uint entry = EntryForKey(int2(floor(light.xy / Clipmaps[level].x)), level);
+                    const float2 cell_world = light.xy / Clipmaps[level].x;
+                    const uint entry = EntryForKey(int2(floor(cell_world)), level);
                     if (entry != 0xffffffffu)
                     {
-                        Request(entry);
-                        const float2 cell = light.xy / Clipmaps[level].x - float2(Windows[level].xy);
+                        fine_request = entry;
+                        const float2 cell = cell_world - float2(Windows[level].xy);
                         const float edge = min(min(cell.x, cell.y), min(Windows[level].z - cell.x, Windows[level].z - cell.y));
                         const float blend_pages = max(1.0, float(Windows[level].z) * 0.125);
                         if (level + 1u < paged_levels && edge < blend_pages)
-                            Request(EntryForKey(int2(floor(light.xy / Clipmaps[level + 1u].x)), level + 1u));
+                            blend_request = EntryForKey(int2(floor(light.xy / Clipmaps[level + 1u].x)), level + 1u);
                         break;
                     }
                 }
             }
         }
     }
+    WaveRequest(coarse_request);
+    WaveRequest(fine_request);
+    WaveRequest(blend_request);
     // One GPU thread per transparent/volumetric AABB, independent of opaque HZB.
     const uint receiver = tid.y * ((Limits.z + 7u) & ~7u) + tid.x;
     // The fixed root covers the full fog frustum. Visible surfaces and bounded volumes still request fine pages.
@@ -333,6 +351,40 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         }
     }
 }
+// Scatter reserves slots on a handful of per-segment counters. One atomic per
+// counter present in the wave hands out the same contiguous slot ranges.
+uint WaveCounterSlot(uint address)
+{
+    uint slot = 0u;
+    [loop] for (;;)
+    {
+        if (WaveReadLaneFirst(address) == address)
+        {
+            uint base = 0u;
+            const uint count = WaveActiveCountBits(true);
+            if (WaveIsFirstLane()) CommandCounts.InterlockedAdd(address, count, base);
+            slot = WaveReadLaneFirst(base) + WavePrefixCountBits(true);
+            break;
+        }
+    }
+    return slot;
+}
+void WaveCommandCountMax(uint address, uint value)
+{
+    [loop] for (;;)
+    {
+        if (WaveReadLaneFirst(address) == address)
+        {
+            const uint maximum = WaveActiveMax(value);
+            if (WaveIsFirstLane())
+            {
+                uint ignored;
+                IndexedCommands.InterlockedMax(address, maximum, ignored);
+            }
+            break;
+        }
+    }
+}
 void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
 {
     const PageEntry page = PageTable[entry];
@@ -348,8 +400,7 @@ void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
     }
     // Admission completes globally before scatter. Rejected pages emit no
     // commands, so every remaining page fits completely in every segment.
-    uint slot;
-    CommandCounts.InterlockedAdd(segment * 4u, 1u, slot);
+    const uint slot = WaveCounterSlot(segment * 4u);
     const uint segment_offset = segment * 32u;
     const uint first = CommandSegments.Load(segment_offset);
     const uint capacity = CommandSegments.Load(segment_offset + 4u);
@@ -367,10 +418,7 @@ void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
     record.page_entry = entry; record.layer = layer; record.draw_group = caster.properties.y; record.reserved = 0;
     DrawRecords[record_index] = record;
     if (CommandSegments.Load(segment_offset + 24u) == 0u)
-    {
-        uint ignored;
-        IndexedCommands.InterlockedMax(first * 24u + 8u, slot + 1u, ignored);
-    }
+        WaveCommandCountMax(first * 24u + 8u, slot + 1u);
     else MeshCommands.Store4(record_index * 16u,
         uint4(0x80000000u | record_index, CommandSegments.Load(segment_offset + 20u), 1u, 1u));
 }
@@ -443,7 +491,8 @@ void AdmitCS(uint segment : SV_GroupIndex)
             const uint first_entry = word * 32u + half_word;
             uint cost[16];
             [unroll] for (uint bit = 0; bit < 16u; ++bit)
-                cost[bit] = segment < Frame.w && first_entry + bit < Counts.z
+                // Only pending bits ever read their cost; pending never gains bits.
+                cost[bit] = segment < Frame.w && (pending & (1u << bit)) != 0u && first_entry + bit < Counts.z
                     ? PageDrawCounts.Load(PageDrawCountOffset(first_entry + bit, segment)) : 0u;
             while (pending)
             {
@@ -527,8 +576,7 @@ void CullCS(uint3 tid : SV_DispatchThreadID)
         const uint segment_offset = (Frame.w + group) * 32u;
         const uint first = CommandSegments.Load(segment_offset);
         const uint capacity = CommandSegments.Load(segment_offset + 4u);
-        uint slot;
-        CommandCounts.InterlockedAdd((RootOptions.w + group) * 4u, 1u, slot);
+        const uint slot = WaveCounterSlot((RootOptions.w + group) * 4u);
         if (slot >= capacity || first >= Counts.x || slot >= Counts.x - first)
         {
             uint ignored; InterlockedOr(PageTable[Counts.z].flags, 8u, ignored);
@@ -559,10 +607,8 @@ void CullCS(uint3 tid : SV_DispatchThreadID)
             for (uint layer = 0u; layer < 2u; ++layer)
             {
                 if (layer == 0u && (page.flags & 2u) == 0u) continue;
-                uint ignored;
-                const uint count_offset = (Frame.w + layer) * 4u;
-                CommandCounts.InterlockedAdd(count_offset, 1u, ignored);
-                const uint offset = (layer * Counts.w + ignored) * 20u;
+                const uint slot = WaveCounterSlot((Frame.w + layer) * 4u);
+                const uint offset = (layer * Counts.w + slot) * 20u;
                 ClearCommands.Store(offset, entry);
                 ClearCommands.Store4(offset + 4u, uint4(3u, 1u, 0u, 0u));
             }

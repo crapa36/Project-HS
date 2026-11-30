@@ -38,14 +38,16 @@
  X(ForegroundRadius,10,Texture2D<float>,DXGI_FORMAT_R32_FLOAT) \
  X(GradeLut,11,Texture3D<float4>,DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(OpaqueNormal,12,Texture2D<float2>,DXGI_FORMAT_R16G16_SNORM) \
- X(DisplayNormal,13,Texture2D<float2>,DXGI_FORMAT_R16G16_FLOAT)
+ X(DisplayNormal,13,Texture2D<float2>,DXGI_FORMAT_R16G16_FLOAT) \
+ X(CoCTileMax,14,Texture2D<float>,DXGI_FORMAT_R32_FLOAT) /* per 8x8 output tile: max near radius, 0 if none. */
 #define HS_HDR_POST_UAVS(X) \
  X(ColorOutput,0,RWTexture2D<float4>,DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(GuideOutput,1,RWTexture2D<float4>,DXGI_FORMAT_R32G32B32A32_FLOAT) \
  X(CoCOutput,2,RWTexture2D<float>,DXGI_FORMAT_R32_FLOAT) \
  X(ForegroundOutput,3,RWTexture2D<float>,DXGI_FORMAT_R32_FLOAT) \
  X(LutOutput,4,RWTexture3D<float4>,DXGI_FORMAT_R16G16B16A16_FLOAT) \
- X(NormalOutput,5,RWTexture2D<float2>,DXGI_FORMAT_R16G16_FLOAT)
+ X(NormalOutput,5,RWTexture2D<float2>,DXGI_FORMAT_R16G16_FLOAT) \
+ X(CoCTileOutput,6,RWTexture2D<float>,DXGI_FORMAT_R32_FLOAT)
 
 #ifdef HS_HDR_POST_NATIVE
 #define HS_HDR_POST_TYPE_Matrix DirectX::XMFLOAT4X4
