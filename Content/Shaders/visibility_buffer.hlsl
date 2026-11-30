@@ -147,6 +147,12 @@ void ClearVisibilityCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
 
     HsVisibilityWrite[pixel] = uint2(HsVisibilityInvalid, HsVisibilityInvalid);
     HsFrontFaceWrite[pixel] = 0u;
+    // Surface planes: ClassifyScatterCS clears uncovered pixels and
+    // Material.Resolve writes (or clears, on rejection) every classified one.
+}
+
+void HsClearSurfacePixel(uint2 pixel)
+{
     HsSurfaceBaseWrite[pixel] = 0.0;
     HsSurfaceNormalWrite[pixel] = 0.0;
     HsSurfaceMetaWrite[pixel] = 0u;
@@ -475,12 +481,18 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
         visibility.y < geometry.FirstIndex / 3u ||
         visibility.y - geometry.FirstIndex / 3u >= geometry.IndexCount / 3u ||
         !HsRasterRefIndexValid(geometry, record))
+    {
+        HsClearSurfacePixel(pixel);
         return;
+    }
     const StaticDrawRef draw =
         HsLoadRasterRef(record.refSource, record.visibleRefIndex);
     if (draw.InstanceIndex != record.instanceIndex ||
         draw.InstanceGeneration != record.instanceGeneration)
+    {
+        HsClearSurfacePixel(pixel);
         return;
+    }
 
     uint4 sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3;
     const bool staticSource = HsRasterSourceIsStatic(record.refSource);
@@ -490,7 +502,10 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     else
         sceneSlotValid = HsGpuSceneSlotValid(HsDynamicScene, draw.InstanceIndex, sceneHeader0, sceneHeader1, sceneHeader2, sceneHeader3);
     if (!sceneSlotValid)
+    {
+        HsClearSurfacePixel(pixel);
         return;
+    }
 
     const uint descriptors = 1u + geometry.PageSlot * 4u;
     const uint indexByteOffset = visibility.y * 12u;
@@ -500,7 +515,10 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     uint2 material_bindings;
     if (!HsClassifiedMaterialVariant(record, geometry, input0.Material, classifiedVariant, material_bindings) ||
         classifiedVariant != variant)
+    {
+        HsClearSurfacePixel(pixel);
         return;
+    }
     const SceneInput input1 = LoadGeometryVertex(descriptors, indices.y);
     const SceneInput input2 = LoadGeometryVertex(descriptors, indices.z);
 
@@ -598,7 +616,10 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     const HsTriangleSample sample = HsSampleTriangle(
         c0.clipPosition, c1.clipPosition, c2.clipPosition, sampleNdc, extent);
     if (!sample.valid)
+    {
+        HsClearSurfacePixel(pixel);
         return;
+    }
 
     SceneOutput input = (SceneOutput)0;
     input.Position = float4((float2)pixel + 0.5,
@@ -684,10 +705,18 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     const bool front = HsFrontFace[pixel] != 0u;
 #ifdef HS_GENERATED_CHARACTER_MATERIAL
     if (variant < HsCharacterVisibilityVariantBegin || !HsCharacterOpaqueOrdinalValid(variant - HsCharacterVisibilityVariantBegin) ||
-        input.MaterialId != HsCharacterMaterialIdBase + variant - HsCharacterVisibilityVariantBegin) return;
+        input.MaterialId != HsCharacterMaterialIdBase + variant - HsCharacterVisibilityVariantBegin)
+    {
+        HsClearSurfacePixel(pixel);
+        return;
+    }
     const GBufferOutput surface = HsCharacterEvaluateSceneSurface(input, front, gradients);
 #else
-    if (variant >= HsCharacterVisibilityVariantBegin) return;
+    if (variant >= HsCharacterVisibilityVariantBegin)
+    {
+        HsClearSurfacePixel(pixel);
+        return;
+    }
     const GBufferOutput surface = HsEvaluateSceneSurface(input, front, false, gradients, record.materialWord);
 #endif
     HsSurfaceBaseWrite[pixel] = surface.BaseColor;

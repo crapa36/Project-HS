@@ -4300,6 +4300,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto instance_index = reference.instance_index | (immutable ? 0x80000000u : 0u);
             caster.skin = hero;
             caster.wind = HasEnvironmentWind(source.mesh, source.environment_variant);
+            caster.wind_capable = caster.wind;
             auto *base = immutable ? &static_draws.shadow_bases[ref_index] : nullptr;
             if (hero && qualified_surface)
             {
@@ -4330,7 +4331,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     if (base) *base = {caster.current_bounds, cut_revision, true};
                 }
             }
-            if (caster.wind) caster.current_bounds.w += grass_visibility_radius;
+            if (caster.wind_capable) caster.current_bounds.w += grass_visibility_radius;
             caster.current_revisions = immutable ? source.revisions
                 : impl_->dynamic_scene_slots.Revisions(reference.instance_index);
             caster.current_cut_revision = cut_revision;
@@ -4454,7 +4455,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                         source.position.z - sine * sx + cosine * sz, sphere[3] * maximum_scale}, cut_revision, true};
                 }
                 caster.current_bounds = base.sphere;
-                if (caster.wind) caster.current_bounds.w += grass_visibility_radius;
+                if (caster.wind_capable) caster.current_bounds.w += grass_visibility_radius;
                 caster.current_cut_revision = cut_revision;
                 const bool terrain = source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch;
                 const UINT ordinal = environment ? render_data::EnvironmentGeometryMaterialOrdinal(bucket / 3)
@@ -4495,6 +4496,45 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 for(std::size_t i=0;i<previous_static_batch->keys.size();++i)
                     if(!static_indices.contains(previous_static_batch->keys[i])) removed_static_indices.push_back(i);
 
+        }
+        // Distant wind ground cover joins the cached static shadow layer in its rest
+        // pose (the shadow VS freezes wind on static-layer draws). Only cover near the
+        // clipmap center keeps a swaying dynamic shadow. Hysteresis and a 1 m move
+        // threshold bound reclassification, which invalidates the pages it touches.
+        {
+            DirectX::XMFLOAT3 center{};
+            DirectX::XMStoreFloat3(&center, target);
+            const float outer = cascade_extents[0] * 0.5f, inner = outer * 0.75f;
+            auto &last = owned_view.wind_shadow_center;
+            const float mx = center.x - last.x, mz = center.z - last.y;
+            const bool shared_batch = static_shadow_batch == previous_static_batch;
+            if (!shared_batch || !owned_view.wind_shadow_center_valid || mx * mx + mz * mz >= 1.0f)
+            {
+                bool private_batch = !shared_batch;
+                for (std::size_t index = 0; index < static_shadow_batch->records.size(); ++index)
+                {
+                    const auto &record = static_shadow_batch->records[index];
+                    if (!record.wind_capable) continue;
+                    const float dx = record.current_bounds.x - center.x, dz = record.current_bounds.z - center.z;
+                    const float distance_squared = dx * dx + dz * dz;
+                    // Not "near": Windows headers define near/far as macros.
+                    const bool sways = record.wind ? distance_squared <= outer * outer
+                                                   : distance_squared < inner * inner;
+                    if (sways == record.wind) continue;
+                    if (!private_batch)
+                    {
+                        static_shadow_batch = std::make_shared<Impl::StaticShadowCasterBatch>(*static_shadow_batch);
+                        static_shadow_batch->settled = false;
+                        if (owned_view.static_shadow_caster_revision > UINT64_MAX - 2)
+                            throw std::runtime_error("Static shadow caster revision exhausted");
+                        static_shadow_batch->revision = ++owned_view.static_shadow_caster_revision;
+                        private_batch = true;
+                    }
+                    static_shadow_batch->records[index].wind = sways;
+                }
+                last = {center.x, center.z};
+                owned_view.wind_shadow_center_valid = true;
+            }
         }
         receivers.insert(receivers.end(), static_shadow_batch->receivers.begin(), static_shadow_batch->receivers.end());
         shadow_opacity_materials |= static_shadow_batch->opacity_materials;
@@ -7482,14 +7522,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
-            gbuffer_base_version = clear->Write(gbuffer_base_version, Access::UnorderedWrite);
-            gbuffer_normal_version = clear->Write(gbuffer_normal_version, Access::UnorderedWrite);
-            gbuffer_metadata_version = clear->Write(gbuffer_metadata_version, Access::UnorderedWrite);
-            gbuffer_material_version = clear->Write(gbuffer_material_version, Access::UnorderedWrite);
-            gbuffer_motion_version = clear->Write(gbuffer_motion_version, Access::UnorderedWrite);
-            gbuffer_surface_history_version = clear->Write(gbuffer_surface_history_version, Access::UnorderedWrite);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = clear->Write(material_sidecar_versions[plane], Access::UnorderedWrite);
+            // G-buffer planes are cleared only under uncovered pixels, by MaterialScatter.
             capture_surface_versions(layout);
         }
         clear->SetExecute([&](RenderPassContext &context) {
@@ -7591,19 +7624,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         bind_compute(list);
         list->SetComputeRootUnorderedAccessView(
             3, owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
-        const auto &base = owned_view.targets.hzb_layout.levels[0];
-        std::array<UINT, 2> constants{0u, 0u};
-        list->SetPipelineState(impl_->depth_pyramid_init_pipeline.Get());
-        list->SetComputeRoot32BitConstants(
-            6, static_cast<UINT>(constants.size()), constants.data(), 0);
-        list->Dispatch((base.width + 7u) / 8u,
-                                     (base.height + 7u) / 8u, 1);
-        context.UavBarrier(current_hzb);
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
-        for (std::uint32_t level = 1; level < owned_view.targets.hzb_layout.count; ++level)
+        // Each dispatch folds up to 4 levels through groupshared memory; the
+        // first one also copies level 0 from depth.
+        constexpr std::uint32_t kLevelsPerDispatch = 4u;
+        for (std::uint32_t level = 0; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
         {
             const auto &destination = owned_view.targets.hzb_layout.levels[level];
-            constants = {level, 0u};
+            const std::array<UINT, 2> constants{level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level)};
             list->SetComputeRoot32BitConstants(
                 6, static_cast<UINT>(constants.size()), constants.data(), 0);
             list->Dispatch((destination.width + 7u) / 8u,
@@ -7853,6 +7881,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             count->Read(visibility_ids_version, Access::ComputeRead);
             count->Read(raster_records_version, Access::ComputeRead);
             visibility_counts_version = count->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
+            // Count parks each pixel's classified variant in the metadata plane;
+            // MaterialScatter reads it back instead of classifying again.
+            gbuffer_metadata_version = count->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
             count_layout.output = visibility_counts_version;
         }
         count->SetExecute([&](RenderPassContext &context) {
@@ -7891,7 +7922,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (restored_graph)
         {
             scatter = impl_->graph.BindPass(scatter_layout.pass_index, 29);
-            if (!scatter) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            if (!scatter || !restore_surface_versions(pending_graph_layout.material_scatter_surface))
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Material scatter does not match the retained graph plan.");
             visibility_counts_version = scatter_layout.first;
             visibility_pixels_version = scatter_layout.second;
@@ -7907,8 +7939,20 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             scatter->Read(raster_records_version, Access::ComputeRead);
             visibility_counts_version = scatter->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
             visibility_pixels_version = scatter->Write(visibility_pixels_version, Access::UnorderedWrite);
+            // Uncovered pixels get the surface clear here; Material.Resolve
+            // writes every classified pixel, so VisibilityClear no longer
+            // clears the G-buffer planes under covered pixels.
+            gbuffer_base_version = scatter->ReadWrite(gbuffer_base_version, Access::UnorderedWrite);
+            gbuffer_normal_version = scatter->ReadWrite(gbuffer_normal_version, Access::UnorderedWrite);
+            gbuffer_metadata_version = scatter->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
+            gbuffer_material_version = scatter->ReadWrite(gbuffer_material_version, Access::UnorderedWrite);
+            gbuffer_motion_version = scatter->ReadWrite(gbuffer_motion_version, Access::UnorderedWrite);
+            gbuffer_surface_history_version = scatter->ReadWrite(gbuffer_surface_history_version, Access::UnorderedWrite);
+            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
+                material_sidecar_versions[plane] = scatter->ReadWrite(material_sidecar_versions[plane], Access::UnorderedWrite);
             scatter_layout.first = visibility_counts_version;
             scatter_layout.second = visibility_pixels_version;
+            capture_surface_versions(pending_graph_layout.material_scatter_surface);
         }
         scatter->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());

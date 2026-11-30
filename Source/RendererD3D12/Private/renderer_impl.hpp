@@ -897,7 +897,7 @@ struct FrameGraphLayout
     SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
     SingleOutputGraphLayout depth_pyramid, final_depth_pyramid;
     RetestGraphLayout retest;
-    SurfacePassGraphLayout gbuffer_retest, surface_resolve;
+    SurfacePassGraphLayout gbuffer_retest, surface_resolve, material_scatter_surface;
     SingleOutputGraphLayout raster_records, material_count;
     DoubleOutputGraphLayout material_prefix, material_scatter;
     LightingGraphLayout lighting;
@@ -1149,6 +1149,9 @@ struct D3D12Renderer::Impl
         ShadowCasterMap scratch_shadow_casters;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
+        // Clipmap center of the last near/far wind shadow classification (XZ).
+        DirectX::XMFLOAT2 wind_shadow_center{};
+        bool wind_shadow_center_valid{};
         std::uint64_t shadow_caster_preparation_epoch{};
         std::array<std::uint32_t, kGeometryPageCapacity> previous_geometry_page_versions{};
         std::uint32_t width{}, height{}, render_width{}, render_height{}, last_presented_index{};
@@ -2069,7 +2072,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> particle_compute_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_pipeline;
     ComPtr<ID3D12PipelineState> visibility_retest_pipeline;
-    ComPtr<ID3D12PipelineState> depth_pyramid_init_pipeline;
     ComPtr<ID3D12PipelineState> depth_pyramid_reduce_pipeline;
     ComPtr<ID3D12PipelineState> skin_cache_pipeline;
     ComPtr<ID3D12PipelineState> skin_bounds_pipeline;

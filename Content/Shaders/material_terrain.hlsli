@@ -67,9 +67,12 @@ float2 TerrainParallaxDirection(float3 view,float3 normal)
     return v.xz/max(abs(descent),.05);
 }
 
+// parallaxPixels: screen length of the full-depth ray, or a huge value when the
+// footprint is degenerate (callers then keep their maximum step count).
 float3 TerrainParallaxFootprint(float2 dx, float2 dy, float tile, float heightScale,
-    float2 direction, float distanceToEye, uint steps)
+    float2 direction, float distanceToEye, uint steps, out float parallaxPixels)
 {
+    parallaxPixels=1e30;
     if (steps == 0u || distanceToEye >= 55.0) return 0;
     // Preserve the component-wise divide/multiply order. Quarter turns only
     // permute/sign-flip components; ray length and the Jacobian norms agree.
@@ -80,10 +83,34 @@ float3 TerrainParallaxFootprint(float2 dx, float2 dy, float tile, float heightSc
     // The inverse-Jacobian norm bounds displacement even across anisotropic footprints.
     if(gradientEnergy>1e-20 && gradientArea>gradientEnergy*1e-6)
     {
-        const float parallaxPixels=length(ray)*(sqrt(gradientEnergy)/gradientArea);
-        if(isfinite(parallaxPixels)) pomWeight=smoothstep(0.25,0.5,parallaxPixels);
+        const float pixels=length(ray)*(sqrt(gradientEnergy)/gradientArea);
+        if(isfinite(pixels)) { pomWeight=smoothstep(0.25,0.5,pixels); parallaxPixels=pixels; }
     }
     return float3(ray,pomWeight);
+}
+float3 TerrainParallaxFootprint(float2 dx, float2 dy, float tile, float heightScale,
+    float2 direction, float distanceToEye, uint steps)
+{
+    float parallaxPixels;
+    return TerrainParallaxFootprint(dx,dy,tile,heightScale,direction,distanceToEye,steps,parallaxPixels);
+}
+// Linear search needs about one step per pixel of ray length; the binary
+// refinement then resolves far below a pixel. A fixed count spent up to the
+// quality maximum even when the whole ray covers a few pixels, as engines with
+// view-adaptive POM step counts (UE, Godot) avoid.
+uint TerrainParallaxSteps(float parallaxPixels)
+{
+    const float maximum=float(HS_MATERIAL_POM_STEPS);
+    return uint(clamp(ceil(parallaxPixels),min(4.0,maximum),maximum));
+}
+// Each binary step halves the bracket the linear search left, which spans
+// parallaxPixels/steps pixels. Stop once it is a quarter pixel; the fixed
+// count kept refining sub-pixel brackets on every cell of every layer.
+uint TerrainParallaxRefinement(float parallaxPixels,uint steps)
+{
+    const float maximum=float(HS_MATERIAL_POM_REFINEMENT_STEPS);
+    const float bracket=parallaxPixels/float(max(steps,1u));
+    return uint(clamp(ceil(log2(max(bracket*4.0,1.0))),min(1.0,maximum),maximum));
 }
 
 struct TerrainCellSample
@@ -148,23 +175,24 @@ void TerrainStochasticBasis(float2 world,uint layer,uint seed,float2 warp,
 }
 
 void TerrainParallaxCells(Texture2DArray<float4> height, SamplerState environment_wrap,
-    uint layer, float pomWeight, float clamp_mip,
+    uint layer, float pomWeight, float clamp_mip, uint steps, uint refinement,
     inout TerrainCellSample x,inout TerrainCellSample y,inout TerrainCellSample z)
 {
     // TerrainSample records whole-texture MinMip with these same wrapped gradients at the final UV.
     [branch] if(pomWeight<=0) return;
-    [loop] for(uint j=0;j<HS_MATERIAL_POM_STEPS;++j)
+    const float step_depth=1.0/float(steps);
+    [loop] for(uint j=0;j<steps;++j)
     {
         float hx=0,hy=0,hz=0;
         [branch] if(x.active) hx=height.SampleGrad(environment_wrap,float3(x.uv,layer),x.dx,x.dy,int2(0,0),clamp_mip).r;
         [branch] if(y.active) hy=height.SampleGrad(environment_wrap,float3(y.uv,layer),y.dx,y.dy,int2(0,0),clamp_mip).r;
         [branch] if(z.active) hz=height.SampleGrad(environment_wrap,float3(z.uv,layer),z.dx,z.dy,int2(0,0),clamp_mip).r;
-        if(x.active) { if(x.depth>=1-hx) x.active=false; else { x.previous=x.depth;x.depth+=1.0/HS_MATERIAL_POM_STEPS;x.uv=x.start-x.ray*x.depth; } }
-        if(y.active) { if(y.depth>=1-hy) y.active=false; else { y.previous=y.depth;y.depth+=1.0/HS_MATERIAL_POM_STEPS;y.uv=y.start-y.ray*y.depth; } }
-        if(z.active) { if(z.depth>=1-hz) z.active=false; else { z.previous=z.depth;z.depth+=1.0/HS_MATERIAL_POM_STEPS;z.uv=z.start-z.ray*z.depth; } }
+        if(x.active) { if(x.depth>=1-hx) x.active=false; else { x.previous=x.depth;x.depth+=step_depth;x.uv=x.start-x.ray*x.depth; } }
+        if(y.active) { if(y.depth>=1-hy) y.active=false; else { y.previous=y.depth;y.depth+=step_depth;y.uv=y.start-y.ray*y.depth; } }
+        if(z.active) { if(z.depth>=1-hz) z.active=false; else { z.previous=z.depth;z.depth+=step_depth;z.uv=z.start-z.ray*z.depth; } }
         if(!x.active && !y.active && !z.active) break;
     }
-    [loop] for(uint k=0;k<HS_MATERIAL_POM_REFINEMENT_STEPS;++k)
+    [loop] for(uint k=0;k<refinement;++k)
     {
         float mx=(x.previous+x.depth)*0.5,my=(y.previous+y.depth)*0.5,mz=(z.previous+z.depth)*0.5;
         float2 tx=x.start-x.ray*mx,ty=y.start-y.ray*my,tz=z.start-z.ray*mz;
@@ -243,15 +271,19 @@ HsMaterialTerrainResult TerrainLayer(
 {
 #ifdef HS_TERRAIN_PAGE_BAKE
     const float3 parallax=0;
+    const uint pom_steps=1u,pom_refinement=HS_MATERIAL_POM_REFINEMENT_STEPS;
 #else
-    const float3 parallax=TerrainParallaxFootprint(dx,dy,TerrainTileSize(layer),TerrainHeightScale(layer),direction,distanceToEye,HS_MATERIAL_POM_STEPS);
+    float parallax_pixels;
+    const float3 parallax=TerrainParallaxFootprint(dx,dy,TerrainTileSize(layer),TerrainHeightScale(layer),direction,distanceToEye,HS_MATERIAL_POM_STEPS,parallax_pixels);
+    const uint pom_steps=TerrainParallaxSteps(parallax_pixels);
+    const uint pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
 #endif
 
     // Only the compact mapping basis survives the layer loop; POM state is layer-local.
     TerrainCellSample cellX=TerrainPrepareCell(basisX,dx,dy,parallax);
     TerrainCellSample cellY=TerrainPrepareCell(basisY,dx,dy,parallax);
     TerrainCellSample cellZ=TerrainPrepareCell(basisZ,dx,dy,parallax);
-    TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,cellX,cellY,cellZ);
+    TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,pom_steps,pom_refinement,cellX,cellY,cellZ);
     HsMaterialTerrainResult x=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellX,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
 #if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
     // Streaming consumes the whole-texture minimum. The three cells wrap the
@@ -439,6 +471,15 @@ HsMaterialTerrainResult EnvTerrain(
     float3 cell_weights=0;
     float2 layer_dx=0,layer_dy=0;
     float prepared_tile=0,layer_lod=0;
+#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
+    // Streaming consumes one whole-texture minimum across every slice, and each
+    // layer's gradient is worldD/tile. The active layer with the largest tile
+    // has the finest footprint, so only it reports; other layers repeat coarser
+    // demand into the same feedback maps.
+    float feedback_tile=0;
+    [unroll] for(uint candidate=0;candidate<4;++candidate)
+        if(w[candidate]>0.005) feedback_tile=max(feedback_tile,TerrainTileSize(candidate));
+#endif
     [loop] for(uint layer=0;layer<4;++layer)
     {
         if(w[layer]<=0.005) continue;
@@ -455,7 +496,16 @@ HsMaterialTerrainResult EnvTerrain(
 #endif
             prepared_tile=tile;
         }
-        HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
+        HsTextureGradState layer_gaussian=gaussian_state,layer_surface=surface_state,layer_normal=normal_state,
+            layer_detail=detail_state,layer_height=height_state;
+#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
+        if(tile<feedback_tile)
+        {
+            layer_gaussian.feedback_enabled=0;layer_surface.feedback_enabled=0;layer_normal.feedback_enabled=0;
+            layer_detail.feedback_enabled=0;layer_height.feedback_enabled=0;
+        }
+#endif
+        HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,layer_gaussian,layer_surface,layer_normal,layer_detail,layer_height);
         const float h_phys=lerp(n.height,n.height*(TerrainHeightScale(layer)/TerrainPageDepthRange),0.35);
         float weight=w[layer]*exp2((h_phys-0.5)*(6.0+11.0*shoulder));
         n.roughness=saturate(n.roughness+macro*0.04);
@@ -553,9 +603,8 @@ float2 TerrainSectionLocal(float2 v,float2 rotation)
 }
 
 float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 gy,
-    float2 ray,float weight,uint plane,float clamp_mip)
+    float2 ray,float weight,uint plane,float clamp_mip,uint steps,uint refinement_steps)
 {
-    const uint steps=HS_MATERIAL_POM_STEPS;
     [branch] if(steps>0 && weight>0 && any(ray!=0))
     {
         float depth=0,previous=0;
@@ -567,7 +616,7 @@ float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 
             previous=depth;
             depth=min(1.0,depth+1.0/steps);
         }
-        [loop] for(uint refinement=0;refinement<HS_MATERIAL_POM_REFINEMENT_STEPS;++refinement)
+        [loop] for(uint refinement=0;refinement<refinement_steps;++refinement)
         {
             const float middle=(previous+depth)*.5;
             const float surface=TerrainPageSample(page_sampler,plane,uv-ray*middle,gx,gy,clamp_mip).a;
@@ -657,6 +706,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
     const float2 direction=TerrainParallaxDirection(view,interpolated_normal);
     float2 uv=0,gx=0,gy=0,ray=0;
     float pom_weight=0;
+    uint pom_steps=HS_MATERIAL_POM_STEPS,pom_refinement=HS_MATERIAL_POM_REFINEMENT_STEPS;
     float3 clamp_mips=0;
     float2 tile_span=section.span;
     uint slice=section.pageSlice;
@@ -694,8 +744,11 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
 #endif
         const float2 edge=min(uv,1-uv)*extent;
         const float parallax_tile=TerrainTileSize(3);
+        float parallax_pixels;
         const float3 parallax=TerrainParallaxFootprint(dx.xz/parallax_tile,dy.xz/parallax_tile,parallax_tile,TerrainPageDepthRange,
-            direction,distance_to_eye,HS_MATERIAL_POM_STEPS);
+            direction,distance_to_eye,HS_MATERIAL_POM_STEPS,parallax_pixels);
+        pom_steps=TerrainParallaxSteps(parallax_pixels);
+        pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
         ray=TerrainSectionLocal(parallax.xy*parallax_tile,section.rotation)/tile_span*interior/extent;
         pom_weight=parallax.z;
         // Include the residual ray and trilinear/anisotropic prefilter support.
@@ -712,7 +765,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
             world,dx,dy,mesh,section.seed,direction,distance_to_eye,
             gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale);
     const float2 start_uv=uv;
-    uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y);
+    uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y,pom_steps,pom_refinement);
     const float4 color=TerrainPageSample(environment_wrap,slice,uv,gx,gy,clamp_mips.x);
     const float4 base=TerrainPageSample(environment_wrap,slice+1u,uv,gx,gy,clamp_mips.y);
     HsMaterialTerrainResult page=(HsMaterialTerrainResult)0;

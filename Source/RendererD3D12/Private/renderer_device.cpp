@@ -13,10 +13,12 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
 #if !defined(HS_DEVELOPMENT_TOOLS)
     config.validation = false;
     config.gpu_validation = false;
+    config.single_queue = false;
     config.capture_timing_stream = false;
     config.capture_gpu_timings = false;
     config.capture_translucency_diagnostics = false;
 #endif
+    graph.SetFoldComputeQueue(config.single_queue);
     validation_status = {};
     validation_status.debug_layer_requested = config.validation;
     validation_status.gpu_validation_requested = config.gpu_validation;

@@ -382,6 +382,9 @@ class RenderGraphBuilder
     RenderGraphBuilder &operator=(const RenderGraphBuilder &) = delete;
 
     void Reset();
+    // Development A/B: declare Compute passes on Direct so a frame runs on one
+    // queue (like UE's r.RDG.AsyncCompute 0). Plans built afterwards keep it.
+    void SetFoldComputeQueue(bool fold) noexcept;
     // Handles identify a retained value-only plan on this builder.
     // The caller must select by its exact pass/resource/use topology; a miss
     // leaves it free to Reset and declare a new topology. Current native imports,

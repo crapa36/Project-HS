@@ -679,29 +679,89 @@ struct TopologyValues
     return BarrierSync(access);
 }
 
-struct BufferBarrierBatch
+// Collects pass-boundary barriers and submits them in a single native call, as
+// UE5 RDG and Filament do. Separate calls can each flush caches and wait for
+// idle. A pass's epilogue barriers merge with the next pass's prologue on the
+// same list. Barriers in one call must name distinct resources, so a repeated
+// resource flushes first; aliasing activations also flush and stay separate.
+struct BarrierBatch
 {
-    ID3D12GraphicsCommandList7 *commands{};
-    std::array<D3D12_BUFFER_BARRIER, 64> barriers;
-    UINT count{};
+    ID3D12GraphicsCommandList *commands{};
+    ID3D12GraphicsCommandList7 *enhanced{};
+    std::array<D3D12_BUFFER_BARRIER, 64> buffers;
+    std::array<D3D12_TEXTURE_BARRIER, 64> textures;
+    std::array<D3D12_RESOURCE_BARRIER, 64> legacy;
+    D3D12_GLOBAL_BARRIER global{};
+    std::array<const void *, 192> resources;
+    UINT buffer_count{}, texture_count{}, legacy_count{}, resource_count{};
+    bool has_global{};
+
+    // Call before appending any barrier for `native`.
+    void Touch(const void *native)
+    {
+        for (UINT index = 0; index < resource_count; ++index)
+            if (resources[index] == native) { Flush(); break; }
+        if (resource_count == resources.size()) Flush();
+        resources[resource_count++] = native;
+    }
 
     void Flush()
     {
-        if (!count) return;
-        D3D12_BARRIER_GROUP group{D3D12_BARRIER_TYPE_BUFFER, count};
-        group.pBufferBarriers = barriers.data();
-        commands->Barrier(1, &group);
-        count = 0;
+        if (legacy_count)
+        {
+            commands->ResourceBarrier(legacy_count, legacy.data());
+            legacy_count = 0;
+        }
+        std::array<D3D12_BARRIER_GROUP, 3> groups{};
+        UINT group_count{};
+        if (has_global)
+        {
+            groups[group_count] = {D3D12_BARRIER_TYPE_GLOBAL, 1};
+            groups[group_count++].pGlobalBarriers = &global;
+        }
+        if (texture_count)
+        {
+            groups[group_count] = {D3D12_BARRIER_TYPE_TEXTURE, texture_count};
+            groups[group_count++].pTextureBarriers = textures.data();
+        }
+        if (buffer_count)
+        {
+            groups[group_count] = {D3D12_BARRIER_TYPE_BUFFER, buffer_count};
+            groups[group_count++].pBufferBarriers = buffers.data();
+        }
+        if (group_count) enhanced->Barrier(group_count, groups.data());
+        buffer_count = texture_count = resource_count = 0;
+        has_global = false;
     }
     void Append(const D3D12_BUFFER_BARRIER &barrier)
     {
-        if (count == barriers.size()) Flush();
-        barriers[count++] = barrier;
+        if (buffer_count == buffers.size()) Flush();
+        buffers[buffer_count++] = barrier;
+    }
+    void Append(const D3D12_TEXTURE_BARRIER &barrier)
+    {
+        if (texture_count == textures.size()) Flush();
+        textures[texture_count++] = barrier;
+    }
+    void Append(const D3D12_RESOURCE_BARRIER &barrier)
+    {
+        if (legacy_count == legacy.size()) Flush();
+        legacy[legacy_count++] = barrier;
+    }
+    // Texture UAV hazards use global barriers. Their union covers every
+    // requested scope, so one merged barrier replaces one per texture.
+    void Append(const D3D12_GLOBAL_BARRIER &barrier)
+    {
+        if (!has_global) { global = barrier; has_global = true; return; }
+        global.SyncBefore |= barrier.SyncBefore;
+        global.SyncAfter |= barrier.SyncAfter;
+        global.AccessBefore |= barrier.AccessBefore;
+        global.AccessAfter |= barrier.AccessAfter;
     }
 };
 
 void EmitBufferBarrier(ID3D12GraphicsCommandList7 *commands,
-                       const D3D12_BUFFER_BARRIER &barrier, BufferBarrierBatch *batch)
+                       const D3D12_BUFFER_BARRIER &barrier, BarrierBatch *batch)
 {
     if (batch) { batch->Append(barrier); return; }
     D3D12_BARRIER_GROUP group{D3D12_BARRIER_TYPE_BUFFER, 1};
@@ -713,7 +773,7 @@ void EmitUavBarrier(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandLi
                     BarrierMode mode, const LogicalResource &resource,
                     QueueHint queue = QueueHint::Direct,
                     Access before = Access::UnorderedWrite, Access after = Access::UnorderedWrite,
-                    BufferBarrierBatch *batch = nullptr)
+                    BarrierBatch *batch = nullptr)
 {
     if (!resource.native)
     {
@@ -732,6 +792,7 @@ void EmitUavBarrier(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandLi
             barrier.SyncAfter = sync_after;
             barrier.AccessBefore = access_before;
             barrier.AccessAfter = access_after;
+            if (batch) { batch->Append(barrier); return; }
             D3D12_BARRIER_GROUP group{D3D12_BARRIER_TYPE_GLOBAL, 1};
             group.pGlobalBarriers = &barrier;
             enhanced->Barrier(1, &group);
@@ -752,13 +813,14 @@ void EmitUavBarrier(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandLi
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     barrier.UAV.pResource = static_cast<ID3D12Resource *>(resource.native);
+    if (batch) { batch->Append(barrier); return; }
     commands->ResourceBarrier(1, &barrier);
 }
 
 void Transition(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandList7 *enhanced,
                 BarrierMode mode, const LogicalResource &resource, Access before, Access after,
                 QueueHint queue = QueueHint::Direct, bool release = false, bool acquire = false,
-                BufferBarrierBatch *batch = nullptr)
+                BarrierBatch *batch = nullptr)
 {
     if (!resource.native || FixedBufferHeap(resource) != D3D12_HEAP_TYPE_DEFAULT)
     {
@@ -804,6 +866,7 @@ void Transition(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandList7 
             // Conservative whole-resource state: the sentinel covers every
             // mip, array slice and format plane, including 3D textures.
             barrier.Subresources = {D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, 0, 0, 0, 0, 0};
+            if (batch) { batch->Append(barrier); return; }
             D3D12_BARRIER_GROUP group{D3D12_BARRIER_TYPE_TEXTURE, 1};
             group.pTextureBarriers = &barrier;
             enhanced->Barrier(1, &group);
@@ -827,6 +890,7 @@ void Transition(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandList7 
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition = {native, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
                           LegacyState(resource.kind, before), LegacyState(resource.kind, after)};
+    if (batch) { batch->Append(barrier); return; }
     commands->ResourceBarrier(1, &barrier);
 }
 
@@ -1041,6 +1105,7 @@ struct RenderGraphBuilder::Impl
     std::array<PreviousPlan, RenderGraphBuilder::RetainedPlanCapacity - 1> previous_plans;
     std::uint64_t next_plan_handle{1};
     bool restored_plan{};
+    bool fold_compute_queue{};
     bool binding_failed{};
     bool invalid_final{};
 };
@@ -2002,6 +2067,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             if (FAILED(result)) { record_results[index] = QueueFailure("Reset graph command list", result); return; }
             auto *commands = recorder.commands.Get();
             auto *enhanced = barriers == BarrierMode::Enhanced ? recorder.enhanced.Get() : nullptr;
+            BarrierBatch boundary_barriers{commands, enhanced};
             for (auto position = range.first; position < range.end; ++position)
             {
                 index = submission_order[position];
@@ -2014,25 +2080,25 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                     // Preserve the initial command-list state each callback previously received.
                     if (batch.queue != QueueHint::Copy) commands->ClearState(nullptr);
                 }
-                BufferBarrierBatch buffer_barriers{enhanced};
                 const auto emit = [&](const PlannedBarrier &barrier) {
                     const auto &resource = g.resources[barrier.resource];
-                    const bool batch_buffer = enhanced && resource.kind == ResourceKind::Buffer &&
-                        barrier.operation != BarrierOperation::Alias;
-                    // Do not move buffer barriers across texture/global/alias operations.
-                    if (!batch_buffer) buffer_barriers.Flush();
-                    auto *buffer_batch = batch_buffer ? &buffer_barriers : nullptr;
+                    if (resource.native && barrier.operation != BarrierOperation::Alias)
+                        boundary_barriers.Touch(resource.native);
                     if (barrier.operation == BarrierOperation::Uav)
-                        EmitUavBarrier(commands, enhanced, barriers, resource, batch.queue, barrier.before, barrier.after, buffer_batch);
+                        EmitUavBarrier(commands, enhanced, barriers, resource, batch.queue, barrier.before, barrier.after, &boundary_barriers);
                     else if (barrier.operation == BarrierOperation::Alias)
+                    {
+                        // Activation must follow every earlier barrier on the shared memory.
+                        boundary_barriers.Flush();
                         EmitAliasBarrier(commands, enhanced, barriers, resource, barrier.before,
                                          barrier.after, batch.queue);
+                    }
                     else if (!(barriers == BarrierMode::Legacy && batch.queue == QueueHint::Copy))
                         Transition(commands, enhanced, barriers, resource, barrier.before, barrier.after, batch.queue,
-                                   barrier.operation == BarrierOperation::Release, barrier.operation == BarrierOperation::Acquire, buffer_batch);
+                                   barrier.operation == BarrierOperation::Release, barrier.operation == BarrierOperation::Acquire, &boundary_barriers);
                 };
                 for (const auto &barrier : batch.before) emit(barrier);
-                buffer_barriers.Flush();
+                boundary_barriers.Flush();
                 const auto query_slot = query_slot_for(batch.position);
                 const bool pass_has_queries = query_slot != UINT32_MAX;
                 const auto query = options ? options->timestamp_base + query_slot * 2 : 0;
@@ -2058,7 +2124,11 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                         commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
                 }
                 for (const auto &barrier : batch.after) emit(barrier);
-                buffer_barriers.Flush();
+                // Epilogue barriers wait for the next pass's prologue unless
+                // something on this list must observe them first.
+                if (batch.external_finish != UINT32_MAX || batch.resolve_timestamps ||
+                    position + 1 == range.end)
+                    boundary_barriers.Flush();
                 if (batch.external_finish != UINT32_MAX && queries && pass_has_queries)
                     commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
                 if (batch.resolve_timestamps)
@@ -2846,9 +2916,15 @@ BufferHandle RenderGraphBuilder::ImportBuffer(const ExternalBuffer &buffer, Acce
     return {static_cast<std::uint32_t>(impl_->resources.size()), ResourceKind::Buffer};
 }
 
+void RenderGraphBuilder::SetFoldComputeQueue(bool fold) noexcept
+{
+    impl_->fold_compute_queue = fold;
+}
+
 PassBuilder RenderGraphBuilder::AddPass(std::uint32_t pass_id, std::string_view name, QueueHint queue)
 {
     impl_->state = Preparation::Building;
+    if (impl_->fold_compute_queue && queue == QueueHint::Compute) queue = QueueHint::Direct;
     impl_->passes.push_back({pass_id, std::string(name), queue, {}, {}});
     const auto index = impl_->passes.size() - 1;
     if (index < impl_->reusable_pass_uses.size())

@@ -291,7 +291,9 @@ template<typename Casters>
         const auto [x,ex]=ShadowProjectCoordinate(bounds,f.right);
         const auto [y,ey]=ShadowProjectCoordinate(bounds,f.up);
         const double radius=double(bounds.w)*(1.0+0x1p-20)+1.e-5;
-        for(std::size_t level=0;level<(coarse_seed ? 2u : f.live_windows.size());++level)
+        // Wind ground cover skips the coarse level (VirtualShadowFineLevelsOnly).
+        const std::size_t levels=coarse_seed || caster.wind_capable ? 2u : f.live_windows.size();
+        for(std::size_t level=0;level<levels;++level)
         {
             // Each overlapping live page can need a draw from this caster's segment.
             const auto &window=f.live_windows[level];
@@ -305,7 +307,7 @@ template<typename Casters>
             };
             result.weights[segment]+=cells(x,ex,window.x)*cells(y,ey,window.y);
         }
-        if(!coarse_seed || seeded) continue;
+        if(!coarse_seed || seeded || caster.wind_capable) continue;
         const auto [z,ez]=ShadowProjectCoordinate(bounds,f.forward);
         if(z-ez-radius<f.depth.x||z+ez+radius>double(f.depth.x)+f.depth.w)
         { result.reason=VirtualShadowCsmReason::CasterOutsideDepth;return result; }
