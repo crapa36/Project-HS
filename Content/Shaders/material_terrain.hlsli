@@ -550,7 +550,8 @@ HsMaterialTerrainResult EnvTerrain(
         [unroll] for (uint i=0;i<MeadowColdHearthCount;++i)
         {
             const float3 patch=MeadowColdHearths[i];
-            const float2 delta=(meadowLocal-patch.xy)*(meadowWorldScale/patch.z);
+            // Hearth props render at twice their authored size; the ash ring follows them.
+            const float2 delta=(meadowLocal-patch.xy)*(meadowWorldScale/(2.0*patch.z));
             distance_squared=min(distance_squared,dot(delta,delta));
         }
         [branch] if(distance_squared<1.55)

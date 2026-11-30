@@ -583,8 +583,9 @@ void Produce(std::string_view name, const fs::path &source_root,
     hs::geometry_content::GeometryHierarchyCookOptions hierarchy_options;
     if (exhaustive_geometry_error)
         hierarchy_options.error_checks = hs::geometry_content::GeometryErrorCheckMode::Exhaustive;
-    // The authored bale LODs keep both full shells and their rope impressions.
-    const bool bake_hierarchy = name != "haystack";
+    // The authored bale LODs keep both full shells and their rope impressions; the birch
+    // LODs keep its thin stems, which sparse cluster simplification collapses to cones.
+    const bool bake_hierarchy = name != "haystack" && name != "birch_field";
     if (bake_hierarchy)
         spec.inputs.push_back(HierarchyContractInput(source_root, name, hierarchy_options));
     std::vector<PackageInput> packages;

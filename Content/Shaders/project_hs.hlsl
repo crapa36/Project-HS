@@ -269,6 +269,22 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.uv = input.Uv;
     ctx.d_uv_dx = gradients.uvDx;
     ctx.d_uv_dy = gradients.uvDy;
+#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    // Fallen-log bark islands are authored at ~600 px/m into one 464 px atlas cell; the
+    // seamless bark tile repeats three times inside its cell so bark keeps photo scale.
+    if (input.Mesh == 21u && (input.AnimationClip == 17u || input.AnimationClip == 24u || input.AnimationClip == 25u))
+    {
+        const float2 cell_min = float2(1560.0, 1048.0) / 2048.0;
+        const float cell_size = 464.0 / 2048.0;
+        const float2 local = (input.Uv - cell_min) / cell_size;
+        if (all(local >= 0.0) && all(local <= 1.0))
+        {
+            ctx.uv = cell_min + frac(local * 3.0) * cell_size;
+            ctx.d_uv_dx = gradients.uvDx * 3.0;
+            ctx.d_uv_dy = gradients.uvDy * 3.0;
+        }
+    }
+#endif
     const float2 card_uv = saturate(input.Uv);
     const float2 card_dx = HsSaturateGradient(input.Uv, gradients.uvDx);
     const float2 card_dy = HsSaturateGradient(input.Uv, gradients.uvDy);

@@ -244,7 +244,8 @@ EnvironmentLayout BuildEnvironmentLayout(
     std::vector<WeightedGroundCover> ground_covers;
     const auto place_detail = [&](Float2 position, std::uint32_t variant, std::uint64_t key, float size, float yaw) {
         // Stumps and fallen logs read at twice their authored scale (level.json collision matches).
-        if (variant == 8u || variant == 17u || variant == 24u || variant == 25u) size *= 2.0f;
+        if (variant == 8u || variant == 17u || variant == 22u || variant == 24u || variant == 25u) size *= 2.0f;
+        else if (variant == 16u) size *= 1.5f; // Sacks.
         const auto id = ProvenanceId(5) | key;
         add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
                         0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,
@@ -280,7 +281,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         const float bed_height = .795f + MeadowGroundHeight(Multiply(cart, 1.0f / landscape_scale)) -
                                  MeadowGroundHeight(Multiply(sack, 1.0f / landscape_scale));
         const auto sack_id = ProvenanceId(5) | 0x825000u;
-        add_environment({sack.x, bed_height, sack.y}, 1.78f, {.90f,.61f,.86f},
+        add_environment({sack.x, bed_height, sack.y}, 1.78f, {1.35f,.915f,1.29f},
                         0xFFFFFFFFu, RenderMesh::GroundDetail, 16u, sack_id, sack_id);
         place_detail({.43f, -6.34f}, 1u, 0x825001u, 1.03f, -.93f);
         place_detail({.74f, -6.52f}, 2u, 0x825002u, 1.14f, .69f);
