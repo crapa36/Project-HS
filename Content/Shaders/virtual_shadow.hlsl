@@ -400,7 +400,10 @@ void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
     }
     // Admission completes globally before scatter. Rejected pages emit no
     // commands, so every remaining page fits completely in every segment.
-    const uint slot = WaveCounterSlot(segment * 4u);
+    // Per-lane slots keep the record order the bank raster is fastest with;
+    // wave-contiguous slots measured ~25% slower in DynamicBank.
+    uint slot;
+    CommandCounts.InterlockedAdd(segment * 4u, 1u, slot);
     const uint segment_offset = segment * 32u;
     const uint first = CommandSegments.Load(segment_offset);
     const uint capacity = CommandSegments.Load(segment_offset + 4u);
