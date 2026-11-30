@@ -2122,22 +2122,48 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
                 for (const auto &upload : copies->uploads)
                 {
                     const auto &batch = upload.batch;
+                    // One UpdateTileMappings per heap backing (and one for all
+                    // unmaps) instead of one per mip/slice range: each call is a
+                    // driver page-table update on the copy queue.
+                    std::vector<D3D12_TILED_RESOURCE_COORDINATE> coordinates;
+                    std::vector<D3D12_TILE_REGION_SIZE> regions;
+                    std::vector<D3D12_TILE_RANGE_FLAGS> range_flags;
+                    std::vector<UINT> range_offsets, range_tiles;
                     for (const auto &backing : batch->maps)
+                    {
+                        if (backing.mappings.empty()) continue;
+                        coordinates.clear(); regions.clear(); range_flags.clear();
+                        range_offsets.clear(); range_tiles.clear();
+                        const UINT base = static_cast<UINT>(backing.memory.allocation->GetOffset() /
+                            D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES);
                         for (const auto &mapping : backing.mappings)
                         {
                             D3D12_TILE_REGION_SIZE region{}; region.NumTiles = mapping.tiles;
-                            const D3D12_TILE_RANGE_FLAGS flags = D3D12_TILE_RANGE_FLAG_NONE;
-                            const UINT offset = static_cast<UINT>(backing.memory.allocation->GetOffset() /
-                                D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES) + mapping.heap_tile;
-                            native_queue->UpdateTileMappings(batch->resource.Get(), 1, &mapping.coordinate, &region,
-                                backing.memory.allocation->GetHeap(), 1, &flags, &offset, &mapping.tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+                            coordinates.push_back(mapping.coordinate); regions.push_back(region);
+                            range_flags.push_back(D3D12_TILE_RANGE_FLAG_NONE);
+                            range_offsets.push_back(base + mapping.heap_tile);
+                            range_tiles.push_back(mapping.tiles);
                         }
-                    for (const auto &mapping : batch->unmaps)
+                        native_queue->UpdateTileMappings(batch->resource.Get(),
+                            static_cast<UINT>(coordinates.size()), coordinates.data(), regions.data(),
+                            backing.memory.allocation->GetHeap(), static_cast<UINT>(range_flags.size()),
+                            range_flags.data(), range_offsets.data(), range_tiles.data(), D3D12_TILE_MAPPING_FLAG_NONE);
+                    }
+                    if (!batch->unmaps.empty())
                     {
-                        D3D12_TILE_REGION_SIZE region{}; region.NumTiles = mapping.tiles;
+                        coordinates.clear(); regions.clear();
+                        UINT total_tiles{};
+                        for (const auto &mapping : batch->unmaps)
+                        {
+                            D3D12_TILE_REGION_SIZE region{}; region.NumTiles = mapping.tiles;
+                            coordinates.push_back(mapping.coordinate); regions.push_back(region);
+                            total_tiles += mapping.tiles;
+                        }
+                        // A single NULL range spans every region's tiles in order.
                         const D3D12_TILE_RANGE_FLAGS flags = D3D12_TILE_RANGE_FLAG_NULL; const UINT offset{};
-                        native_queue->UpdateTileMappings(batch->resource.Get(), 1, &mapping.coordinate, &region,
-                            nullptr, 1, &flags, &offset, &mapping.tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+                        native_queue->UpdateTileMappings(batch->resource.Get(),
+                            static_cast<UINT>(coordinates.size()), coordinates.data(), regions.data(),
+                            nullptr, 1, &flags, &offset, &total_tiles, D3D12_TILE_MAPPING_FLAG_NONE);
                     }
                 }
                 return Result::Success();

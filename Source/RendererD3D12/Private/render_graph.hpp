@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
@@ -290,6 +291,9 @@ class RenderPassContext
     [[nodiscard]] void *NativeCommandList() const noexcept;
     [[nodiscard]] void *Resolve(ResourceHandle handle) const noexcept;
     void UavBarrier(ResourceHandle handle) const noexcept;
+    // One barrier call for several independent UAV hazards: a single wait
+    // instead of one pipeline drain per resource.
+    void UavBarriers(std::initializer_list<ResourceHandle> handles) const noexcept;
     // Record a native SDK operation that tags whole resources using legacy
     // resource states. Enhanced-barrier graphs are bridged through COMMON on
     // both sides for default-heap buffers and textures; legacy graphs invoke

@@ -6794,7 +6794,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
         upload_layout.pass_index = impl_->graph.PassCount();
-        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0], QueueHint::Copy);
+        // KB-scale scene/record uploads stay on Direct: a Copy hop would add a
+        // submit, signal and cross-queue wait in front of visibility. Only
+        // streamed geometry pages use the copy engine.
+        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0],
+            upload_environment_geometry ? QueueHint::Copy : QueueHint::Direct);
         if (initialize_dynamic_lod)
             dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
         if (initialize_static_lod)
@@ -6928,10 +6932,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->Dispatch((std::max(item_count, 1u) + 255) / 256, 1, 1);
         };
         const auto synchronize_particle_state = [&] {
-            context.UavBarrier(particles);
-            context.UavBarrier(particle_alive_output);
-            context.UavBarrier(particle_dead);
-            context.UavBarrier(particle_counters);
+            context.UavBarriers({particles, particle_alive_output, particle_dead, particle_counters});
         };
 
         if (consume_scene_inputs)
@@ -6939,8 +6940,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (initialize_particles)
             {
                 dispatch_phase(0, particle_capacity);
-                context.UavBarrier(particle_dead);
-                context.UavBarrier(particle_counters);
+                context.UavBarriers({particle_dead, particle_counters});
             }
             dispatch_phase(1, 1);
             context.UavBarrier(particle_counters);
@@ -6952,8 +6952,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 synchronize_particle_state();
             }
             dispatch_phase(5, 1);
-            context.UavBarrier(particle_counters);
-            context.UavBarrier(indirect_arguments);
+            context.UavBarriers({particle_counters, indirect_arguments});
         }
         list->SetComputeRootShaderResourceView(17, frame.upload.resource->GetGPUVirtualAddress() + ribbon_update_offset);
         list->SetComputeRootShaderResourceView(18, frame.upload.resource->GetGPUVirtualAddress() + ribbon_output_offset);
@@ -6967,14 +6966,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             list->SetPipelineState(impl_->ribbon_update_pipeline.Get());
             list->Dispatch(static_cast<UINT>(ribbon_updates.size()), 1, 1);
-            context.UavBarrier(ribbon_history);
-            context.UavBarrier(ribbon_previous);
+            context.UavBarriers({ribbon_history, ribbon_previous});
         }
         if (!ribbon_outputs.empty())
         {
             list->SetPipelineState(impl_->ribbon_args_pipeline.Get());
+            // The graph's pass-exit transition orders this write for consumers.
             list->Dispatch(static_cast<UINT>(ribbon_outputs.size()), 1, 1);
-            context.UavBarrier(ribbon_arguments);
         }
     });
 
@@ -7086,7 +7084,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     dispatch.constants.data(), 0);
                 list->Dispatch(1, 1, 1);
             }
-            context.UavBarrier(skin_bounds_buffer);
+            // The graph's pass-exit transition orders the bounds for consumers.
         });
     }
 
@@ -7545,7 +7543,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
             layout.pass_index = impl_->graph.PassCount();
-            clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Compute);
+            // Direct: the G-buffer consumes these targets next, so a Compute hop
+            // would only add a submit/wait and a COMMON round trip on them.
+            clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Direct);
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
@@ -7679,7 +7679,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
     {
         depth_layout.pass_index = impl_->graph.PassCount();
-        depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Compute);
+        // GBuffer -> HZB -> retest -> GBufferRetest is a strict serial chain with
+        // nothing to overlap; Direct avoids two queue hops and depth COMMON trips.
+        depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Direct);
         depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
         current_hzb_version = depth_pyramid_pass->Write(current_hzb_version, Access::UnorderedWrite);
         depth_layout.output = current_hzb_version;
@@ -7704,7 +7706,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
     {
         retest_layout.pass_index = impl_->graph.PassCount();
-        retest_pass = impl_->graph.AddPass(19, kRenderPassNames[19], QueueHint::Compute);
+        retest_pass = impl_->graph.AddPass(19, kRenderPassNames[19], QueueHint::Direct);
         if (static_instances_buffer)
             retest_pass->Read(static_instances_version, Access::ComputeRead);
         if (static_refs_buffer)

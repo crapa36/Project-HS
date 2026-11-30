@@ -2557,6 +2557,24 @@ void RenderPassContext::UavBarrier(ResourceHandle handle) const noexcept
                     barrier_mode_, *resource, queue_);
 }
 
+void RenderPassContext::UavBarriers(std::initializer_list<ResourceHandle> handles) const noexcept
+{
+    const auto *graph = static_cast<const RenderGraphBuilder::Impl *>(graph_);
+    if (!graph) return;
+    auto *commands = static_cast<ID3D12GraphicsCommandList *>(native_command_list_);
+    auto *enhanced = static_cast<ID3D12GraphicsCommandList7 *>(enhanced_command_list_);
+    BarrierBatch batch{commands, enhanced};
+    for (const auto handle : handles)
+    {
+        const auto *resource = graph->Find(handle);
+        if (!resource || !resource->native) continue;
+        batch.Touch(resource->native);
+        EmitUavBarrier(commands, enhanced, barrier_mode_, *resource, queue_,
+            Access::UnorderedWrite, Access::UnorderedWrite, &batch);
+    }
+    batch.Flush();
+}
+
 Result RenderPassContext::RecordLegacyResourceCommands(
     std::span<const ExternalResourceAccess> accesses,
     const std::function<Result()> &execute) const

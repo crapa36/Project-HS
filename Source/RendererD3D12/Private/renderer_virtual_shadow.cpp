@@ -1368,7 +1368,9 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     auto dynamic_bank = import(t->dynamic_bank, "VirtualShadow.DynamicDepth",16,true);
     if(!imports_valid)return Invalid("Virtual shadow retained resource binding changed.");
     {
-        auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Copy);
+        // Per-frame constants/caster deltas are small; Direct avoids a Copy
+        // submit plus a cross-queue wait in front of the page passes.
+        auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Direct);
         metadata = pass.Write(metadata, Access::CopyDest);
         casters = pass.Write(casters, Access::CopyDest);
         receivers = pass.Write(receivers, Access::CopyDest);
@@ -1417,7 +1419,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             BindCompute(list, *t, t->frames[slot], slot, 2); list->Dispatch((t->profile.physical_pages+63)/64, 1, 1);
-            ctx.UavBarrier(resident_handle); ctx.UavBarrier(page_handle);
+            ctx.UavBarriers({resident_handle, page_handle});
             list->SetComputeRoot32BitConstant(3, 1, 0); list->Dispatch(1, 1, 1);
         });
     }
@@ -1478,7 +1480,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             BindCompute(list,*t,t->frames[slot],slot,3);
             list->SetComputeRoot32BitConstant(3,3,0);
             list->Dispatch((std::max(group_count,1u)+63)/64,1,1);
-            ctx.UavBarrier(count_handle); ctx.UavBarrier(page_handle);
+            ctx.UavBarriers({count_handle, page_handle});
             list->SetComputeRoot32BitConstant(3,4,0);
             if(caster_count)list->Dispatch((caster_count+63)/64,1,1);
         });
@@ -1559,7 +1561,9 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Compute);
+        // One dispatch between Direct bank rasters and Direct ShadowDataReady:
+        // a Compute hop here is a pure bubble.
+        auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Direct);
         if(!retained)
         {
             graph.AddOrderingDependency(152, 154); graph.AddOrderingDependency(153, 154);
