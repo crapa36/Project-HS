@@ -133,10 +133,72 @@ HsSurfaceClosure HsBsdfCoatSurface(HsSurfaceClosure surface)
                                        surface.coat_roughness, 1.0, 1.0, 1.0);
 }
 
+// Production Friendly Microfacet Sheen BRDF, Estevez/Kulla 2017, equations 2
+// and 3; the terminator modification is omitted because it is not reciprocal.
+// The Lambda fit coefficients, the fit at 0.5 and the view Lambda depend only
+// on the sheen roughness and view, so lights and IBL samples share them.
+struct HsBsdfCharlieView
+{
+    float alpha, inverse_alpha;
+    float a, b, c, d, e, half_fit, view_lambda;
+};
+
+float HsBsdfCharlieLambdaFit(float cosine, HsBsdfCharlieView fit)
+{
+    return fit.a / (1.0 + fit.b * pow(cosine, fit.c)) + fit.d * cosine + fit.e;
+}
+
+float HsBsdfCharlieLambda(float cosine, HsBsdfCharlieView fit)
+{
+    cosine = saturate(cosine);
+    // Lambda(c) = exp(L(c)) below 0.5 and exp(2 L(0.5) - L(1 - c)) above:
+    // one fit at the mirrored cosine serves both halves.
+    const bool lower = cosine < 0.5;
+    const float value = HsBsdfCharlieLambdaFit(lower ? cosine : 1.0 - cosine, fit);
+    return exp(lower ? value : 2.0 * fit.half_fit - value);
+}
+
+HsBsdfCharlieView HsBsdfPrepareCharlieView(HsSurfaceClosure surface, float3 normal, float3 view)
+{
+    HsBsdfCharlieView result;
+    result.alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
+    result.inverse_alpha = 1.0 / result.alpha;
+    const float interpolation = (1.0 - result.alpha) * (1.0 - result.alpha);
+    result.a = lerp(21.5473, 25.3245, interpolation);
+    result.b = lerp(3.82987, 3.32435, interpolation);
+    result.c = lerp(0.19823, 0.16801, interpolation);
+    result.d = lerp(-1.97760, -1.27393, interpolation);
+    result.e = lerp(-4.32054, -4.85967, interpolation);
+    result.half_fit = 0.0;
+    result.half_fit = HsBsdfCharlieLambdaFit(0.5, result);
+    result.view_lambda = 0.0;
+    result.view_lambda = HsBsdfCharlieLambda(dot(normal, view), result);
+    return result;
+}
+
+// Unit normal, view and light directions.
+float HsBsdfCharlieEvaluateView(HsBsdfCharlieView prepared, float3 normal, float3 view, float3 light)
+{
+    float no_v = dot(normal, view);
+    float no_l = dot(normal, light);
+    float3 half_sum = view + light;
+    float half_length_squared = dot(half_sum, half_sum);
+    if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
+    {
+        return 0.0;
+    }
+    float no_h = saturate(dot(normal, half_sum * rsqrt(half_length_squared)));
+    float distribution = (2.0 + prepared.inverse_alpha) *
+        pow(max(0.0, 1.0 - no_h * no_h), 0.5 * prepared.inverse_alpha) / (2.0 * HsBsdfPi);
+    float visibility = 1.0 / ((1.0 + prepared.view_lambda + HsBsdfCharlieLambda(no_l, prepared)) * 4.0 * no_v * no_l);
+    return distribution * visibility;
+}
+
 struct HsBsdfDirectView
 {
     HsBsdfGgxView base, coat;
     HsBsdfAnisotropicView anisotropic;
+    HsBsdfCharlieView sheen;
     float3 normal, view, f0;
     float no_v, solid_f0, coat_entry;
 };
@@ -161,6 +223,8 @@ HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, 
     {
         result.coat = HsBsdfPrepareGgxView(HsBsdfCoatSurface(surface), normal, view);
     }
+    if (surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
+        result.sheen = HsBsdfPrepareCharlieView(surface, normal, view);
     return result;
 }
 
@@ -226,47 +290,6 @@ float HsBsdfSheenSubstrateScale(HsSurfaceClosure surface)
     // Until a Charlie directional-albedo table is supplied, use the conservative
     // bound E<=1. This loses substrate energy but never substitutes the GGX DFG.
     return 1.0 - max(color.x, max(color.y, color.z));
-}
-
-float HsBsdfCharlieLambdaFit(float cosine, float alpha)
-{
-    float interpolation = (1.0 - alpha) * (1.0 - alpha);
-    float a = lerp(21.5473, 25.3245, interpolation);
-    float b = lerp(3.82987, 3.32435, interpolation);
-    float c = lerp(0.19823, 0.16801, interpolation);
-    float d = lerp(-1.97760, -1.27393, interpolation);
-    float e = lerp(-4.32054, -4.85967, interpolation);
-    return a / (1.0 + b * pow(cosine, c)) + d * cosine + e;
-}
-
-float HsBsdfCharlieLambda(float cosine, float alpha)
-{
-    cosine = saturate(cosine);
-    return cosine < 0.5 ? exp(HsBsdfCharlieLambdaFit(cosine, alpha))
-        : exp(2.0 * HsBsdfCharlieLambdaFit(0.5, alpha) - HsBsdfCharlieLambdaFit(1.0 - cosine, alpha));
-}
-
-float HsBsdfCharlieEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
-{
-    float3 normal = normalize(surface.normal);
-    float3 view = normalize(wo);
-    float3 light = normalize(wi);
-    float no_v = dot(normal, view);
-    float no_l = dot(normal, light);
-    float3 half_sum = view + light;
-    float half_length_squared = dot(half_sum, half_sum);
-    if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
-    {
-        return 0.0;
-    }
-    // Production Friendly Microfacet Sheen BRDF, Estevez/Kulla 2017,
-    // equations 2 and 3. Omit their non-reciprocal terminator modification.
-    float alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
-    float inverse_alpha = 1.0 / alpha;
-    float no_h = saturate(dot(normal, half_sum * rsqrt(half_length_squared)));
-    float distribution = (2.0 + inverse_alpha) * pow(max(0.0, 1.0 - no_h * no_h), 0.5 * inverse_alpha) / (2.0 * HsBsdfPi);
-    float visibility = 1.0 / ((1.0 + HsBsdfCharlieLambda(no_v, alpha) + HsBsdfCharlieLambda(no_l, alpha)) * 4.0 * no_v * no_l);
-    return distribution * visibility;
 }
 
 float4 HsBsdfLayerProbabilities(HsSurfaceClosure surface, float3 view)
@@ -339,7 +362,8 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     specular = substrate_specular;
     if (no_l > 0.0 && surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
     {
-        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluate(surface, view, light);
+        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluateView(prepared.sheen,
+            prepared.normal, prepared.view, light);
     }
     float coat_weight = saturate(surface.coat_weight);
     // The inherited coat normal attenuates entry and exit symmetrically. For
