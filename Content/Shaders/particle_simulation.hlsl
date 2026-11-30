@@ -154,21 +154,30 @@ void IntegrateBallisticStep(inout ParticleData particle, float dt)
         particle.CurrentVelocityDrag.xyz = next_velocity;
         return;
     }
-    position.y = max(position.y, ParticleCollisionFloor(particle, position.xz));
+    if (position.y < upper_floor) position.y = max(position.y, ParticleCollisionFloor(particle, position.xz));
     next_position = position + (velocity + next_velocity) * (0.5 * dt);
     // shortcut: 64 samples cap the 2 cm target and resolve one impact; use CCD for faster/grazing or multiple impacts per tick.
     const uint steps = uint(clamp(ceil(max(length(velocity), length(next_velocity)) * dt / 0.02), 1.0, 64.0));
     float lower = 0.0, upper = dt;
+    // Floor under the probe at time upper; that probe is the hit position below.
+    float hit_floor = 0.0;
     bool hit = false;
+    // Every floor is at most upper_floor, so a probe at or above it cannot be
+    // below its floor and needs no section walk.
     [loop] for (uint step = 1u; step <= steps; ++step)
     {
         const float time = dt * float(step) / float(steps);
         const float3 probe = ParticleBallisticPosition(position, velocity, acceleration, time);
-        if (probe.y < ParticleCollisionFloor(particle, probe.xz))
+        if (probe.y < upper_floor)
         {
-            upper = time;
-            hit = true;
-            break;
+            const float floor_y = ParticleCollisionFloor(particle, probe.xz);
+            if (probe.y < floor_y)
+            {
+                upper = time;
+                hit_floor = floor_y;
+                hit = true;
+                break;
+            }
         }
         lower = time;
     }
@@ -178,11 +187,13 @@ void IntegrateBallisticStep(inout ParticleData particle, float dt)
         {
             const float time = (lower + upper) * 0.5;
             const float3 probe = ParticleBallisticPosition(position, velocity, acceleration, time);
-            if (probe.y < ParticleCollisionFloor(particle, probe.xz)) upper = time;
+            float floor_y = upper_floor;
+            if (probe.y < upper_floor) floor_y = ParticleCollisionFloor(particle, probe.xz);
+            if (probe.y < floor_y) { upper = time; hit_floor = floor_y; }
             else lower = time;
         }
         position = ParticleBallisticPosition(position, velocity, acceleration, upper);
-        position.y = ParticleCollisionFloor(particle, position.xz);
+        position.y = hit_floor;
         velocity = lerp(velocity, next_velocity, upper / dt);
         const float3 normal = ParticleTerrainNormal(particle,position.xz);
         velocity -= normal * ((1.0 + particle.CollisionMaterial.x) * min(dot(velocity, normal), 0.0));
