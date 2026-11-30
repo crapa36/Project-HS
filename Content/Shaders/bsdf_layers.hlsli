@@ -63,9 +63,29 @@ float HsBsdfAnisotropicSmithDenominator(float3 direction_local, float2 alpha)
     return direction_local.z + sqrt(dot(stretched, stretched) + direction_local.z * direction_local.z);
 }
 
+// View-only anisotropic GGX terms. The frame, axis roughness, view Smith
+// denominator and view Schlick weight are shared by every light and IBL sample.
+struct HsBsdfAnisotropicView
+{
+    float3 tangent, bitangent;
+    float2 alpha;
+    float view_smith_denominator, view_fresnel;
+};
+
+HsBsdfAnisotropicView HsBsdfPrepareAnisotropicView(HsSurfaceClosure surface, float3 normal, float3 view)
+{
+    HsBsdfAnisotropicView result;
+    HsBsdfAnisotropicFrame(surface, normal, result.tangent, result.bitangent);
+    result.alpha = HsBsdfAnisotropicAlpha(surface);
+    result.view_smith_denominator = HsBsdfAnisotropicSmithDenominator(
+        HsBsdfToLocal(view, result.tangent, result.bitangent, normal), result.alpha);
+    result.view_fresnel = HsBsdfPow5(1.0 - saturate(dot(normal, view)));
+    return result;
+}
+
 void HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, float3 f0,
-    out float3 diffuse, out float3 specular)
+    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, HsBsdfAnisotropicView anisotropic,
+    float3 f0, out float3 diffuse, out float3 specular)
 {
     if (surface.anisotropy == 0.0)
     {
@@ -83,42 +103,33 @@ void HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 no
     {
         return;
     }
-    float3 tangent, bitangent;
-    HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
-    float2 alpha = HsBsdfAnisotropicAlpha(surface);
+    const float3 tangent = anisotropic.tangent, bitangent = anisotropic.bitangent;
+    const float2 alpha = anisotropic.alpha;
     float3 half_local = HsBsdfToLocal(half_sum * rsqrt(half_length_squared), tangent, bitangent, normal);
     float distribution = HsBsdfAnisotropicD(half_local, alpha);
-    float view_denominator = HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(view, tangent, bitangent, normal), alpha);
     float light_denominator = HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(light, tangent, bitangent, normal), alpha);
     float3 fresnel = HsBsdfSchlickFresnel(f0, saturate(0.5 * sqrt(half_length_squared)));
     if (base_fresnel_override >= 0.0)
         fresnel = lerp(fresnel, saturate(base_fresnel_override).xxx, saturate(surface.solid_transmission_weight));
-    float3 diffuse_transmission = (1.0 - HsBsdfSchlickFresnel(f0, no_v)) * (1.0 - HsBsdfSchlickFresnel(f0, no_l));
+    // 1 - Schlick(f0, c) = (1 - f0)(1 - (1 - c)^5), as in the isotropic lobe.
+    const float3 one_minus_f0 = 1.0 - f0;
+    float3 diffuse_transmission = one_minus_f0 * one_minus_f0 *
+        ((1.0 - anisotropic.view_fresnel) * (1.0 - HsBsdfPow5(1.0 - no_l)));
     diffuse = diffuse_transmission * ((1.0 - HsBsdfMetallic(surface)) * surface.base_color) * HsBsdfInvPi;
-    specular = distribution * fresnel / (view_denominator * light_denominator);
-}
-
-float3 HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, float3 f0, out float3 diffuse)
-{
-    float3 specular;
-    HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light, base_fresnel_override,
-        prepared, f0, diffuse, specular);
-    return diffuse + specular;
-}
-
-float3 HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, out float3 diffuse)
-{
-    return HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light,
-        base_fresnel_override, prepared, HsBsdfF0(surface), diffuse);
+    specular = distribution * fresnel / (anisotropic.view_smith_denominator * light_denominator);
 }
 
 float3 HsBsdfAnisotropicEvaluateComponentsPrepared(HsSurfaceClosure surface, float3 normal, float3 view,
     float3 light, float base_fresnel_override, out float3 diffuse)
 {
-    return HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light, base_fresnel_override,
-        HsBsdfPrepareGgxView(surface, normal, view), diffuse);
+    float3 specular;
+    HsBsdfGgxView prepared = (HsBsdfGgxView)0;
+    HsBsdfAnisotropicView anisotropic = (HsBsdfAnisotropicView)0;
+    if (surface.anisotropy == 0.0) prepared = HsBsdfPrepareGgxView(surface, normal, view);
+    else anisotropic = HsBsdfPrepareAnisotropicView(surface, normal, view);
+    HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light, base_fresnel_override,
+        prepared, anisotropic, HsBsdfF0(surface), diffuse, specular);
+    return diffuse + specular;
 }
 
 float3 HsBsdfAnisotropicEvaluateOptical(HsSurfaceClosure surface, float3 wo, float3 wi, float base_fresnel_override)
@@ -240,6 +251,7 @@ HsSurfaceClosure HsBsdfCoatSurface(HsSurfaceClosure surface)
 struct HsBsdfDirectView
 {
     HsBsdfGgxView base, coat;
+    HsBsdfAnisotropicView anisotropic;
     float3 normal, view, f0;
     float no_v, solid_f0, coat_entry;
 };
@@ -258,6 +270,8 @@ HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, 
     result.coat_entry = 1.0 - saturate(surface.coat_weight) * HsBsdfCoatFresnel(result.no_v);
     if (surface.anisotropy == 0.0)
         result.base = HsBsdfPrepareGgxView(surface, normal, view);
+    else
+        result.anisotropic = HsBsdfPrepareAnisotropicView(surface, normal, view);
     if (surface.coat_weight > 0.0)
     {
         result.coat = HsBsdfPrepareGgxView(HsBsdfCoatSurface(surface), normal, view);
@@ -410,7 +424,8 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     if (no_l > 0.0)
     {
         HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light,
-            base_fresnel_override, prepared.base, prepared.f0, substrate_diffuse, substrate_specular);
+            base_fresnel_override, prepared.base, prepared.anisotropic, prepared.f0,
+            substrate_diffuse, substrate_specular);
         substrate_diffuse *= 1.0 - transmission;
         substrate_specular *= 1.0 - transmission;
         if (transmission > 0.0)
