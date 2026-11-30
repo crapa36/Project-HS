@@ -89,6 +89,7 @@ class RendererTextureFeedback
     Microsoft::WRL::ComPtr<ID3D12Device8> device8_;
     D3D12MA::Allocator *allocator_{};
     bool hardware_{}, unified_memory_{};
+    std::uint32_t pixel_phase_{};
     std::vector<std::shared_ptr<FeedbackFrame>> frames_;
 };
 } // namespace hs
