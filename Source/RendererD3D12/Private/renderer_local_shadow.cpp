@@ -512,7 +512,6 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     std::optional<std::uint32_t> next_pass;
     if (retained) next_pass = retained->first_pass;
     else if (layout) layout->first_pass = graph.PassCount();
-    // Command records are small and consumed immediately by the bank passes.
     auto copy_pass = graph.AddOrBindNextPass(next_pass, 220, "LocalShadow.UploadCommands", QueueHint::Direct);
     std::array layer_passes{
         graph.AddOrBindNextPass(next_pass, 221, "LocalShadow.StaticBank"),

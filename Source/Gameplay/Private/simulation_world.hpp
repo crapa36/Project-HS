@@ -634,8 +634,6 @@ struct GameSimulation::SimulationWorld
     void CollectEnemies(Float2 position, float radius, EnemyQuery &query) const;
     void CollectEnemies(Float2 minimum, Float2 maximum, EnemyQuery &query,
                         bool canonical_order = true) const;
-    // Ascending-row superset of every enemy a full scan could accept with
-    // DistanceSquared(position, enemy) <= radius * radius; all rows when non-finite.
     void CollectEnemiesWithin(Float2 position, float radius, EnemyQuery &query) const;
     std::optional<EnemyRow> NearestEnemy(Float2 position, float radius,
                             std::span<const std::uint64_t> excluded = {});

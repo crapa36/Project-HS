@@ -4678,7 +4678,6 @@ void GameSimulation::SimulationWorld::HandleBasicKillTracker(EnemyRow enemy, Cas
     {
         if (candidate.life.dead || candidate.id.value == enemy.id.value) continue;
         const auto distance = DistanceSquared(enemy.motion.position, candidate.motion.position);
-        // Cheap distance first; the hash lookup only gates a would-be improvement.
         if (distance < best &&
             !combat_state.cast_hit_index.contains(std::pair{runtime->cast_id, candidate.id.value}))
         {

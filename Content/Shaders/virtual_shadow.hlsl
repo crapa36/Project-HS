@@ -11,9 +11,6 @@ struct ResidentPage
     uint level, state;
 };
 static const uint ResidentEmpty = 0u, ResidentDirty = 1u, ResidentValid = 2u;
-// state bits 0-1 hold the kind above. Bit 2 records that the dynamic bank tile
-// holds dynamic-caster texels on top of its static seed; a tile without them
-// still equals its static seed and needs no per-frame reseed.
 static const uint ResidentKindMask = 3u, ResidentDynamicOccupied = 4u;
 struct Caster
 {
@@ -406,8 +403,6 @@ void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
     }
     // Admission completes globally before scatter. Rejected pages emit no
     // commands, so every remaining page fits completely in every segment.
-    // Per-lane slots keep the record order the bank raster is fastest with;
-    // wave-contiguous slots measured ~25% slower in DynamicBank.
     uint slot;
     CommandCounts.InterlockedAdd(segment * 4u, 1u, slot);
     const uint segment_offset = segment * 32u;
@@ -613,8 +608,6 @@ void CullCS(uint3 tid : SV_DispatchThreadID)
         if (page.physical != 0xffffffffu && (page.flags & 1u) != 0u &&
             (page.flags & 8u) == 0u)
         {
-            // Like UE's cached dynamic layer: a valid page with no dynamic
-            // casters now or last frame keeps its dynamic tile (= static seed).
             uint dynamic_draws = 0u;
             for (uint segment = Frame.w / 2u; segment < Frame.w; ++segment)
                 dynamic_draws += PageDrawCounts.Load(PageDrawCountOffset(entry, segment));

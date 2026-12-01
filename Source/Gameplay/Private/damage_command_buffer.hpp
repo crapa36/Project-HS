@@ -43,7 +43,6 @@ struct DamageCommandBuffer
 {
     struct SortKey { std::uint64_t target, sequence; std::size_t index; };
     std::vector<DamageCommand> commands;
-    // Reused sort scratch; sequences are unique, so the order is fully determined.
     std::vector<SortKey> sort_keys;
     std::vector<DamageCommand> sorted_commands;
 

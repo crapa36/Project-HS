@@ -454,7 +454,6 @@ Result D3D12Renderer::Impl::CreateSharedDescriptorHeaps()
 
 void D3D12Renderer::Impl::InitializeFrameSamplerDescriptors(std::uint32_t frame) noexcept
 {
-    // Samplers depend only on the heap and anisotropy; skip identical rewrites.
     if (frame < frame_sampler_written.size())
     {
         auto &written = frame_sampler_written[frame];

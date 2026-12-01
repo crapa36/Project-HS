@@ -429,8 +429,6 @@ struct GeometryPageDescriptorCache
 struct GeometryPageDescriptorBank
 {
     std::array<GeometryPageDescriptorCache, kGeometryPageCapacity> pages{};
-    // The shader-visible copy of this bank's page range is stale. Only
-    // PublishFrameDescriptors writes that range of the shader-visible heap.
     mutable bool publish_dirty{true};
 };
 
@@ -1151,7 +1149,6 @@ struct D3D12Renderer::Impl
         VolumetricCamera previous_volumetric_camera;
         ShadowCasterMap previous_shadow_casters;
         ShadowCasterMap scratch_shadow_casters;
-        // Per-frame shadow preparation lists: cleared each frame, capacity kept.
         std::vector<VirtualShadowDrawGroup> scratch_shadow_groups;
         std::vector<VirtualShadowCaster> scratch_shadow_caster_rows;
         std::vector<VirtualShadowReceiver> scratch_shadow_receivers;
@@ -2152,7 +2149,7 @@ struct D3D12Renderer::Impl
     std::array<GeometryPageDescriptorBank, kFrameCount> geometry_page_descriptor_banks{};
     struct FrameSamplerWrite
     {
-        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap; // Pinned: no address reuse.
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap;
         UINT anisotropy{};
     };
     std::array<FrameSamplerWrite, kFrameCount> frame_sampler_written{};

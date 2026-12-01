@@ -1368,8 +1368,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     auto dynamic_bank = import(t->dynamic_bank, "VirtualShadow.DynamicDepth",16,true);
     if(!imports_valid)return Invalid("Virtual shadow retained resource binding changed.");
     {
-        // Per-frame constants/caster deltas are small; Direct avoids a Copy
-        // submit plus a cross-queue wait in front of the page passes.
         auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Direct);
         metadata = pass.Write(metadata, Access::CopyDest);
         casters = pass.Write(casters, Access::CopyDest);
@@ -1454,8 +1452,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
-        // Dynamic draw counts and the residents' dynamic-occupied bit decide
-        // whether each accepted page reseeds its dynamic tile.
         pass.Read(page_draw_counts, Access::UnorderedRead);
         residents = pass.ReadWrite(residents, Access::UnorderedWrite);
         counts = pass.ReadWrite(counts, Access::UnorderedWrite); clear = pass.Write(clear, Access::UnorderedWrite);
@@ -1565,8 +1561,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        // One dispatch between Direct bank rasters and Direct ShadowDataReady:
-        // a Compute hop here is a pure bubble.
         auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Direct);
         if(!retained)
         {

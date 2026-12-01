@@ -126,7 +126,6 @@ struct ClusterFrameRuntime
     std::uint32_t ref_capacity{};
     ResidencyTicket pages_residency, page_upload_residency;
     std::vector<GpuClusterPage> snapshot;
-    // Reused capture storage: an unchanged table skips the map and copy.
     std::vector<GpuClusterPage> snapshot_scratch;
     std::array<ClusterCutBuffers, kClusterRuntimeCatalogs> cuts;
     CompletionSet completion{};
@@ -137,7 +136,6 @@ struct ClusterFrameRuntime
     // not the shared FrameConstants upload scratch.
     std::array<float, 4> history_extent_depth{};
     bool page_upload_pending{};
-    // `pages` holds `snapshot` once a submitted frame carried its upload.
     bool page_table_current{};
 };
 // Root supplies persistent-slot candidates, including the actual instance

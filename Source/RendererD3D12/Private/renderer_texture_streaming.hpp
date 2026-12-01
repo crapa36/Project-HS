@@ -223,13 +223,11 @@ struct TextureStreamingLayout
     };
     std::vector<Entry> entries;
 };
-// Native feedback reports one pixel per 4x4 block per frame and cycles all
-// 16 phases (texture_streaming.hlsli), so demand recency spans the cycle.
 inline constexpr std::uint32_t kTextureFeedbackPixelPhaseCount = 16;
 // uint4 GPU ABI, indexed by the actual material texture binding slot.
 struct TextureMipMetadata
 {
-    std::uint32_t first_mip{}, resident_min_mip{}, mip_count{}, feedback_enabled{}; // w: 0, or 1 + pixel phase
+    std::uint32_t first_mip{}, resident_min_mip{}, mip_count{}, feedback_enabled{};
 };
 static_assert(sizeof(TextureMipMetadata) == 16);
 

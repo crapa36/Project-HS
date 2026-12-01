@@ -852,9 +852,6 @@ bool PreparedPairFacts::Prepare(Key key,
     const bool identified = key.current_publication != 0 &&
         (previous.empty() || key.previous_publication != 0);
     if (prepared_ && identified && key_ == key) return false;
-    // The pair usually slides by one publication: the new previous rows are
-    // the rows indexed as current last time. Reuse that index instead of
-    // rebuilding it when every row key matches.
     const bool slide = prepared_ && identified && !previous.empty() &&
         previous.size() == current_keys_.size() &&
         std::equal(previous.begin(), previous.end(), current_keys_.begin(),
@@ -1856,8 +1853,6 @@ void AppendPersistentSnapshotParticleBirths(
             episode.covered = 1u << index;
         status_episodes.push_back(episode);
     }
-    // Stable by id keeps snapshot row order inside one entity, so the first
-    // row of each status still wins when entries are merged.
     std::ranges::stable_sort(status_episodes, {}, &StatusEpisodes::entity_render_id);
     if (!status_episodes.empty())
     {

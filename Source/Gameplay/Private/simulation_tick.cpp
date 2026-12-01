@@ -486,7 +486,6 @@ void GameSimulation::SimulationWorld::CollectEnemies(Float2 position, float radi
 void GameSimulation::SimulationWorld::CollectEnemiesWithin(Float2 position, float radius,
                                                              EnemyQuery &query) const
 {
-    // The margin dwarfs DistanceSquared and grid-coordinate rounding, so the box stays a superset.
     const auto extent = std::abs(radius) * 1.001f + 1.0e-3f +
                         1.0e-4f * std::max(std::abs(position.x), std::abs(position.y));
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(extent))

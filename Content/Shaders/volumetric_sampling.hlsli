@@ -57,9 +57,6 @@ HsVolumetricTransport VmCompose(HsVolumetricTransport near_segment,HsVolumetricT
     near_segment.radiance+=near_segment.transmittance*far_segment.radiance;
     near_segment.transmittance*=far_segment.transmittance; return near_segment;
 }
-// A ray's per-depth step is affine in UV (perspective and orthographic alike),
-// so one unprojected ray and two one-column steps give the step, and with it
-// the metric, of every neighbouring column without unprojecting each column.
 struct VmColumnBasis { VmRay ray; float3 step_x,step_y; float2 column; };
 void VmCompleteColumnBasis(inout VmColumnBasis basis,float2 uv)
 {
@@ -78,7 +75,6 @@ float VmTransportCoordinate(float depth)
 {
     return clamp(log2(min(depth,VmDepthRange.x)/VmOriginNear.w)*float(VmCounts.y)/VmDepthRange.y,0.0,float(VmCounts.y));
 }
-// The partial-slice condition depends only on depth, so it is shared by all columns.
 bool VmTransportHasPartial(float depth)
 {
     if(depth<=VmOriginNear.w) return false;
@@ -117,7 +113,6 @@ bool VmAerialActive(float depth)
 {
     return !(VmSkyAmbient.w<=0.0 || depth>=VmDepthRange.x*0.999 || depth<=VmAerialParams.z);
 }
-// The caller has prepared this pixel's ray; samplers share it with their columns.
 HsVolumetricTransport VmAerialAlongRay(VmRay ray,float depth)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
@@ -159,7 +154,6 @@ HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
     if(VmCounts.y==0u || depth<=VmOriginNear.w) return result;
-    // One unprojection serves the aerial term and all four column metrics.
     const bool partial=VmTransportHasPartial(depth);
     VmColumnBasis basis=(VmColumnBasis)0;
     [branch] if(partial || VmAerialActive(depth)) basis.ray=VmPrepareRay(uv);
@@ -211,8 +205,6 @@ HsVolumetricTransport VmColumnInterval(int2 column,float near_depth,float far_de
 HsVolumetricTransport HsSampleVolumetricInterval(float2 uv,float near_depth,float far_depth)
 {
     if(VmCounts.y==0u || far_depth<=near_depth) return HsVolumetricIdentity();
-    // Every column metric (both partial slices and the interval fallback) needs
-    // the interval to overlap the froxel range; both aerial terms share the ray.
     const bool overlaps=far_depth>VmOriginNear.w && near_depth<VmDepthRange.x;
     VmColumnBasis basis=(VmColumnBasis)0;
     [branch] if(overlaps || VmAerialActive(near_depth) || VmAerialActive(far_depth)) basis.ray=VmPrepareRay(uv);

@@ -270,8 +270,6 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.d_uv_dx = gradients.uvDx;
     ctx.d_uv_dy = gradients.uvDy;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    // Fallen-log bark islands are authored at ~600 px/m into one 464 px atlas cell; the
-    // seamless bark tile repeats three times inside its cell so bark keeps photo scale.
     if (input.Mesh == 21u && (input.AnimationClip == 17u || input.AnimationClip == 24u || input.AnimationClip == 25u))
     {
         const float2 cell_min = float2(1560.0, 1048.0) / 2048.0;
@@ -284,8 +282,6 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
             ctx.d_uv_dy = gradients.uvDy * 3.0;
         }
     }
-    // Birch bark: the white part of the cell (above its brown base band) repeats 2x3 so the
-    // dark horizontal lenticels keep real birch density on tall stems.
     if (input.Mesh == 21u && input.AnimationClip == 27u)
     {
         const float2 cell_min = float2(1560.0, 1560.0) / 2048.0;
@@ -838,7 +834,6 @@ void EnvironmentShadowPS(SceneOutput input, bool masked, bool front)
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
-    // No LOD crossfade dither in shadow maps: it depends on camera distance and flickers the shadows.
     if (masked) clip(HsMaterialEvaluateOpacity(material_context) - HsMaterialOpacityCutoff);
 }
 
@@ -847,7 +842,6 @@ void ShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
-    // No LOD crossfade dither in shadow maps: it depends on camera distance and flickers the shadows.
     if (input.Mesh == 17 || input.Mesh == 19)
         clip(HsMaterialEvaluateOpacity(material_context) - HsMaterialOpacityCutoff);
     else if (!front) discard;
@@ -1395,11 +1389,8 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                 }
                 if (input.Mesh == 21u && input.AnimationClip == 27u)
                 {
-                    if (all(input.Uv >= 0.755) && input.Uv.y < 0.957) // Branches use the brown band.
+                    if (all(input.Uv >= 0.755) && input.Uv.y < 0.957)
                     {
-                        // Birch bark: chalk-white paper with crisp near-black horizontal lenticels.
-                        // The atlas cell is too coarse for them, so they are drawn along the stem
-                        // (stable height x cell-local circumference) and fade out with footprint.
                         const float3 paper = float3(0.66, 0.65, 0.60);
                         m.color = lerp(paper, m.color, 0.30);
                         const float2 cell_local = (input.Uv - float2(1560.0, 1560.0) / 2048.0) / (464.0 / 2048.0);
@@ -1425,7 +1416,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     }
                     else
                     {
-                        // Birch leaves: darker green with per-cluster shade and light yellowing.
                         const uint3 cell = (uint3)(int3)floor(input.WorldPosition * 4.0);
                         const uint h = EnvHash(cell.x ^ EnvHash(cell.y ^ EnvHash(cell.z)));
                         const float shade = (h & 0xffu) / 255.0;
@@ -1433,7 +1423,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         m.color *= float3(0.72, 0.88, 0.62) * lerp(0.75, 1.15, shade);
                         m.color = lerp(m.color, m.color * float3(1.25, 1.08, 0.70), 0.35 * yellow * yellow);
                         m.roughness = min(m.roughness, 0.55);
-                        // Each leaf darkens toward its rim so cards read as separate leaves.
                         const float2 leaf_local = (input.Uv - float2(1048.0, 536.0) / 2048.0) / (464.0 / 2048.0);
                         const float rim = smoothstep(0.28, 0.5, max(abs(leaf_local.x - 0.5), abs(leaf_local.y - 0.5)));
                         m.color *= lerp(1.06, 0.72, rim);
@@ -3558,7 +3547,6 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
             coverage *= saturate((scene_depth - flash_depth) / CameraForwardSoftness.w);
         }
     }
-    // Zero coverage adds nothing; the fog prefix is skipped with the surface loads.
     float3 emission = 0.0;
     [branch] if (coverage != 0.0)
         emission = HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) * input.Color.a * coverage;
@@ -3777,10 +3765,6 @@ float4 BloomExtractPS(FullScreenOutput input) : SV_Target0
 {
     const float2 texel = OutputSize.zw * 0.5;
     const uint2 output_extent = uint2(OutputSize.xy);
-    // With an even output extent the four taps below land on the texel centers
-    // of output block 2p..2p+1, and their sharpen crosses overlap: 12 unique
-    // texels instead of 20 filtered fetches. Clamped Loads match LinearClamp's
-    // edge addressing; odd extents keep the filtered path.
     [branch] if (PostOptions.w > 0.0 && all((output_extent & 1u) == 0u))
     {
         const int2 base = int2(input.Position.xy) * 2;

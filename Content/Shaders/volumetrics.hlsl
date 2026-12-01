@@ -247,8 +247,6 @@ void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
     {
         const int2 first=int2(floor(float2(p.xy)*VmRenderSize.xy*VmFroxelSize.zw));
         const int2 last=min(int2(ceil(float2(p.xy+1u)*VmRenderSize.xy*VmFroxelSize.zw)),int2(VmRenderSize.xy));
-        // View depth depends on reversed-Z device depth alone and decreases with
-        // it, so the nearest pixel is the largest device depth: reconstruct once.
         float nearest_device=0.0; int2 nearest_pixel=first;
         [loop] for(int y=first.y;y<last.y;++y) [loop] for(int x=first.x;x<last.x;++x)
         {
@@ -281,8 +279,6 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     float g=0.0;float4 medium;
     const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
     const float depth=VmBoundaryDepth(float(p.z)+0.5);
-    // The inline medium and the lighting below share one unprojected ray; the
-    // hero path defers it past the empty-froxel exit as before.
     VmRay ray=(VmRay)0;
     [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
     else {ray=VmPrepareRay(uv);medium=VmEvaluateMediumAt(VmRayAtDepth(ray,depth)+VmOriginNear.xyz,depth,g);}

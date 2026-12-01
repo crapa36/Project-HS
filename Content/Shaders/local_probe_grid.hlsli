@@ -71,15 +71,9 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
     const uint3 g1=min(g0+1u,max_sub);
     const float3 gf=frac(g_coord);
 
-    // A subcell sample in the adjacent cell (offset d=-1/+1 on an axis) shares only the
-    // grid nodes on that face, so its corner bits shift onto the shared side per axis.
     const int3 d0=int3(g0>>2u)-int3(c.cell),d1=int3(g1>>2u)-int3(c.cell);
-    // The sample weights and node sharing are separable per axis, so each corner's
-    // normalization is the product of per-axis sums.
     const float3 norm_lo=(1.0-gf)*float3(d0<=0)+gf*float3(d1<=0);
     const float3 norm_hi=(1.0-gf)*float3(d0>=0)+gf*float3(d1>=0);
-    // Per-axis parts of each sample's mask address (cell metadata stride 5, subcell z
-    // selects the uint4), word (subcell y), byte (subcell x) and corner-bit shift.
     const int cell_stride_y=int(c.dims.x-1u),cell_stride_z=cell_stride_y*int(c.dims.y-1u);
     const int3 address0=d0*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g0.z&3u));
     const int3 address1=d1*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g1.z&3u));

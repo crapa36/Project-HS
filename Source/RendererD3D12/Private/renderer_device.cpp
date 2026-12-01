@@ -1182,8 +1182,6 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
     const auto offset = static_cast<SIZE_T>(slot) * kTextureDescriptorCount * srv_stride;
     source.ptr += offset; destination.ptr += offset;
     const auto frame = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{source.ptr + SIZE_T(index) * srv_stride}; };
-    // Geometry page views change only when pages do; skip republishing that
-    // range (UE keeps bindless descriptors persistent the same way).
     constexpr UINT geometry_begin = kGeometryDescriptorOffset + 1;
     constexpr UINT geometry_end = kGeometryDescriptorOffset + kGeometryDescriptorCount;
     static_assert(geometry_end <= kVolumetricDescriptorOffset);

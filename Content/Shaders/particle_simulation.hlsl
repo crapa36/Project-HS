@@ -159,11 +159,8 @@ void IntegrateBallisticStep(inout ParticleData particle, float dt)
     // shortcut: 64 samples cap the 2 cm target and resolve one impact; use CCD for faster/grazing or multiple impacts per tick.
     const uint steps = uint(clamp(ceil(max(length(velocity), length(next_velocity)) * dt / 0.02), 1.0, 64.0));
     float lower = 0.0, upper = dt;
-    // Floor under the probe at time upper; that probe is the hit position below.
     float hit_floor = 0.0;
     bool hit = false;
-    // Every floor is at most upper_floor, so a probe at or above it cannot be
-    // below its floor and needs no section walk.
     [loop] for (uint step = 1u; step <= steps; ++step)
     {
         const float time = dt * float(step) / float(steps);

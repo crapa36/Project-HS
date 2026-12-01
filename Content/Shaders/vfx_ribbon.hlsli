@@ -257,7 +257,6 @@ float4 RibbonEnergy(RibbonOutput input)
 float4 RibbonAddPS(RibbonOutput input) : SV_Target0
 {
     float4 energy=RibbonEnergy(input);
-    // Zero alpha zeroes the energy (rgb carries alpha): skip the fog prefix in dash gaps and edges.
     [branch] if(energy.a>0.0) energy.rgb=HsFogEmission(energy.rgb,input.WorldPosition,input.Position.xy);
     return energy;
 }
@@ -267,7 +266,6 @@ OitOutput RibbonOitPS(RibbonOutput input)
     const float weight_base=energy.a+0.01;
     float weight=clamp(weight_base*weight_base*weight_base*1e8,1e-2,3e3);
     OitOutput output;
-    // Zero alpha writes zero accumulation whatever the transport: skip the prefix.
     HsVolumetricTransport prefix=HsVolumetricIdentity();
     [branch] if(energy.a>0.0) prefix=HsFogPrefix(input.WorldPosition,input.Position.xy);
     output.Accumulation=float4((prefix.transmittance*energy.rgb+prefix.radiance*energy.a)*weight,

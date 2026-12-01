@@ -226,8 +226,6 @@ Result D3D12Renderer::Impl::CaptureClusterFrame(std::uint32_t frame_slot)
         if (page.resident && page.physical_page_slot < kGeometryPageCapacity &&
             previous_versions[page.physical_page_slot] == page.page_version)
             page.draw_flags |= kGeometryPreviousPage;
-    // Steady-state residency leaves the table unchanged; this slot's GPU copy
-    // is already current, so the frame needs no page-table copy pass.
     if (frame.page_table_current && next.size() == frame.snapshot.size() &&
         (next.empty() || std::memcmp(next.data(), frame.snapshot.data(),
             next.size() * sizeof(GpuClusterPage)) == 0))

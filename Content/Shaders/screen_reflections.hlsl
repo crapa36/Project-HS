@@ -79,8 +79,6 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
     const uint level = SsrHierarchyLevel;
     if (level >= SsrFrameInfo.z) return;
     float nearest = 0.0;
-    // Level 0 copies depth in the same dispatch that folds levels 1 and 2, so
-    // no separate init pass and barrier precede the first reduction.
     if (level == 0u)
     {
         if (all(dispatch.xy < SsrLevelActive(0u)))
@@ -309,7 +307,6 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         float3 sample_position = a + delta * cursor;
         if (any(sample_position.xy < 0.0) || any(sample_position.xy >= 1.0)) break;
         float cellScale = float(1u << level);
-        // 2^-level built from its exponent bits: scaling by it is exactly the old divide.
         float2 cells = sample_position.xy * SsrRenderSize.xy * asfloat((127u - level) << 23u);
         uint2 cell = uint2(floor(cells));
         if (any(cell >= SsrLevelActive(level))) break;
@@ -512,7 +509,6 @@ void ScreenReflectionSpatialCS(uint3 dispatch : SV_DispatchThreadID)
             float n4 = n2 * n2;
             float n8 = n4 * n4;
             float normalWeight = n8 * n8;
-            // Spatial and depth weights as one exp2: exp2(a) * exp2(b) = exp2(a + b).
             float weight = exp2(-inv_sigma2 * dot(delta, delta) - abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance) *
                 normalWeight;
             sum += SsrCurrentRadiance[p] * weight; weightSum += weight;

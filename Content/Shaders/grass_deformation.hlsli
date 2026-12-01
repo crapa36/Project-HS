@@ -61,12 +61,9 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     const float3 bend = contact.xyz * inverse_weight;
     const float height_factor = rcp(1.0 + 2.0 * max(0.0, blade_height));
     const float reach = max(0.0, blade_height) * height_factor;
-    // Two crossing gust fronts give each patch its own strength and timing.
     const float g_phase = time * 0.55 + world.x * 0.035 + world.z * 0.025;
     const float g2_phase = time * 0.31 - world.x * 0.021 + world.z * 0.047;
     const float gust = 0.5 + 0.25 * (sin(g_phase) + sin(g2_phase));
-    // Per clump: its own phase, a period set by blade height and location, and a response
-    // to how squarely the wind (along 1,0.7) meets the clump's facing.
     const uint clump = asuint(root_yaw.x * 37.0) * 747796405u ^ asuint(root_yaw.y * 53.0) * 2891336453u;
     const float clump_phase = (clump & 0xffffu) * (6.2831853 / 65535.0);
     const float clump_rate = lerp(0.8, 1.2, (clump >> 16u) * (1.0 / 65535.0)) *

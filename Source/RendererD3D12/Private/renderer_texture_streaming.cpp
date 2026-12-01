@@ -2122,9 +2122,6 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
                 for (const auto &upload : copies->uploads)
                 {
                     const auto &batch = upload.batch;
-                    // One UpdateTileMappings per heap backing (and one for all
-                    // unmaps) instead of one per mip/slice range: each call is a
-                    // driver page-table update on the copy queue.
                     std::vector<D3D12_TILED_RESOURCE_COORDINATE> coordinates;
                     std::vector<D3D12_TILE_REGION_SIZE> regions;
                     std::vector<D3D12_TILE_RANGE_FLAGS> range_flags;
@@ -2159,7 +2156,6 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
                             coordinates.push_back(mapping.coordinate); regions.push_back(region);
                             total_tiles += mapping.tiles;
                         }
-                        // A single NULL range spans every region's tiles in order.
                         const D3D12_TILE_RANGE_FLAGS flags = D3D12_TILE_RANGE_FLAG_NULL; const UINT offset{};
                         native_queue->UpdateTileMappings(batch->resource.Get(),
                             static_cast<UINT>(coordinates.size()), coordinates.data(), regions.data(),

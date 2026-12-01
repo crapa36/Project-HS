@@ -396,7 +396,7 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     m.base_color*=lerp(float3(1,1,1),float3(0.88,0.82,0.72),dryRim);
     m.base_color*=lerp(float3(1,1,1),float3(0.72,0.67,0.58),pressed);
     m.base_color*=lerp(float3(1,1,1),float3(0.58,0.92,0.38),moss);
-    m.roughness=lerp(m.roughness,0.45,wet); // Damp mud, not a mirror: no water body here.
+    m.roughness=lerp(m.roughness,0.45,wet);
     m.roughness=saturate(m.roughness+dryRim*0.08);
     m.roughness=lerp(m.roughness,max(m.roughness,0.92),moss);
     m.ao*=1.0-pressed*0.08-moss*0.05;
@@ -559,7 +559,6 @@ HsMaterialTerrainResult EnvTerrain(
         [unroll] for (uint i=0;i<MeadowColdHearthCount;++i)
         {
             const float3 patch=MeadowColdHearths[i];
-            // Hearth props render at twice their authored size; the ash ring follows them.
             const float2 delta=(meadowLocal-patch.xy)*(meadowWorldScale/(2.0*patch.z));
             distance_squared=min(distance_squared,dot(delta,delta));
         }

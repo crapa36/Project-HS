@@ -453,8 +453,6 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             {
                 // The reflection pyramid is closest-depth MAX in reversed Z,
                 // rebuilt after the complete opaque surface, unlike culling HZB.
-                // Each group reduces three levels without cross-group reads of
-                // its new outputs; the level-0 dispatch also copies depth.
                 commands->SetPipelineState(storage_ptr->pipelines[0].Get());
                 for (std::uint32_t level = 0; level < storage_ptr->hierarchy_count; level += 3)
                 {

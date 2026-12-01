@@ -243,10 +243,9 @@ EnvironmentLayout BuildEnvironmentLayout(
     struct WeightedGroundCover { Float2 center, axis; float half_length, verge, max_wear{1.0f}; };
     std::vector<WeightedGroundCover> ground_covers;
     const auto place_detail = [&](Float2 position, std::uint32_t variant, std::uint64_t key, float size, float yaw) {
-        // Stumps and fallen logs read at 1.35x, hearths at 2x (level.json collision matches).
         if (variant == 22u) size *= 2.0f;
         else if (variant == 8u || variant == 17u || variant == 24u || variant == 25u) size *= 1.35f;
-        else if (variant == 16u) size *= 1.5f; // Sacks.
+        else if (variant == 16u) size *= 1.5f;
         const auto id = ProvenanceId(5) | key;
         add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
                         0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,

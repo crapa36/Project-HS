@@ -88,9 +88,6 @@ class PreparedPairFacts
     };
     Key key_{};
     bool prepared_{};
-    // Every publication clears and refills these maps; a pool keeps their
-    // nodes across publications instead of one malloc/free per row.
-    // Declared before the maps so it outlives them.
     std::pmr::unsynchronized_pool_resource node_pool_;
     std::pmr::unordered_map<VisualKey, std::size_t, VisualHash> previous_{&node_pool_};
     std::pmr::unordered_map<VisualKey, std::size_t, VisualHash> current_{&node_pool_};
@@ -124,8 +121,6 @@ struct SnapshotParticleScratch
     };
     RenderInstanceLookup previous, current;
     std::vector<std::uint8_t> ground_routes;
-    // Reused every world step: sorted ids and per-entity status rows instead
-    // of per-call node containers.
     std::vector<std::uint64_t> ribbon_head_ids, ribbon_projectile_ids;
     std::vector<StatusEpisodes> status_episodes;
 };

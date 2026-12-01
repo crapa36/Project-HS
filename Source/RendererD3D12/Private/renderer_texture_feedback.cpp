@@ -201,7 +201,6 @@ Result RendererTextureFeedback::PrepareFrame(std::uint32_t slot, const Completio
     std::array<TextureStreamView, kTextureFeedbackBindingCount> views{};
     bool reuse = previous && std::equal(terrain_planes.begin(), terrain_planes.end(),
         previous->terrain_planes.begin(), previous->terrain_planes.end());
-    // Bayer order so consecutive frames cover distant pixels of each 4x4 block.
     static constexpr std::array<std::uint32_t, kTextureFeedbackPixelPhaseCount> kPhaseOrder{
         0, 10, 2, 8, 5, 15, 7, 13, 1, 11, 3, 9, 4, 14, 6, 12};
     const auto enabled_word = 1u + kPhaseOrder[pixel_phase_++ % kTextureFeedbackPixelPhaseCount];

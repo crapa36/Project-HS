@@ -194,8 +194,6 @@ HsTemporalResult HsResolveTemporal(
     return result;
 }
 
-// Five-tap clamped sharpen on already fetched texels, so callers that share
-// neighbours between several output pixels fetch each texel once.
 float3 HsSharpenTemporalTaps(float3 center, float3 north, float3 south, float3 east, float3 west,
                              float strength)
 {

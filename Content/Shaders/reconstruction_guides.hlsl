@@ -79,9 +79,6 @@ void ReconstructionGuidesCS(uint3 dispatch : SV_DispatchThreadID)
     bool maskMotionValid;
     if (!maskSurface && maskIsPixel)
     {
-        // Same sky texel: validity only fails where the view ray leaves the
-        // previous frustum's w > 0 half-space, which a sub-pixel jitter shift
-        // cannot move by a visible amount. Reuse the projection made above.
         maskMotionValid = motionValid;
     }
     else if (!maskSurface)

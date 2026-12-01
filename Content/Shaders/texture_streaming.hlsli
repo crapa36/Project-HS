@@ -5,14 +5,9 @@
 
 // One immutable uint4 per actual material binding, in the waited frame bank.
 // x=physical mip base, y=published logical resident MinMip, z=logical mip count,
-// w=0 without a paired native feedback map in this bank, else 1 + this
-// frame's 4x4 pixel phase (0..15).
 StructuredBuffer<uint4> HsTextureMipMetadata : register(t0, space32);
 #if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
 FeedbackTexture2DArray<SAMPLER_FEEDBACK_MIN_MIP> HsTextureFeedback[HS_RENDER_AUTHORED_MATERIAL_COUNT * HS_RENDER_MATERIAL_TEXTURE_SLOT_COUNT] : register(u0, space32);
-// Streaming consumes one whole-texture MinMip, so one pixel per 4x4 block per
-// frame reports (UE VT feedback factor 16); the phase rotates over 16 frames.
-// Entries that never set a pixel (masked visibility/shadow) report every pixel.
 static uint HsTextureFeedbackPixelPhase = 0xffffffffu;
 #define HS_TEXTURE_FEEDBACK_SET_PIXEL(pixel) \
     (HsTextureFeedbackPixelPhase = ((uint2(pixel).x & 3u) | ((uint2(pixel).y & 3u) << 2u)))

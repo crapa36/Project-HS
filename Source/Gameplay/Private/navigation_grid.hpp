@@ -30,8 +30,6 @@ struct NavigationGrid
 {
     std::array<std::uint8_t, kNavigationGridCells> blocked{};
     std::array<int, kNavigationGridCells> distance{};
-    // Derived from blocked in Rebuild: bit k set when neighbour k (dy-major, dx-minor
-    // over -1..1, centre skipped) is in bounds, clear, and not a cut corner.
     std::array<std::uint8_t, kNavigationGridCells> passable{};
     Float2 origin{-60.5f, -60.5f};
     float cell_size{1.0f};
@@ -238,10 +236,6 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     return first;
 }
 
-// Conservative reject for MovingDiscHitTime: true only when every relative position the
-// sweep can evaluate stays separated on one axis by radius plus a margin that dwarfs the
-// float error of SegmentDiscHitTime (including its near-tangent sqrt cancellation), so
-// MovingDiscHitTime must return 2. NaN/infinite inputs never reject.
 inline bool MovingDiscCannotHit(Float2 from, Float2 to, const DiscMotion2D &motion,
                                 float radius) noexcept
 {
@@ -267,13 +261,9 @@ inline bool MovingDiscCannotHit(Float2 from, Float2 to, const DiscMotion2D &moti
            p_min_y - max_y > limit || min_y - p_max_y > limit;
 }
 
-// Static arena geometry derived once per Initialize; never authoritative.
-// Edge lengths reproduce ContainsArenaPoint's per-call sqrt values exactly, and the
-// coarse occupancy grid only proves that no obstacle can touch a query region.
 struct ArenaCollisionCache
 {
     static constexpr int kDimension = 128;
-    // Far above float rounding and the solvers' 1e-4 surface tolerance.
     static constexpr float kMargin = 0.5f;
     ArenaBoundary boundary{};
     std::array<float, kArenaBoundaryMaxPoints> edge_length{};
@@ -325,7 +315,6 @@ struct ArenaCollisionCache
                 occupied[static_cast<std::size_t>(y * kDimension + x)] = 1;
         }
     }
-    // Monotonic in value, so overlapping intervals always share a clamped cell.
     int Coordinate(float value, float origin_value) const noexcept
     {
         const auto scaled = (value - origin_value) / cell_size;
@@ -333,7 +322,6 @@ struct ArenaCollisionCache
         if (scaled >= static_cast<float>(kDimension - 1)) return kDimension - 1;
         return static_cast<int>(scaled);
     }
-    // Same values and early-out order as ContainsArenaPoint(boundary, point, inset).
     bool Contains(Float2 point, float inset = 0.0f) const noexcept
     {
         if (boundary.count < 3) return false;
@@ -354,8 +342,6 @@ struct ArenaCollisionCache
         if (Contains(point, inset)) return point;
         return ClampToArena(boundary, point, inset);
     }
-    // Full span when any obstacle may lie within radius of [minimum, maximum], else empty.
-    // Only obstacles that cannot change a full-span result are ever dropped.
     std::span<const ArenaObstacle2D> Near(Float2 minimum, Float2 maximum, float radius,
                                           std::span<const ArenaObstacle2D> obstacles) const noexcept
     {
@@ -368,7 +354,6 @@ struct ArenaCollisionCache
               std::isfinite(high.x) && std::isfinite(high.y))) return obstacles;
         const auto x0 = Coordinate(low.x, origin.x), x1 = Coordinate(high.x, origin.x);
         const auto y0 = Coordinate(low.y, origin.y), y1 = Coordinate(high.y, origin.y);
-        // Long queries cost more to prove empty than to test every obstacle.
         if ((x1 - x0 + 1) * (y1 - y0 + 1) > 64) return obstacles;
         for (int y = y0; y <= y1; ++y) for (int x = x0; x <= x1; ++x)
             if (occupied[static_cast<std::size_t>(y * kDimension + x)]) return obstacles;
@@ -434,7 +419,6 @@ inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
     if (motion) motion->Reset(position);
     auto elapsed = 0.0f;
     auto remaining = delta;
-    // A first sweep that reaches no obstacle ends the loop with or without the span.
     const Float2 sweep_end{position.x + delta.x, position.y + delta.y};
     const auto sweep_obstacles = arena.Near(
         {std::min(position.x, sweep_end.x), std::min(position.y, sweep_end.y)},

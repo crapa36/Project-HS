@@ -20,7 +20,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-// Hash a literal asset name once per call site instead of every tick.
 #define HS_STATIC_ASSET_ID(text) ([]() -> const ::hs::AssetId & { \
         static const ::hs::AssetId id = ::hs::MakeAssetId(text); return id; }())
 
@@ -678,13 +677,11 @@ Result ProjectDynamicTick(const TickReadView &model,
             boss_facts.push_back({enemy.id.value, enemy.position});
         const auto facing = projected.facing;
         const auto instance_index = snapshot.InstanceCount();
-        // Instance and status rows share the enemy's XZ: sample terrain once.
         const float enemy_ground = terrain_height(enemy.position);
         const ProjectileGroundHeights enemy_ground_pair{enemy_ground, enemy_ground};
         add_instance(projected.instance, &enemy_ground);
         constexpr std::array status_kinds{PersistentVfxKind::EnemyBleedStatus, PersistentVfxKind::EnemyBurnStatus,
             PersistentVfxKind::EnemySlowStatus, PersistentVfxKind::EnemyMarkStatus};
-        // Hashed once: these run per enemy per tick.
         static const std::array status_assets{MakeAssetId("persistent.status.bleed"), MakeAssetId("persistent.status.burn"),
             MakeAssetId("persistent.status.slow"), MakeAssetId("persistent.status.mark")};
         for(std::size_t i=0;i<enemy.status_episodes.size();++i) {
@@ -1477,7 +1474,6 @@ Result ProjectDynamicTick(const TickReadView &model,
              pickup.kind == PickupKind::Heal ? 0xFF40E060u :
              pickup.kind == PickupKind::Magnet ? 0xFFFF3030u : 0xFFE080FFu,
              RenderMesh::Pickup, kPickupRenderId | pickup.id.value};
-        // The idle visual shares the pickup's XZ: sample terrain once.
         const float pickup_ground = terrain_height(pickup.position);
         const ProjectileGroundHeights pickup_ground_pair{pickup_ground, pickup_ground};
         add_instance(instance, &pickup_ground);

@@ -1196,7 +1196,6 @@ struct DecodedVfxState
         if (retained_count == particle_spawns.size()) return;
         const auto appended = particle_spawns.begin() + retained_count;
         const auto due = [](const auto &a, const auto &b) { return a.tick < b.tick; };
-        // Births usually arrive in tick order; skip the temporary-buffer sort.
         if (!std::is_sorted(appended, particle_spawns.end(), due))
             std::stable_sort(appended, particle_spawns.end(), due);
         if (retained_count && due(*appended, *(appended - 1)))

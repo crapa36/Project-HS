@@ -88,7 +88,7 @@ struct D3D12Renderer::Impl::StaticShadowCasterBatch
 
 // Dynamic texture-owner ordinals must not overlap the fixed feature pass IDs.
 constexpr std::uint32_t kTextureStreamingFirstPass = 0x10000u;
-constexpr std::uint32_t kGeometryStreamUploadPassId = 0x47454F50u; // "GEOP"
+constexpr std::uint32_t kGeometryStreamUploadPassId = 0x47454F50u;
 
 namespace
 {
@@ -1219,7 +1219,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             ordered_instances.push_back(canonical_instances[source_index]);
             ordered_monster_lods.push_back(selected_monster_lods[source_index]);
         }
-        // Only fresnel shells read it; Update revalidates by id when they return.
         if (!typed_fresnels.empty()) prepared_scene.instance_lookup.Update(ordered_instances);
         auto &attachment_ids = prepared_scene.skin_attachment_ids;
         attachment_ids.clear();
@@ -1593,7 +1592,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 : use_visibility ? impl_->hero_visibility_pipeline.Get() : impl_->hero_scene_pipeline.Get();
         const auto material = render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3));
         return shadow_draw
-            // Opaque materials alias the shared opaque PSO; rocks carry their own front-cull PSO.
             ? impl_->environment_material_shadow_pipelines[material].Get()
             : (use_visibility ? impl_->environment_material_visibility_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))].Get()
                               : impl_->environment_material_scene_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))].Get());
@@ -2881,8 +2879,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             std::abs(view_position.y) - view_position.z * vfx_tangent_y > source.radius * vfx_plane_y_scale) on_screen = false;
         light_candidates.push_back({&source, on_screen ? std::min(1.0f, source.radius * source.radius / (distance * distance)) : 0.0f});
     }
-    // Total order (ends on stable_id) and one light per candidate: only the
-    // selected prefix needs ordering.
     const auto light_prefix = light_candidates.begin() + static_cast<std::ptrdiff_t>(
         std::min<std::size_t>(light_candidates.size(), vfx_light_limit));
     std::partial_sort(light_candidates.begin(), light_prefix, light_candidates.end(), [](const auto &a, const auto &b) {
@@ -6793,9 +6789,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
         upload_layout.pass_index = impl_->graph.PassCount();
-        // KB-scale scene/record uploads stay on Direct: a Copy hop would add a
-        // submit, signal and cross-queue wait in front of visibility. Streamed
-        // geometry pages go through their own Copy pass below.
         upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0], QueueHint::Direct);
         if (initialize_dynamic_lod)
             dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
@@ -6864,8 +6857,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         });
         if (upload_environment_geometry)
         {
-            // Streamed geometry pages are the only bulk data here; only they
-            // use the copy engine, so the small uploads above never wait on it.
             std::optional<PassBuilder> geometry_pass;
             if (restored_graph)
             {
@@ -6991,7 +6982,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!ribbon_outputs.empty())
         {
             list->SetPipelineState(impl_->ribbon_args_pipeline.Get());
-            // The graph's pass-exit transition orders this write for consumers.
             list->Dispatch(static_cast<UINT>(ribbon_outputs.size()), 1, 1);
         }
     });
@@ -7069,8 +7059,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             bind_compute(list);
             list->SetPipelineState(impl_->skin_cache_pipeline.Get());
-            // Family-major order keeps source and palette constant over long
-            // runs; root bindings persist across dispatches.
             const auto skin_vertices_base = frame.skin_cache_vertices.resource
                 ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
             bool skin_roots_bound = false;
@@ -7104,7 +7092,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     dispatch.constants.data(), 0);
                 list->Dispatch(1, 1, 1);
             }
-            // The graph's pass-exit transition orders the bounds for consumers.
         });
     }
 
@@ -7175,7 +7162,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             const auto [begin, count] = monster_bucket_ranges[asset];
             if (count == 0 || (!shadow_draw && !impl_->geometry_material_domains[kMonsterVisibilityBucketBegin + asset].opaque)) continue;
-            // Only DrawGeometry's root 6 and pipeline change between buckets.
             if (!visible_draws_bound) bind_visible_draws();
             else list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
             visible_draws_bound = true;
@@ -7563,8 +7549,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else
         {
             layout.pass_index = impl_->graph.PassCount();
-            // Direct: the G-buffer consumes these targets next, so a Compute hop
-            // would only add a submit/wait and a COMMON round trip on them.
             clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Direct);
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
@@ -7699,8 +7683,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
     {
         depth_layout.pass_index = impl_->graph.PassCount();
-        // GBuffer -> HZB -> retest -> GBufferRetest is a strict serial chain with
-        // nothing to overlap; Direct avoids two queue hops and depth COMMON trips.
         depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Direct);
         depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
         current_hzb_version = depth_pyramid_pass->Write(current_hzb_version, Access::UnorderedWrite);
@@ -8236,9 +8218,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if constexpr (requires { outputs.counts_resource; })
                 mesh_counts = outputs.counts_resource;
             bind_scene_deformation_roots(list, true, false);
-            // Batches mostly share scene tables, pipeline and page: skip
-            // identical rebinds. Root 6 stays per batch because the indirect
-            // signature rewrites it.
             int bound_scene = -1;
             ID3D12PipelineState *bound_pipeline{};
             const GeometryPageGpu *bound_page{};

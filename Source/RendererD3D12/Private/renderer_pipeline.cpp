@@ -852,7 +852,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
             continue;
         }
         auto material_shadow = environment_shadow;
-        // Convex boulders cast from back faces only so their lit side never self-shadows.
         const bool rock = name.starts_with("rock_");
         material_shadow.RasterizerState.CullMode = rock ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_NONE;
         material_shadow.PS = rock

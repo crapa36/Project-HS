@@ -185,8 +185,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
     const bool geometry_upload=std::ranges::any_of(state.geometry, [](const auto &page) { return page.upload; });
     if (native.page_upload_pending || geometry_upload)
     {
-        // The page table alone is a small copy; keep it on Direct so it does
-        // not cost a Copy submit and cross-queue wait. Page streaming uses Copy.
         auto upload=make_pass(39u,"ClusterPageUpload",geometry_upload?QueueHint::Copy:QueueHint::Direct,
             capture?&capture->upload_pass:nullptr,retained?retained->upload_pass:UINT32_MAX);
         if(!upload) return GraphFailure("Cluster page upload pass differs from retained plan.");
@@ -500,7 +498,6 @@ Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint3
     auto pass=retained?graph.BindPass(retest?retained->retest_pass:retained->previous_occlusion_pass,id):
         std::optional<PassBuilder>(graph.AddPass(id,
             retest?"ClusterCurrentDepthRetest":"ClusterPreviousHzbOcclusion",
-            // The retest sits in the serial HZB chain between Direct G-buffer passes.
             retest?QueueHint::Direct:QueueHint::Compute));
     if(!pass) return GraphFailure("Cluster occlusion pass differs from retained plan.");
     if(!retained)

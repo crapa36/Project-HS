@@ -11,8 +11,6 @@ struct SssGuide
     uint material;
     bool valid;
 };
-// Unprojection without its depth term. It is affine in the pixel, so taps
-// along one axis add a constant step instead of a full 4x4 multiply.
 float4 SssRayHomogeneous(float2 pixel)
 {
     const float2 uv=(pixel+0.5)*SssRenderSize.zw;
@@ -23,8 +21,6 @@ float3 SssPosition(float4 ray_homogeneous,float depth)
     const float4 p=ray_homogeneous+depth*SssInverseViewProjection[2];
     return p.xyz/p.w;
 }
-// required_material 0 accepts any material. Kernel taps reject every other
-// material anyway, so they skip its normal fetch and unprojection here.
 SssGuide SssLoadGuide(int2 pixel,uint required_material,float4 ray_homogeneous)
 {
     SssGuide guide=(SssGuide)0;

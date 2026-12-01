@@ -111,11 +111,8 @@ void StoreGeometryArguments(VisibilityRange range, uint bucket, uint view, uint 
     }
 }
 
-// One group walks a bucket in input order, so larger groups shorten the
-// serial chunk chain of dense grass/foliage buckets fourfold versus 64 lanes.
 #define HS_VISIBILITY_GROUP_SIZE 256u
 #define HS_VISIBILITY_MASK_WORDS 8u
-// Four ring slots x six channels x eight 32-bit words let each chunk run with one sync.
 groupshared uint compact_masks[4][6][HS_VISIBILITY_MASK_WORDS];
 
 void ClearCompactSlot(uint slot, uint channel_count, uint thread_id)
@@ -125,8 +122,6 @@ void ClearCompactSlot(uint slot, uint channel_count, uint thread_id)
             [thread_id % HS_VISIBILITY_MASK_WORDS] = 0u;
 }
 
-// Waves cover contiguous SV_GroupIndex ranges; the first lane ORs its ballot
-// into the words it covers (any wave size from 4 to 128 lanes).
 void AccumulateCompactMask(uint slot, uint channel, bool flag, uint thread_id)
 {
     const uint4 ballot = WaveActiveBallot(flag);
@@ -257,9 +252,6 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
         }
     }
 
-    // Shadow-view error is distance independent (texel scale x world error), so
-    // the cut only moves when residency does: select it directly, without the
-    // per-view state read/write and crossfade the camera needs.
     if (view != 0u)
     {
         const uint direct = SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
@@ -275,8 +267,6 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     const uint address = (source.InstanceIndex * 4u + view) * 32u;
     const uint4 identity = LodStates.Load4(address);
     const uint4 temporal = LodStates.Load4(address + 16u);
-    // Culled instances skip this state machine, so a state older than the
-    // previous frame is stale: re-entering instances snap to the desired cut.
     bool known = LodClock.z != 0u && identity.x == source.InstanceGeneration &&
         identity.y == epoch && identity.z < 3u && identity.w < 3u;
     if (known)
@@ -289,8 +279,6 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     uint current = valid ? identity.z : desired;
     uint target = valid ? identity.w : desired;
     float progress = valid ? saturate(asfloat(temporal.x)) : 1.0;
-    // A stale state that settled on the cut it now re-enters with keeps the
-    // instance's history; any other snap starts without it.
     bool invalidate_history = !valid &&
         !(known && identity.z == identity.w && identity.z == desired);
     if (valid)
@@ -497,10 +485,6 @@ bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_proj
     float2 uv_max = uv + uv_radius;
     if (!all(isfinite(uv_min)) || !all(isfinite(uv_max)) ||
         any(uv_min >= 1.0) || any(uv_max <= 0.0)) return false;
-    // Test only the on-screen part of edge-crossing bounds (as Unity's
-    // occlusion culler does). Against the current HZB that is exact; against
-    // the previous HZB a newly revealed part may be missed, and the current
-    // depth retest of every rejected candidate restores it.
     uv_min = max(uv_min, 0.0);
     uv_max = min(uv_max, 1.0 - 1.0 / float2(hzb.extent));
 
@@ -586,8 +570,6 @@ void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            // Frustum/HLOD-culled instances produce no command in any bucket,
-            // so they skip LOD evaluation and its 64-byte state traffic.
             visible = SphereInPreparedFrustum(center, radius, frustum) &&
                 (!check_hlod_leaf ||
                 (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) != 0u);
@@ -790,8 +772,6 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
             float3 center;
             float radius;
             ResolveVisibilitySphere(instance, draw, center, radius);
-            // Phase 1 rejected only candidates that already passed this
-            // frame's camera frustum and HLOD leaf mask; only depth is new.
             visible = !SphereOccludedByPreparedHzb(center, radius, ViewProjection, hzb);
         }
         const uint cur = iter & 3u;

@@ -95,7 +95,6 @@ class RenderSceneSample
         const auto &previous = pair.previous;
         endpoint_ = !(pair.has_previous && alpha < 1.0f);
         if (endpoint_) return;
-        // After a tick the old current rows become previous: reuse that index.
         if (!previous_.Matches(previous.instances) && current_.Matches(previous.instances))
             std::swap(previous_, current_);
         previous_.Update(previous.instances);

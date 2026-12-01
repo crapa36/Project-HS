@@ -1145,8 +1145,6 @@ struct RenderGraphQueueExecutor::Impl
         std::array<std::vector<PassRecorder>, 3> recorders;
     };
 
-    // One retirement fence per foreign provider queue, shared by every
-    // retention on that queue; values stay monotonic per queue.
     struct RetirementTimeline
     {
         Microsoft::WRL::ComPtr<ID3D12Fence> fence;
@@ -1221,7 +1219,6 @@ struct RenderGraphQueueExecutor::Impl
     CompletionSet submitted{};
     GraphExecutionStats stats{};
     std::vector<ExternalRetention> external_retained;
-    // The queue ComPtr pins its address so a released queue cannot alias an entry.
     std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12CommandQueue>,
                           std::shared_ptr<RetirementTimeline>>> retirement_timelines;
     // Only CPU values survive Execute; recording tasks join before these are reused.
@@ -1430,7 +1427,7 @@ Result RenderGraphQueueExecutor::Drain()
                 !waited) return waited;
             continue;
         }
-        if (!retained.retirement) continue; // The owned queue is drained below.
+        if (!retained.retirement) continue;
         if (retained.retirement->fence->GetCompletedValue() == UINT64_MAX)
             return RemovedFenceFailure(impl_->device.Get(), "RenderGraph provider drain");
         const auto value = retained.retirement->next++;
@@ -2281,7 +2278,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             pending.retirement = found->second;
             continue;
         }
-        // Drop timelines of queues no retention still references.
         std::erase_if(timelines, [](const auto &entry) { return entry.second.use_count() == 1; });
         auto timeline = std::make_shared<Impl::RetirementTimeline>();
         const auto result = impl_->device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
