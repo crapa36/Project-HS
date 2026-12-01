@@ -71,35 +71,41 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
     const uint3 g1=min(g0+1u,max_sub);
     const float3 gf=frac(g_coord);
 
+    // A subcell sample in the adjacent cell (offset d=-1/+1 on an axis) shares only the
+    // grid nodes on that face, so its corner bits shift onto the shared side per axis.
+    const int3 d0=int3(g0>>2u)-int3(c.cell),d1=int3(g1>>2u)-int3(c.cell);
+    // The sample weights and node sharing are separable per axis, so each corner's
+    // normalization is the product of per-axis sums.
+    const float3 norm_lo=(1.0-gf)*float3(d0<=0)+gf*float3(d1<=0);
+    const float3 norm_hi=(1.0-gf)*float3(d0>=0)+gf*float3(d1>=0);
+    // Per-axis parts of each sample's mask address (cell metadata stride 5, subcell z
+    // selects the uint4), word (subcell y), byte (subcell x) and corner-bit shift.
+    const int cell_stride_y=int(c.dims.x-1u),cell_stride_z=cell_stride_y*int(c.dims.y-1u);
+    const int3 address0=d0*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g0.z&3u));
+    const int3 address1=d1*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g1.z&3u));
+    const int3 shift0=d0*int3(1,2,4),shift1=d1*int3(1,2,4);
+    const uint3 keep0=select(d0<0,uint3(0x55u,0x33u,0x0fu),select(d0>0,uint3(0xaau,0xccu,0xf0u),0xffu));
+    const uint3 keep1=select(d1<0,uint3(0x55u,0x33u,0x0fu),select(d1>0,uint3(0xaau,0xccu,0xf0u),0xffu));
     float corner_vis[8];
-    float corner_norm[8];
-    [unroll] for(uint i=0;i<8;++i)
-    {
-        corner_vis[i]=0.0;
-        corner_norm[i]=0.0;
-    }
+    [unroll] for(uint i=0;i<8;++i) corner_vis[i]=0.0;
 
     [unroll] for(uint s=0;s<8;++s)
     {
         const uint3 s_bit=(s>>uint3(0,1,2))&1u;
-        const uint3 q=uint3(s_bit.x?g1.x:g0.x,s_bit.y?g1.y:g0.y,s_bit.z?g1.z:g0.z);
         const float3 sw=lerp(1.0-gf,gf,float3(s_bit));
         const float s_weight=sw.x*sw.y*sw.z;
         if(s_weight<=0.0) continue;
 
-        const uint q_mask=HsLocalProbeSubcellMask(c.dims,q>>2u,q&3u);
-        const int3 q_cell=int3(q>>2u);
+        const int3 address=select(s_bit!=0u,address1,address0);
+        const uint4 packed=asuint(HsLocalProbeData[int(c.metadata)+address.x+address.y+address.z]);
+        const uint word=packed[(s_bit.y?g1.y:g0.y)&3u];
+        uint mask=(word>>(8u*((s_bit.x?g1.x:g0.x)&3u)))&255u;
+        const int3 shift=select(s_bit!=0u,shift1,shift0);
+        const uint3 keep=select(s_bit!=0u,keep1,keep0);
+        const int net_shift=shift.x+shift.y+shift.z;
+        mask=(net_shift>=0?mask<<uint(net_shift):mask>>uint(-net_shift))&keep.x&keep.y&keep.z;
         [unroll] for(uint corner=0;corner<8;++corner)
-        {
-            const int3 bit=int3((corner>>uint3(0,1,2))&1u);
-            const int3 rel=int3(c.cell)-q_cell+bit;
-            if(all(rel>=0)&&all(rel<=1))
-            {
-                const uint q_corner=uint(rel.x)+(uint(rel.y)<<1u)+(uint(rel.z)<<2u);
-                corner_norm[corner]+=s_weight;
-                if(q_mask&(1u<<q_corner)) corner_vis[corner]+=s_weight;
-            }
-        }
+            corner_vis[corner]+=(mask>>corner)&1u?s_weight:0.0;
     }
 
     const bool has_normal=dot(normal,normal)>0.5;
@@ -113,7 +119,9 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
         const float trilinear_weight=w.x*w.y*w.z;
         if(trilinear_weight==0) continue;
 
-        const float vis=corner_norm[corner]>0.0?(corner_vis[corner]/corner_norm[corner]):1.0;
+        const float3 nw=lerp(norm_lo,norm_hi,float3(bit));
+        const float corner_norm=nw.x*nw.y*nw.z;
+        const float vis=corner_norm>0.0?(corner_vis[corner]/corner_norm):1.0;
         const uint3 node=c.cell+bit;
         const float3 to_corner=(c.origin+float3(node)*c.spacing)-c.world_position;
         const float dist2=dot(to_corner,to_corner);
