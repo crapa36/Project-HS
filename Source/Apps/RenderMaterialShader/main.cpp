@@ -249,8 +249,6 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                       "Content/Shaders/subsurface_diffusion.hlsl", L"SubsurfaceHorizontalCS", L"cs_6_0"},
         ProgramOutput{"render/shader/sss_vertical_cs.dxil", "sss_vertical_cs.dxil",
                       "Content/Shaders/subsurface_diffusion.hlsl", L"SubsurfaceVerticalCS", L"cs_6_0"},
-        ProgramOutput{"render/shader/ssr_depth_init_cs.dxil", "ssr_depth_init_cs.dxil",
-                      "Content/Shaders/screen_reflections.hlsl", L"ScreenReflectionDepthInitCS", L"cs_6_0"},
         ProgramOutput{"render/shader/ssr_depth_reduce_cs.dxil", "ssr_depth_reduce_cs.dxil",
                       "Content/Shaders/screen_reflections.hlsl", L"ScreenReflectionDepthReduceCS", L"cs_6_0"},
         ProgramOutput{"render/shader/ssr_trace_cs.dxil", "ssr_trace_cs.dxil",

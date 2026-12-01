@@ -28,6 +28,7 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Visibility G-buffer: VisibilityClear clears only visibility/face/counts; every surface pixel is written exactly once by `ClassifyScatterCS` (unclassified) or resolve (incl. rejection via `HsClearSurfacePixel`). `ClassifyCountCS` parks the variant in the R32_UINT metadata plane for scatter.
 - Volumetric media: without hero volumes `VolumetricLightingCS` evaluates the medium in place; hero volumes still use the medium/phase volumes.
 - Static visibility: 256-lane groups with per-wave ballot compaction (waves contiguous in SV_GroupIndex); LOD state only for visible instances, states older than one frame snap; shadow views pick the bucket directly.
+- SSR closest-depth hierarchy: `ScreenReflectionDepthReduceCS` level 0 copies depth and folds levels 1-2 (no init pass); dispatches at levels 0,3,6,…. Pipelines: 0 reduce, 1 trace, 2 temporal, 3 spatial.
 - TAA keeps separate 3x3 neighborhood loads (reusing Catmull-Rom taps was slower).
 
 ## Open technical issues

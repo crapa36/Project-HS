@@ -70,12 +70,6 @@ uint SsrDepthIndex(uint2 pixel, uint level)
 {
     return SsrHierarchyLevels[level].z + pixel.y * SsrHierarchyLevels[level].x + pixel.x;
 }
-[numthreads(8, 8, 1)]
-void ScreenReflectionDepthInitCS(uint3 dispatch : SV_DispatchThreadID)
-{
-    if (any(dispatch.xy >= uint2(SsrRenderSize.xy))) return;
-    SsrClosestDepth[SsrDepthIndex(dispatch.xy, 0)] = SurfaceDepth.Load(int3(dispatch.xy, 0));
-}
 groupshared float SsrDepthTile8[64];
 groupshared float SsrDepthTile4[16];
 [numthreads(8, 8, 1)]
@@ -83,9 +77,19 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
     uint3 local : SV_GroupThreadID, uint3 group : SV_GroupID)
 {
     const uint level = SsrHierarchyLevel;
-    if (level == 0u || level >= SsrFrameInfo.z) return;
+    if (level >= SsrFrameInfo.z) return;
     float nearest = 0.0;
-    if (all(dispatch.xy < SsrLevelActive(level)))
+    // Level 0 copies depth in the same dispatch that folds levels 1 and 2, so
+    // no separate init pass and barrier precede the first reduction.
+    if (level == 0u)
+    {
+        if (all(dispatch.xy < SsrLevelActive(0u)))
+        {
+            nearest = SurfaceDepth.Load(int3(dispatch.xy, 0));
+            SsrClosestDepth[SsrDepthIndex(dispatch.xy, 0u)] = nearest;
+        }
+    }
+    else if (all(dispatch.xy < SsrLevelActive(level)))
     {
         const uint2 previousActive = SsrLevelActive(level - 1u);
         [unroll] for (uint y = 0; y < 2; ++y)
