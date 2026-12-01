@@ -392,11 +392,11 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     float pressed=max(ruts,footprints);
     const float drySurface=saturate(soil-max(max(wet,dryRim),pressed));
     m.base_color*=lerp(1.0,float3(1.34,1.24,1.10),drySurface);
-    m.base_color*=lerp(float3(1,1,1),float3(0.54,0.50,0.43),wet);
+    m.base_color*=lerp(float3(1,1,1),float3(0.60,0.52,0.42),wet);
     m.base_color*=lerp(float3(1,1,1),float3(0.88,0.82,0.72),dryRim);
     m.base_color*=lerp(float3(1,1,1),float3(0.72,0.67,0.58),pressed);
     m.base_color*=lerp(float3(1,1,1),float3(0.58,0.92,0.38),moss);
-    m.roughness=lerp(m.roughness,0.20,wet);
+    m.roughness=lerp(m.roughness,0.45,wet); // Damp mud, not a mirror: no water body here.
     m.roughness=saturate(m.roughness+dryRim*0.08);
     m.roughness=lerp(m.roughness,max(m.roughness,0.92),moss);
     m.ao*=1.0-pressed*0.08-moss*0.05;

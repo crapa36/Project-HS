@@ -844,7 +844,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
     {
         const std::string_view name = kAuthoredMaterialNames[i];
-        if (!(name.starts_with("leaf_") || name.starts_with("grass_")))
+        if (!(name.starts_with("leaf_") || name.starts_with("grass_") || name.starts_with("rock_")))
         {
             // Cluster/HLOD mesh draws select by material; opaque materials
             // share the existing depth-only PSO and its mesh frontend pair.
@@ -852,9 +852,12 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
             continue;
         }
         auto material_shadow = environment_shadow;
-        material_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        material_shadow.PS = {material_shadow_pixels[i].data(),
-                              material_shadow_pixels[i].size()};
+        // Convex boulders cast from back faces only so their lit side never self-shadows.
+        const bool rock = name.starts_with("rock_");
+        material_shadow.RasterizerState.CullMode = rock ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_NONE;
+        material_shadow.PS = rock
+            ? D3D12_SHADER_BYTECODE{environment_opaque_shadow_pixel.data(), environment_opaque_shadow_pixel.size()}
+            : D3D12_SHADER_BYTECODE{material_shadow_pixels[i].data(), material_shadow_pixels[i].size()};
         result = create_shadow_graphics(
             &material_shadow, IID_PPV_ARGS(&environment_material_shadow_pipelines[i]));
         if (FAILED(result))
@@ -870,7 +873,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         auto cluster_shadow = environment_shadow;
         cluster_shadow.VS = {cluster_shadow_vertex.data(), cluster_shadow_vertex.size()};
         cluster_shadow.InputLayout = {};
-        cluster_shadow.RasterizerState.CullMode = masked ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
+        cluster_shadow.RasterizerState.CullMode = masked ? D3D12_CULL_MODE_NONE :
+            name.starts_with("rock_") ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK;
         const auto &pixel = masked ? material_shadow_pixels[i] : environment_opaque_shadow_pixel;
         cluster_shadow.PS = {pixel.data(), pixel.size()};
         result = create_shadow_graphics(&cluster_shadow, IID_PPV_ARGS(&cluster_shadow_pipelines[i]));

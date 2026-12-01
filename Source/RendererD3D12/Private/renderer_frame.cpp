@@ -1592,11 +1592,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return shadow_draw ? impl_->hero_shadow_pipeline.Get()
                 : use_visibility ? impl_->hero_visibility_pipeline.Get() : impl_->hero_scene_pipeline.Get();
         const auto material = render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3));
-        const bool masked = impl_->environment_material_variants[material] ==
-            render_data::EnvironmentMaterialVariant::MaskedTwoSided;
         return shadow_draw
-            ? (masked ? impl_->environment_material_shadow_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))].Get()
-                      : impl_->environment_opaque_shadow_pipeline.Get())
+            // Opaque materials alias the shared opaque PSO; rocks carry their own front-cull PSO.
+            ? impl_->environment_material_shadow_pipelines[material].Get()
             : (use_visibility ? impl_->environment_material_visibility_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))].Get()
                               : impl_->environment_material_scene_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))].Get());
     };
