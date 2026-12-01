@@ -43,7 +43,7 @@ Json Read(const std::filesystem::path& root)
     std::ifstream baked_input(asset_pipeline::NativeFilePath(root / "baked_materials.json"));
     if (!baked_input) throw std::runtime_error("Missing Blender baked material manifest");
     Json baked; baked_input >> baked;
-    if (baked.at("version") != 1 || baked.at("bark").size() != 3 || baked.at("rock").size() != 4)
+    if (baked.at("version") != 1 || baked.at("bark").size() != 4 || baked.at("rock").size() != 4)
         throw std::runtime_error("Invalid Blender baked material arrays");
     j["baked_materials"] = std::move(baked);
     return j;

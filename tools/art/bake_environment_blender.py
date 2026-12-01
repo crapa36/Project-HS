@@ -179,7 +179,7 @@ def finish():
         converted.colorspace_settings.name='Non-Color';converted.pixels.foreach_set(pixels)
         converted.filepath_raw=str(BAKED/('bark_tile_'+role+'.png'));converted.file_format='PNG';converted.save()
         bpy.data.images.remove(converted);bpy.data.images.remove(source)
-    material['bark']=[{'base_color':'textures/mesh_bark_basecolor.png','normal':'baked/bark_tile_normal.png','surface_ra':'textures/mesh_bark_surface_ra.png','detail_normal':'baked/bark_tile_detail_normal.png'} for _ in range(3)]
+    material['bark']=[{'base_color':'textures/mesh_bark_basecolor.png','normal':'baked/bark_tile_normal.png','surface_ra':'textures/mesh_bark_surface_ra.png','detail_normal':'baked/bark_tile_detail_normal.png'} for _ in range(3)]+[{'base_color':'textures/mesh_plank_basecolor.png','normal':'textures/mesh_plank_normal.png','surface_ra':'textures/mesh_plank_surface_ra.png','detail_normal':'textures/mesh_plank_detail_normal.png'}]
     for group,count in [('rock',4)]:
         material[group]=[{role:'baked/'+group+'_'+str(i)+'_'+suffix+'.png' for role,suffix in [('base_color','basecolor'),('normal','normal'),('surface_ra','surface'),('detail_normal','detail')]} for i in range(count)]
     material['foliage_normals']={g:['baked/foliage_'+g+'_atlas_'+str(i)+'_normal.png' for i in range(n)] for g,n in [('grass',2),('leaf',3)]}

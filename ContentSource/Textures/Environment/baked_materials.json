@@ -18,6 +18,12 @@
       "normal": "baked/bark_tile_normal.png",
       "surface_ra": "textures/mesh_bark_surface_ra.png",
       "detail_normal": "baked/bark_tile_detail_normal.png"
+    },
+    {
+      "base_color": "textures/mesh_plank_basecolor.png",
+      "normal": "textures/mesh_plank_normal.png",
+      "surface_ra": "textures/mesh_plank_surface_ra.png",
+      "detail_normal": "textures/mesh_plank_detail_normal.png"
     }
   ],
   "rock": [

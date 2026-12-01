@@ -270,18 +270,6 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.d_uv_dx = gradients.uvDx;
     ctx.d_uv_dy = gradients.uvDy;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (input.Mesh == 21u && (input.AnimationClip == 17u || input.AnimationClip == 24u || input.AnimationClip == 25u))
-    {
-        const float2 cell_min = float2(1560.0, 1048.0) / 2048.0;
-        const float cell_size = 464.0 / 2048.0;
-        const float2 local = (input.Uv - cell_min) / cell_size;
-        if (all(local >= 0.0) && all(local <= 1.0))
-        {
-            ctx.uv = cell_min + frac(local * 3.0) * cell_size;
-            ctx.d_uv_dx = gradients.uvDx * 3.0;
-            ctx.d_uv_dy = gradients.uvDy * 3.0;
-        }
-    }
     if (input.Mesh == 21u && input.AnimationClip == 27u)
     {
         const float2 cell_min = float2(1560.0, 1560.0) / 2048.0;
@@ -1387,6 +1375,36 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     m.color *= 1.0 + macro * 0.07;
                     m.roughness = saturate(m.roughness + macro * 0.05);
                 }
+                if (input.Mesh == 21u)
+                {
+                    // Props: the 464 px atlas bark/plank cells are replaced by 2K photo scans in the
+                    // bark array (slice 0 tree bark, slice 3 planks), one cell = one authored tile.
+                    const float cell = 464.0 / 2048.0;
+                    const float2 bark_local = (input.Uv - float2(1560.0, 1048.0) / 2048.0) / cell;
+                    const float2 plank_local = (input.Uv - float2(24.0, 1560.0) / 2048.0) / cell;
+                    const bool log_bark = (input.AnimationClip == 8u || input.AnimationClip == 17u ||
+                        input.AnimationClip == 24u || input.AnimationClip == 25u) &&
+                        all(bark_local >= 0.0) && all(bark_local <= 1.0);
+                    const bool plank = all(plank_local >= 0.0) && all(plank_local <= 1.0);
+                    if (log_bark || plank)
+                    {
+                        const float span = plank ? 1.0 : (input.AnimationClip == 8u ? 1.5 : 0.8);
+                        const float3 uv = float3((plank ? plank_local : bark_local) * span, plank ? 3.0 : 0.0);
+                        const float2 dx = gradients.uvDx * (span / cell), dy = gradients.uvDy * (span / cell);
+                        const float3 albedo = BarkBase.SampleGrad(EnvironmentWrap, uv, dx, dy).rgb;
+                        const float2 ra = BarkSurface.SampleGrad(EnvironmentWrap, uv, dx, dy).rg;
+                        const float3 tn = EnvDecode(BarkNormal.SampleGrad(EnvironmentWrap, uv, dx, dy).rg);
+                        // Fallen wood greys as it weathers; fresh cuts (24) keep the living tone.
+                        const float grey = plank ? 0.0 : (input.AnimationClip == 24u ? 0.05 : 0.18);
+                        m.color = lerp(albedo, dot(albedo, float3(0.2126, 0.7152, 0.0722)).xxx * float3(1.0, 0.96, 0.9), grey);
+                        m.roughness = ra.x;
+                        m.ao = min(m.ao, ra.y);
+                        const float3 n = material_context.shading_normal;
+                        const float3 t = normalize(material_context.tangent.xyz - n * dot(n, material_context.tangent.xyz));
+                        const float3 b = normalize(cross(n, t)) * material_context.tangent.w;
+                        m.normal = normalize(t * tn.x + b * tn.y + n * tn.z);
+                    }
+                }
                 if (input.Mesh == 21u && input.AnimationClip == 27u)
                 {
                     if (all(input.Uv >= 0.755) && input.Uv.y < 0.957)
@@ -1545,6 +1563,7 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
 {
     const HsSceneGradients gradients = RasterSceneGradients(input);
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
+    if (HsVirtualShadowIsDraw(input.RasterDrawRecordId)) return; // DIAG_TEMP
     const uint2 ordinals = input.MaterialBindings;
     if (front && HsCharacterOpaqueOrdinalValid(ordinals.x))
     {
