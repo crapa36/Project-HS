@@ -57,7 +57,7 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Visual open items: rock_mossy white faces, bank clod relief, leaf card repetition, grass wind and prop layout unverified in motion/gameplay.
 
 ## Next steps
-- Texture AAA plan: plank slice 3 still uses the smooth fine_grained_wood scan; swap in a weathered plank CC0 scan (Poly Haven weathered_planks/wood_planks_grey 2K) via tools/art/tools/art/props/make_plank_textures.py. Next: rebake big rocks at 4K with real detail normals (rock_*_detail.png are flat), replace moss/jute/violet atlas cells, rebake grass/leaf cards from photo sources.
+- Plank slice 3 = Poly Haven weathered_planks 2K (CC0), seam-free board interiors via tools/art/props/make_plank_textures.py; shader samples it at span 0.32 per atlas cell. Texture AAA next: rebake big rocks at 4K with real detail normals (rock_*_detail.png are flat), replace moss/jute/violet atlas cells, rebake grass/leaf cards from photo sources.
 - Visual cycle 3 with parallel subagent comparisons per reference.
 - Decide async compute layout from `--single-queue` A/B, then delete the flag (`RenderGraphBuilder::SetFoldComputeQueue`, play capture `-SingleQueue`).
 - Perf hotspot (Debug present_performance, ultra 1080p, 200 diagnostic enemies, RTX 4080): GPU-bound ~39 ms/frame; `VirtualShadow.DynamicBank` ~21 ms (56% of pass sum, p10–p90 19–23 ms), translucency peel/composite ~5.4 ms total. DynamicBank contents (per-page static→dynamic seed, skinned monsters, wind ground cover levels 0–1) not yet split; split by A/B (enemy 0 vs 200, wind cover off) before optimizing.

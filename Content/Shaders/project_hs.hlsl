@@ -1388,7 +1388,7 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     const bool plank = all(plank_local >= 0.0) && all(plank_local <= 1.0);
                     if (log_bark || plank)
                     {
-                        const float span = plank ? 1.0 : (input.AnimationClip == 8u ? 1.5 : 0.8);
+                        const float span = plank ? 0.32 : (input.AnimationClip == 8u ? 1.5 : 0.8);
                         const float3 uv = float3((plank ? plank_local : bark_local) * span, plank ? 3.0 : 0.0);
                         const float2 dx = gradients.uvDx * (span / cell), dy = gradients.uvDy * (span / cell);
                         const float3 albedo = BarkBase.SampleGrad(EnvironmentWrap, uv, dx, dy).rgb;
