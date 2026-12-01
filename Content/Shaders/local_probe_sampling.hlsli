@@ -38,16 +38,15 @@ void HsLocalProbeIrradiancePair(HsProbeGridCell c,float3 normal,out float3 front
     const float3 unit_n=normalize(normal);
     if(!c.inside || c.border_fade<=0.0)
     {
-        HsProbeIrradiancePair(unit_n,front,back);
+        front=HsProbeIrradiance(unit_n);
+        back=HsProbeIrradiance(-unit_n);
         return;
     }
     float basis[9]; HsProbeShBasis(unit_n,basis);
     HsLocalProbeGridIrradiancePair(c,basis,unit_n,front,back);
     if(c.border_fade>=1.0) return;
-    float3 global_front,global_back;
-    HsProbeIrradiancePair(unit_n,global_front,global_back);
-    front=lerp(global_front,front,c.border_fade);
-    back=lerp(global_back,back,c.border_fade);
+    front=lerp(HsProbeIrradiance(unit_n),front,c.border_fade);
+    back=lerp(HsProbeIrradiance(-unit_n),back,c.border_fade);
 }
 float3 HsLocalProbeIrradiance(float3 world,float3 normal,float3 kernel)
 {

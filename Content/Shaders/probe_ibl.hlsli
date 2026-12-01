@@ -45,18 +45,4 @@ float3 HsProbeIrradiance(float3 worldNormal)
 {
     return HsProbeIrradiance(worldNormal,1.0.xxx);
 }
-// Irradiance at n and -n from one basis: only band 1 is odd, so the back
-// reconstruction is the even sum minus the odd sum (same as HsProbeIrradiance(-n)).
-void HsProbeIrradiancePair(float3 worldNormal,out float3 front,out float3 back)
-{
-    float basis[9]; HsProbeShBasis(HsProbeLocalDirection(normalize(worldNormal)),basis);
-    float3 even=0,odd=0;
-    [unroll] for(uint i=0;i<9;++i)
-    {
-        if(i>=1u && i<4u) odd+=HsProbeCosineSh[i].rgb*basis[i];
-        else even+=HsProbeCosineSh[i].rgb*basis[i];
-    }
-    front=max(even+odd,0.0);
-    back=max(even-odd,0.0);
-}
 #endif

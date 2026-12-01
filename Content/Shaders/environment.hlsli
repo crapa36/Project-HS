@@ -326,8 +326,7 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         if(local_specular) local_probe_blend=HsLocalProbePrepareBlend(world,sampled_probe_cell);
         const float3 diffuse_field=local_diffuse?HsLocalProbeIrradiance(sampled_probe_cell,irr_n,1.0.xxx)*HsBsdfInvPi:0;
 #endif
-        // The oriented closure's direct view supplies the sampler's frame and Smith terms.
-        const HsBsdfSamplingContext bsdf_sampling=HsBsdfPrepareSamplingView(closure,prepared);
+        const HsBsdfSamplingContext bsdf_sampling=HsBsdfPrepareSampling(closure,v);
         [loop] for(uint index=0u;index<sample_count;++index)
         {
             float u_lobe=frac((float(index)+0.5)*0.6180339887498948482);

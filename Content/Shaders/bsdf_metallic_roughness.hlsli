@@ -242,47 +242,27 @@ float HsBsdfBasePdf(HsSurfaceClosure surface, float3 wo, float3 wi)
     return lerp(diffuse_pdf, specular_pdf, specular_probability);
 }
 
-// Heitz, Sampling the GGX Distribution of Visible Normals, JCGT 7(4), 2018.
-// The stretched view and its disk frame depend only on the view, so a sample
-// loop prepares them once and each sample only maps its disk point.
-struct HsBsdfVndfView
+float3 HsBsdfSampleVisibleNormal(HsSurfaceClosure surface, float3 view, float2 sample, float3 tangent, float3 bitangent, float3 normal)
 {
-    float3 stretched_view, tangent_one, tangent_two;
-    float2 alpha;
-};
-
-HsBsdfVndfView HsBsdfPrepareVndfView(float3 view_local, float2 alpha)
-{
-    HsBsdfVndfView result = (HsBsdfVndfView)0;
-    result.alpha = alpha;
-    result.stretched_view = normalize(float3(alpha.x * view_local.x, alpha.y * view_local.y, view_local.z));
-    float lensq = result.stretched_view.x * result.stretched_view.x + result.stretched_view.y * result.stretched_view.y;
-    result.tangent_one = lensq > 0.0
-        ? float3(-result.stretched_view.y, result.stretched_view.x, 0.0) * rsqrt(lensq)
+    float alpha = HsBsdfAlpha(surface);
+    float3 view_local = HsBsdfToLocal(view, tangent, bitangent, normal);
+    float3 stretched_view = normalize(float3(alpha * view_local.x, alpha * view_local.y, view_local.z));
+    float lensq = stretched_view.x * stretched_view.x + stretched_view.y * stretched_view.y;
+    float3 tangent_one = lensq > 0.0
+        ? float3(-stretched_view.y, stretched_view.x, 0.0) * rsqrt(lensq)
         : float3(1.0, 0.0, 0.0);
-    result.tangent_two = cross(result.stretched_view, result.tangent_one);
-    return result;
-}
+    float3 tangent_two = cross(stretched_view, tangent_one);
 
-float3 HsBsdfSampleVndfPrepared(HsBsdfVndfView prepared, float2 sample, float3 tangent, float3 bitangent, float3 normal)
-{
     float radius = sqrt(sample.x);
     float phi = 2.0 * HsBsdfPi * sample.y;
     float disk_one = radius * cos(phi);
     float disk_two = radius * sin(phi);
-    float interpolation = 0.5 * (1.0 + prepared.stretched_view.z);
+    float interpolation = 0.5 * (1.0 + stretched_view.z);
     disk_two = (1.0 - interpolation) * sqrt(max(0.0, 1.0 - disk_one * disk_one)) + interpolation * disk_two;
-    float3 stretched_normal = disk_one * prepared.tangent_one + disk_two * prepared.tangent_two
-        + sqrt(max(0.0, 1.0 - dot(float2(disk_one, disk_two), float2(disk_one, disk_two)))) * prepared.stretched_view;
-    float3 normal_local = normalize(float3(prepared.alpha.x * stretched_normal.x,
-        prepared.alpha.y * stretched_normal.y, max(0.0, stretched_normal.z)));
+    float3 stretched_normal = disk_one * tangent_one + disk_two * tangent_two
+        + sqrt(max(0.0, 1.0 - dot(float2(disk_one, disk_two), float2(disk_one, disk_two)))) * stretched_view;
+    float3 normal_local = normalize(float3(alpha * stretched_normal.x, alpha * stretched_normal.y, max(0.0, stretched_normal.z)));
     return normalize(HsBsdfToWorld(normal_local, tangent, bitangent, normal));
-}
-
-float3 HsBsdfSampleVisibleNormal(HsSurfaceClosure surface, float3 view, float2 sample, float3 tangent, float3 bitangent, float3 normal)
-{
-    return HsBsdfSampleVndfPrepared(HsBsdfPrepareVndfView(HsBsdfToLocal(view, tangent, bitangent, normal),
-        HsBsdfAlpha(surface).xx), sample, tangent, bitangent, normal);
 }
 
 float3 HsBsdfSampleCosineHemisphere(float2 sample, float3 tangent, float3 bitangent, float3 normal)
