@@ -91,8 +91,7 @@ template <typename Value> class TickRows
     Read read_{};
 };
 
-// Live enemies in storage order, materialized once per world change by Gameplay.
-using EnemyReadColumns = std::span<const EnemyView>;
+using EnemyReadColumns = TickRows<EnemyView>;
 using ProjectileReadColumns = TickRows<ProjectileReadValue>;
 
 struct SessionSummaryReadView

@@ -7,39 +7,9 @@ namespace hs
 
 using namespace gameplay_detail;
 
-namespace
-{
-// Stable compaction equivalent to std::erase_if that keeps a lookup-only
-// key->position index in sync: removed keys are erased and survivors that
-// shift are re-pointed in place, so no rebuild or node allocation happens.
-template <typename Record, typename Index, typename KeyOf, typename Remove>
-void EraseIndexedIf(std::vector<Record> &records, Index &index, KeyOf key_of, Remove remove)
-{
-    std::size_t write{};
-    for (std::size_t read = 0; read < records.size(); ++read)
-    {
-        if (remove(std::as_const(records[read])))
-        {
-            index.erase(key_of(records[read]));
-            continue;
-        }
-        if (write != read)
-        {
-            const auto found = index.find(key_of(records[read]));
-            assert(found != index.end() && found->second == read);
-            found->second = write;
-            records[write] = std::move(records[read]);
-        }
-        ++write;
-    }
-    records.erase(records.begin() + static_cast<std::ptrdiff_t>(write), records.end());
-}
-} // namespace
-
 GameSimulation::SimulationWorld::SimulationWorld()
 {
     actors.enemies.reserve(1'024);
-    read_facts.enemy_views.reserve(1'024);
     actors.projectiles.reserve(3'072);
     actors.areas.reserve(256);
     actors.pending_enemy_spawns.reserve(256);
@@ -59,8 +29,6 @@ GameSimulation::SimulationWorld::SimulationWorld()
     combat_state.cast_runtimes.reserve(512);
     combat_state.cast_runtime_index.reserve(512);
     combat_state.domain_signals.reserve(512);
-    combat_state.trap_damaged_signal_rows.rows.reserve(128);
-    combat_state.upgrade_visual_signal_rows.rows.reserve(128);
     combat_state.collision_query.rows.reserve(1'024);
     combat_state.collision_query.visited.reserve(1'024);
     combat_state.collision_hits.reserve(128);
@@ -145,7 +113,7 @@ void GameSimulation::SimulationWorld::EmitSignal(DomainSignalKind kind, Float2 p
     event.kind = kind;
     event.position = {position.x, 0.2f, position.y};
     event.context = context;
-    combat_state.PushDomainSignal(event);
+    combat_state.domain_signals.push_back(event);
 }
 
 void GameSimulation::SimulationWorld::EmitVfx(DomainSignalKind effect, Float2 position,
@@ -167,7 +135,7 @@ void GameSimulation::SimulationWorld::EmitVfx(DomainSignalKind effect, Float2 po
     event.context = context;
     event.source_entity_id = source_entity_id;
     event.geometry = geometry;
-    combat_state.PushDomainSignal(event);
+    combat_state.domain_signals.push_back(event);
 }
 
 void GameSimulation::SimulationWorld::EmitVfxLine(DomainSignalKind effect, Float2 start, Float2 end,
@@ -181,7 +149,7 @@ void GameSimulation::SimulationWorld::EmitVfxLine(DomainSignalKind effect, Float
     event.position = {start.x, height, start.y};
     event.target = {end.x, height, end.y};
     event.flags = static_cast<std::uint8_t>(DomainSignalFlag::HasTarget);
-    combat_state.PushDomainSignal(event);
+    combat_state.domain_signals.push_back(event);
 }
 
 void GameSimulation::SimulationWorld::SpawnEnemy(EnemyKind kind, Float2 position,
@@ -376,7 +344,7 @@ void GameSimulation::SimulationWorld::StartSession()
     combat_state.area_hit_index.clear();
     combat_state.cast_runtimes.clear();
     combat_state.cast_runtime_index.clear();
-    combat_state.ClearDomainSignals();
+    combat_state.domain_signals.clear();
     combat_state.boss_death_visual_count = 0;
     progression.waves.clear();
     progression.cards = {};
@@ -649,21 +617,34 @@ void GameSimulation::SimulationWorld::CommitCleanupBarrier()
         std::erase_if(actors.pickups, [](const PickupActor &pickup) { return pickup.dead; });
         progression.pickup_work.AfterCompaction();
     }
-    EraseIndexedIf(combat_state.cast_hits, combat_state.cast_hit_index,
-        [](const CastHitRecord &record) { return std::pair{record.cast_id, record.target}; },
-        [this](const CastHitRecord &record) { return IsOldCast(record.cast_id, next_cast_id); });
+    if (std::erase_if(combat_state.cast_hits, [this](const CastHitRecord &record) {
+        return IsOldCast(record.cast_id, next_cast_id);
+    }))
+    {
+        combat_state.cast_hit_index.clear();
+        for (std::size_t i = 0; i < combat_state.cast_hits.size(); ++i)
+        {
+            const auto &record = combat_state.cast_hits[i];
+            combat_state.cast_hit_index.emplace(std::pair{record.cast_id, record.target}, i);
+        }
+    }
     auto &live_casts = combat_state.cast_cleanup;
     live_casts.Prepare(combat_state.cast_runtimes, next_cast_id);
     if (!live_casts.entries.empty())
         for (const auto &projectile : actors.projectiles) live_casts.Observe(projectile.combat.cast_id);
-    EraseIndexedIf(combat_state.cast_runtimes, combat_state.cast_runtime_index,
-        [](const CastRuntime &runtime) { return runtime.cast_id; },
-        [this, &live_casts](const CastRuntime &runtime) {
+    const auto removed_casts = std::erase_if(
+        combat_state.cast_runtimes, [this, &live_casts](const CastRuntime &runtime) {
             if (!IsOldCast(runtime.cast_id, next_cast_id)) return false;
             if (runtime.cooldown_ticks_saved == 0) return true;
             return !live_casts.Contains(runtime.cast_id);
         });
-    assert(combat_state.cast_runtime_index.size() == combat_state.cast_runtimes.size());
+    if (removed_casts != 0)
+    {
+        combat_state.cast_runtime_index.clear();
+        for (std::size_t i = 0; i < combat_state.cast_runtimes.size(); ++i)
+            combat_state.cast_runtime_index.emplace(combat_state.cast_runtimes[i].cast_id, i);
+        assert(combat_state.cast_runtime_index.size() == combat_state.cast_runtimes.size());
+    }
     auto &live_areas = combat_state.live_area_ids;
     live_areas.clear();
     if (!combat_state.area_hits.empty())
@@ -671,11 +652,17 @@ void GameSimulation::SimulationWorld::CommitCleanupBarrier()
         for (const auto &area : actors.areas) live_areas.push_back(area.id.value);
         std::ranges::sort(live_areas);
     }
-    EraseIndexedIf(combat_state.area_hits, combat_state.area_hit_index,
-        [](const AreaHitRecord &record) { return std::pair{record.area_id, record.target}; },
-        [&](const AreaHitRecord &record) {
-            return !std::ranges::binary_search(live_areas, record.area_id);
-        });
+    if (std::erase_if(combat_state.area_hits, [&](const AreaHitRecord &record) {
+        return !std::ranges::binary_search(live_areas, record.area_id);
+    }))
+    {
+        combat_state.area_hit_index.clear();
+        for (std::size_t i = 0; i < combat_state.area_hits.size(); ++i)
+        {
+            const auto &record = combat_state.area_hits[i];
+            combat_state.area_hit_index.emplace(std::pair{record.area_id, record.target}, i);
+        }
+    }
     RetireBalanceHitCauses();
 }
 
@@ -1738,10 +1725,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
             BossAi(enemy);
             continue;
         }
-        // Neither endpoint moves before the uses below, so the delta and its
-        // length are shared with the Normalize-equivalent calls.
-        const auto to_player = Subtract(actors.player.position, enemy.motion.position);
-        const auto distance = Length(to_player);
+        const auto distance = Length(Subtract(actors.player.position, enemy.motion.position));
         enemy.motion.velocity = {};
         if (enemy.action.attacking)
         {
@@ -1789,7 +1773,7 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
                                0, false, 0.0f, 0, kNoSource,
                                kNoSource,
                                static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
-                               NormalizeWithLength(to_player, distance));
+                               Normalize(Subtract(actors.player.position, enemy.motion.position)));
                     enemy.life.dead = true;
                 }
                 enemy.action.attacking = false;
@@ -1799,8 +1783,8 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
         }
         if (tick >= enemy.action.next_attack && distance <= enemy.cold.attack_range)
         {
-            const auto attack_direction = NormalizeWithLength(
-                to_player, distance,
+            const auto attack_direction = Normalize(
+                Subtract(actors.player.position, enemy.motion.position),
                 LengthSquared(enemy.action.facing) > 0.0f ? enemy.action.facing : Float2{0.0f, 1.0f});
             enemy.action.facing = attack_direction;
             if (Metrics().CapturesAttackCounts())
@@ -1853,16 +1837,15 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
         if (enemy.life.kind != EnemyKind::Ranged || distance > enemy.cold.attack_range)
         {
             const auto radius = rules.enemies[static_cast<std::size_t>(enemy.life.kind)].collision_radius;
-            const auto fallback =
-                LengthSquared(enemy.action.facing) > 0.0f ? enemy.action.facing : Float2{0.0f, 1.0f};
-            // A clear segment steers straight at the player: reuse that delta's length.
-            const auto direction = SegmentClear2D(enemy.motion.position, actors.player.position,
-                                                  radius, navigation.arena, ArenaObstacles())
-                ? NormalizeWithLength(to_player, distance, fallback)
-                : Normalize(Subtract(navigation.enemy_navigation.NextWaypoint(enemy.motion.position,
-                                                                              actors.player.position),
-                                     enemy.motion.position),
-                            fallback);
+            const auto navigation_target = SegmentClear2D(enemy.motion.position, actors.player.position,
+                                                          radius, navigation.arena,
+                                                          ArenaObstacles())
+                                               ? actors.player.position
+                                               : navigation.enemy_navigation.NextWaypoint(enemy.motion.position,
+                                                                                actors.player.position);
+            const auto direction = Normalize(
+                Subtract(navigation_target, enemy.motion.position),
+                LengthSquared(enemy.action.facing) > 0.0f ? enemy.action.facing : Float2{0.0f, 1.0f});
             enemy.motion.velocity = direction;
             enemy.action.facing = direction;
         }

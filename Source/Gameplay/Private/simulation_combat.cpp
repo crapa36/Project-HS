@@ -113,7 +113,7 @@ void GameSimulation::SimulationWorld::EmitUpgradeVisual(
     signal.upgrade_cast_id = cast_id;
     signal.upgrade_owner_id = owner_id;
     signal.geometry = geometry;
-    combat_state.PushDomainSignal(signal);
+    combat_state.domain_signals.push_back(signal);
 }
 
 float GameSimulation::SimulationWorld::EffectiveAttack() const noexcept
@@ -479,7 +479,7 @@ void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &acti
             signal.geometry = ExplosionGeometry(action.radius);
             signal.geometry.source_id = scheduled.visual_owner_id;
             signal.geometry.start_tick = tick; signal.geometry.end_tick = action.due;
-            combat_state.PushDomainSignal(signal);
+            combat_state.domain_signals.push_back(signal);
         }
     }
     combat_state.scheduled_actions.push_back(scheduled);
@@ -2715,7 +2715,7 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                     signal.upgrade_stage = UpgradeVisualStage::Spawn;
                     signal.upgrade_cast_id = projectile.combat.cast_id;
                     signal.upgrade_owner_id = fragment.id.value;
-                    combat_state.PushDomainSignal(signal);
+                    combat_state.domain_signals.push_back(signal);
                 }
             }
         }
@@ -3764,10 +3764,8 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
                 const DomainSignal *context_signal = nullptr;
                 if (event.originating_area_id != 0)
                 {
-                    for (const auto row : combat_state.trap_damaged_signal_rows.For(tick))
+                    for (const auto &signal : combat_state.domain_signals)
                     {
-                        assert(row < combat_state.domain_signals.size());
-                        const auto &signal = combat_state.domain_signals[row];
                         if (signal.kind != DomainSignalKind::TrapDamaged ||
                             signal.tick != tick || signal.upgrade_cast_id != event.cast_id ||
                             signal.upgrade_owner_id != event.originating_area_id)
@@ -3787,10 +3785,8 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
                        source_upgrade, event.source_relic);
             if (event.skill == SkillKind::Trap && source_upgrade == 3 &&
                 rules.statuses.bleed.maximum_stacks != 0 && trap_context_found &&
-                !std::ranges::any_of(combat_state.upgrade_visual_signal_rows.For(tick),
-                                     [&](const std::size_t row) {
-                    assert(row < combat_state.domain_signals.size());
-                    const auto &signal = combat_state.domain_signals[row];
+                !std::ranges::any_of(combat_state.domain_signals,
+                                     [&](const auto &signal) {
                     return signal.kind == DomainSignalKind::UpgradeVisual &&
                            signal.upgrade_skill ==
                                static_cast<std::uint8_t>(SkillKind::Trap) &&
