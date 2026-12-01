@@ -243,8 +243,9 @@ EnvironmentLayout BuildEnvironmentLayout(
     struct WeightedGroundCover { Float2 center, axis; float half_length, verge, max_wear{1.0f}; };
     std::vector<WeightedGroundCover> ground_covers;
     const auto place_detail = [&](Float2 position, std::uint32_t variant, std::uint64_t key, float size, float yaw) {
-        // Stumps and fallen logs read at twice their authored scale (level.json collision matches).
-        if (variant == 8u || variant == 17u || variant == 22u || variant == 24u || variant == 25u) size *= 2.0f;
+        // Stumps and fallen logs read at 1.35x, hearths at 2x (level.json collision matches).
+        if (variant == 22u) size *= 2.0f;
+        else if (variant == 8u || variant == 17u || variant == 24u || variant == 25u) size *= 1.35f;
         else if (variant == 16u) size *= 1.5f; // Sacks.
         const auto id = ProvenanceId(5) | key;
         add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
@@ -326,7 +327,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail(Multiply({-10.0f, 4.2f}, landscape_scale), 17u, 0x820001u, 1.45f, 1.38f);
         place_detail(Multiply({-4.8f, 1.2f}, landscape_scale), 20u, 0x820002u, 1.0f, -.91f);
         place_detail(Multiply({-4.2f, 6.7f}, landscape_scale), 16u, 0x820003u, .91f, .54f);
-        place_detail(Multiply({-10.5f, 7.1f}, landscape_scale), 8u, 0x820004u, .83f, -.61f);
+        place_detail(Multiply({-10.6f, 7.7f}, landscape_scale), 8u, 0x820004u, .83f, -.61f);
         place_detail(Multiply({-3.5f, 3.8f}, landscape_scale), 23u, 0x820005u, .88f, -.94f);
         // The exposed eastern pasture has a work area beside the pine and boulder.
         field_prop({35.10f, -9.80f}, .5f, 21u, 0x823110u, 1.02f);
@@ -389,7 +390,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         ground_covers.push_back({{8.81f, 7.01f}, Normalize({2.12f, 1.33f}), 1.25f, 1.15f});
         ground_covers.push_back({{11.28f, 4.84f}, Normalize({.97f, .48f}), .54f, .88f});
         // A second cut near the south meadow explains the wood left under the tree.
-        field_prop({11.15f, -32.46f}, 1.33f, 8u, 0x821009u, 1.15f);
+        field_prop({11.65f, -32.52f}, 1.33f, 8u, 0x821009u, 1.15f);
         field_prop({8.55f, -32.13f}, -.28f, 17u, 0x82100au, .93f);
         field_prop({10.84f, -33.19f}, -.96f, 5u, 0x82100bu, .89f);
         // Old forest floor, away from the standing tree and open paths.
@@ -415,7 +416,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({-27.0f, -18.0f}, 1.42f, 25u, 0x822021u, 1.19f);
         field_prop({-20.5f, -23.0f}, .5f, 8u, 0x822024u, .80f);
         field_prop({-22.3f, -18.4f}, .7f, 20u, 0x822025u, .90f);
-        field_prop({-26.2f, -16.4f}, -.2f, 16u, 0x822026u, .85f);
+        field_prop({-25.95f, -15.9f}, -.2f, 16u, 0x822026u, .85f);
         field_prop({-29.5f, -22.8f}, .4f, 18u, 0x822027u, .85f);
         field_prop({-26.5f, -15.8f}, -.8f, 5u, 0x822028u, .90f);
         field_prop({-21.8f, -25.5f}, -.36f, 21u, 0x823120u, 1.0f);

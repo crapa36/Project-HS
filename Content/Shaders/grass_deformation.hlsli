@@ -23,7 +23,7 @@ struct HsGrassDeformation
 };
 
 HsGrassDeformation HsDeformGrass(float3 world, float local_height,
-    float height_scale, float time, float4 benders[32], uint bender_count,
+    float height_scale, float3 root_yaw, float time, float4 benders[32], uint bender_count,
     float4 grid, uint4 masks[16], bool evaluate_frame)
 {
     HsGrassDeformation result;
@@ -61,12 +61,22 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     const float3 bend = contact.xyz * inverse_weight;
     const float height_factor = rcp(1.0 + 2.0 * max(0.0, blade_height));
     const float reach = max(0.0, blade_height) * height_factor;
+    // Two crossing gust fronts give each patch its own strength and timing.
     const float g_phase = time * 0.55 + world.x * 0.035 + world.z * 0.025;
-    const float gust = 0.5 + 0.5 * sin(g_phase);
-    const float p_phase = time * 1.85 + world.x * 0.14 + world.z * 0.09;
-    const float amp = 0.032 + 0.046 * gust;
+    const float g2_phase = time * 0.31 - world.x * 0.021 + world.z * 0.047;
+    const float gust = 0.5 + 0.25 * (sin(g_phase) + sin(g2_phase));
+    // Per clump: its own phase, a period set by blade height and location, and a response
+    // to how squarely the wind (along 1,0.7) meets the clump's facing.
+    const uint clump = asuint(root_yaw.x * 37.0) * 747796405u ^ asuint(root_yaw.y * 53.0) * 2891336453u;
+    const float clump_phase = (clump & 0xffffu) * (6.2831853 / 65535.0);
+    const float clump_rate = lerp(0.8, 1.2, (clump >> 16u) * (1.0 / 65535.0)) *
+        rsqrt(max(abs(height_scale), 0.25)) * (1.0 + 0.15 * sin(root_yaw.x * 0.05 + root_yaw.y * 0.07));
+    const float facing = abs(sin(root_yaw.z) * 0.819 + cos(root_yaw.z) * 0.573);
+    const float catch_wind = lerp(0.55, 1.15, facing);
+    const float p_phase = time * 1.85 * clump_rate + clump_phase + world.x * 0.14 + world.z * 0.09;
+    const float amp = (0.032 + 0.046 * gust) * catch_wind;
     const float sway = sin(p_phase) * amp;
-    const float f_phase = time * 4.2 + world.x * 0.43 - world.z * 0.37;
+    const float f_phase = time * 4.2 * clump_rate + clump_phase * 1.7 + world.x * 0.43 - world.z * 0.37;
     const float flutter = sin(f_phase) * (0.011 * height);
     const float3 wind_displacement = float3(sway + flutter, 0.0, sway * 0.7 - flutter * 0.5);
     // The weight left over after contact is the fraction still free to sway.
@@ -75,9 +85,10 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     result.position = world + bend * reach + wind_displacement * wind_height;
     if (evaluate_frame)
     {
-        const float d_gust = 0.5 * cos(g_phase);
-        const float d_sway_dx = cos(p_phase) * 0.14 * amp + sin(p_phase) * 0.046 * (d_gust * 0.035);
-        const float d_sway_dz = cos(p_phase) * 0.09 * amp + sin(p_phase) * 0.046 * (d_gust * 0.025);
+        const float d_gust_dx = 0.25 * (cos(g_phase) * 0.035 - cos(g2_phase) * 0.021);
+        const float d_gust_dz = 0.25 * (cos(g_phase) * 0.025 + cos(g2_phase) * 0.047);
+        const float d_sway_dx = cos(p_phase) * 0.14 * amp + sin(p_phase) * 0.046 * catch_wind * d_gust_dx;
+        const float d_sway_dz = cos(p_phase) * 0.09 * amp + sin(p_phase) * 0.046 * catch_wind * d_gust_dz;
         const float d_flut_dx = cos(f_phase) * (0.011 * height * 0.43);
         const float d_flut_dz = cos(f_phase) * (0.011 * height * -0.37);
         const float3 d_wind_dx = float3(d_sway_dx + d_flut_dx, 0.0, d_sway_dx * 0.7 - d_flut_dx * 0.5);

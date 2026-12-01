@@ -21,6 +21,9 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Runtime: `display_tick` computed once in `render_thread.cpp`, passed to VFX adapters.
 - Lighting: sun 6000 lux, color (1,.88,.70), dir (-0.40,-0.59,-0.70136) in `environment_layout.hpp`; probes/static shadows rebake from it. Sky probe radiance_scale 2.495. Atmosphere in `ContentSource/Lighting/volumetrics.json`; `aerial_start_m = max(18, camera_distance)`.
 - Camera max zoom 100% (28 m) in `characters.json`.
+- Shadow PS (`ShadowPS`/`EnvironmentShadowPS`) must not call `EnvironmentLodClip`: the camera-distance LOD dither flickers shadow maps as the camera moves.
+- `HsDeformGrass` takes `root_yaw` (instance xz, yaw): per-clump phase/rate and facing-to-wind response; all 4 callers (current+previous, raster+visibility) pass the same instance values.
+- `place_detail` scales stumps/logs (8,17,24,25) 1.35x, hearth (22) 2x, sacks (16) 1.5x; level.json prop discs mirror these sizes/positions and must change together.
 - Gameplay move: click goes straight if `SegmentClear2D`, else `player_navigation` flow waypoint (rebuilt per target cell); held right button (`move_steering`) steers at cursor with slide and falls back to the waypoint when slide progress < 50% of step. Forced moves ignore obstacles then `ProjectOutsideObstacles`. Arena tests go through `navigation.arena` (`ArenaCollisionCache`, occupancy grid only skips provably unreachable obstacles). Projectiles carry `launch_position` (not in checksum).
 - VSM/local shadows: wind ground cover (`wind_capable`) casts into paged levels 0–1 only (GPU caster flag 128; CPU demand/root counts must mirror it). Near the clipmap center (`cascade_extents[0]/2`, enter 0.75×, 1 m move threshold) it is dynamic and sways; farther it joins the static layer drawn in rest pose. Local shadows keep wind ground cover static.
 - VSM `CullPageCaster` must take per-lane `InterlockedAdd` slots: wave-contiguous slots reorder bank draw records and cost DynamicBank ~25%.
@@ -47,7 +50,7 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - SDK: Main resize still recreates SDK presentation; HDR/SDK failure boundary unverified (needs hardware).
 - A23/D21: product build-matrix reduction needs product decision.
 - Audit leftovers: SkillDefinition aliases still cooked; write-only hashed PlayerState fields (needs oracle change); dynamic casters validated twice (local + VSM); SSR closure differs from DeferredPS; lowbias32/IGN copied ~8 passes; `ProductAssetId` duplicates Core FNV-1a (must stay identical).
-- Visual open items: birch/trunk root geometry (Blender), rock_mossy white faces, bank clod relief, leaf card repetition, motion stability.
+- Visual open items: large rocks show black pixelated blotches (not LOD dither, not texture; suspect baked static shadow/self-shadow), road puddle reads as grey disc, rock_mossy white faces, bank clod relief, leaf card repetition, grass wind motion unverified in motion.
 
 ## Next steps
 - Visual cycle 3 with parallel subagent comparisons per reference.

@@ -393,7 +393,7 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
     {
         const uint bender_total = GrassBenderCount.y > 0u ? GrassBenderCount.y : GrassBenderCount.x;
         grass_deformation = HsDeformGrass(stable_world, grass_height,
-            instance.Scale.y, CameraTime.w, GrassBenders, bender_total,
+            instance.Scale.y, float3(instance.Position.xz, instance.Yaw), CameraTime.w, GrassBenders, bender_total,
             GrassBenderGrid, GrassBenderMasks, true);
         world = grass_deformation.position;
     }
@@ -449,7 +449,7 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
                 previous_scale = p.previousInstance.Scale.y;
             }
             previous_world = HsDeformGrass(previous_stable, grass_height,
-                previous_scale, PreviousGrassState.x, PreviousGrassBenders,
+                previous_scale, float3(instance.Position.xz, instance.Yaw), PreviousGrassState.x, PreviousGrassBenders,
                 (uint)PreviousGrassState.y, PreviousGrassBenderGrid,
                 PreviousGrassBenderMasks, false).position;
         }

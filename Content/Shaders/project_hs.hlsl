@@ -586,7 +586,7 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     {
         const uint bender_total = GrassBenderCount.y > 0u ? GrassBenderCount.y : GrassBenderCount.x;
         grass_deformation = HsDeformGrass(stable_world, grass_height,
-            instance.Scale.y, CameraTime.w, GrassBenders, bender_total,
+            instance.Scale.y, float3(instance.Position.xz, instance.Yaw), CameraTime.w, GrassBenders, bender_total,
             GrassBenderGrid, GrassBenderMasks, true);
         world = grass_deformation.position;
     }
@@ -628,7 +628,7 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
             previous_scale = previous.Scale.y;
         }
         previous_world = HsDeformGrass(previous_stable, grass_height,
-            previous_scale, PreviousGrassState.x, PreviousGrassBenders,
+            previous_scale, float3(instance.Position.xz, instance.Yaw), PreviousGrassState.x, PreviousGrassBenders,
             (uint)PreviousGrassState.y, PreviousGrassBenderGrid,
             PreviousGrassBenderMasks, false).position;
         previous_instance_basis = true;
@@ -838,7 +838,7 @@ void EnvironmentShadowPS(SceneOutput input, bool masked, bool front)
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
-    EnvironmentLodClip(input);
+    // No LOD crossfade dither in shadow maps: it depends on camera distance and flickers the shadows.
     if (masked) clip(HsMaterialEvaluateOpacity(material_context) - HsMaterialOpacityCutoff);
 }
 
@@ -847,7 +847,7 @@ void ShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
-    EnvironmentLodClip(input);
+    // No LOD crossfade dither in shadow maps: it depends on camera distance and flickers the shadows.
     if (input.Mesh == 17 || input.Mesh == 19)
         clip(HsMaterialEvaluateOpacity(material_context) - HsMaterialOpacityCutoff);
     else if (!front) discard;
