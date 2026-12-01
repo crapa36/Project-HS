@@ -194,6 +194,17 @@ HsTemporalResult HsResolveTemporal(
     return result;
 }
 
+// Five-tap clamped sharpen on already fetched texels, so callers that share
+// neighbours between several output pixels fetch each texel once.
+float3 HsSharpenTemporalTaps(float3 center, float3 north, float3 south, float3 east, float3 west,
+                             float strength)
+{
+    float3 minimum = min(center, min(min(north, south), min(east, west)));
+    float3 maximum = max(center, max(max(north, south), max(east, west)));
+    float3 sharpened = center + saturate(strength) * (center - 0.25 * (north + south + east + west));
+    return max(clamp(sharpened, minimum, maximum), 0.0);
+}
+
 // Optional output-space sharpening is separate from reconstruction so provider
 // sharpening and this stage cannot both be enabled by the same resolved plan.
 float3 HsSharpenTemporal(Texture2D<float4> reconstructed, SamplerState linear_clamp,
@@ -205,10 +216,7 @@ float3 HsSharpenTemporal(Texture2D<float4> reconstructed, SamplerState linear_cl
     float3 south = reconstructed.SampleLevel(linear_clamp, uv + float2(0.0, texel.y), 0).rgb;
     float3 east = reconstructed.SampleLevel(linear_clamp, uv + float2(texel.x, 0.0), 0).rgb;
     float3 west = reconstructed.SampleLevel(linear_clamp, uv + float2(-texel.x, 0.0), 0).rgb;
-    float3 minimum = min(center, min(min(north, south), min(east, west)));
-    float3 maximum = max(center, max(max(north, south), max(east, west)));
-    float3 sharpened = center + saturate(strength) * (center - 0.25 * (north + south + east + west));
-    return max(clamp(sharpened, minimum, maximum), 0.0);
+    return HsSharpenTemporalTaps(center, north, south, east, west, strength);
 }
 
 #endif

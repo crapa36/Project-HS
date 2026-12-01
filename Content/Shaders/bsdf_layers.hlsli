@@ -63,9 +63,29 @@ float HsBsdfAnisotropicSmithDenominator(float3 direction_local, float2 alpha)
     return direction_local.z + sqrt(dot(stretched, stretched) + direction_local.z * direction_local.z);
 }
 
+// View-only anisotropic GGX terms. The frame, axis roughness, view Smith
+// denominator and view Schlick weight are shared by every light and IBL sample.
+struct HsBsdfAnisotropicView
+{
+    float3 tangent, bitangent;
+    float2 alpha;
+    float view_smith_denominator, view_fresnel;
+};
+
+HsBsdfAnisotropicView HsBsdfPrepareAnisotropicView(HsSurfaceClosure surface, float3 normal, float3 view)
+{
+    HsBsdfAnisotropicView result = (HsBsdfAnisotropicView)0;
+    HsBsdfAnisotropicFrame(surface, normal, result.tangent, result.bitangent);
+    result.alpha = HsBsdfAnisotropicAlpha(surface);
+    result.view_smith_denominator = HsBsdfAnisotropicSmithDenominator(
+        HsBsdfToLocal(view, result.tangent, result.bitangent, normal), result.alpha);
+    result.view_fresnel = HsBsdfPow5(1.0 - saturate(dot(normal, view)));
+    return result;
+}
+
 void HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, float3 f0,
-    out float3 diffuse, out float3 specular)
+    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, HsBsdfAnisotropicView anisotropic,
+    float3 f0, out float3 diffuse, out float3 specular)
 {
     if (surface.anisotropy == 0.0)
     {
@@ -83,152 +103,28 @@ void HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 no
     {
         return;
     }
-    float3 tangent, bitangent;
-    HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
-    float2 alpha = HsBsdfAnisotropicAlpha(surface);
+    const float3 tangent = anisotropic.tangent, bitangent = anisotropic.bitangent;
+    const float2 alpha = anisotropic.alpha;
     float3 half_local = HsBsdfToLocal(half_sum * rsqrt(half_length_squared), tangent, bitangent, normal);
     float distribution = HsBsdfAnisotropicD(half_local, alpha);
-    float view_denominator = HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(view, tangent, bitangent, normal), alpha);
     float light_denominator = HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(light, tangent, bitangent, normal), alpha);
     float3 fresnel = HsBsdfSchlickFresnel(f0, saturate(0.5 * sqrt(half_length_squared)));
     if (base_fresnel_override >= 0.0)
         fresnel = lerp(fresnel, saturate(base_fresnel_override).xxx, saturate(surface.solid_transmission_weight));
-    float3 diffuse_transmission = (1.0 - HsBsdfSchlickFresnel(f0, no_v)) * (1.0 - HsBsdfSchlickFresnel(f0, no_l));
+    // 1 - Schlick(f0, c) = (1 - f0)(1 - (1 - c)^5), as in the isotropic lobe.
+    const float3 one_minus_f0 = 1.0 - f0;
+    float3 diffuse_transmission = one_minus_f0 * one_minus_f0 *
+        ((1.0 - anisotropic.view_fresnel) * (1.0 - HsBsdfPow5(1.0 - no_l)));
     diffuse = diffuse_transmission * ((1.0 - HsBsdfMetallic(surface)) * surface.base_color) * HsBsdfInvPi;
-    specular = distribution * fresnel / (view_denominator * light_denominator);
-}
-
-float3 HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, float3 f0, out float3 diffuse)
-{
-    float3 specular;
-    HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light, base_fresnel_override,
-        prepared, f0, diffuse, specular);
-    return diffuse + specular;
-}
-
-float3 HsBsdfAnisotropicEvaluateComponentsView(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, HsBsdfGgxView prepared, out float3 diffuse)
-{
-    return HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light,
-        base_fresnel_override, prepared, HsBsdfF0(surface), diffuse);
-}
-
-float3 HsBsdfAnisotropicEvaluateComponentsPrepared(HsSurfaceClosure surface, float3 normal, float3 view,
-    float3 light, float base_fresnel_override, out float3 diffuse)
-{
-    return HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light, base_fresnel_override,
-        HsBsdfPrepareGgxView(surface, normal, view), diffuse);
-}
-
-float3 HsBsdfAnisotropicEvaluateOptical(HsSurfaceClosure surface, float3 wo, float3 wi, float base_fresnel_override)
-{
-    float3 diffuse;
-    return HsBsdfAnisotropicEvaluateComponentsPrepared(surface, normalize(surface.normal), normalize(wo),
-        normalize(wi), base_fresnel_override, diffuse);
-}
-
-float3 HsBsdfAnisotropicEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
-{
-    return HsBsdfAnisotropicEvaluateOptical(surface, wo, wi, -1.0);
-}
-
-float HsBsdfAnisotropicPdf(HsSurfaceClosure surface, float3 wo, float3 wi)
-{
-    if (surface.anisotropy == 0.0)
-    {
-        return HsBsdfBasePdf(surface, wo, wi);
-    }
-    float3 normal = normalize(surface.normal);
-    float3 view = normalize(wo);
-    float3 light = normalize(wi);
-    float no_v = dot(normal, view);
-    float no_l = dot(normal, light);
-    float3 half_sum = view + light;
-    float half_length_squared = dot(half_sum, half_sum);
-    if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
-    {
-        return 0.0;
-    }
-    float3 half_vector = half_sum * rsqrt(half_length_squared);
-    if (dot(normal, half_vector) <= 0.0 || dot(view, half_vector) <= 0.0)
-    {
-        return 0.0;
-    }
-    float3 tangent, bitangent;
-    HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
-    float2 alpha = HsBsdfAnisotropicAlpha(surface);
-    float distribution = HsBsdfAnisotropicD(HsBsdfToLocal(half_vector, tangent, bitangent, normal), alpha);
-    float denominator = HsBsdfAnisotropicSmithDenominator(HsBsdfToLocal(view, tangent, bitangent, normal), alpha);
-    float specular_pdf = distribution / (2.0 * denominator);
-    return lerp(no_l * HsBsdfInvPi, specular_pdf, HsBsdfSpecularProbability(surface));
+    specular = distribution * fresnel / (anisotropic.view_smith_denominator * light_denominator);
 }
 
 float3 HsBsdfSampleAnisotropicVisibleNormal(float3 view, float2 sample, float2 alpha,
                                          float3 tangent, float3 bitangent, float3 normal)
 {
-    // Heitz, Sampling the GGX Distribution of Visible Normals, JCGT 7(4),
-    // 2018: anisotropic stretch, visible disk sample, then unstretch the normal.
-    float3 local_view = HsBsdfToLocal(view, tangent, bitangent, normal);
-    float3 stretched_view = normalize(float3(alpha * local_view.xy, local_view.z));
-    float length_squared = dot(stretched_view.xy, stretched_view.xy);
-    float3 tangent_one = length_squared > 0.0
-        ? float3(-stretched_view.y, stretched_view.x, 0.0) * rsqrt(length_squared)
-        : float3(1.0, 0.0, 0.0);
-    float3 tangent_two = cross(stretched_view, tangent_one);
-    float radius = sqrt(sample.x);
-    float phi = 2.0 * HsBsdfPi * sample.y;
-    float disk_one = radius * cos(phi);
-    float disk_two = radius * sin(phi);
-    float interpolation = 0.5 * (1.0 + stretched_view.z);
-    disk_two = (1.0 - interpolation) * sqrt(max(0.0, 1.0 - disk_one * disk_one)) + interpolation * disk_two;
-    float3 stretched_normal = disk_one * tangent_one + disk_two * tangent_two
-        + sqrt(max(0.0, 1.0 - disk_one * disk_one - disk_two * disk_two)) * stretched_view;
-    float3 local_normal = normalize(float3(alpha * stretched_normal.xy, max(0.0, stretched_normal.z)));
-    return normalize(HsBsdfToWorld(local_normal, tangent, bitangent, normal));
-}
-
-HsBsdfSampleResult HsBsdfAnisotropicSample(HsSurfaceClosure surface, float3 wo, float u_lobe, float2 u_dir)
-{
-    if (surface.anisotropy == 0.0)
-    {
-        return HsBsdfBaseSample(surface, wo, u_lobe, u_dir);
-    }
-    HsBsdfSampleResult result = (HsBsdfSampleResult)0;
-    float3 normal = normalize(surface.normal);
-    float3 view = normalize(wo);
-    if (dot(normal, view) <= 0.0)
-    {
-        return result;
-    }
-    float3 tangent, bitangent;
-    HsBsdfAnisotropicFrame(surface, normal, tangent, bitangent);
-    if (u_lobe < HsBsdfSpecularProbability(surface))
-    {
-        float3 half_vector = HsBsdfSampleAnisotropicVisibleNormal(view, u_dir, HsBsdfAnisotropicAlpha(surface), tangent, bitangent, normal);
-        if (dot(view, half_vector) <= 0.0)
-        {
-            return result;
-        }
-        result.wi = reflect(-view, half_vector);
-        if (dot(normal, result.wi) <= 0.0)
-        {
-            return (HsBsdfSampleResult)0;
-        }
-    }
-    else
-    {
-        result.wi = HsBsdfSampleCosineHemisphere(u_dir, tangent, bitangent, normal);
-    }
-    result.wi = normalize(result.wi);
-    result.f = HsBsdfAnisotropicEvaluate(surface, view, result.wi);
-    result.pdf = HsBsdfAnisotropicPdf(surface, view, result.wi);
-    result.valid = result.pdf > 0.0;
-    if (!result.valid)
-    {
-        return (HsBsdfSampleResult)0;
-    }
-    return result;
+    // Heitz 2018: anisotropic stretch, visible disk sample, then unstretch the normal.
+    return HsBsdfSampleVndfPrepared(HsBsdfPrepareVndfView(HsBsdfToLocal(view, tangent, bitangent, normal), alpha),
+        sample, tangent, bitangent, normal);
 }
 
 HsSurfaceClosure HsBsdfCoatSurface(HsSurfaceClosure surface)
@@ -237,9 +133,70 @@ HsSurfaceClosure HsBsdfCoatSurface(HsSurfaceClosure surface)
                                        surface.coat_roughness, 1.0, 1.0, 1.0);
 }
 
+// Production Friendly Microfacet Sheen BRDF, Estevez/Kulla 2017, equations 2
+// and 3; the terminator modification is omitted because it is not reciprocal.
+// The Lambda fit coefficients, the fit at 0.5 and the view Lambda depend only
+// on the sheen roughness and view, so lights and IBL samples share them.
+struct HsBsdfCharlieView
+{
+    float alpha, inverse_alpha;
+    float a, b, c, d, e, half_fit, view_lambda;
+};
+
+float HsBsdfCharlieLambdaFit(float cosine, HsBsdfCharlieView fit)
+{
+    return fit.a / (1.0 + fit.b * pow(cosine, fit.c)) + fit.d * cosine + fit.e;
+}
+
+float HsBsdfCharlieLambda(float cosine, HsBsdfCharlieView fit)
+{
+    cosine = saturate(cosine);
+    // Lambda(c) = exp(L(c)) below 0.5 and exp(2 L(0.5) - L(1 - c)) above:
+    // one fit at the mirrored cosine serves both halves.
+    const bool lower = cosine < 0.5;
+    const float value = HsBsdfCharlieLambdaFit(lower ? cosine : 1.0 - cosine, fit);
+    return exp(lower ? value : 2.0 * fit.half_fit - value);
+}
+
+HsBsdfCharlieView HsBsdfPrepareCharlieView(HsSurfaceClosure surface, float3 normal, float3 view)
+{
+    HsBsdfCharlieView result = (HsBsdfCharlieView)0;
+    result.alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
+    result.inverse_alpha = 1.0 / result.alpha;
+    const float interpolation = (1.0 - result.alpha) * (1.0 - result.alpha);
+    result.a = lerp(21.5473, 25.3245, interpolation);
+    result.b = lerp(3.82987, 3.32435, interpolation);
+    result.c = lerp(0.19823, 0.16801, interpolation);
+    result.d = lerp(-1.97760, -1.27393, interpolation);
+    result.e = lerp(-4.32054, -4.85967, interpolation);
+    result.half_fit = HsBsdfCharlieLambdaFit(0.5, result);
+    result.view_lambda = HsBsdfCharlieLambda(dot(normal, view), result);
+    return result;
+}
+
+// Unit normal, view and light directions.
+float HsBsdfCharlieEvaluateView(HsBsdfCharlieView prepared, float3 normal, float3 view, float3 light)
+{
+    float no_v = dot(normal, view);
+    float no_l = dot(normal, light);
+    float3 half_sum = view + light;
+    float half_length_squared = dot(half_sum, half_sum);
+    if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
+    {
+        return 0.0;
+    }
+    float no_h = saturate(dot(normal, half_sum * rsqrt(half_length_squared)));
+    float distribution = (2.0 + prepared.inverse_alpha) *
+        pow(max(0.0, 1.0 - no_h * no_h), 0.5 * prepared.inverse_alpha) / (2.0 * HsBsdfPi);
+    float visibility = 1.0 / ((1.0 + prepared.view_lambda + HsBsdfCharlieLambda(no_l, prepared)) * 4.0 * no_v * no_l);
+    return distribution * visibility;
+}
+
 struct HsBsdfDirectView
 {
     HsBsdfGgxView base, coat;
+    HsBsdfAnisotropicView anisotropic;
+    HsBsdfCharlieView sheen;
     float3 normal, view, f0;
     float no_v, solid_f0, coat_entry;
 };
@@ -258,10 +215,14 @@ HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, 
     result.coat_entry = 1.0 - saturate(surface.coat_weight) * HsBsdfCoatFresnel(result.no_v);
     if (surface.anisotropy == 0.0)
         result.base = HsBsdfPrepareGgxView(surface, normal, view);
+    else
+        result.anisotropic = HsBsdfPrepareAnisotropicView(surface, normal, view);
     if (surface.coat_weight > 0.0)
     {
         result.coat = HsBsdfPrepareGgxView(HsBsdfCoatSurface(surface), normal, view);
     }
+    if (surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
+        result.sheen = HsBsdfPrepareCharlieView(surface, normal, view);
     return result;
 }
 
@@ -329,47 +290,6 @@ float HsBsdfSheenSubstrateScale(HsSurfaceClosure surface)
     return 1.0 - max(color.x, max(color.y, color.z));
 }
 
-float HsBsdfCharlieLambdaFit(float cosine, float alpha)
-{
-    float interpolation = (1.0 - alpha) * (1.0 - alpha);
-    float a = lerp(21.5473, 25.3245, interpolation);
-    float b = lerp(3.82987, 3.32435, interpolation);
-    float c = lerp(0.19823, 0.16801, interpolation);
-    float d = lerp(-1.97760, -1.27393, interpolation);
-    float e = lerp(-4.32054, -4.85967, interpolation);
-    return a / (1.0 + b * pow(cosine, c)) + d * cosine + e;
-}
-
-float HsBsdfCharlieLambda(float cosine, float alpha)
-{
-    cosine = saturate(cosine);
-    return cosine < 0.5 ? exp(HsBsdfCharlieLambdaFit(cosine, alpha))
-        : exp(2.0 * HsBsdfCharlieLambdaFit(0.5, alpha) - HsBsdfCharlieLambdaFit(1.0 - cosine, alpha));
-}
-
-float HsBsdfCharlieEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
-{
-    float3 normal = normalize(surface.normal);
-    float3 view = normalize(wo);
-    float3 light = normalize(wi);
-    float no_v = dot(normal, view);
-    float no_l = dot(normal, light);
-    float3 half_sum = view + light;
-    float half_length_squared = dot(half_sum, half_sum);
-    if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
-    {
-        return 0.0;
-    }
-    // Production Friendly Microfacet Sheen BRDF, Estevez/Kulla 2017,
-    // equations 2 and 3. Omit their non-reciprocal terminator modification.
-    float alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
-    float inverse_alpha = 1.0 / alpha;
-    float no_h = saturate(dot(normal, half_sum * rsqrt(half_length_squared)));
-    float distribution = (2.0 + inverse_alpha) * pow(max(0.0, 1.0 - no_h * no_h), 0.5 * inverse_alpha) / (2.0 * HsBsdfPi);
-    float visibility = 1.0 / ((1.0 + HsBsdfCharlieLambda(no_v, alpha) + HsBsdfCharlieLambda(no_l, alpha)) * 4.0 * no_v * no_l);
-    return distribution * visibility;
-}
-
 float4 HsBsdfLayerProbabilities(HsSurfaceClosure surface, float3 view)
 {
     float no_v = saturate(dot(normalize(surface.normal), view));
@@ -410,7 +330,8 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     if (no_l > 0.0)
     {
         HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light,
-            base_fresnel_override, prepared.base, prepared.f0, substrate_diffuse, substrate_specular);
+            base_fresnel_override, prepared.base, prepared.anisotropic, prepared.f0,
+            substrate_diffuse, substrate_specular);
         substrate_diffuse *= 1.0 - transmission;
         substrate_specular *= 1.0 - transmission;
         if (transmission > 0.0)
@@ -439,7 +360,8 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     specular = substrate_specular;
     if (no_l > 0.0 && surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
     {
-        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluate(surface, view, light);
+        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluateView(prepared.sheen,
+            prepared.normal, prepared.view, light);
     }
     float coat_weight = saturate(surface.coat_weight);
     // The inherited coat normal attenuates entry and exit symmetrically. For
@@ -559,97 +481,30 @@ float3 HsBsdfSolidBeerLambert(HsSurfaceClosure surface, float optical_path_m)
     return exp(-max(surface.absorption_per_m, 0.0) * max(optical_path_m, 0.0));
 }
 
-struct HsBsdfPdfContext
-{
-    float3 view;
-    float3 normal;
-    float4 probabilities;
-    bool unlit;
-    bool layered;
-    bool rejected_view;
-    bool flip_normal;
-};
-
-HsBsdfPdfContext HsBsdfPreparePdf(HsSurfaceClosure surface, float3 wo)
-{
-    HsBsdfPdfContext context = (HsBsdfPdfContext)0;
-    context.unlit = surface.unlit;
-    if (context.unlit)
-    {
-        return context;
-    }
-    context.layered = HsBsdfHasLayers(surface);
-    if (!context.layered)
-    {
-        return context;
-    }
-    context.view = normalize(wo);
-    context.flip_normal = HsBsdfThinTransmissionWeight(surface) > 0.0 &&
-        dot(surface.normal, context.view) < 0.0;
-    if (context.flip_normal)
-    {
-        surface.normal = -surface.normal;
-    }
-    context.normal = normalize(surface.normal);
-    context.rejected_view = dot(context.normal, context.view) <= 0.0;
-    if (!context.rejected_view)
-    {
-        context.probabilities = HsBsdfLayerProbabilities(surface, context.view);
-    }
-    return context;
-}
-
-float HsBsdfPdfPrepared(HsSurfaceClosure surface, float3 wo,
-    HsBsdfPdfContext context, float3 wi)
-{
-    if (context.unlit)
-    {
-        return 0.0;
-    }
-    if (!context.layered)
-    {
-        return HsBsdfBasePdf(surface, wo, wi);
-    }
-    if (context.flip_normal)
-    {
-        surface.normal = -surface.normal;
-    }
-    float3 light = normalize(wi);
-    float no_l = dot(context.normal, light);
-    if (context.rejected_view || no_l == 0.0)
-    {
-        return 0.0;
-    }
-    if (no_l < 0.0)
-    {
-        return context.probabilities.w * (-no_l) * HsBsdfInvPi;
-    }
-    // The primary Charlie reference recommends uniform hemisphere sampling.
-    return context.probabilities.x * HsBsdfAnisotropicPdf(surface, context.view, light)
-        + context.probabilities.y * HsBsdfBasePdf(HsBsdfCoatSurface(surface), context.view, light)
-        + context.probabilities.z * (0.5 * HsBsdfInvPi);
-}
-
-
-
-
-
-
-
-
+// Every view-only term of the layered mixture is prepared once per pixel: the
+// lobe proposal probabilities, both shading frames, both VNDF stretched views
+// and the direct-light view terms (substrate/coat Smith, anisotropic frame),
+// which a caller that already holds them shares instead of recomputing. A
+// sample derives one half vector and evaluates the mixture pdf once; the
+// proposal lobe's own density is a term of that sum and is reused for its
+// null-sample test.
 struct HsBsdfSamplingContext
 {
     float3 view;
     float3 normal;
     float4 probabilities;
-    HsBsdfPdfContext pdf;
+    float3 tangent, bitangent;
+    HsBsdfDirectView direct;
+    HsBsdfVndfView substrate_vndf, coat_vndf;
+    float substrate_specular_probability, coat_specular_probability;
     bool unlit;
     bool layered;
     bool rejected_view;
-    bool flip_normal;
 };
 
-HsBsdfSamplingContext HsBsdfPrepareSampling(HsSurfaceClosure surface, float3 wo)
+// The surface is oriented to the unit view (HsBsdfOrientThinSurface) and
+// direct is its HsBsdfPrepareDirectView; HsBsdfSamplePrepared takes the same surface.
+HsBsdfSamplingContext HsBsdfPrepareSamplingView(HsSurfaceClosure surface, HsBsdfDirectView direct)
 {
     HsBsdfSamplingContext context = (HsBsdfSamplingContext)0;
     context.unlit = surface.unlit;
@@ -662,22 +517,73 @@ HsBsdfSamplingContext HsBsdfPrepareSampling(HsSurfaceClosure surface, float3 wo)
     {
         return context;
     }
-    context.view = normalize(wo);
-    context.flip_normal = HsBsdfThinTransmissionWeight(surface) > 0.0 &&
-        dot(surface.normal, context.view) < 0.0;
-    if (context.flip_normal)
-    {
-        surface.normal = -surface.normal;
-    }
-    context.normal = normalize(surface.normal);
+    context.view = direct.view;
+    context.normal = direct.normal;
+    context.direct = direct;
     context.rejected_view = dot(context.normal, context.view) <= 0.0;
-    if (!context.rejected_view)
+    if (context.rejected_view)
     {
-        context.probabilities = HsBsdfLayerProbabilities(surface, context.view);
-        // Preserve Sample's nested Pdf input: the already-normalized view and oriented surface.
-        context.pdf = HsBsdfPreparePdf(surface, context.view);
+        return context;
+    }
+    context.probabilities = HsBsdfLayerProbabilities(surface, context.view);
+    context.tangent = HsBsdfTangent(context.normal);
+    context.bitangent = cross(context.normal, context.tangent);
+    const float3 view_local = HsBsdfToLocal(context.view, context.tangent, context.bitangent, context.normal);
+    context.substrate_specular_probability = HsBsdfSpecularProbability(surface);
+    if (surface.anisotropy != 0.0)
+    {
+        context.substrate_vndf = HsBsdfPrepareVndfView(HsBsdfToLocal(context.view, direct.anisotropic.tangent,
+            direct.anisotropic.bitangent, context.normal), direct.anisotropic.alpha);
+    }
+    else
+    {
+        context.substrate_vndf = HsBsdfPrepareVndfView(view_local, HsBsdfAlpha(surface).xx);
+    }
+    if (context.probabilities.y > 0.0)
+    {
+        const HsSurfaceClosure coat = HsBsdfCoatSurface(surface);
+        context.coat_specular_probability = HsBsdfSpecularProbability(coat);
+        context.coat_vndf = HsBsdfPrepareVndfView(view_local, HsBsdfAlpha(coat).xx);
     }
     return context;
+}
+
+// Substrate (x) and coat (y) lobe densities for one unit light direction with
+// NoL > 0; zero where the half vector faces away, as in HsBsdfBasePdf.
+float2 HsBsdfLayerLobePdfs(HsSurfaceClosure surface, HsBsdfSamplingContext context, float3 light, float no_l)
+{
+    const float3 half_sum = context.view + light;
+    const float half_length_squared = dot(half_sum, half_sum);
+    if (half_length_squared <= 0.0)
+    {
+        return 0.0;
+    }
+    const float3 half_vector = half_sum * rsqrt(half_length_squared);
+    const float no_h = dot(context.normal, half_vector);
+    if (no_h <= 0.0 || dot(context.view, half_vector) <= 0.0)
+    {
+        return 0.0;
+    }
+    const float diffuse_pdf = no_l * HsBsdfInvPi;
+    float substrate_specular = 0.0;
+    if (surface.anisotropy != 0.0)
+    {
+        const HsBsdfAnisotropicView anisotropic = context.direct.anisotropic;
+        substrate_specular = HsBsdfAnisotropicD(HsBsdfToLocal(half_vector, anisotropic.tangent,
+            anisotropic.bitangent, context.normal), anisotropic.alpha) / (2.0 * anisotropic.view_smith_denominator);
+    }
+    else
+    {
+        substrate_specular = HsBsdfDSquared(saturate(no_h), context.direct.base.alpha_squared) /
+            (2.0 * context.direct.base.view_smith_denominator);
+    }
+    float2 result;
+    result.x = lerp(diffuse_pdf, substrate_specular, context.substrate_specular_probability);
+    result.y = context.probabilities.y > 0.0
+        ? lerp(diffuse_pdf, HsBsdfDSquared(saturate(no_h), context.direct.coat.alpha_squared) /
+            (2.0 * context.direct.coat.view_smith_denominator), context.coat_specular_probability)
+        : 0.0;
+    return result;
 }
 
 HsBsdfSampleResult HsBsdfSamplePrepared(HsSurfaceClosure surface, float3 wo,
@@ -692,51 +598,81 @@ HsBsdfSampleResult HsBsdfSamplePrepared(HsSurfaceClosure surface, float3 wo,
         return HsBsdfBaseSample(surface, wo, u_lobe, u_dir);
     }
     HsBsdfSampleResult result = (HsBsdfSampleResult)0;
-    if (context.flip_normal)
-    {
-        surface.normal = -surface.normal;
-    }
     if (context.rejected_view)
     {
         return result;
     }
-    if (u_lobe < context.probabilities.x)
+    // 0: substrate, 1: coat, 2: sheen, 3: thin transmission.
+    uint lobe = 3u;
+    if (u_lobe < context.probabilities.x) lobe = 0u;
+    else if (u_lobe < context.probabilities.x + context.probabilities.y) lobe = 1u;
+    else if (u_lobe < context.probabilities.x + context.probabilities.y + context.probabilities.z) lobe = 2u;
+    float3 light = 0.0;
+    if (lobe <= 1u)
     {
-        result = HsBsdfAnisotropicSample(surface, context.view,
-            u_lobe / context.probabilities.x, u_dir);
-        if (!result.valid)
+        const bool anisotropic = lobe == 0u && surface.anisotropy != 0.0;
+        const float3 tangent = anisotropic ? context.direct.anisotropic.tangent : context.tangent;
+        const float3 bitangent = anisotropic ? context.direct.anisotropic.bitangent : context.bitangent;
+        const bool specular = lobe == 1u
+            ? 0.0 < context.coat_specular_probability
+            : u_lobe / context.probabilities.x < context.substrate_specular_probability;
+        if (specular)
         {
-            return result;
-        }
-    }
-    else if (u_lobe < context.probabilities.x + context.probabilities.y)
-    {
-        result = HsBsdfBaseSample(HsBsdfCoatSurface(surface), context.view, 0.0, u_dir);
-        if (!result.valid)
-        {
-            return result;
-        }
-    }
-    else
-    {
-        float3 tangent = HsBsdfTangent(context.normal);
-        float3 bitangent = cross(context.normal, tangent);
-        if (u_lobe < context.probabilities.x + context.probabilities.y + context.probabilities.z)
-        {
-            float cosine = u_dir.x;
-            float sine = sqrt(max(0.0, 1.0 - cosine * cosine));
-            float phi = 2.0 * HsBsdfPi * u_dir.y;
-            result.wi = HsBsdfToWorld(float3(sine * cos(phi), sine * sin(phi), cosine),
-                tangent, bitangent, context.normal);
+            HsBsdfVndfView vndf = context.coat_vndf;
+            if (lobe == 0u) vndf = context.substrate_vndf;
+            const float3 half_vector = HsBsdfSampleVndfPrepared(vndf, u_dir, tangent, bitangent, context.normal);
+            if (dot(context.view, half_vector) <= 0.0)
+            {
+                return result;
+            }
+            light = reflect(-context.view, half_vector);
+            if (dot(context.normal, light) <= 0.0)
+            {
+                return result;
+            }
         }
         else
         {
-            result.wi = HsBsdfSampleCosineHemisphere(u_dir, tangent, bitangent, -context.normal);
+            light = HsBsdfSampleCosineHemisphere(u_dir, tangent, bitangent, context.normal);
         }
     }
-    result.wi = normalize(result.wi);
+    else if (lobe == 2u)
+    {
+        const float cosine = u_dir.x;
+        const float sine = sqrt(max(0.0, 1.0 - cosine * cosine));
+        const float phi = 2.0 * HsBsdfPi * u_dir.y;
+        light = HsBsdfToWorld(float3(sine * cos(phi), sine * sin(phi), cosine),
+            context.tangent, context.bitangent, context.normal);
+    }
+    else
+    {
+        light = HsBsdfSampleCosineHemisphere(u_dir, context.tangent, context.bitangent, -context.normal);
+    }
+    result.wi = normalize(light);
+    const float no_l = dot(context.normal, result.wi);
+    // Reflection lobes have no density below the sheet; only sheen and
+    // transmission proposals fall through to the transmission density.
+    if (no_l == 0.0 || (no_l < 0.0 && lobe <= 1u))
+    {
+        return (HsBsdfSampleResult)0;
+    }
+    if (no_l < 0.0)
+    {
+        result.pdf = context.probabilities.w * (-no_l) * HsBsdfInvPi;
+    }
+    else
+    {
+        // The primary Charlie reference recommends uniform hemisphere sampling.
+        const float2 lobe_pdfs = HsBsdfLayerLobePdfs(surface, context, result.wi, no_l);
+        // A null proposal-lobe density rejects the sample exactly as its own sampler did.
+        if (lobe <= 1u && (lobe == 0u ? lobe_pdfs.x : lobe_pdfs.y) <= 0.0)
+        {
+            return (HsBsdfSampleResult)0;
+        }
+        result.pdf = context.probabilities.x * lobe_pdfs.x + context.probabilities.y * lobe_pdfs.y
+            + context.probabilities.z * (0.5 * HsBsdfInvPi);
+    }
     result.f = HsBsdfEvaluate(surface, context.view, result.wi);
-    result.pdf = HsBsdfPdfPrepared(surface, context.view, context.pdf, result.wi);
     result.valid = result.pdf > 0.0;
     if (!result.valid)
     {

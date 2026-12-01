@@ -77,7 +77,14 @@ void ReconstructionGuidesCS(uint3 dispatch : SV_DispatchThreadID)
     float confidence = maskTransparent ? saturate(GuideTransparentHistory.Load(int3(maskPixel, 0)).y)
         : maskSurface ? saturate(GuideSurfaceHistory.Load(int3(maskPixel, 0)).y) : 1.0;
     bool maskMotionValid;
-    if (!maskSurface)
+    if (!maskSurface && maskIsPixel)
+    {
+        // Same sky texel: validity only fails where the view ray leaves the
+        // previous frustum's w > 0 half-space, which a sub-pixel jitter shift
+        // cannot move by a visible amount. Reuse the projection made above.
+        maskMotionValid = motionValid;
+    }
+    else if (!maskSurface)
     {
         float2 maskMotion;
         maskMotionValid = GuideSkyMotion(rasterUv, maskMotion);

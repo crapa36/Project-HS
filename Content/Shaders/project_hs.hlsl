@@ -3555,8 +3555,11 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
             coverage *= saturate((scene_depth - flash_depth) / CameraForwardSoftness.w);
         }
     }
-    return float4(HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) *
-        input.Color.a * coverage, 0.0);
+    // Zero coverage adds nothing; the fog prefix is skipped with the surface loads.
+    float3 emission = 0.0;
+    [branch] if (coverage != 0.0)
+        emission = HsFogEmission(input.Color.rgb, input.WorldPosition, input.Position.xy) * input.Color.a * coverage;
+    return float4(emission, 0.0);
 }
 
 float AuthoredSpriteFbm(float2 uv, uint octaves)
@@ -3762,9 +3765,42 @@ float3 BloomSource(float2 uv)
         : TemporalOutput.SampleLevel(LinearClamp, uv, 0).rgb;
 }
 
+float3 BloomTemporalTexel(int2 pixel, int2 last)
+{
+    return TemporalOutput.Load(int3(clamp(pixel, int2(0, 0), last), 0)).rgb;
+}
+
 float4 BloomExtractPS(FullScreenOutput input) : SV_Target0
 {
     const float2 texel = OutputSize.zw * 0.5;
+    const uint2 output_extent = uint2(OutputSize.xy);
+    // With an even output extent the four taps below land on the texel centers
+    // of output block 2p..2p+1, and their sharpen crosses overlap: 12 unique
+    // texels instead of 20 filtered fetches. Clamped Loads match LinearClamp's
+    // edge addressing; odd extents keep the filtered path.
+    [branch] if (PostOptions.w > 0.0 && all((output_extent & 1u) == 0u))
+    {
+        const int2 base = int2(input.Position.xy) * 2;
+        const int2 last = int2(output_extent) - 1;
+        const float3 c00 = BloomTemporalTexel(base, last);
+        const float3 c10 = BloomTemporalTexel(base + int2(1, 0), last);
+        const float3 c01 = BloomTemporalTexel(base + int2(0, 1), last);
+        const float3 c11 = BloomTemporalTexel(base + int2(1, 1), last);
+        const float3 n0 = BloomTemporalTexel(base + int2(0, -1), last);
+        const float3 n1 = BloomTemporalTexel(base + int2(1, -1), last);
+        const float3 s0 = BloomTemporalTexel(base + int2(0, 2), last);
+        const float3 s1 = BloomTemporalTexel(base + int2(1, 2), last);
+        const float3 w0 = BloomTemporalTexel(base + int2(-1, 0), last);
+        const float3 w1 = BloomTemporalTexel(base + int2(-1, 1), last);
+        const float3 e0 = BloomTemporalTexel(base + int2(2, 0), last);
+        const float3 e1 = BloomTemporalTexel(base + int2(2, 1), last);
+        float3 sharp_bright = 0.0;
+        sharp_bright += BloomBrightPass(HsSharpenTemporalTaps(c00, n0, c01, c10, w0, PostOptions.w));
+        sharp_bright += BloomBrightPass(HsSharpenTemporalTaps(c10, n1, c11, e0, c00, PostOptions.w));
+        sharp_bright += BloomBrightPass(HsSharpenTemporalTaps(c01, c00, s0, c11, w1, PostOptions.w));
+        sharp_bright += BloomBrightPass(HsSharpenTemporalTaps(c11, c10, s1, e1, c01, PostOptions.w));
+        return float4(sharp_bright * 0.25, 1.0);
+    }
     float3 bright = 0.0;
     bright += BloomBrightPass(BloomSource(input.Uv + float2(-texel.x, -texel.y)));
     bright += BloomBrightPass(BloomSource(input.Uv + float2(texel.x, -texel.y)));

@@ -309,7 +309,8 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         float3 sample_position = a + delta * cursor;
         if (any(sample_position.xy < 0.0) || any(sample_position.xy >= 1.0)) break;
         float cellScale = float(1u << level);
-        float2 cells = sample_position.xy * SsrRenderSize.xy / cellScale;
+        // 2^-level built from its exponent bits: scaling by it is exactly the old divide.
+        float2 cells = sample_position.xy * SsrRenderSize.xy * asfloat((127u - level) << 23u);
         uint2 cell = uint2(floor(cells));
         if (any(cell >= SsrLevelActive(level))) break;
         float2 boundary = (float2(cell) + boundaryStep) * cellScale * SsrRenderSize.zw;
@@ -506,13 +507,14 @@ void ScreenReflectionSpatialCS(uint3 dispatch : SV_DispatchThreadID)
             if (!SsrCompatiblePacked(guide, g.normal, g.roughness, packedMetadata,
                     g.view_depth, depthTolerance, ndotg)) continue;
             float2 delta = float2(p) - samplePixel;
-            float depthWeight = exp2(-abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance);
             float n = saturate(ndotg);
             float n2 = n * n;
             float n4 = n2 * n2;
             float n8 = n4 * n4;
             float normalWeight = n8 * n8;
-            float weight = exp2(-inv_sigma2 * dot(delta, delta)) * depthWeight * normalWeight;
+            // Spatial and depth weights as one exp2: exp2(a) * exp2(b) = exp2(a + b).
+            float weight = exp2(-inv_sigma2 * dot(delta, delta) - abs(asfloat(guide.x) - g.view_depth) * invDepthTolerance) *
+                normalWeight;
             sum += SsrCurrentRadiance[p] * weight; weightSum += weight;
         }
     }
