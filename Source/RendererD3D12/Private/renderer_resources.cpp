@@ -413,6 +413,8 @@ Result D3D12Renderer::Impl::CreatePostProcessTargets(OwnedView &owner)
 Result D3D12Renderer::Impl::CreateSharedDescriptorHeaps()
 {
     const bool publish_frame_banks = !srv_heap || !srv_cpu_heap;
+    if (publish_frame_banks)
+        for (auto &bank : geometry_page_descriptor_banks) bank.publish_dirty = true;
     if (!srv_heap)
     {
         D3D12_DESCRIPTOR_HEAP_DESC description{};
@@ -452,6 +454,15 @@ Result D3D12Renderer::Impl::CreateSharedDescriptorHeaps()
 
 void D3D12Renderer::Impl::InitializeFrameSamplerDescriptors(std::uint32_t frame) noexcept
 {
+    // Samplers depend only on the heap and anisotropy; skip identical rewrites.
+    if (frame < frame_sampler_written.size())
+    {
+        auto &written = frame_sampler_written[frame];
+        if (written.heap.Get() == sampler_heap.Get() && written.anisotropy == config.anisotropic_filtering)
+            return;
+        written.heap = sampler_heap;
+        written.anisotropy = config.anisotropic_filtering;
+    }
     auto sampler = sampler_heap->GetCPUDescriptorHandleForHeapStart();
     sampler.ptr += static_cast<SIZE_T>(frame) * 2 * sampler_stride;
     D3D12_SAMPLER_DESC sampling{};

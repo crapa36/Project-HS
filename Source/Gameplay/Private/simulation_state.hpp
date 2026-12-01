@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <unordered_map>
 
 namespace hs
@@ -54,6 +55,41 @@ struct CombatState
     std::unordered_map<std::uint64_t, std::size_t> cast_runtime_index;
     CastCleanupMembership cast_cleanup;
     std::vector<DomainSignal> domain_signals;
+    // Derived lookup only: rows of domain_signals pushed during `tick` whose
+    // kind matches. Kind and tick never change after a push, so these rows are
+    // a superset of every same-tick signal of that kind; callers recheck the
+    // full predicate on the signal itself.
+    struct TickSignalRows
+    {
+        Tick tick{};
+        std::vector<std::size_t> rows;
+        std::span<const std::size_t> For(Tick current) const noexcept
+        {
+            return tick == current ? std::span<const std::size_t>(rows) : std::span<const std::size_t>{};
+        }
+    };
+    TickSignalRows trap_damaged_signal_rows, upgrade_visual_signal_rows;
+    void PushDomainSignal(const DomainSignal &signal)
+    {
+        const auto row = domain_signals.size();
+        domain_signals.push_back(signal);
+        auto *index = signal.kind == DomainSignalKind::TrapDamaged ? &trap_damaged_signal_rows
+                    : signal.kind == DomainSignalKind::UpgradeVisual ? &upgrade_visual_signal_rows
+                    : nullptr;
+        if (!index) return;
+        if (index->tick != signal.tick)
+        {
+            index->rows.clear();
+            index->tick = signal.tick;
+        }
+        index->rows.push_back(row);
+    }
+    void ClearDomainSignals() noexcept
+    {
+        domain_signals.clear();
+        trap_damaged_signal_rows.rows.clear();
+        upgrade_visual_signal_rows.rows.clear();
+    }
     // Presentation metadata only; intentionally excluded from the checksum.
     // Fixed backing avoids allocation/order changes in the death phase. No
     // visual TTL enters Gameplay; Runtime uses the cooked death source clock.

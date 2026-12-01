@@ -353,6 +353,17 @@ inline Float2 Normalize(Float2 value, Float2 fallback = {0.0f, 1.0f}) noexcept
     return {value.x / length, value.y / length};
 }
 
+// Normalize() for a caller that already holds Length(value); same arithmetic.
+inline Float2 NormalizeWithLength(Float2 value, float length,
+                                  Float2 fallback = {0.0f, 1.0f}) noexcept
+{
+    if (length <= 0.00001f)
+    {
+        return fallback;
+    }
+    return {value.x / length, value.y / length};
+}
+
 inline Float2 Add(Float2 left, Float2 right) noexcept
 {
     return {left.x + right.x, left.y + right.y};
@@ -515,6 +526,10 @@ struct GameSimulation::SimulationWorld
         std::array<SkillRuntimeView, kCombatSkillCount> skills{};
         std::array<WaveView, 5> waves{};
         std::size_t enemies{}, projectiles{}, areas{}, pickups{}, mini_bombs{}, spawn_warnings{}, deliveries{};
+        // Live-enemy read views in storage order; rebuilt on the first borrow
+        // after a small-facts refresh.
+        std::vector<EnemyView> enemy_views;
+        bool enemy_views_stale{true};
     };
     mutable SmallReadFacts read_facts;
     void InitializeContentReadFacts();

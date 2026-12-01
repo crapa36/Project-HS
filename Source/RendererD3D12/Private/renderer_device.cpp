@@ -999,6 +999,7 @@ Result D3D12Renderer::Impl::WaitForFrame(FrameContext &frame)
 
 void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *heap) const noexcept
 {
+    for (const auto &bank : geometry_page_descriptor_banks) bank.publish_dirty = true;
     StartupOperationScope startup_timing(RendererStartupOperation::DescriptorWrite);
     D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
     empty.Format = DXGI_FORMAT_R32_UINT;
@@ -1180,20 +1181,38 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
     auto destination = srv_heap->GetCPUDescriptorHandleForHeapStart();
     const auto offset = static_cast<SIZE_T>(slot) * kTextureDescriptorCount * srv_stride;
     source.ptr += offset; destination.ptr += offset;
+    const auto frame = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{source.ptr + SIZE_T(index) * srv_stride}; };
+    // Geometry page views change only when pages do; skip republishing that
+    // range (UE keeps bindless descriptors persistent the same way).
+    constexpr UINT geometry_begin = kGeometryDescriptorOffset + 1;
+    constexpr UINT geometry_end = kGeometryDescriptorOffset + kGeometryDescriptorCount;
+    static_assert(geometry_end <= kVolumetricDescriptorOffset);
+    const auto &bank = geometry_page_descriptor_banks[slot];
+    const bool skip_geometry = !bank.publish_dirty;
+    bank.publish_dirty = false;
+    if (skip_geometry)
+    {
+        auto tail_destination = destination;
+        tail_destination.ptr += SIZE_T(geometry_end) * srv_stride;
+        device->CopyDescriptorsSimple(geometry_begin, destination, source,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        destination = tail_destination;
+    }
+    const UINT first = skip_geometry ? geometry_end : 0u;
     if (!decals.ptr && !translucency.ptr && !volumetrics.ptr)
     {
-        device->CopyDescriptorsSimple(kTextureDescriptorCount, destination, source,
+        device->CopyDescriptorsSimple(kTextureDescriptorCount - first, destination, frame(first),
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         return;
     }
-    const auto frame = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{source.ptr + SIZE_T(index) * srv_stride}; };
     constexpr UINT after_volume = kVolumetricDescriptorOffset + kVolumetricDescriptorCount;
-    const D3D12_CPU_DESCRIPTOR_HANDLE sources[]{source, volumetrics.ptr ? volumetrics : frame(kVolumetricDescriptorOffset),
+    const D3D12_CPU_DESCRIPTOR_HANDLE sources[]{frame(first), volumetrics.ptr ? volumetrics : frame(kVolumetricDescriptorOffset),
         frame(after_volume), decals.ptr ? decals : frame(kDecalSurfaceDescriptorOffset),
         translucency.ptr ? translucency : frame(kLayeredTranslucencyDescriptorOffset), frame(kViewSkinDescriptorOffset)};
-    constexpr UINT counts[]{kVolumetricDescriptorOffset, kVolumetricDescriptorCount, kDecalSurfaceDescriptorOffset - after_volume,
+    const UINT counts[]{kVolumetricDescriptorOffset - first, kVolumetricDescriptorCount, kDecalSurfaceDescriptorOffset - after_volume,
         kDecalSurfaceDescriptorCount, kLayeredTranslucencyDescriptorsPerFrame, kTextureDescriptorCount - kViewSkinDescriptorOffset};
-    device->CopyDescriptors(1, &destination, &kTextureDescriptorCount, static_cast<UINT>(std::size(sources)), sources, counts,
+    const UINT destination_count = kTextureDescriptorCount - first;
+    device->CopyDescriptors(1, &destination, &destination_count, static_cast<UINT>(std::size(sources)), sources, counts,
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
 

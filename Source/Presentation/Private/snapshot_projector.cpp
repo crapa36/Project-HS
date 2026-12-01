@@ -20,6 +20,10 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+// Hash a literal asset name once per call site instead of every tick.
+#define HS_STATIC_ASSET_ID(text) ([]() -> const ::hs::AssetId & { \
+        static const ::hs::AssetId id = ::hs::MakeAssetId(text); return id; }())
+
 namespace hs { namespace {
 constexpr Tick Seconds(float v) noexcept { return static_cast<Tick>(v*60.0f+0.5f); }
 constexpr Tick kRecoilClipTicks=41, kAnimationBlendOutTicks=6;
@@ -438,7 +442,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         invulnerable.expires = model.player.revive_invulnerable_until;
         invulnerable.radius = 1.0f;
         invulnerable.entity_render_id = kPlayerRenderId;
-        invulnerable.effect_asset = MakeAssetId("particle.player.invulnerable_loop");
+        invulnerable.effect_asset = HS_STATIC_ASSET_ID("particle.player.invulnerable_loop");
         add_visual(invulnerable);
     }
     if (model.player.max_health > 0 &&
@@ -553,7 +557,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         // CastSkill records active_animation_start on this successful Trap
         // cast, before its forward roll is scheduled. Play the actual source
         // clip at its authored rate; no duration is invented in Presentation.
-        player_instance.animation_clip_id = MakeAssetId("character/archer/animation/DiveForward");
+        player_instance.animation_clip_id = HS_STATIC_ASSET_ID("character/archer/animation/DiveForward");
         player_instance.animation_time_seconds =
             static_cast<double>(model.tick - model.player.active_animation_start) / 60.0;
     }
@@ -563,7 +567,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         model.tick >= model.player.basic_attack_animation_until &&
         model.tick >= model.player.active_animation_until && model.tick >= model.player.retreat_until)
     {
-        player_instance.animation_clip_id = MakeAssetId("character/archer/animation/RunForwardStop");
+        player_instance.animation_clip_id = HS_STATIC_ASSET_ID("character/archer/animation/RunForwardStop");
         player_instance.animation_time_seconds =
             static_cast<double>(model.tick - model.player.movement_stopped_tick) / 60.0;
         // The authenticated non-looping clip clamps at its authored final pose;
@@ -674,7 +678,10 @@ Result ProjectDynamicTick(const TickReadView &model,
             boss_facts.push_back({enemy.id.value, enemy.position});
         const auto facing = projected.facing;
         const auto instance_index = snapshot.InstanceCount();
-        add_instance(projected.instance);
+        // Instance and status rows share the enemy's XZ: sample terrain once.
+        const float enemy_ground = terrain_height(enemy.position);
+        const ProjectileGroundHeights enemy_ground_pair{enemy_ground, enemy_ground};
+        add_instance(projected.instance, &enemy_ground);
         constexpr std::array status_kinds{PersistentVfxKind::EnemyBleedStatus, PersistentVfxKind::EnemyBurnStatus,
             PersistentVfxKind::EnemySlowStatus, PersistentVfxKind::EnemyMarkStatus};
         // Hashed once: these run per enemy per tick.
@@ -692,7 +699,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             status.entity_health_fraction=enemy.max_health>0?std::clamp(static_cast<float>(enemy.health)/enemy.max_health,0.0f,1.0f):0.0f;
             status.entity_state_flags=1u<<i;
             status.entity_render_id=kEnemyRenderId | enemy.id.value;
-            add_visual(status);
+            add_visual(status, &enemy_ground_pair);
         }
         if (enemy.boss && enemy.footprint_radius > 0.0f)
         {
@@ -718,7 +725,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                     wake.active_tick = enemy.dash_started;
                     wake.expires = enemy.dash_until;
                     wake.stable_id = identity(0xD451u, enemy.dash_started);
-                    wake.effect_asset = MakeAssetId("persistent.boss.dash_wake");
+                    wake.effect_asset = HS_STATIC_ASSET_ID("persistent.boss.dash_wake");
                     add_visual(wake);
                 }
             }
@@ -733,7 +740,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                 aura.active_tick = enemy.phase2_started;
                 aura.status_episode_generation = enemy.phase2_started;
                 aura.stable_id = identity(0xA2u, enemy.phase2_started);
-                aura.effect_asset = MakeAssetId("persistent.boss.phase2_aura");
+                aura.effect_asset = HS_STATIC_ASSET_ID("persistent.boss.phase2_aura");
                 aura.entity_health_fraction = enemy.max_health > 0
                     ? std::clamp(static_cast<float>(enemy.health) / enemy.max_health,
                                  0.0f, 1.0f) : 0.0f;
@@ -746,7 +753,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                     transition.kind = PersistentVfxKind::BossPhaseTransition;
                     transition.expires = enemy.invulnerable_until;
                     transition.stable_id = identity(0xA3u, enemy.phase2_started);
-                    transition.effect_asset = MakeAssetId("persistent.boss.phase_transition_invulnerable");
+                    transition.effect_asset = HS_STATIC_ASSET_ID("persistent.boss.phase_transition_invulnerable");
                     transition.entity_state_flags = 3;
                     add_visual(transition);
                 }
@@ -798,7 +805,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                 add_visual(warning);
                 PersistentVfxVisual countdown{};
                 countdown.kind = PersistentVfxKind::SuicideCountdownLoop;
-                countdown.effect_asset = MakeAssetId("particle.enemy.suicide.countdown_loop");
+                countdown.effect_asset = HS_STATIC_ASSET_ID("particle.enemy.suicide.countdown_loop");
                 countdown.stable_id = StableVisualId({model.session_id, enemy.id.value,
                     static_cast<std::uint64_t>(enemy.attack_started), countdown.effect_asset.value});
                 countdown.position = {enemy.position.x, 0.0f, enemy.position.y};
@@ -864,7 +871,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         visual.skill = static_cast<std::uint8_t>(delivery.skill);
         visual.source_upgrade = delivery.source_upgrade;
         visual.projectile_owner_id = delivery.owner_id;
-        visual.effect_asset = MakeAssetId("particle.upgrade.arrow_rain.incoming_arrow");
+        visual.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.arrow_rain.incoming_arrow");
         add_visual(visual);
     }
     for (const auto &projectile : model.projectiles)
@@ -979,7 +986,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             retarget.expires = projectile.spawned_tick + 18;
             retarget.skill = static_cast<std::uint8_t>(SkillKind::MultiShot);
             retarget.source_upgrade = 7;
-            retarget.effect_asset = MakeAssetId("particle.upgrade.retarget");
+            retarget.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.retarget");
             add_visual(retarget, &projectile_ground);
         }
         if (projectile.skill == SkillKind::BasicAttack && projectile.returning &&
@@ -994,7 +1001,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             returning.expires = projectile.return_started_tick + 30;
             returning.skill = static_cast<std::uint8_t>(SkillKind::BasicAttack);
             returning.source_upgrade = 6;
-            returning.effect_asset = MakeAssetId("particle.upgrade.arrow.return");
+            returning.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.arrow.return");
             returning.return_start_position =
                 {projectile.return_start_position.x, render_height,
                  projectile.return_start_position.y};
@@ -1017,7 +1024,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                 extend.skill = static_cast<std::uint8_t>(SkillKind::RicochetArrow);
                 extend.source_upgrade = 2;
                 extend.cast_id = projectile.cast_id;
-                extend.effect_asset = MakeAssetId("particle.upgrade.ricochet.bleed_extend");
+                extend.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.ricochet.bleed_extend");
                 extend.projectile_current_position = head.projectile_current_position;
                 extend.projectile_previous_position = head.projectile_previous_position;
                 extend.projectile_velocity = head.projectile_velocity;
@@ -1470,7 +1477,10 @@ Result ProjectDynamicTick(const TickReadView &model,
              pickup.kind == PickupKind::Heal ? 0xFF40E060u :
              pickup.kind == PickupKind::Magnet ? 0xFFFF3030u : 0xFFE080FFu,
              RenderMesh::Pickup, kPickupRenderId | pickup.id.value};
-        add_instance(instance);
+        // The idle visual shares the pickup's XZ: sample terrain once.
+        const float pickup_ground = terrain_height(pickup.position);
+        const ProjectileGroundHeights pickup_ground_pair{pickup_ground, pickup_ground};
+        add_instance(instance, &pickup_ground);
         constexpr std::array idle_kinds{
             PersistentVfxKind::PickupXpIdle, PersistentVfxKind::PickupHealIdle,
             PersistentVfxKind::PickupMagnetIdle, PersistentVfxKind::PickupRelicIdle};
@@ -1488,7 +1498,7 @@ Result ProjectDynamicTick(const TickReadView &model,
         idle.expires = 0;
         idle.effect_asset = idle_assets[kind_index];
         idle.entity_render_id = instance.stable_id;
-        add_visual(idle);
+        add_visual(idle, &pickup_ground_pair);
         if (pickup.kind == PickupKind::Experience && pickup.moving_to_player &&
             pickup.motion_started <= model.tick)
         {
@@ -1506,7 +1516,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                                       model.player.position.y - pickup.position.y);
             trail.active_tick = pickup.motion_started;
             trail.expires = model.tick + 1; // Only actually moving owners survive.
-            trail.effect_asset = MakeAssetId("particle.pickup.xp.magnet_trail");
+            trail.effect_asset = HS_STATIC_ASSET_ID("particle.pickup.xp.magnet_trail");
             add_visual(trail);
         }
     }
@@ -1522,7 +1532,7 @@ Result ProjectDynamicTick(const TickReadView &model,
             timer.radius = model.arena_half_extent;
             timer.active_tick = model.tick;
             timer.source_horizon_tick = model.tick + wave.start - model.session.growth_ticks;
-            timer.effect_asset = MakeAssetId("particle.session.wave_warning");
+            timer.effect_asset = HS_STATIC_ASSET_ID("particle.session.wave_warning");
             add_visual(timer);
         }
     snapshot.AddLight(EnvironmentSun());

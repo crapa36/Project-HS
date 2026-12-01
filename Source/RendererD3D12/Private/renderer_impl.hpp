@@ -429,6 +429,9 @@ struct GeometryPageDescriptorCache
 struct GeometryPageDescriptorBank
 {
     std::array<GeometryPageDescriptorCache, kGeometryPageCapacity> pages{};
+    // The shader-visible copy of this bank's page range is stale. Only
+    // PublishFrameDescriptors writes that range of the shader-visible heap.
+    mutable bool publish_dirty{true};
 };
 
 struct MonsterAsset : GeometryPageGpu
@@ -2146,6 +2149,12 @@ struct D3D12Renderer::Impl
     UINT srv_stride{};
     bool frame_submission_faulted{};
     std::array<GeometryPageDescriptorBank, kFrameCount> geometry_page_descriptor_banks{};
+    struct FrameSamplerWrite
+    {
+        Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> heap; // Pinned: no address reuse.
+        UINT anisotropy{};
+    };
+    std::array<FrameSamplerWrite, kFrameCount> frame_sampler_written{};
     std::uint64_t validation_errors{};
     RendererValidationStatus validation_status{};
 #if defined(HS_DEVELOPMENT_TOOLS)

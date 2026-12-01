@@ -565,6 +565,7 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
     const auto count = [](const auto &rows, auto eligible) { return static_cast<std::size_t>(std::ranges::count_if(rows, eligible)); };
     auto &probe = facts.session;
     facts.enemies = 0;
+    facts.enemy_views_stale = true;
     for (std::size_t row = 0; row < actors.enemies.size(); ++row)
     {
         const auto &life = actors.enemies.life[row];
@@ -610,14 +611,18 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
 
 TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
 {
-    const auto &f = read_facts;
-    EnemyReadColumns enemies(this, actors.enemies.size(), f.enemies,
-        [](const void *owner, std::size_t row, EnemyView &v) {
-            const auto &w = *static_cast<const SimulationWorld *>(owner);
-            const auto e = std::as_const(w.actors.enemies)[row];
-            if (e.life.dead) return false;
-            v = w.EnemyReadView(e); return true;
-        });
+    auto &f = read_facts;
+    // Materialized once per world change (small facts refresh), then shared
+    // by every reader; consumers iterate the span instead of rebuilding views.
+    if (f.enemy_views_stale)
+    {
+        f.enemy_views.clear();
+        for (const auto enemy : actors.enemies)
+            if (!enemy.life.dead) f.enemy_views.push_back(EnemyReadView(enemy));
+        f.enemy_views_stale = false;
+    }
+    assert(f.enemy_views.size() == f.enemies);
+    const EnemyReadColumns enemies(f.enemy_views);
     ProjectileReadColumns projectiles(this, actors.projectiles.size(), f.projectiles,
         [](const void *owner, std::size_t row, ProjectileReadValue &v) {
             const auto &w = *static_cast<const SimulationWorld *>(owner);
@@ -701,7 +706,7 @@ std::span<const DomainSignal> GameSimulation::PendingDomainSignals() const noexc
 
 void GameSimulation::ClearDomainSignals()
 {
-    impl_->combat_state.domain_signals.clear();
+    impl_->combat_state.ClearDomainSignals();
 }
 
 Result GameSimulation::Shutdown()
