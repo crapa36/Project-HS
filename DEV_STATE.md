@@ -24,6 +24,7 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Shadow PS (`ShadowPS`/`EnvironmentShadowPS`) must not call `EnvironmentLodClip`: the camera-distance LOD dither flickers shadow maps as the camera moves.
 - `HsDeformGrass` takes `root_yaw` (instance xz, yaw): per-clump phase/rate and facing-to-wind response; all 4 callers (current+previous, raster+visibility) pass the same instance values.
 - `place_detail` scales stumps/logs (8,17,24,25) 1.35x, hearth (22) 2x, sacks (16) 1.5x; level.json prop discs mirror these sizes/positions and must change together.
+- Large props (stumps, logs, crates, barrels, sacks, baskets, haystacks, mossy rocks) come from the `site_props` table in environment_layout.cpp, composed per clearing in meadow_surface.json worn_ground (camps at hearths, logging, hay, supplies) plus deadfalls/lone props; level.json prop discs mirror it (logs: 3 discs along the axis). Regenerate both together, never one side.
 - Rock materials (`rock_*`) use a front-cull shadow PSO (back faces cast) to stop convex self-shadow acne; `environment_pipeline` must pick shadow PSOs from `environment_material_shadow_pipelines[material]` (opaque entries alias the shared opaque PSO).
 - Path wet low spots (`TerrainGroundTraces`, no water body) stay roughness >= .45; lower reads as a grey sky mirror.
 - Gameplay move: click goes straight if `SegmentClear2D`, else `player_navigation` flow waypoint (rebuilt per target cell); held right button (`move_steering`) steers at cursor with slide and falls back to the waypoint when slide progress < 50% of step. Forced moves ignore obstacles then `ProjectOutsideObstacles`. Arena tests go through `navigation.arena` (`ArenaCollisionCache`, occupancy grid only skips provably unreachable obstacles). Projectiles carry `launch_position` (not in checksum).
@@ -55,6 +56,7 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Visual open items: rock_mossy white faces, bank clod relief, leaf card repetition, grass wind and prop layout unverified in motion/gameplay.
 
 ## Next steps
+- Texture AAA plan (audit): props stretch one 464 px atlas cell (~60-200 px/m) and several cells are procedural; move wood props to tiled CC0 wood (Poly Haven weathered_planks / ambientCG Wood066 end grain), rebake big rocks at 4K with real detail normals (rock_*_detail.png are flat), replace moss/jute/violet cells, rebake grass/leaf cards from photo sources. Sizes live in RenderTexturePackage/main.cpp table + project_hs_environment_materials_v9_LEAN.json.
 - Visual cycle 3 with parallel subagent comparisons per reference.
 - Decide async compute layout from `--single-queue` A/B, then delete the flag (`RenderGraphBuilder::SetFoldComputeQueue`, play capture `-SingleQueue`).
 - Perf candidates (unmeasured): fold BloomPS into ToneMapPS when no HDR post runs between; share one depth read for culling HZB and SSR closest-depth hierarchy.

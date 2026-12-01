@@ -296,8 +296,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({4.58f, -4.15f}, 6u, 0x200006u, .94f, .73f);
         field_prop({-4.90f, -2.85f}, -1.26f, 14u, 0x500001u, .88f);
         place_detail({-7.4f, -3.6f}, 7u, 0x500020u, 1.0f, .3f);
-        place_detail({-10.29f, -9.44f}, 17u, 0x600020u, 1.0f, 2.99f);
-        place_detail({-8.09f, -7.48f}, 18u, 0x600030u, 1.0f, -0.6f);
         field_prop({.96f, 8.5f}, -1.16f, 15u, 0x810000u);
         field_prop({2.22f, 11.7f}, -1.27f, 15u, 0x810001u);
         field_prop({3.03f, 15.1f}, -1.42f, 14u, 0x810002u);
@@ -315,48 +313,23 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({-2.65f, -38.05f}, -2.10f, 15u, 0x81000eu);
         field_prop({-1.10f, -41.36f}, -1.94f, 14u, 0x81000fu);
         field_prop({-3.64f, 37.48f}, -2.00f, 15u, 0x810010u);
-        // A loose hay yard and its damaged loading crates sit well west of the widened main road.
-        field_prop({-4.05f, 31.66f}, -0.55f, 21u, 0x823100u, 1.08f);
-        field_prop({-5.75f, 33.24f}, -0.21f, 9u, 0x823101u, .92f);
-        field_prop({-2.1f, 33.2f}, -0.95f, 10u, 0x823102u, .88f);
-        field_prop({-5.0f, 29.0f}, -0.03f, 11u, 0x823103u, .90f);
-        // A cold hearth and the log used as a seat occupy the scuffed clearing.
         const auto &fork_hearth = render_data::kMeadowForkHearth;
         place_detail(Multiply({fork_hearth[0], fork_hearth[1]}, landscape_scale), 22u, 0x820000u, 1.75f, .28f);
-        place_detail(Multiply({-7.92f, 3.0f}, landscape_scale), 17u, 0x820001u, 1.45f, -2.54f);
-        place_detail(Multiply({-4.8f, 1.2f}, landscape_scale), 20u, 0x820002u, 1.0f, -0.9f);
-        place_detail(Multiply({-4.2f, 6.7f}, landscape_scale), 16u, 0x820003u, .91f, -1.93f);
-        place_detail(Multiply({-8.19f, 7.32f}, landscape_scale), 8u, 0x820004u, .83f, -1.58f);
         place_detail(Multiply({-3.5f, 3.8f}, landscape_scale), 23u, 0x820005u, .88f, -.94f);
-        // The exposed eastern pasture has a work area beside the pine and boulder.
-        field_prop({35.26f, -9.74f}, 0.5f, 21u, 0x823110u, 1.02f);
-        field_prop({33.9f, -12.7f}, 2.24f, 11u, 0x823112u, .90f);
-        field_prop({37.08f, -12.31f}, -1.73f, 24u, 0x823113u, .98f);
-        field_prop({33.0f, -9.42f}, -2.61f, 9u, 0x823114u, .96f);
-        // Field hay remains behind the rail; the cart lost a barrel on its downhill side.
-        place_detail({10.8f, .8f}, 21u, 0x820006u, 1.07f, -.44f);
         place_detail({2.92f, -7.13f}, 12u, 0x820007u, .91f, 2.11f);
         field_prop({7.45f, 2.10f}, -.53f, 14u, 0x820008u, .92f);
         field_prop({10.55f, 3.75f}, -.47f, 15u, 0x820009u, .98f);
         place_detail({7.84f, .0f}, 23u, 0x82000au, .78f, -2.64f);
         place_detail({8.85f, 7.61f}, 23u, 0x82000bu, 1.04f, -.44f);
-        place_detail({-9.98f, 5.83f}, 18u, 0x82000cu, .87f, 0.71f);
         place_detail({-11.86f, 7.47f}, 7u, 0x82000du, 1.75f, .23f);
         place_detail({-10.68f, 7.98f}, 7u, 0x82000eu, 1.14f, -1.29f);
         place_detail({10.68f, 11.57f}, 7u, 0x82000fu, 1.62f, .84f);
         place_detail({11.91f, 11.26f}, 7u, 0x820010u, 1.01f, -1.15f);
         place_detail({-6.91f, -9.47f}, 7u, 0x820011u, 1.31f, -.44f);
-        field_prop({12.83f, 18.17f}, 0.42f, 8u, 0x820012u, .86f);
         field_prop({12.5f, 21.8f}, -1.74f, 23u, 0x820013u, .89f);
-        field_prop({10.16f, 20.25f}, 2.09f, 17u, 0x820014u, 1.10f);
-        // The north verge shelters a deadfall; brush catches against its root end.
-        field_prop({-8.5f, 34.59f}, 1.8f, 17u, 0x821000u, 1.24f);
         field_prop({-10.89f, 32.07f}, .76f, 7u, 0x821001u, 1.36f);
         field_prop({-8.88f, 31.48f}, .49f, 23u, 0x821002u, 1.06f);
         field_prop({-7.82f, 33.42f}, -1.06f, 5u, 0x821003u, 1.19f);
-        // Mossy stones and brambles collect against the boulder beside the hunting trail.
-        field_prop({19.21f, 13.57f}, 0.38f, 18u, 0x821004u, .88f);
-        field_prop({17.73f, 14.52f}, 1.14f, 18u, 0x821005u, .48f);
         field_prop({21.54f, 17.42f}, -1.28f, 7u, 0x821006u, 1.46f);
         field_prop({22.79f, 17.08f}, .88f, 7u, 0x821007u, .86f);
         field_prop({19.08f, 13.53f}, -.72f, 2u, 0x821008u, 1.24f);
@@ -388,68 +361,76 @@ EnvironmentLayout BuildEnvironmentLayout(
         // Short grass leaves the flower heads visible along each verge.
         ground_covers.push_back({{8.81f, 7.01f}, Normalize({2.12f, 1.33f}), 1.25f, 1.15f});
         ground_covers.push_back({{11.28f, 4.84f}, Normalize({.97f, .48f}), .54f, .88f});
-        // A second cut near the south meadow explains the wood left under the tree.
-        field_prop({11.73f, -32.33f}, 2.29f, 8u, 0x821009u, 1.15f);
-        field_prop({8.31f, -32.11f}, -0.46f, 17u, 0x82100au, .93f);
         field_prop({10.84f, -33.19f}, -.96f, 5u, 0x82100bu, .89f);
-        // Old forest floor, away from the standing tree and open paths.
-        field_prop({-32.4f, 3.15f}, -2.21f, 25u, 0x822000u, .95f);
-        field_prop({-34.7f, 7.9f}, 2.34f, 8u, 0x822002u, .72f);
         field_prop({-32.5f, 5.5f}, -.48f, 23u, 0x822003u, .90f);
-        field_prop({-33.5f, 1.0f}, .25f, 18u, 0x822004u, .75f);
         field_prop({-34.0f, 3.1f}, .0f, 4u, 0x822005u, 1.05f);
         field_prop({-36.7f, 1.4f}, .42f, 5u, 0x822006u, .85f);
-        // A recent deadfall rests below the southeast tree; its crown-side clutter stays clear.
-        field_prop({22.7f, -18.2f}, -2.06f, 24u, 0x822010u, 1.00f);
-        field_prop({20.7f, -15.5f}, 1.83f, 8u, 0x822013u, .80f);
-        field_prop({22.0f, -21.0f}, -0.26f, 20u, 0x822014u, .85f);
-        field_prop({23.6f, -22.4f}, 0.76f, 16u, 0x822015u, .80f);
-        field_prop({29.0f, -25.7f}, 1.2f, 18u, 0x822016u, .80f);
         field_prop({26.3f, -25.1f}, -.7f, 5u, 0x822017u, .90f);
         field_prop({21.6f, -24.5f}, .35f, 4u, 0x822018u, 1.10f);
         field_prop({28.1f, -27.1f}, -.8f, 5u, 0x822019u, .75f);
-        // The southwest clearing is an old, small camp centered on its cold hearth.
         const auto &southwest_hearth = render_data::kMeadowSouthwestHearth;
         field_prop(Multiply({southwest_hearth[0], southwest_hearth[1]}, landscape_scale),
                    2.93f, 22u, 0x822020u, 1.75f);
-        field_prop({-27.04f, -18.07f}, -0.77f, 25u, 0x822021u, 1.19f);
-        field_prop({-20.5f, -23.0f}, 0.95f, 8u, 0x822024u, .80f);
-        field_prop({-22.3f, -18.4f}, -0.33f, 20u, 0x822025u, .90f);
-        field_prop({-25.92f, -15.85f}, 0.35f, 16u, 0x822026u, .85f);
-        field_prop({-29.5f, -22.8f}, .4f, 18u, 0x822027u, .85f);
         field_prop({-26.5f, -15.8f}, -.8f, 5u, 0x822028u, .90f);
-        field_prop({-21.8f, -25.5f}, -.36f, 21u, 0x823120u, 1.0f);
-        field_prop({-20.85f, -19.88f}, -1.87f, 9u, 0x823121u, .92f);
-        field_prop({-28.0f, -24.8f}, -2.94f, 12u, 0x823122u, .70f);
-        field_prop({-19.16f, -17.34f}, -1.11f, 24u, 0x823123u, 1.30f);
-        // The northwestern work stop has scattered gear but no fire or fence.
-        field_prop({-34.0f, 22.2f}, -1.49f, 24u, 0x822031u, 1.00f);
-        field_prop({-37.3f, 26.0f}, -1.67f, 8u, 0x822033u, .80f);
-        field_prop({-25.6f, 24.6f}, 0.01f, 20u, 0x822034u, .85f);
-        field_prop({-28.0f, 24.3f}, -1.25f, 16u, 0x822035u, .85f);
-        field_prop({-36.7f, 19.0f}, 1.1f, 18u, 0x822036u, .80f);
         field_prop({-28.5f, 27.0f}, -.7f, 5u, 0x822037u, .90f);
-        field_prop({-31.0f, 27.5f}, -2.48f, 9u, 0x823130u, 1.0f);
-        // Smaller, distinct finds keep the exposed edge clear around its old tree.
-        field_prop({31.5f, 29.2f}, -0.15f, 25u, 0x822040u, .95f);
-        field_prop({38.2f, 30.5f}, 1.81f, 8u, 0x822041u, .80f);
-        field_prop({32.0f, 26.4f}, .6f, 18u, 0x822042u, .85f);
-        field_prop({35.8f, 30.0f}, -0.44f, 10u, 0x823111u, .90f);
-        // A loose sack and a second haystack sit beyond the southern road bend.
-        field_prop({9.11f, -41.84f}, 0.81f, 16u, 0x822050u, .90f);
-        field_prop({11.1f, -42.77f}, -0.2f, 21u, 0x822051u, .95f);
-        field_prop({7.44f, -42.21f}, 1.74f, 9u, 0x823140u, .92f);
-        field_prop({13.0f, -40.6f}, -2.93f, 10u, 0x823141u, .95f);
-        field_prop({7.2f, -39.6f}, -0.76f, 11u, 0x823142u, .90f);
-        field_prop({13.19f, -43.35f}, 2.19f, 12u, 0x823143u, 1.0f);
-        // Branches and a recent fall under the northwestern edge canopy.
-        field_prop({-36.0f, 40.0f}, -0.42f, 24u, 0x822060u, 1.00f);
         field_prop({-32.5f, 38.8f}, -.8f, 5u, 0x822061u, .95f);
         field_prop({-34.0f, 42.0f}, .2f, 7u, 0x822062u, .75f);
-        // A rotted log and debris sit just beyond the southern wetland edge.
-        field_prop({-10.7f, -34.2f}, -0.05f, 25u, 0x822070u, 1.00f);
-        field_prop({-5.09f, -34.9f}, -0.3f, 18u, 0x822071u, .80f);
         field_prop({-8.9f, -31.6f}, .9f, 5u, 0x822072u, .90f);
+        struct SiteProp { Float2 position; float yaw; std::uint32_t variant; float size; };
+        constexpr std::array<SiteProp, 50> site_props{{
+            {{-6.15f, 5.59f}, -2.46f, 17u, 0.9f},
+            {{-10.0f, 3.8f}, 1.57f, 24u, 0.78f},
+            {{-8.0f, 0.52f}, -1.93f, 20u, 0.85f},
+            {{-8.99f, 6.9f}, 3.1f, 9u, 0.9f},
+            {{-25.04f, -18.42f}, 2.04f, 24u, 0.78f},
+            {{-25.73f, -20.99f}, -1.7f, 16u, 0.8f},
+            {{-24.73f, -22.25f}, -1.12f, 20u, 0.85f},
+            {{-22.74f, -16.1f}, 2.43f, 9u, 0.9f},
+            {{21.7f, -20.5f}, 2.14f, 24u, 1.0f},
+            {{22.62f, -21.44f}, 2.12f, 17u, 0.95f},
+            {{22.86f, -17.04f}, -2.53f, 8u, 0.85f},
+            {{24.84f, -20.13f}, 2.26f, 10u, 0.9f},
+            {{-29.7f, 23.6f}, 1.12f, 9u, 0.95f},
+            {{-29.43f, 21.99f}, 1.01f, 12u, 0.9f},
+            {{-29.78f, 24.8f}, 0.42f, 20u, 0.85f},
+            {{11.0f, -42.7f}, 0.71f, 21u, 1.05f},
+            {{13.35f, -40.9f}, 0.76f, 21u, 0.95f},
+            {{10.8f, -44.77f}, 0.07f, 11u, 0.92f},
+            {{8.97f, -43.06f}, 0.32f, 9u, 0.9f},
+            {{10.33f, -40.41f}, -2.97f, 16u, 0.85f},
+            {{34.85f, -11.05f}, 1.45f, 21u, 1.05f},
+            {{37.8f, -11.3f}, 1.34f, 21u, 0.95f},
+            {{33.31f, -12.45f}, 2.29f, 11u, 0.92f},
+            {{33.11f, -9.95f}, 2.44f, 9u, 0.9f},
+            {{35.9f, -8.91f}, -2.92f, 16u, 0.85f},
+            {{34.53f, 38.23f}, 0.18f, 24u, 1.0f},
+            {{30.91f, 38.63f}, -1.35f, 8u, 0.85f},
+            {{38.4f, 39.43f}, -0.22f, 8u, 0.7f},
+            {{33.5f, 41.22f}, -2.86f, 10u, 0.9f},
+            {{35.09f, 22.63f}, -2.48f, 25u, 1.0f},
+            {{33.5f, 22.23f}, 2.04f, 18u, 0.85f},
+            {{34.58f, 21.0f}, -1.07f, 18u, 0.6f},
+            {{34.19f, 25.37f}, 2.47f, 8u, 0.75f},
+            {{-40.14f, 9.05f}, -0.29f, 25u, 1.0f},
+            {{-39.55f, 10.58f}, -0.74f, 18u, 0.85f},
+            {{-41.17f, 10.42f}, -0.01f, 18u, 0.6f},
+            {{-37.38f, 8.2f}, 0.23f, 8u, 0.75f},
+            {{-32.46f, -37.35f}, -1.01f, 25u, 1.0f},
+            {{-33.03f, -35.81f}, 0.63f, 18u, 0.85f},
+            {{-34.14f, -37.01f}, -2.22f, 18u, 0.6f},
+            {{-29.83f, -36.17f}, 2.57f, 8u, 0.75f},
+            {{-43.02f, -28.28f}, -2.26f, 18u, 0.81f},
+            {{-51.81f, 1.53f}, 2.18f, 18u, 0.84f},
+            {{37.63f, 4.54f}, -1.38f, 18u, 0.8f},
+            {{14.35f, 48.78f}, 1.15f, 18u, 0.69f},
+            {{27.6f, -13.68f}, 2.35f, 25u, 0.81f},
+            {{41.96f, 0.3f}, -1.07f, 17u, 0.86f},
+            {{-10.27f, -2.01f}, -2.38f, 24u, 0.88f},
+            {{45.61f, -16.78f}, 2.6f, 21u, 0.93f},
+            {{-43.14f, 3.27f}, 1.93f, 20u, 0.82f},
+        }};
+        for (std::uint32_t i = 0; i < site_props.size(); ++i)
+            field_prop(site_props[i].position, site_props[i].yaw, site_props[i].variant, 0x830000u + i, site_props[i].size);
         // Buttercups on the open field lip, violets beside the damp stump.
         place_detail({8.01f, .46f}, 1u, 0x820020u, .90f, .32f);
         place_detail({8.35f, .71f}, 1u, 0x820021u, .71f, -1.27f);
