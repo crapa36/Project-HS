@@ -88,6 +88,7 @@ struct D3D12Renderer::Impl::StaticShadowCasterBatch
 
 // Dynamic texture-owner ordinals must not overlap the fixed feature pass IDs.
 constexpr std::uint32_t kTextureStreamingFirstPass = 0x10000u;
+constexpr std::uint32_t kGeometryStreamUploadPassId = 0x47454F50u; // "GEOP"
 
 namespace
 {
@@ -6795,10 +6796,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
         upload_layout.pass_index = impl_->graph.PassCount();
         // KB-scale scene/record uploads stay on Direct: a Copy hop would add a
-        // submit, signal and cross-queue wait in front of visibility. Only
-        // streamed geometry pages use the copy engine.
-        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0],
-            upload_environment_geometry ? QueueHint::Copy : QueueHint::Direct);
+        // submit, signal and cross-queue wait in front of visibility. Streamed
+        // geometry pages go through their own Copy pass below.
+        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0], QueueHint::Direct);
         if (initialize_dynamic_lod)
             dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
         if (initialize_static_lod)
@@ -6817,17 +6817,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                                          Access::CopyDest);
         if (upload_static_refs)
             static_refs_version = upload_pass->Write(static_refs_version, Access::CopyDest);
-        if (upload_environment_geometry)
-            for (auto &upload : environment_geometry_uploads)
-                upload.version = upload_pass->Write(upload.version, Access::CopyDest);
         upload_layout.dynamic_lod = dynamic_lod_version;
         upload_layout.static_lod = static_lod_version;
         upload_layout.geometry_records = geometry_records_version;
         upload_layout.dynamic_instances = dynamic_instances_version;
         upload_layout.static_instances = static_instances_version;
         upload_layout.static_refs = static_refs_version;
-        for (const auto &upload : environment_geometry_uploads)
-            upload_layout.geometry_streams.push_back(upload.version);
         }
         upload_pass->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -6868,13 +6863,40 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     kInstanceDataOffset + region.staging_offset,
                     region.byte_count);
             }
-            if (upload_environment_geometry)
+        });
+        if (upload_environment_geometry)
+        {
+            // Streamed geometry pages are the only bulk data here; only they
+            // use the copy engine, so the small uploads above never wait on it.
+            std::optional<PassBuilder> geometry_pass;
+            if (restored_graph)
+            {
+                geometry_pass = upload_layout.geometry_pass_index == UINT32_MAX ? std::nullopt
+                    : impl_->graph.BindPass(upload_layout.geometry_pass_index, kGeometryStreamUploadPassId);
+                if (!geometry_pass)
+                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                        "Geometry stream upload does not match the retained graph plan.");
+            }
+            else
+            {
+                upload_layout.geometry_pass_index = impl_->graph.PassCount();
+                geometry_pass = impl_->graph.AddPass(kGeometryStreamUploadPassId,
+                    "GeometryStreamUpload", QueueHint::Copy);
+                for (auto &upload : environment_geometry_uploads)
+                    upload.version = geometry_pass->Write(upload.version, Access::CopyDest);
+            }
+            geometry_pass->SetExecute([&](RenderPassContext &context) {
+                auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
                 for (const auto &upload : environment_geometry_uploads)
                 {
                     const auto &stream = *upload.stream;
                     impl_->RecordGeometryPageUpload(list, stream.candidate, stream.upload);
                 }
-        });
+            });
+        }
+        if (!restored_graph)
+            for (const auto &upload : environment_geometry_uploads)
+                upload_layout.geometry_streams.push_back(upload.version);
     }
     std::optional<PassBuilder> particle_pass;
     if (restored_graph)

@@ -735,7 +735,7 @@ void RendererTextureStreaming::Demand(TextureStreamId id, std::uint32_t mip, std
     {
         // Recurring fine samples must survive the native camera jitter cycle.
         const bool keep_mip = texture.demand_valid && frame >= texture.observed_mip_frame &&
-            frame - texture.observed_mip_frame < std::max(impl_->frame_count, kNativeJitterPhaseCount);
+            frame - texture.observed_mip_frame < std::max({impl_->frame_count, kNativeJitterPhaseCount, kTextureFeedbackPixelPhaseCount});
         if (!keep_mip) texture.observed_mip = texture.tail_mip;
         texture.priority = 0;
     }
@@ -1421,7 +1421,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             continue;
         }
         const auto recent = [&](std::uint64_t observed_frame) {
-            return observed_frame <= frame && frame - observed_frame <= impl_->frame_count;
+            return observed_frame <= frame && frame - observed_frame <= impl_->frame_count + kTextureFeedbackPixelPhaseCount;
         };
         if (texture.demand_valid && recent(texture.demand_frame)) texture.desired_mip = texture.observed_mip;
         else
@@ -1941,7 +1941,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             if (texture.desired_mip != target || texture.resident_mip != target ||
                 (!texture.IsStreamed() && ((texture.reserved && texture.feedback_supported) || texture.first_mip != target))) return false;
             return texture.preferred || !texture.demand_valid || texture.demand_frame > frame ||
-                frame - texture.demand_frame > impl_->frame_count;
+                frame - texture.demand_frame > impl_->frame_count + kTextureFeedbackPixelPhaseCount;
         });
         if (settled)
         {

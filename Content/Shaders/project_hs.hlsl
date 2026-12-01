@@ -1606,6 +1606,9 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
 
 GBufferOutput ScenePSImpl(SceneOutput input, bool front, bool environment_opaque)
 {
+#ifdef HS_TEXTURE_FEEDBACK_SET_PIXEL
+    HS_TEXTURE_FEEDBACK_SET_PIXEL(input.Position.xy);
+#endif
     // Derivatives must be captured before coverage can diverge this raster
     // quad. Shared visibility paths pass their own explicit gradients.
     const HsSceneGradients gradients = RasterSceneGradients(input);

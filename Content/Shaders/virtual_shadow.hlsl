@@ -11,6 +11,10 @@ struct ResidentPage
     uint level, state;
 };
 static const uint ResidentEmpty = 0u, ResidentDirty = 1u, ResidentValid = 2u;
+// state bits 0-1 hold the kind above. Bit 2 records that the dynamic bank tile
+// holds dynamic-caster texels on top of its static seed; a tile without them
+// still equals its static seed and needs no per-frame reseed.
+static const uint ResidentKindMask = 3u, ResidentDynamicOccupied = 4u;
 struct Caster
 {
     float4 current_bounds, previous_bounds;
@@ -292,15 +296,16 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         const uint p = tid.x;
         if (p >= Counts.w) return;
         ResidentPage resident = Residents[p];
-        if (resident.state == ResidentEmpty) return;
-        if (resident.state == ResidentValid) for (uint c = Limits.x; c < Counts.x; c = Casters[c].properties.w)
+        const uint kind = resident.state & ResidentKindMask;
+        if (kind == ResidentEmpty) return;
+        if (kind == ResidentValid) for (uint c = Limits.x; c < Counts.x; c = Casters[c].properties.w)
         {
             const uint f = Casters[c].properties.x;
             if (((f & 1u) != 0u && SphereOverlaps(Casters[c].current_bounds, resident)) ||
                 ((f & 2u) != 0u && SphereOverlaps(Casters[c].previous_bounds, resident)))
             {
-                resident.state = ResidentDirty;
-                Residents[p].state = ResidentDirty;
+                resident.state = (resident.state & ~ResidentKindMask) | ResidentDirty;
+                Residents[p].state = resident.state;
                 break;
             }
         }
@@ -308,7 +313,8 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         if (entry != 0xffffffffu)
         {
             PageTable[entry].physical = p;
-            if (Requested(entry)) PageTable[entry].flags = resident.state == ResidentValid ? 5u : 7u;
+            if (Requested(entry))
+                PageTable[entry].flags = (resident.state & ResidentKindMask) == ResidentValid ? 5u : 7u;
         }
         return;
     }
@@ -332,7 +338,7 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
             for (; free_cursor < Counts.w; ++free_cursor)
             {
                 const ResidentPage old = Residents[free_cursor];
-                const uint old_entry = old.state == ResidentEmpty ? 0xffffffffu : EntryForKey(old.key, old.level);
+                const uint old_entry = (old.state & ResidentKindMask) == ResidentEmpty ? 0xffffffffu : EntryForKey(old.key, old.level);
                 if (!Requested(old_entry) || (BakedDepth.z != 0.0 && page.level == 2u && old.level != 2u))
                 {
                     if (old_entry != 0xffffffffu)
@@ -607,9 +613,20 @@ void CullCS(uint3 tid : SV_DispatchThreadID)
         if (page.physical != 0xffffffffu && (page.flags & 1u) != 0u &&
             (page.flags & 8u) == 0u)
         {
+            // Like UE's cached dynamic layer: a valid page with no dynamic
+            // casters now or last frame keeps its dynamic tile (= static seed).
+            uint dynamic_draws = 0u;
+            for (uint segment = Frame.w / 2u; segment < Frame.w; ++segment)
+                dynamic_draws += PageDrawCounts.Load(PageDrawCountOffset(entry, segment));
+            const uint state = Residents[page.physical].state;
+            const bool reseed_dynamic = (page.flags & 2u) != 0u || dynamic_draws != 0u ||
+                (state & ResidentDynamicOccupied) != 0u;
+            Residents[page.physical].state = (state & ~ResidentDynamicOccupied) |
+                (dynamic_draws != 0u ? ResidentDynamicOccupied : 0u);
             for (uint layer = 0u; layer < 2u; ++layer)
             {
                 if (layer == 0u && (page.flags & 2u) == 0u) continue;
+                if (layer == 1u && !reseed_dynamic) continue;
                 const uint slot = WaveCounterSlot((Frame.w + layer) * 4u);
                 const uint offset = (layer * Counts.w + slot) * 20u;
                 ClearCommands.Store(offset, entry);
@@ -646,7 +663,9 @@ void PublishCS(uint3 tid : SV_DispatchThreadID)
         }
     }
     PageTable[tid.x].publication = publication;
-    if (ready && (page.flags & 2u)) Residents[page.physical].state = ResidentValid;
+    if (ready && (page.flags & 2u))
+        Residents[page.physical].state =
+            (Residents[page.physical].state & ~ResidentKindMask) | ResidentValid;
 }
 struct ClearOutput { float4 position : SV_Position; float4 clip_distance : SV_ClipDistance0; };
 ClearOutput ClearVS(uint vertex : SV_VertexID)

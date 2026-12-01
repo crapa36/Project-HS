@@ -29,6 +29,10 @@ AI-only. Remaining work and facts future work must respect; no completed-work hi
 - Volumetric media: without hero volumes `VolumetricLightingCS` evaluates the medium in place; hero volumes still use the medium/phase volumes.
 - Static visibility: 256-lane groups with per-wave ballot compaction (waves contiguous in SV_GroupIndex); LOD state only for visible instances, states older than one frame snap; shadow views pick the bucket directly.
 - SSR closest-depth hierarchy: `ScreenReflectionDepthReduceCS` level 0 copies depth and folds levels 1-2 (no init pass); dispatches at levels 0,3,6,…. Pipelines: 0 reduce, 1 trace, 2 temporal, 3 spatial.
+- VSM dynamic tile cache: `Residents.state` bit 2 (`ResidentDynamicOccupied`) marks dynamic-caster texels; CullCS reseeds a page's dynamic tile only on static redraw, dynamic draws this frame, or occupied last frame.
+- Material sampler feedback: scene PS and surface resolve report one pixel per 4x4 block per frame (metadata `.w` = 1 + Bayer phase, 16 frames); masked visibility/shadow PS report every pixel; demand recency = frame_count + 16. Streamed geometry pages upload in their own Copy pass (GeometryStreamUpload).
+- Visibility retest runs only the current-HZB test; static HZB test clamps edge-crossing bounds to the screen (newly revealed parts restored by the retest).
+- DeferredPS: per-pixel prepared BSDF/IBL/sheen frames and single-basis SH were measured slower (+5% Lighting.Deferred) and reverted; keep inline evaluation unless re-measured.
 - TAA keeps separate 3x3 neighborhood loads (reusing Catmull-Rom taps was slower).
 
 ## Open technical issues
