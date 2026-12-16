@@ -144,7 +144,6 @@ Result LoadSelectedGeneration(const fs::path &manifest_path,
         std::unordered_map<std::string, std::pair<std::string, std::uint64_t>> identities;
         std::unordered_map<std::string, std::vector<std::string>> dependencies;
         std::unordered_set<std::string> action_ids;
-        std::unordered_set<std::string> leased_product_sets;
         std::string_view previous_id;
         for (const auto &item : products)
         {
@@ -159,8 +158,7 @@ Result LoadSelectedGeneration(const fs::path &manifest_path,
             const auto namespace_path = item.at("namespace_path").get<std::string>();
             const auto product_set_id = item.at("product_set_id").get<std::string>();
             const auto relative_namespace = fs::path(namespace_path);
-            const auto product_prefix = "Products/" + namespace_path + "/" +
-                product_set_id + "/";
+            const auto product_prefix = "Products/" + namespace_path + "/";
             if (!IsActionId(action_id) || namespace_path.empty() ||
                 relative_namespace.has_root_path() ||
                 relative_namespace.generic_string() != namespace_path ||
@@ -171,18 +169,6 @@ Result LoadSelectedGeneration(const fs::path &manifest_path,
                 if (!IsActionId(part.string()))
                     throw std::runtime_error("unsafe Generation action namespace");
 
-            std::string product_set_key = namespace_path;
-            product_set_key.push_back('\0');
-            product_set_key += product_set_id;
-            if (leased_product_sets.insert(std::move(product_set_key)).second)
-            {
-                const auto lease_path = root / "Products" / fs::u8path(namespace_path) /
-                    ".leases" / (product_set_id + ".lock");
-                if (fs::canonical(lease_path) != lease_path)
-                    throw std::runtime_error("ProductSet lease path aliases another path");
-                loaded.reader_leases_.push_back(std::make_shared<GenerationFileLock>(
-                    lease_path, GenerationFileLock::Mode::Shared, false));
-            }
             const auto path = ResolveLocator(root, product_locator);
             if (path != root / fs::u8path(product_locator))
                 throw std::runtime_error("Generation product locator aliases another path");

@@ -114,7 +114,8 @@ $partialInstallPath = Assert-ContainedPath (Join-Path $toolingRoot ($installName
 try {
     Write-Host "Extracting CMake $version"
     New-Item -ItemType Directory -Force -Path $partialInstallPath | Out-Null
-    Expand-Archive -LiteralPath $archivePath -DestinationPath $partialInstallPath
+    & (Join-Path $env:SystemRoot 'System32/tar.exe') -xf $archivePath -C $partialInstallPath
+    if ($LASTEXITCODE -ne 0) { throw "CMake archive extraction failed with exit $LASTEXITCODE." }
     $extractedInstallPath = Assert-ContainedPath (Join-Path $partialInstallPath $installName)
     $extractedCMakePath = Assert-ContainedPath (Join-Path $extractedInstallPath 'bin/cmake.exe')
     if (!(Test-CMakeVersion -Path $extractedCMakePath)) {

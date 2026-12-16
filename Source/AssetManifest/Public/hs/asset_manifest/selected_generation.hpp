@@ -3,7 +3,6 @@
 #include <hs/core/result.hpp>
 
 #include <filesystem>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -11,8 +10,6 @@
 
 namespace hs
 {
-
-class GenerationFileLock;
 
 struct SelectedGeneration
 {
@@ -24,11 +21,6 @@ struct SelectedGeneration
 
     [[nodiscard]] Result Require(std::string_view logical_id,
                                  std::filesystem::path &path) const;
-
-private:
-    // Copies share each ProductSet lease; the final owner releases them.
-    std::vector<std::shared_ptr<GenerationFileLock>> reader_leases_;
-    friend Result LoadSelectedGeneration(const std::filesystem::path &, SelectedGeneration &);
 };
 
 [[nodiscard]] Result LoadSelectedGeneration(

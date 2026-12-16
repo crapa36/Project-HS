@@ -2,7 +2,14 @@ name: Foundation
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ['**.md', 'Docs/**', 'ContentSource/**', 'tools/art/**', 'tools/audio/**']
   pull_request:
+    paths-ignore: ['**.md', 'Docs/**', 'ContentSource/**', 'tools/art/**', 'tools/audio/**']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -15,9 +22,13 @@ jobs:
             /*
             !/ContentSource/
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607
+        with:
+          key: ${{ github.job }}
+          max-size: 1G
       - name: Configure CPU contracts without runtime or content SDKs
         shell: pwsh
-        run: ./Tools/cmake.ps1 --preset msvc-core
+        run: ./Tools/cmake.ps1 --preset msvc-core -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
       - name: Build CPU contracts
         shell: pwsh
         run: ./Tools/cmake.ps1 --build --preset msvc-core
@@ -26,10 +37,6 @@ jobs:
         run: |
           $cmake = ./Tools/bootstrap_cmake.ps1 -PrintPath
           & (Join-Path (Split-Path $cmake) 'ctest.exe') --preset msvc-core --timeout 60 --no-tests=error --output-on-failure
-      - name: Retain full failure details
-        if: failure()
-        shell: pwsh
-        run: Get-Content Build/msvc-core/Testing/Temporary/LastTest.log -ErrorAction SilentlyContinue
 
   runtime-compile:
     runs-on: windows-2022
@@ -41,11 +48,15 @@ jobs:
             /*
             !/ContentSource/
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607
+        with:
+          key: ${{ github.job }}
+          max-size: 2G
       # Compile the production libraries without requiring the proprietary FBX
       # cooker or a GPU. This supplements, and does not replace, native verify.
       - name: Configure runtime compilation
         shell: pwsh
-        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF
+        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
       - name: Compile runtime and renderer
         shell: pwsh
         run: ./Tools/cmake.ps1 --build Build/msvc-debug --target hs_runtime hs_renderer_d3d12 --parallel 4

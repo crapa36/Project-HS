@@ -4,27 +4,16 @@ Project-wide contracts only.
 
 ## Architecture
 
-`ARCHITECTURE.md` is the canonical module map. Read it when changing module ownership, dependencies, public APIs, build layering, or runtime composition.
+`ARCHITECTURE.md` is the canonical module map. Before you change module ownership, dependencies, public APIs, build layering, or runtime composition, read the section for that area.
 
 Scoped rules:
 
 - `Source/Gameplay/AGENTS.md`
 - `Source/RendererD3D12/AGENTS.md`
 
-Production modules communicate through another module's `Public` API. Do not include another module's `Private` implementation or move higher-level types into Core to bypass dependency rules.
-
-`Tests/check_architecture.cmake` mechanically enforces the module graph.
+`Tests/check_architecture.cmake` enforces the module graph. Do not move higher-level types into Core to get past it.
 
 ## Cross-cutting invariants
-
-The low-level build must remain valid with:
-
-```text
-HS_BUILD_RUNTIME=OFF
-HS_BUILD_CONTENT_TOOLS=OFF
-```
-
-Do not make that path depend on runtime/content-only prerequisites such as the D3D12 runtime, runtime fonts, DXC, DirectXTex, or the FBX SDK.
 
 Gameplay simulation and the content cooker share the project's 60 Hz tick convention. A deliberate tick-rate change must update both sides and affected tick-based rules and tests.
 

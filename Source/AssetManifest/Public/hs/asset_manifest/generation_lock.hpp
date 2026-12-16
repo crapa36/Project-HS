@@ -5,8 +5,8 @@
 
 namespace hs
 {
-// Readers/GC coordinate through ProductSet lease files; root mutation locks use
-// one stable file at the build root, never an atomic pointer. The OS releases
+// Products live at one path per namespace; readers and GC coordinate only through
+// one stable mutation lock file at the build root, never an atomic pointer. The OS releases
 // locks on process death. Direct edits and power-loss durability remain outside
 // this cooperative contract.
 class GenerationFileLock

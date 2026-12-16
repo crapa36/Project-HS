@@ -102,14 +102,18 @@ endif()
 if(HS_BUILD_CONTENT_TOOLS OR (HS_BUILD_RUNTIME AND NOT HS_SINGLE_CONFIG_RELEASE))
     set(BUILD_TOOLS OFF CACHE BOOL "" FORCE)
     set(BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
+    # Only content cookers use the DX11 GPU BC compressor and its fxc shader batch.
+    set(BUILD_DX11 ${HS_BUILD_CONTENT_TOOLS} CACHE BOOL "" FORCE)
     FetchContent_Declare(
         directxtex
         GIT_REPOSITORY https://github.com/microsoft/DirectXTex.git
         GIT_TAG 4feb3e11a020f35b796fc769a74216a555d4f5ef
     )
     FetchContent_MakeAvailable(directxtex)
-    include(cmake/patches/directxtex-bc7-batch.cmake)
-    hs_patch_directxtex_bc7("${directxtex_SOURCE_DIR}")
+    if(HS_BUILD_CONTENT_TOOLS)
+        include(cmake/patches/directxtex-bc7-batch.cmake)
+        hs_patch_directxtex_bc7("${directxtex_SOURCE_DIR}")
+    endif()
 endif()
 
 if(HS_BUILD_RUNTIME OR HS_BUILD_CONTENT_TOOLS)
@@ -186,14 +190,13 @@ endif()
 
 # External projects keep their own layout. Project outputs below share the preset tree.
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tools")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${HS_NATIVE_HOST_DIRECTORY}")
 set(CMAKE_PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols")
 
 function(hs_configure_target target)
     target_compile_features(${target} PUBLIC cxx_std_23)
     if(target MATCHES "^hs_.*tests$" OR target STREQUAL "hs_generation_reader_probe")
-        set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE
-            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+        set_target_properties(${target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
     endif()
     if(MSVC)
         get_target_property(kind ${target} TYPE)
@@ -361,7 +364,6 @@ add_library(hs_render_data STATIC
     Source/RenderData/Private/scene_hlod.cpp
     Source/RenderData/Private/scene_probe.cpp
     Source/RenderData/Private/static_shadow.cpp
-    Source/RenderData/Private/static_shadow_archive.cpp
     Source/RenderData/Private/volumetric_medium.cpp
     Source/RenderData/Private/quality_profiles.cpp
     Source/RenderData/Private/character_animation_extension.cpp
@@ -527,7 +529,6 @@ add_library(hs_renderer_d3d12 STATIC ${hs_renderer_composition}
 if(NOT HS_SINGLE_CONFIG_RELEASE)
     target_sources(
         hs_renderer_d3d12 PRIVATE
-        Source/RendererD3D12/Private/renderer_tool_views.cpp
         Source/RendererD3D12/Private/renderer_capture.cpp
         "${imgui_SOURCE_DIR}/imgui.cpp"
         "${imgui_SOURCE_DIR}/imgui_draw.cpp"
@@ -729,12 +730,9 @@ add_dependencies(hs_experiment hs_runtime_native_assets)
 endif()
 
 if(HS_BUILD_TESTS)
-add_executable(hs_render_test_runner
-    Source/Apps/RenderTestRunner/main.cpp
-    Source/Apps/RenderTestRunner/view_fixture.cpp
-    Source/Apps/Common/world_transport_scene.cpp)
+add_executable(hs_render_test_runner Source/Apps/RenderTestRunner/main.cpp)
 target_link_libraries(
-    hs_render_test_runner PRIVATE hs_renderer_d3d12 hs_render_data hs_renderer_catalog_io hs_shipping_image_io hs_shipping_content hs_jobs hs_game_rules_io hs_environment_layout nlohmann_json::nlohmann_json
+    hs_render_test_runner PRIVATE hs_renderer_d3d12 hs_render_data hs_renderer_catalog_io hs_shipping_image_io hs_shipping_content hs_jobs hs_environment_layout nlohmann_json::nlohmann_json
 )
 target_include_directories(hs_render_test_runner BEFORE PRIVATE "$<TARGET_PROPERTY:hs_renderer_d3d12_common,INCLUDE_DIRECTORIES>")
 target_compile_definitions(hs_render_test_runner PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
@@ -757,17 +755,6 @@ if(HS_BUILD_CONTENT_TOOLS)
         target_sources(hs_scene_probe_bake PRIVATE "Source/Apps/Common/per_monitor_dpi.manifest")
     endif()
     add_dependencies(hs_scene_probe_bake hs_runtime_native_assets)
-    add_executable(hs_static_shadow_bake
-        Source/Apps/StaticShadowBake/main.cpp
-        Source/Apps/Common/world_transport_scene.cpp)
-    target_link_libraries(hs_static_shadow_bake PRIVATE hs_asset_pipeline hs_probe_baker hs_render_data
-        hs_asset_manifest hs_environment_layout nlohmann_json::nlohmann_json)
-    target_compile_definitions(hs_static_shadow_bake PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    hs_configure_target(hs_static_shadow_bake)
-    if(MSVC)
-        target_sources(hs_static_shadow_bake PRIVATE "Source/Apps/Common/per_monitor_dpi.manifest")
-    endif()
-    add_dependencies(hs_static_shadow_bake hs_runtime_native_assets)
     add_executable(hs_terrain_surface_bake
         Source/Apps/TerrainSurfaceBake/main.cpp)
     target_link_libraries(hs_terrain_surface_bake PRIVATE hs_asset_pipeline hs_probe_baker hs_render_data hs_terrain_surface
@@ -1122,7 +1109,7 @@ set(HS_SURFACE_SHADER_RESULT
 set(HS_AUTHORED_MATERIAL_NAMES
     trunk_0 trunk_1 trunk_2 leaf_0 leaf_1 leaf_2 rock_0 rock_1 rock_2 rock_3
     grass_0 grass_1 grass_2 grass_3 terrain ground_detail)
-set(HS_GROUND_DETAIL_MESH_NAMES
+set(HS_SHARED_MATERIAL_MESH_NAMES
     flower_daisy flower_buttercup flower_violet clover_patch ground_leaves twig_cluster fence_short
     shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy waypost
     wicker_basket haystack spent_fire trailing_vine log_fresh log_rotten pine_field birch_field)
@@ -1145,6 +1132,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
@@ -1215,6 +1203,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
@@ -1285,6 +1274,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_capture.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
@@ -1321,12 +1311,15 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         ARGS --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
 endforeach()
-set(HS_GROUND_DETAIL_GEOMETRY_RESULTS)
+set(HS_SHARED_MATERIAL_GEOMETRY_RESULTS)
 set(HS_HLOD_GROUND_DETAIL_GEOMETRY_RESULTS)
-list(APPEND HS_GROUND_DETAIL_MESH_NAMES meadow_ground meadow_water)
-foreach(name IN LISTS HS_GROUND_DETAIL_MESH_NAMES)
+list(APPEND HS_SHARED_MATERIAL_MESH_NAMES meadow_ground meadow_water grass_4 grass_5 grass_6 grass_7)
+foreach(name IN LISTS HS_SHARED_MATERIAL_MESH_NAMES)
     if(name STREQUAL "meadow_ground")
         set(surface_material terrain)
+    elseif(name MATCHES "^grass_([0-9]+)$")
+        math(EXPR surface_material "${CMAKE_MATCH_1} % 4")
+        set(surface_material "grass_${surface_material}")
     else()
         set(surface_material ground_detail)
     endif()
@@ -1340,13 +1333,12 @@ foreach(name IN LISTS HS_GROUND_DETAIL_MESH_NAMES)
             "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/${surface_material}/result.json"
         ARGS --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
-    list(APPEND HS_GROUND_DETAIL_GEOMETRY_RESULTS "${action_result}")
-    # Meadow surfaces have no eligible HLOD members in the environment layout.
-    if(NOT name STREQUAL "meadow_ground" AND NOT name STREQUAL "meadow_water")
+    list(APPEND HS_SHARED_MATERIAL_GEOMETRY_RESULTS "${action_result}")
+    if(NOT name MATCHES "^(meadow|grass)_")
         list(APPEND HS_HLOD_GROUND_DETAIL_GEOMETRY_RESULTS "${action_result}")
     endif()
 endforeach()
-list(APPEND HS_RENDER_ACTION_RESULTS ${HS_GROUND_DETAIL_GEOMETRY_RESULTS})
+list(APPEND HS_RENDER_ACTION_RESULTS ${HS_SHARED_MATERIAL_GEOMETRY_RESULTS})
 set(HS_SCENE_HLOD_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/hlod/arena/result.json")
 set(HS_SCENE_HLOD_UPSTREAMS "${HS_ARENA_LAYOUT_RESULT}")
 set(HS_SCENE_RENDER_RESULTS
@@ -1372,7 +1364,7 @@ hs_add_asset_action(NAME hs_render_scene_hlod BUILDER hs_render_scene_package
     ARGS --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --build-root "${CMAKE_CURRENT_BINARY_DIR}")
 set(HS_SCENE_PROBE_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/local-probes/result.json")
 list(APPEND HS_SCENE_RENDER_RESULTS
-    ${HS_GROUND_DETAIL_GEOMETRY_RESULTS} ${HS_ENVIRONMENT_TEXTURE_RESULTS} ${HS_RENDER_TEXTURE_RESULTS}
+    ${HS_SHARED_MATERIAL_GEOMETRY_RESULTS} ${HS_ENVIRONMENT_TEXTURE_RESULTS} ${HS_RENDER_TEXTURE_RESULTS}
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json")
 foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
@@ -1664,31 +1656,19 @@ if(HS_BUILD_RUNTIME)
         RESULT "${HS_TERRAIN_SURFACE_RESULT}"
         DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/terrain/surface/result.d"
         STATIC_INPUTS "${HS_TERRAIN_SURFACE_INPUT}"
-        ARGS --build-root "${CMAKE_CURRENT_BINARY_DIR}" --generation "${HS_TERRAIN_SURFACE_INPUT}")
+        ARGS --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --build-root "${CMAKE_CURRENT_BINARY_DIR}"
+            --generation "${HS_TERRAIN_SURFACE_INPUT}")
     list(APPEND HS_RUNTIME_FULL_RESULTS "${HS_TERRAIN_SURFACE_RESULT}")
 
     # Keep the bake input independent of its output; runtime quality is not selected here.
-    set(HS_STATIC_SHADOW_INPUT_LIST
-        "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hs-content/static-shadow-input-results.txt")
-    set(HS_STATIC_SHADOW_INPUT
-        "${CMAKE_CURRENT_BINARY_DIR}/Generations/current/static-shadow-input.json")
-    hs_write_result_list("${HS_STATIC_SHADOW_INPUT_LIST}" ${HS_SCENE_RENDER_RESULTS})
-    hs_compose_selection(static-shadow-input "${HS_STATIC_SHADOW_INPUT}"
-        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_SCENE_RENDER_RESULTS)
-    hs_add_asset_action(NAME hs_render_static_shadow_candidate BUILDER hs_static_shadow_bake
-        RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/arena-static-shadow/result.json"
-        DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/arena-static-shadow/result.d"
-        STATIC_INPUTS "${HS_STATIC_SHADOW_INPUT}"
-        ARGS --build-root "${CMAKE_CURRENT_BINARY_DIR}" --generation "${HS_STATIC_SHADOW_INPUT}")
-    list(APPEND HS_RUNTIME_FULL_RESULTS
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/arena-static-shadow/result.json")
+    set(HS_SCENE_PROBE_BAKE_INPUT_LIST
+        "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hs-content/scene-probe-bake-input-results.txt")
+    hs_write_result_list("${HS_SCENE_PROBE_BAKE_INPUT_LIST}" ${HS_SCENE_RENDER_RESULTS})
 
-    # Bake from the layout-only selection. The output Action replaces that
-    # product only in runtime-full, after static-shadow input has been formed.
     set(HS_SCENE_PROBE_BAKE_INPUT
         "${CMAKE_CURRENT_BINARY_DIR}/Generations/current/scene-probe-bake-input.json")
     hs_compose_selection(scene-probe-bake-input "${HS_SCENE_PROBE_BAKE_INPUT}"
-        "${HS_STATIC_SHADOW_INPUT_LIST}" HS_SCENE_RENDER_RESULTS
+        "${HS_SCENE_PROBE_BAKE_INPUT_LIST}" HS_SCENE_RENDER_RESULTS
         "${HS_SCENE_PROBE_RESULT}"
         "${HS_LIGHTING_PROBE_RESULT}"
         "${HS_QUALITY_PROFILES_RESULT}"
@@ -1842,19 +1822,10 @@ if(HS_BUILD_TESTS)
         set_tests_properties(rendering.multi-queue-graph PROPERTIES TIMEOUT 90 RESOURCE_LOCK projecths_d3d12)
         add_test(NAME rendering.cluster-retest COMMAND hs_render_test_runner
             --frames=24
-            --surface=visibility --geometry=indexed --barriers=enhanced --gpu-validation
+            --surface=visibility --geometry=indexed --barriers=enhanced --validation
             --persistent-scene-probe --require-multi-queue
             BUILD_DEPENDS hs_render_test_runner)
-        add_test(NAME rendering.residency-streaming-gpu COMMAND hs_render_test_runner
-            --frames=48
-            --surface=compact --geometry=indexed --barriers=enhanced --gpu-validation --residency-streaming-probe
-            BUILD_DEPENDS hs_render_test_runner)
-        add_test(NAME rendering.owned-view COMMAND hs_render_test_runner
-            --frames=3
-            --surface=visibility --geometry=indexed --barriers=enhanced --gpu-validation --owned-view-probe
-            BUILD_DEPENDS hs_render_test_runner)
-        set_tests_properties(rendering.cluster-retest rendering.residency-streaming-gpu rendering.owned-view
-            PROPERTIES TIMEOUT 600 RESOURCE_LOCK projecths_d3d12)
+        set_tests_properties(rendering.cluster-retest PROPERTIES TIMEOUT 120 RESOURCE_LOCK projecths_d3d12)
         add_executable(hs_runtime_tests Tests/runtime_tests.cpp Tests/graphics_settings_tests.cpp)
         target_link_libraries(hs_runtime_tests PRIVATE hs_runtime hs_presentation)
         target_compile_definitions(hs_runtime_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX $<$<NOT:$<CONFIG:Release>>:HS_DEVELOPMENT_TOOLS=1>)
@@ -1937,11 +1908,3 @@ foreach(hs_development_host IN ITEMS hs_experiment hs_render_test_runner hs_comb
     endif()
 endforeach()
 
-# Development hosts share the game pack and Agility SDK one directory above their executables.
-foreach(host IN ITEMS hs_experiment hs_render_test_runner hs_scene_probe_bake
-        hs_static_shadow_bake hs_terrain_surface_bake hs_render_graph_multi_queue_tests
-        hs_residency_streaming_tests)
-    if(TARGET ${host})
-        set_property(TARGET ${host} PROPERTY RUNTIME_OUTPUT_DIRECTORY "${HS_NATIVE_HOST_DIRECTORY}")
-    endif()
-endforeach()

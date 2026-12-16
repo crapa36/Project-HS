@@ -561,7 +561,7 @@ def analyze(directory):
             if (first.get("frame_metric_kind") == "source_output_ready" and
                 first.get("cadence_valid") == "1" and first.get("gpu_backlog_proven") == "1" and
                 first.get("cadence_exclusions_valid") == "1" and first.get("cadence_gap") == "0" and
-                first.get("calibration_valid") == "1" and first.get("timing_main_view") == "1" and
+                first.get("calibration_valid") == "1" and
                 first.get("is_generated_frame") == "0"):
                 cadence = number(first.get("source_ready_cadence_ms"))
                 sequence_text = first.get("source_frame_sequence", "")

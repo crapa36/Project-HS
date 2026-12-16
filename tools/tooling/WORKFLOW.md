@@ -9,7 +9,7 @@ The build wrapper loads the configured MSVC toolset for an existing build tree.
 ./tools/cmake.ps1 --preset msvc-debug
 ./tools/cmake.ps1 --build --preset msvc-debug
 ./tools/cmake.ps1 --build Build/msvc-debug --target hs_renderer_d3d12
-./tools/verify.ps1 -Workflow verify -Test rendering.owned-view
+./tools/verify.ps1 -Workflow verify -Test rendering.cluster-retest
 ```
 
 The Debug and Release game presets disable test targets. The `verify` configure

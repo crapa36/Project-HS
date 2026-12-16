@@ -1,25 +1,6 @@
-# Project HS Architecture
+# Project HS architecture
 
-This document describes the module graph enforced by the current build and `Tests/check_architecture.cmake`. It is not a future-system roadmap.
-
-## Module DAG
-
-```text
-                         Core
-              ┌──────────┼───────────────┐
-              ▼          ▼               ▼
-            Jobs ────────────────────► RendererD3D12
-                         GameDomain       RenderData
-                         │                │
-                         │                ▼
-                         │           RendererD3D12
-                 ┌───────┴────────┐
-                 ▼                ▼
-             GameRules       Presentation
-                 │
-                 ▼
-              Gameplay
-```
+`Tests/check_architecture.cmake` enforces the module graph, `Private` boundaries and the system headers simulation modules may include.
 
 RenderData's native-free value target also feeds Presentation. Its package codecs
 remain a separate conditional target. Runtime composes Core, Jobs, Gameplay,
@@ -63,32 +44,12 @@ failure publication keeps the first error and its fixed-size message.
 | Runtime | Concrete subsystem composition and orchestration | Core, Jobs, Gameplay, Presentation, AssetManifest, RenderData, RendererD3D12 |
 | Apps | Argument handling and entry-point composition | approved public libraries |
 
-## Forbidden dependencies
+## Target leaves
 
-- Core must not depend on any higher Project HS module.
-- Jobs must not depend on game, presentation, renderer, or runtime modules.
-- GameDomain must not depend on Jobs or any higher game/runtime module.
-- GameRules must not depend on Jobs, Gameplay, Presentation, RendererD3D12, or Runtime.
-- Gameplay must not depend on Jobs, Presentation, RendererD3D12, or Runtime.
-- Presentation must not depend on Jobs, GameRules, Gameplay, RendererD3D12, or Runtime.
-- AssetManifest must not depend on Jobs, game, presentation, RenderData, renderer, or runtime modules.
-- RenderData must not depend on Jobs, game, presentation, renderer, or runtime modules.
-- The unconditional `hs_render_data_values` target depends only on Core. It does
-  not pull package codecs, content tools, DXC or native renderer prerequisites into
-  low-level builds. Presentation links this value target, not `hs_render_data`.
-- RenderData's generic package framing, material schema/sidecar, and texture package
-  codecs have separate static targets. `hs_render_data_package` depends on Core
-  and exports the RenderData public headers. Material and texture codecs depend on it.
-  `hs_render_data` aggregates these leaves with the remaining runtime codecs.
-  The material package and shader producers share the content-only parser for
+- The material package and shader producers share the content-only parser for
   v7 material graphs. Both use the typed closure prepared by the material
   compiler. The JSON schemas describe authoring inputs. Cooker dependencies track
   the executable parser and the actual material and shader sources.
-  Environment, character and VFX texture package producers link the texture codec.
-  The runtime shader producer reads binding constants from the public headers.
-  The VFX producer uses their inline DDS reader and VFX payload declarations.
-- RenderData's `hs_terrain_surface` codec leaf links `hs_render_data` and only its
-  actual consumers; terrain codec edits do not relink unrelated content producers.
 - `hs_runtime_contracts` is a header usage-requirements target for native-free
   Runtime public values/contracts. It exports Runtime/Public and renderer public
   value headers and depends on Core/GameDomain/RenderData values; it neither builds
@@ -105,8 +66,6 @@ failure publication keeps the first error and its fixed-size message.
   presentation, audio, VFX and renderer catalog owners for their consumers.
   Generated C++ supplies only the small image manifest; large tables are bounded
   binary pack sections shared by development and shipping admission.
-- RendererD3D12 must not depend on game, presentation, or runtime modules.
-- Production modules must not include another module's `Private` headers.
 
 Moving a higher-layer type into Core only to bypass these rules is also a dependency violation. Keep types at the lowest layer that owns their meaning.
 
@@ -114,18 +73,12 @@ Moving a higher-layer type into Core only to bypass these rules is also a depend
 
 Gameplay owns fixed-step state transitions, movement, combat, collision, statuses, progression, cleanup, and deterministic checksums.
 
-Gameplay must not contain D3D12/DXGI, renderer, presentation, UI/window, audio, filesystem/runtime orchestration, or wall-clock-driven game decisions.
-
-Structural changes must preserve phase order, fixed-step behavior, seeds, `/fp:strict`, deterministic iteration, checksums, and public read-model semantics. `Source/Gameplay/Private/simulation_pipeline.hpp` is the authoritative phase order.
-
 Enemy and projectile hot/cold groups are the single authoritative actor storage.
 Private status, attribution and history remain in Gameplay. GameDomain's scoped
 TickReadView borrows those owners through semantic accessors, immutable spans and
 cached small facts; it owns no actor/history mirror. The simulation owner finishes
 mutation before creating a view. Presentation consumes it synchronously and owns the render
-packet it publishes across threads. Full read-model copies are development exports.
-The `hs_gameplay_development` leaf target owns the explicit copy function and is
-linked by tests; ordinary Gameplay and Runtime do not contain the export body.
+packet it publishes across threads.
 
 Checksum capture is optional observability, not a gameplay decision. Existing
 simulation callers default to capture enabled; ordinary Runtime play disables
@@ -142,17 +95,15 @@ counts/ratios while damage, uses, hit events and required summary values remain.
 
 ## Presentation and rendering
 
+### Content selection and admission
+
 Content remains fixed for the lifetime of a running game. Offline content edits
 take effect at the next launch. Build-cache and snapshot ownership do not define
 native allocation, queue-completion or file-backing lifetimes.
 
 Offline selections directly read and overwrite `Generations/current/<scope>.json`.
-They reference the existing immutable `Products`
+They reference the `Products`
 cache directly instead of copying payloads into per-generation directories.
-Selected readers retain ProductSet leases, so replacing a selection neither
-changes their backing nor permits its repair or deletion until the last reader
-releases it. Product-cache cleanup retains current action/selection references
-and actual readers; there is no generation history, pin or rollback store.
 
 The content linker validates the renderer catalogue before encoding its table.
 The shipping reader verifies the table digest, and the decoder checks wire lengths
@@ -167,14 +118,13 @@ identity without runtime rehashing; same-length payload corruption is consequent
 not detected by these reads. Loose development products still verify full/range
 digests. Payload admission and GPU lifetime remain separate.
 
-
-Presentation projects stable GameDomain contracts. It does not execute rules or reach into Gameplay implementation state.
+### Character materials and draw domains
 
 Character authoring binds each FBX material slot to a material identity. Cooking
 reads that material's published capabilities and program set to select the
 opaque/masked or translucent domain; character names do not select a pass.
 The admitted GPU binding table stores set headers and per-slot domain ordinals.
-Each64-byte geometry record carries its template's material-set index. Vertex
+Each 64-byte geometry record carries its template's material-set index. Vertex
 evaluation resolves the slot once and passes the flat ordinal pair to pixel
 shading and visibility reconstruction; no fixed actor-range constant table or
 mesh-to-material switch selects a domain. Visibility resolve passes the classified
@@ -194,6 +144,10 @@ and retain their own parameter layouts and capabilities. Procedural water keeps
 its explicit solid-transmission closure as a bound material program and uses the
 same ordered optical kernel as other transmission surfaces.
 
+### Render packets and snapshot exchange
+
+Presentation projects stable GameDomain contracts. It does not execute rules or reach into Gameplay implementation state.
+
 RenderData owns RenderInstance, immutable scene/snapshot values, RenderSnapshotPair,
 VFX frame inputs and RenderPackage. Presentation owns RenderSnapshotExchange;
 Core retains the generic SPSC queue. Renderer consumes the standalone pair value,
@@ -204,17 +158,13 @@ Runtime selects the non-null immutable UI owner before package assembly; the
 renderer uses that owner without a raw-UI fallback. Screen-overlay intensity is
 owned by applied renderer settings rather than repeated in each frame package.
 Raw presentation events end at Runtime's VFX/audio translation. The renderer
-frame contains prepared VFX inputs. The normal Render entry consumes the package's
-camera and existing Main owner directly. Tool RenderViews takes samples for
-explicitly configured Preview/Capture owners; output size, capacity and role are
-not inferred from frame samples. Both entries use the same native view renderer,
-with tool-only per-view results and no snapshot-to-package compatibility recursion.
+frame contains prepared VFX inputs. Render consumes the package's camera and the
+single Main view owner; output size and capacity belong to that owner, not to frame samples.
 Development captures request VFX submission counts and CPU timing separately from the
-gameplay result. Tool views read projection and history from the owner of the successful
-submission. Auxiliary views preserve the Main capture when Main is part of the package.
+gameplay result.
 Camera and scene inputs use arena-local Float3 metres. The renderer derives the
 camera-relative reconstruction basis from the actual eye; callers do not submit
-scene/view origins or request world rebasing. Per-view previous submission,
+scene/view origins or request world rebasing. Previous submission,
 camera/skin/grass histories and conservative culling arithmetic remain independent.
 Lighting owns two per-slot buffers: stable light records and a grid header followed
 by complete local-light membership masks. Directional lights retain their prefix
@@ -254,6 +204,9 @@ still refresh on publication, and previous/current remain independently owned.
 Raw writes clear storage and raw copies always copy. Mutation and copy/move failure
 boundaries invalidate reuse; no hash or pointer identity validates the arrays.
 Animation updates share the existing actual-dynamic invalidation used by projection.
+
+### Scene HLOD
+
 Renderer shares one decoded AdmittedSceneHlod owner across native view storage;
 allocation sizing does not repeat immutable metadata validation. HLOD member
 mappings and proxy bindings prepare once per retained scene and refresh only
@@ -267,6 +220,8 @@ parent reduction is compared with the actual child cut, not its temporary inputs
 HLOD shares material textures rather than duplicating them into an atlas. Texture
 quality follows actual demand and budget pressure; preferred registration alone
 preloads the tail and does not force idle textures to their finest mip.
+
+### Baked lighting probes
 
 The SPB2 baked lighting package carries world-space cosine-convolved SH9 for
 independent regular-grid nodes, visibility masks for each cell's 4x4x4 receiver
@@ -305,6 +260,8 @@ do not disable a matching bake. Offline capture still tracks its actual quality
 and exports only the matching completed capture. Immutable baked publication
 waits for its upload producer; retirement waits for every reader.
 
+### Shader products
+
 Shader product maps retain the canonical named path and digest. Feedback selection
 chooses a physical variant at read/bind without overwriting those identities.
 Loose and packed reads use the same selection, while bake compatibility uses the
@@ -319,6 +276,8 @@ revisions omit them. The existing development Experiment reads diagnostic DXIL f
 an explicit `--generation` snapshot. Runtime uses the compiled pack for
 normal gameplay and pass timing, including its ordinary texture-feedback variants.
 The shared `render/shader/fullscreen_vs.dxil` remains a runtime payload.
+
+### Terrain surface pages
 
 Terrain surface production belongs to the offline `hs_terrain_surface_bake` tool.
 It uses the selected world's actual section transforms and seed, and records the
@@ -340,7 +299,7 @@ with a 256-texel continuation around its 3584-texel interior. The index referenc
 leaf metadata whose three compressed planes are independent ordinary texture
 packages. Color/normal mip filtering is preserved before BC7 compression.
 Current surface layout keeps color/roughness in plane0, base normal/AO and
-residual depth below the mesh(0..0.05m) in plane1, and four layer weights in plane2.
+residual depth below the mesh (0..0.05 m) in plane1, and four layer weights in plane2.
 Color uses an sRGB view; all other channels use the linear view. Runtime performs
 one residual-height search and samples independent fine normals from the source
 detail layers. Page admission excludes legacy channel layouts; insufficient
@@ -355,6 +314,9 @@ Independent source detail and the page residual remain appearance approximations
 the source evaluator is retained when page density/support cannot represent them.
 Packed and developer catalogs admit the same section-image products;
 the small TSF1 metadata is not a texture descriptor.
+
+### Shader families
+
 Visibility pixel classification is a separate runtime shader family. Count,
 prefix and scatter share variant decoding with material resolve through a small
 include; classification-only edits do not invalidate authored material shaders.
@@ -367,6 +329,8 @@ The ProjectHS app selects Visibility by default; experiments and native tools ke
 their explicit renderer configuration. Visibility's typed texture stores are
 required by the backend's existing Direct3D feature level 12.0 baseline.
 
+### UI frames and Present receipts
+
 Presentation's immutable UiFrame owns both draw models and their displayed
 interaction facts. The exchange retains that owner with the current packet;
 Renderer receives its native-free draw span and the existing publication identity.
@@ -374,6 +338,21 @@ Runtime accepts only a matching successful Present receipt, retaining the same U
 owner plus the actual output extent for click admission. UI reuse compares concrete
 world/UI/settings dependencies before generating models; it does not compare draws.
 Simulation GPU submission history and accepted UI Present history are independent.
+
+Runtime pairs small UI/session facts with each snapshot publication. Only the
+matching successful main-Present receipt promotes that frame's draw layout into
+the bounded latest UI packet. Main hit testing uses its rects and displayed
+facts; queued gameplay actions retain the packet/session/selection identity and
+are revalidated against the current simulation facts before application. This is
+a Present-accepted input contract, not a physical scan-out receipt.
+UiFrame receipt metadata publishes independently from a shared immutable RenderData
+UiDrawContent. Ordinary HUD draw facts follow actual displayed clock/label/wave
+values and exact bar inputs. Renderer banks retain that owner and their own raster
+and font environment; same-owner hits bypass deep comparison, different owners and
+legacy raw spans still compare content. CPU text-layout validity is independent of
+bitmap success and GPU copy completion. Reused draw data does not freeze click facts.
+
+### Catalogs and the shipping pack
 
 PresentationCatalog and SimulationRules are typed tables. Their developer file
 decoders are the separate hs_presentation_io and hs_game_rules_io libraries.
@@ -388,13 +367,6 @@ writer and decoder share one typed member inventory, preserving ABI padding
 normalization and the existing independent gameplay hash.
 The Release ProjectHS entry point links the compiled shipping content;
 the experiment host is available only in development configurations.
-The offline static-shadow tool uses a one-shot bake entry that owns a private
-capture bootstrap and teardown. It creates the native device, shared root ABI,
-geometry/material/texture inputs and selected capture PSOs, without publishing a
-renderable view or creating a window, swapchain, post-processing, UI or font.
-It retains the admitted Generation/package dependencies until the capture data
-loader itself can consume a narrower set; dropping an unused color PSO alone
-does not change package dependency ownership.
 The base Runtime target does not force that image's
 full cook into unrelated consumers. Runtime integration tests use their selected
 Generation; shipping content tests retain image and pack ownership checks.
@@ -435,6 +407,17 @@ The 64-byte shipping header keeps its semantic content ID at bytes 16..47; bytes
 eight bytes of a domain-separated canonical SHA256. The semantic ID retains
 its original fixed-header marker, independently of that physical storage tag.
 Startup still verifies each full VFX range digest.
+Renderer accepts font bytes and DirectWrite owns its copy after initialization.
+Release reads the generated, verified font range from the pack; developer hosts
+load their explicit font input. Release Runtime supplies the renderer with the
+compiled bulk, texture, geometry, material, character, animation and VFX-atlas
+descriptors plus the retained shipping-image owner. Renderer asset resolution
+reads the descriptors' bounded ranges from that same pack, including shader
+products. Developer Runtime instead resolves renderer products through its
+selected Generation and keeps that Generation lease for resident resources.
+
+### Audio
+
 Release audio borrows admitted cue rows and owns one preload PCM arena. Cooked
 chunk digests cover contiguous preload runs and independent transition tracks;
 only successful verified reads publish ready PCM. Only
@@ -444,6 +427,9 @@ Release Runtime. Both development and shipping startup retain decoded VFX tables
 in PreparedContent. VfxCatalog borrows those tables through VfxImage spans.
 hs_vfx_image_io prepares the shared data using the CPU-only hs_vfx_program_io
 format reader.
+
+### VFX events, births and frame outputs
+
 Runtime retains each adapted VFX event payload once in a stable-order
 ActiveEffectStore; profile lists and entity-surface captures hold private row
 references. Profile consumers borrow indexed views; attached ground/light/decal/
@@ -467,10 +453,7 @@ borrows the pool until its call returns and validates each range before use. The
 owning Build/Append helpers remain available for callers without a frame pool.
 Raw events retain the simulation producer's session/tick FIFO order; CPU activation
 retires that ingress independently from pending native emission submission.
-Particle and effect-line births are passed only to a package's first selected view;
-the retained particle world is rendered by every view. An auxiliary-only package
-uses its first view for the same admission.
-The raw ring grows with occupancy under the existing combined4096-entry bound.
+The raw ring grows with occupancy under the existing combined 4096-entry bound.
 Ready-prefix staging leaves pending ownership unchanged until allocation completes.
 Persistent birth tombstones are sorted keys; reusable key staging/union and command
 reservation finish before publishing either keys or commands.
@@ -481,8 +464,8 @@ AcceptRendererReceipts consumes actual native submission and UI Present facts be
 overall Render error handling; neither receipt is inferred from the other's success.
 Performance capture samples simultaneous retained, raw, prepared, frozen-native and
 frame-scratch logical capacities at selected preparation boundaries. Those samples
-  are neither process RSS nor a whole-VFX admission limit. Cosmetic growth limits
-  do not certify mandatory warning capacity, profile cardinality or GPU residency.
+are neither process RSS nor a whole-VFX admission limit. Cosmetic growth limits
+do not certify mandatory warning capacity, profile cardinality or GPU residency.
 Flash and Mote image recipes own immutable display appearance. Retained and visible
 births borrow that appearance and carry their own scheduling, geometry, age, seed
 and motion state. Runtime pins the image through all retained births and Render;
@@ -515,25 +498,8 @@ Ground command vector or final full-row conversion pass. Ribbon frame scratch us
 one reusable output pool and source ranges; native state copies the selected spans
 into its existing retained GPU-facing slots. Owning helper results materialize
 vectors only at their return boundary. Frame spans stay borrowed through Render.
-Surface diagnostics use the successfully submitted view's current Surface packet:
-decal-owned base/normal/material exports when active, original GBuffer otherwise.
-The feature owns those resources and publishes their actual graph access/completion;
-capture retains its expected format/state checks and waits for GPU completion.
-Opaque GBuffer and AO metadata use one R32_UINT that preserves
-the current producers' 24-bit material payload, namespace nibble and six flag
-tuples. Hero identities and mixed temporal keys remain RG32_UINT. Pipeline
-admission requires the selected generation's surface_layout.abi; developer raw
-captures decode metadata to the existing logical material/flags pair. Peeled
-layer-zero depth/identity supply reconstruction guides without duplicate targets.
-  Surface ABI 5 also pairs VSM page admission with one group per draw segment:
-counts load cooperatively, while one lane preserves ordered budget decisions.
-Only admitted pages generate depth clears, including pages with no caster draws.
-  Indexed shadow groups use one indirect instanced command with contiguous private
-  DrawRecords; VS resolves base plus instance and carries that record to PS clipping.
-  Group templates live in existing 32-byte segment metadata, while per-caster GPU
-  data is 64 bytes. Mesh and local-shadow draws retain per-record commands.
 Raw flash, ballistic, mote and compatibility plans expose fanout before sampling.
-A shared64MiB soft allowance counts logical canonical rows, profile references,
+A shared 64 MiB soft allowance counts logical canonical rows, profile references,
 retained/frozen births and current frame outputs/payload. It does not estimate STL
 nodes/buckets, free vector capacity, preparation scratch or future split copies;
 process RAM and allocator reservations are separate observations. Required warning,
@@ -560,7 +526,7 @@ Empty retained queues may take prepared backing by swap. Native freezing keeps t
 larger partition and copies the smaller due/future partition, reusing an empty
 allocation when possible. A frozen batch retains its buffers and identity until its
 matching submission receipt; GPU completion and UI Present remain separate. No new
-handle registry is introduced. Per-view decal selection retains the existing64GPU
+handle registry is introduced. Per-view decal selection retains the existing 64 GPU
 outputs in fixed local candidate storage, while distortion sees all eligible inputs.
 Actual upload, pool index bounds and native completion are preserved.
 Runtime supplies actual VFX quality during adaptation and updates retained profiles
@@ -591,46 +557,12 @@ and native upload ranges are still checked for each submitted package.
 Successful Ballistic activation suppresses only the corresponding legacy Mesh
 before emitter construction; ShockShell and unrelated layers retain their original
 meaning. Native pending uses the same owner and stable legacy-before-typed order.
-Renderer accepts font bytes and DirectWrite owns its copy after initialization.
-Release reads the generated, verified font range from the pack; developer hosts
-load their explicit font input. Release Runtime supplies the renderer with the
-compiled bulk, texture, geometry, material, character, animation and VFX-atlas
-descriptors plus the retained shipping-image owner. Renderer asset resolution
-reads the descriptors' bounded ranges from that same pack, including shader
-products. Developer Runtime instead resolves renderer products through its
-selected Generation and keeps that Generation lease for resident resources.
 
-Runtime pairs small UI/session facts with each snapshot publication. Only the
-matching successful main-Present receipt promotes that frame's draw layout into
-the bounded latest UI packet. Main hit testing uses its rects and displayed
-facts; queued gameplay actions retain the packet/session/selection identity and
-are revalidated against the current simulation facts before application. This is
-a Present-accepted input contract, not a physical scan-out receipt.
-UiFrame receipt metadata publishes independently from a shared immutable RenderData
-UiDrawContent. Ordinary HUD draw facts follow actual displayed clock/label/wave
-values and exact bar inputs. Renderer banks retain that owner and their own raster
-and font environment; same-owner hits bypass deep comparison, different owners and
-legacy raw spans still compare content. CPU text-layout validity is independent of
-bitmap success and GPU copy completion. Reused draw data does not freeze click facts.
+### Game renderer and offline bakers
 
 RendererD3D12 is the single concrete platform backend. D3D12 types stay inside that boundary and Runtime/Apps that compose it. A generic renderer interface, factory, or registry is unwarranted without a real second backend.
 
-RenderData owns the static light-space R32 page archive and its bounded index
-and lossless page decoders. RendererD3D12 exposes a synchronous offline depth bake using
-canonical environment geometry, full source texture mips and the existing material
-opacity shaders. The one-shot offline entry owns its capture bootstrap and teardown;
-it creates no game window, font, swapchain, post targets, or general scene pipelines.
-It prepares terminal environment LOD pages without the runtime LOD streaming catalog.
-Capture-only material binding admission uses the selected catalog; private complete
-texture uploads supply only materials used by the depth shader's authored-opacity
-branch. Opaque materials bind typed null arrays without allocating textures.
-This path creates no global fallback textures or BRDF LUTs.
-Typed canonical descriptors are valid before any game-view resources are created.
-The initialized-renderer entry remains available for existing capture callers. Apps own
-file publication and Generation selection. When content tools are enabled, the
-dedicated Apps target `hs_static_shadow_bake` publishes the native bake through
-AssetPipeline. Its producer identity follows RendererD3D12 implementation changes;
-unrelated render-test host edits do not invalidate the archive. Runtime frame
+Runtime frame
 composition is excluded from the offline baker. Feature pass registration,
 post-processing subgraphs, cluster frame registration, visibility, LOD,
 layered translucency pass recording, local-shadow frame submission and material sampler feedback belong to the game renderer. Local-shadow resource ownership and teardown are shared.
@@ -639,24 +571,10 @@ The development game renderer also owns Dear ImGui and its Win32 and D3D12 backe
 share device bootstrap, capture, resource and teardown code, including
 translucency target storage and canonical descriptor initialization.
 The render test host links the runtime renderer for its GPU lifetime fixtures.
-The explicit hs_render_static_shadow_candidate target uses a shadow-free input
-Generation; its output is composed into runtime-full after the shadow-free input.
-Gameplay projection and the baker share Presentation's fixed environment-sun direction. Ordinary runtime shadow
-sampling supports an optional complete coarse-page archive in the existing VSM
-static D32 bank. Fine pages still raster/cache at their original precision;
-fine dynamic pages seed their existing clear draw from the static bank, then
-reverse-Z raster combines current casters into that same bank before publication.
-Fine sampling reads the combined bank; fixed-root fallback still composes its
-separate static/dynamic depths per tap. RenderData
-owns the index and lossless page codec (private pinned meshoptimizer dependency).
-The renderer owns bounded coarse staging and GPU seeding, while Apps own atomic
-publication. Incompatible sun/grid/layout or material/pipeline contracts use
-the realtime path. A per-view CPU plan admits omission of the full CSM producer
-only when baked supply, all receiver domains and current coarse-page command
-capacity are guaranteed. Otherwise the actual CSM remains registered. Active hero
-volumes and allocated froxels add world receivers; disabled volumetrics add no
-hero-volume receiver bounds. CPU policy and completed GPU publication are
-separate diagnostics.
+Gameplay projection and the baker share Presentation's fixed environment-sun direction.
+
+### Timing capture
+
 CPU frame/task capture can omit GPU timing queries and their measurement-only
 resolve. This is explicit in diagnostic metadata; absent GPU measurements are
 not zero-duration work. Direct and Compute own separate query/readback storage
@@ -671,10 +589,28 @@ Active DRS uses an `OutputDependencyInterval` with both endpoints on
 Direct: the end reads the rendered output as Present and joins only its actual
 ancestors. The legacy whole-graph reference span remains a distinct diagnostic
 identity; full `SourceOutputReady` capture keeps its calibrated metric semantics.
-The fixed shadow command allocation is partitioned by actual coarse demand and
-active-group weight for approved no-CSM frames. Fallback frames retain the
-original floor division. CPU admission, GPU scatter and native indirect draws
-use the same nonoverlapping prefix layout; insufficient total supply retains CSM.
+
+### Surface metadata and shadow groups
+
+Surface diagnostics use the successfully submitted view's current Surface packet:
+decal-owned base/normal/material exports when active, original GBuffer otherwise.
+The feature owns those resources and publishes their actual graph access/completion;
+capture retains its expected format/state checks and waits for GPU completion.
+Opaque GBuffer and AO metadata use one R32_UINT that preserves
+the current producers' 24-bit material payload, namespace nibble and six flag
+tuples. Hero identities and mixed temporal keys remain RG32_UINT. Pipeline
+admission requires the selected generation's surface_layout.abi; developer raw
+captures decode metadata to the existing logical material/flags pair. Peeled
+layer-zero depth/identity supply reconstruction guides without duplicate targets.
+Surface ABI 5 also pairs VSM page admission with one group per draw segment:
+counts load cooperatively, while one lane preserves ordered budget decisions.
+Only admitted pages generate depth clears, including pages with no caster draws.
+Indexed shadow groups use one indirect instanced command with contiguous private
+DrawRecords; VS resolves base plus instance and carries that record to PS clipping.
+Group templates live in existing 32-byte segment metadata, while per-caster GPU
+data is 64 bytes. Mesh and local-shadow draws retain per-record commands.
+
+### Texture, geometry and material products
 
 RenderData owns one bounded DDS wire decoder; consumers enforce their own role
 and format constraints. Character color and normal/roughness products use full
@@ -720,6 +656,8 @@ the read bytes through the final CPU copy; GPU staging retains its copy until th
 existing upload completion. Metadata-backed reads do not recompute payload bounds
 or repeat topology and vertex validation after decoding.
 
+### Hero work capture and composite
+
 Developer Hero work capture selects five separate diagnostic pixel shaders and
 owns bounded per-slot/per-phase query, counter and coverage storage. Runtime
 writes completed samples through its existing diagnostic output; the normal
@@ -730,6 +668,8 @@ The nearest Hero composite writes HDR and its six reconstruction guides in one
 draw, sharing the selected surface. Farther layers retain one color target.
 Ribbon indirect arguments are frame-slot scratch; shared history alone needs
 all-reader completion when its layout changes.
+
+### Frame graph
 
 AO, GI, reconstruction and post processing connect through their concrete inputs.
 The FrameGraph owns resource dependency ordering, versions and lifetimes; there
@@ -751,6 +691,12 @@ Physical import identity and placed-resource overlap are checked against current
 native bindings before logical compilation, including retained-plan hits. The
 logical compiler receives sizes, ranges and versions, without a second native
 identity tag or duplicate hash table. Its range, access and version checks remain.
+
+Actual texture copies use the executor-owned Copy recorder in its completion slot. Tile map/unmap runs as an external queue operation only when mappings change; a resource-version dependency orders the subsequent recorded copies. Mapping-only batches still receive a real queue completion. Development upload timing has at most two actual stages in its separate query storage; Release has no such capture storage.
+
+Each graph pass stores one closed execution value: void/result worker recording, owner recording, or a shared external queue operation. The existing topology kind identity is preserved; external operations retain their shared owner through accepted GPU completion. Runtime ends and joins its owned simulation/render threads before allocating final diagnostic output after the main loop; settings OOM is a fail-stop result, not an edit-replay state.
+
+### Memory budgets and texture upload
 
 Essential renderer initialization has a per-segment ceiling from reported adapter
 capacity, charging successful native allocation sizes only during that startup
@@ -774,10 +720,11 @@ Release omits continuous diagnostic totals and reads admission budgets directly.
 The renderer exports its layout-affecting development define to native consumers;
 budget observations and completion-based retirement retain their own lifetimes.
 
-Sequential views retain their own temporal and native reconstruction state.
-There is no parallel semantic history-resource registry: resources and history
-generation owned by each view are authoritative. Main renders first; auxiliary
-views retain packet order and share canonical scene simulation. Shared descriptor
+### Views, submission slots and history
+
+The game renders one Main view; its OwnedView holds the temporal and native
+reconstruction state. There is no parallel semantic history-resource registry:
+the resources and history generation it owns are authoritative. Shared descriptor
 banks, allocators and upload scratch belong to the three global submission slots;
 each slot waits for its actual completion before reuse. Output backbuffer indices
 remain separate from those slots. Texture transfers use a second recording lane
@@ -786,14 +733,12 @@ Their small graph declares only actual mapping/copy sources and targets. Main
 imports the sampled views independently of pending transfer payloads. Accepted
 transfers update the streaming ledger immediately and remain in frame completion
 even if later Main preparation or Present fails. OwnedView is used directly during initialization,
-rendering, resize, options and capture; there is no view exchange
-mirror or whole-device drain for selecting another retained view. Native SDK
-selectors preserve separate viewport contexts; actual reset/reconfigure and
-presentation reuse still require their completion boundaries. Geometry SRV banks
+rendering, resize, options and capture. Native SDK reconstruction uses viewport 0;
+reset/reconfigure and presentation reuse require their completion boundaries. Geometry SRV banks
 retain resolved resource ownership and slice ranges; only changed bindings are
 rewritten after slot completion. Resident descriptor publication transfers the
 prepared bank snapshot into the destination heap. Feature preparation/admission
-uses the target view; main lighting status and per-view geometry/HLOD history do
+uses the target view; main lighting status and geometry/HLOD history do
 not read a parallel Impl service mirror. Hero retirement drains samples, resets
 completed native work, then folds statistics once.
 Volumetric compute owns a single root table with 41 descriptors, including its
@@ -803,14 +748,13 @@ their existing scene bindings. GPU completion and resource leases govern reuse.
 UI targets/bitmap state are per view; upload buffers grow and reuse capacity in
 the waited submission slot. Pending cached bitmaps recopy into that shared scratch.
 Instance identity, retained surfaces, union-consumer monster LOD and stable draw
-order are prepared once per package. Current stable-slot/GPU-instance reconciliation
-runs on its first view. View skin offsets/strides live in each waited submission
-slot's upload table; later views do not mutate the common scene table. Two immutable
+order are prepared once per package. View skin offsets/strides live in each waited
+submission slot's upload table, outside the common scene table. Two immutable
 descriptor-table variants select scene history or ribbon history while retaining
 the same view skin table, without adding a root parameter.
-The submitted canonical skin owner/range directory defines current deformation
-across all views; previous leases/ranges and history validity remain per view.
-Current instance tables use pooled GPU owners; each view leases its own submitted
+The submitted canonical skin owner/range directory defines current deformation;
+the view holds previous leases/ranges and history validity.
+Current instance tables use pooled GPU owners; the view leases its submitted
 owner directly as previous data. There is no current-to-history GPU copy. Each
 backing uploads only active slot/channels changed since its accepted payload
 revision, including changes across skipped revisions. Header and entity-surface
@@ -819,8 +763,8 @@ remain on the CPU, not previous full instances.
 Reuse requires the same device, no logical readers and completed GPU uses. Scene
 upload-only frames still publish a truthful table. Prior table reads cover compute
 visibility resolve and raster/transparent/Hero motion; current-only consumers do
-not acquire a history read. Per-view projection retains its actual previous camera
-across skipped views and ordinary movement. One perspective-correct unjittered clip varying supplies
+not acquire a history read. Projection retains the view's actual previous camera
+across ordinary movement. One perspective-correct unjittered clip varying supplies
 previous UV/depth, and active raster coordinates supply current motion UV.
 Capture identifies frame scratch by its actual submitted slot/id and committed
 constants stamp; output image indices remain separate. A reused slot cannot be
@@ -842,7 +786,7 @@ family preview selects the snapshot suffix without changing its acknowledgement.
 Renderer consumes explicit births and does not regenerate them from snapshots.
 The native-free instance lookup/content identity helper belongs to RenderData;
 Runtime evaluates only status-bearing owners while Renderer prepares its shared
-scene/pose sample. Both retain the same identity,content and motion-epoch rules.
+scene/pose sample. Both retain the same identity, content and motion-epoch rules.
 An explicit zero sequence supplies the held clock without a batch; legacy callers
 that omit the clock retain snapshot-tick stepping. Gameplay/rendered snapshot tick
 and the common analytic camera clock are not replaced by the frozen target.
@@ -853,7 +797,7 @@ sample across views. Endpoint samples reuse the caller's current snapshot for th
 synchronous Render call; only interpolation owns new instance/pose arrays. Common
 ribbon membership and lazily prepared camera/sun cull bases belong to the existing
 prepared package. Package-owned Archer palettes feed bounds and canonical skin
-compute. All actual character draw consumers use that cache; the unused128-matrix
+compute. All actual character draw consumers use that cache; the unused 128-matrix
 compatibility cbuffer and legacy vertex deformation are removed. Qualified bounds
 with no skin allocation encode no package consumer. Visibility omits their visible
 and rejected output, still publishing zero indirect arguments; shadow preparation
@@ -872,16 +816,15 @@ graph execution, before fallible service completion. Per-view display samples an
 history accept after successful graph/service submissions, before Present. A later
 Present failure preserves them; a partial/pre-commit failure does not advance the
 display-clock record.
-The development renderer owns image capture and tool views. The terrain,
-shadow and probe bakers use their dedicated bake APIs. Image capture callers
+
+### Image capture
+
+The development renderer owns image capture and tool views. The terrain
+and probe bakers use their dedicated bake APIs. Image capture callers
 use `Capture(request)` with a view ID. Legacy format-specific
 capture helpers are private, so callers cannot bypass submitted-frame ownership
 checks. Shared geometry/visibility diagnostics require a retained submission
 belonging to the requested view.
-
-Material emitters validate a graph once before optimization. Deferred closure
-emission derives sidecar families from that same graph; callers do not supply a
-second mask. Authored graph operations and parameter-only cooking remain shared.
 
 ## Runtime and Apps
 
@@ -951,13 +894,17 @@ layout and layer-proof consumers borrow that preparation; JSON is parsed once.
 Legacy lowering retains its separate pre/post transformation checks. Raw graph
 compiler APIs delegate to the same emitters for standalone compatibility calls.
 
+Material emitters validate a graph once before optimization. Deferred closure
+emission derives sidecar families from that same graph; callers do not supply a
+second mask. Authored graph operations and parameter-only cooking remain shared.
+
 `hs_environment_layout` is an internal Presentation target that compiles the
 existing environment builder once. `hs_presentation` exposes it transitively;
 layout-only scene producers link it directly. The layout library uses GameDomain's
 arena value headers. The game data cooker publishes the level geometry as
-`game-data/arena-layout`. Simulation rules, HLOD, static shadows and scene probes
-consume this product. The terrain-surface baker keys its inline ground-instance build on
-the half extent from that same layout. The three producers link independently of
+`game-data/arena-layout`. Simulation rules, HLOD and scene probes
+consume this product. The terrain-surface baker keys on the ground instance it builds from
+the half extent of that same layout. The three producers link independently of
 the simulation rules codec.
 `hs_generation_lock` similarly
 compiles AssetManifest publication locking once and is exposed by
@@ -971,6 +918,11 @@ owns source/header rebuild dependencies; a second source/compiler/link-command
 authentication graph is not maintained. Explicit asset and shader-tool inputs
 still participate in each Action key. Equivalent but byte-different relinks can
 recook assets; identical products still retain their ProductSet identity.
+The two GPU bakes, `hs_terrain_surface_bake` and `hs_scene_probe_bake`, link the whole
+renderer, so `UseSourceIdentity` replaces their executable hash with the sources in
+`kProducerSources` and keys them on the scene instances and sun they actually bake. A relink still starts the tool, which exits when the key matches.
+Add a file to that list when it starts to decide baked output. Bump `recipe_version`
+when other linked renderer code changes the baked result.
 RenderPackage serializes shader logical IDs without consuming DXIL bytes; its
 recipe tracks that semantic input only. Generation admission verifies the actual
 shader products consumed at runtime. Texture, geometry and material payloads keep
@@ -983,12 +935,6 @@ Content build targets consume Action result files directly. To rebuild a single
 material or texture, pass its build-relative `Actions/.../result.json` to
 `cmake --build ... --target`. A development Generation publishes the sorted
 products of its selected Action results and their upstream dependencies.
-Action receipt snapshots pin their ProductSet with the existing OS file-lock
-contract. Upstream path values share that owner until consumption ends; publishing
-another action cannot release another reader's pin. GC and repair respect the
-stable per-set lease anchor. A short shared mutation lock covers receipt/pin and
-selected-pointer/manifest acquisition; immutable installed snapshots require no
-new lock-file writes.
 Material and runtime DXC compilation consume hashed private source/include
 snapshots; generated includes are owned by that producer stage. Runtime shader
 families discover includes once per source and target profile. Saved input
@@ -1042,18 +988,13 @@ Gameplay keeps MSVC `/fp:strict`. These checks do not replace D3D12 or GPU execu
 `verify` shares the ordinary `Build/msvc-debug` tree. There are no separate
 validation, GPU-validation, portable-test or ASan presets. D3D12 validation is
 selected by the existing Debug `--validation`/`--gpu-validation` arguments;
-native fixtures retain the mode required by their contracts. GPU cases cover
-multi-queue execution, residency and owned-view lifetime.
+the single native fixture, `rendering.cluster-retest`, runs with `--validation`.
+GPU-based validation is a separate `ProjectHS` smoke run (`DEV_STATE.md`), used when
+shader bindings, barriers or resource lifetimes change and before a release.
 Test executables and development hosts are excluded from default ALL builds;
 verification builds only CTest's selected `test_prep/*` dependencies, or
 `test_prep/all` for the complete workflow.
 
-## Mechanical enforcement
+## Source of truth
 
-`Tests/check_architecture.cmake` scans production includes, Gameplay graphics API knowledge, cross-module `Private` access, and major `target_link_libraries` edges. It intentionally uses CMake text checks; no parser framework or second build graph is needed for the current rules.
-
-Code, target links, and executable tests are the source of truth if this document becomes stale. Verification policy is defined by the applicable `AGENTS.md`.
-
-Actual texture copies use the executor-owned Copy recorder in its completion slot. Tile map/unmap runs as an external queue operation only when mappings change; a resource-version dependency orders the subsequent recorded copies. Mapping-only batches still receive a real queue completion. Development upload timing has at most two actual stages in its separate query storage; Release has no such capture storage.
-
-Each graph pass stores one closed execution value: void/result worker recording, owner recording, or a shared external queue operation. The existing topology kind identity is preserved; external operations retain their shared owner through accepted GPU completion. Runtime ends and joins its owned simulation/render threads before allocating final diagnostic output after the main loop; settings OOM is a fail-stop result, not an edit-replay state.
+Code, target links, and executable tests are the source of truth if this document becomes stale. The applicable `AGENTS.md` defines the verification policy.

@@ -19,6 +19,28 @@ function(hs_check_module module)
     endforeach()
 endfunction()
 
+function(hs_reject_system_headers module headers)
+    file(GLOB_RECURSE module_files
+        "${SOURCE_ROOT}/Source/${module}/*.h"
+        "${SOURCE_ROOT}/Source/${module}/*.hpp"
+        "${SOURCE_ROOT}/Source/${module}/*.cpp"
+        "${SOURCE_ROOT}/Source/${module}/*.inl")
+    foreach(module_file IN LISTS module_files)
+        file(READ "${module_file}" contents)
+        string(TOLOWER "${contents}" contents)
+        if(contents MATCHES "(^|[\r\n])[ \t]*#[ \t]*include[ \t]*[<\"]((${headers})[^>\"]*)[>\"]")
+            message(FATAL_ERROR "${module} includes <${CMAKE_MATCH_2}>: ${module_file}\n"
+                "Simulation is deterministic and native-free. Take time from Tick and randomness from the "
+                "explicit seed; put graphics, window, audio, thread and file access in Runtime or RendererD3D12.")
+        endif()
+    endforeach()
+endfunction()
+
+set(native_headers "d3d|dxgi|dxcapi|directx|wrl|windows|xaudio|mmdevice|chrono|ctime|time\.h|random|thread|mutex")
+hs_reject_system_headers(GameDomain "${native_headers}")
+hs_reject_system_headers(GameRules "${native_headers}")
+hs_reject_system_headers(Gameplay "${native_headers}|filesystem|fstream")
+
 hs_check_module(Core "jobs|game_domain|game_rules|gameplay|presentation|asset_manifest|render_data|renderer|runtime")
 hs_check_module(Jobs "game_domain|game_rules|gameplay|presentation|asset_manifest|render_data|renderer|runtime")
 hs_check_module(GameDomain "jobs|game_rules|gameplay|presentation|asset_manifest|render_data|renderer|runtime")

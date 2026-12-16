@@ -67,11 +67,12 @@ def main():
             return manifest_path, manifest
 
         try:
-            # A reader's copied selection keeps A's ProductSet after fixed manifest replacement.
             result_a = publish('fixture', '1', 'A')
             compose('test', result_a)
             manifest_path, manifest_a = selected_products('test')
             product_a = root / manifest_a['products'][0]['locator']
+            assert manifest_a['products'][0]['locator'] == 'Products/fixture/product.bin'
+            assert not (root / 'Products/fixture/.leases').exists()
             assert product_a.read_bytes() == b'A'
             bad = base / 'bad.json'
             bad.write_text('{}')
@@ -81,15 +82,13 @@ def main():
             compose('test', result_b)
             _, manifest_b = selected_products('test')
             product_b = root / manifest_b['products'][0]['locator']
-            assert product_b != product_a and product_b.read_bytes() == b'B'
-            gc()
-            assert reader.poll() is None and product_a.read_bytes() == b'A'
+            assert product_b == product_a and product_b.read_bytes() == b'B'
             release.touch()
             finish(reader)
             gc()
-            assert not product_a.parent.exists() and product_b.read_bytes() == b'B'
+            assert [p.name for p in (root / 'Products/fixture').iterdir()] == ['product.bin']
             run(args.generation, '--verify', '--build-root', root, '--scope', 'test')
-            print('PASS ProductSet reader lease across compose and GC')
+            print('PASS single-path ProductSet publish and GC')
 
             # Separate scopes may select different action Products with the same logical ID.
             result_other = publish('fixture_other', '1', 'C')
@@ -129,37 +128,16 @@ def main():
             run(args.generation, '--verify', '--build-root', root, '--scope', 'locked')
             print('PASS producer, compose, and GC root-lock contention')
 
-            # Repairing a matching corrupted ProductSet is blocked only while a selected reader holds it.
-            producer_manifest_path, producer_manifest = selected_products('locked')
-            producer_product = root / producer_manifest['products'][0]['locator']
-            expected = producer_product.read_bytes()
-            corrupted = bytes([expected[0] ^ 0xFF]) + expected[1:]
-            producer_product.write_bytes(corrupted)
-            reader, release = hold(producer_manifest_path)
-            repair_error = run(*producer, success=False)
-            assert 'product-set-in-use' in repair_error and producer_product.read_bytes() == corrupted
-            release.touch()
-            finish(reader)
-            run(*producer)
-            run(args.generation, '--verify', '--build-root', root, '--scope', 'locked')
-            assert producer_product.read_bytes() == expected
-            print('PASS ProductSet repair waits for reader lease')
-
-            # A junction in an unreferenced ProductSet must abort GC without touching its target.
             if os.name == 'nt':
                 import _winapi
                 guarded = base / 'guarded'
-                run(args.probe, 'publish-action', guarded, 'fixture', 'fixture', '3',
-                    'fixture/product', 'product.bin', 'old')
-                old_result = guarded / 'Actions/fixture/result.json'
-                old_set = json.loads(old_result.read_text())['product_set_id']
-                old_product_set = guarded / 'Products/fixture' / old_set
+                res = run(args.probe, 'publish-action', guarded, 'fixture', 'fixture', '3',
+                          'fixture/product', 'product.bin', 'ok')
                 compose_args = [args.generation, '--compose', '--build-root', guarded,
-                                '--scope', 'guarded', '--result', old_result]
+                                '--scope', 'guarded', '--result', guarded / 'Actions/fixture/result.json']
                 run(*compose_args)
-                run(args.probe, 'publish-action', guarded, 'fixture', 'fixture', '4',
-                    'fixture/product', 'product.bin', 'new')
-                run(*compose_args)
+                stale_dir = guarded / ('Products/fixture/' + ('0' * 64))
+                stale_dir.mkdir(parents=True)
                 selected_manifest = guarded / 'Generations/current/guarded.json'
                 manifest_bytes = selected_manifest.read_bytes()
                 current_manifest = json.loads(manifest_bytes)
@@ -168,7 +146,7 @@ def main():
                 outside = base / 'outside'
                 outside.mkdir()
                 (outside / 'keep').write_bytes(b'untouched')
-                junction = old_product_set / 'nested/link'
+                junction = stale_dir / 'nested/link'
                 junction.parent.mkdir()
                 _winapi.CreateJunction(str(outside), str(junction))
                 try:
@@ -181,10 +159,10 @@ def main():
                         os.rmdir(junction)
                         os.rmdir(junction.parent)
                 gc(guarded)
-                assert not old_product_set.exists()
+                assert not stale_dir.exists()
                 assert current_product.read_bytes() == current_bytes
                 assert (outside / 'keep').read_bytes() == b'untouched'
-                print('PASS GC refuses unsafe ProductSet, collects after repair')
+                print('PASS GC refuses unsafe directory, collects after repair')
         finally:
             for process in processes:
                 if process.poll() is None:
