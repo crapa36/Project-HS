@@ -9,18 +9,18 @@
       "world_to_local": [0.0078125,0,0,0, 0,0.0078125,0,0, 0,0,0.0078125,0, 0,0,0,1],
       "density": 1.0,
       "extinction_per_metre": 0.0006,
-      "scattering_per_metre": [0.00027,0.00039,0.00054],
+      "scattering_per_metre": [0.00042,0.00042,0.00040],
       "phase_g": 0.14
     },
     {
-      "id": "arena.north_haze",
+      "id": "arena.sunward_haze",
       "generation": 1,
       "shape": "sphere",
-      "world_to_local": [0.015625,0,0,0, 0,0.0625,0,0, 0,0,0.03125,0, 0.1875,-0.25,-2.875,1],
+      "world_to_local": [0.0142857,0,0,0, 0,0.0555556,0,0, 0,0,0.0142857,0, 1.1280116,-0.2777778,0.8531084,1],
       "density": 1.0,
-      "extinction_per_metre": 0.015,
-      "scattering_per_metre": [0.0132,0.0126,0.0115],
-      "phase_g": 0.05
+      "extinction_per_metre": 0.0042,
+      "scattering_per_metre": [0.0037,0.0026,0.0015],
+      "phase_g": 0.45
     }
   ]
 }

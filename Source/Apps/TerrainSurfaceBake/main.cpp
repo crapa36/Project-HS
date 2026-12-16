@@ -1,4 +1,5 @@
 #include "../AssetPipeline/action.hpp"
+#include "../Common/bake_product_inputs.hpp"
 #include "../Content/arena_layout_payload.hpp"
 
 #include <hs/asset_manifest/selected_generation.hpp>
@@ -40,6 +41,13 @@ constexpr std::string_view kAction = "render.terrain.surface";
 constexpr std::string_view kNamespace = "render/terrain/surface";
 constexpr std::string_view kMetadata = "render/terrain/arena_surface.rpkg";
 constexpr std::string_view kMetadataFile = "arena_surface.rpkg";
+constexpr std::string_view kProducerSources[]{
+    "Source/Apps/TerrainSurfaceBake/main.cpp",
+    "Source/RenderData/Private/terrain_surface.cpp",
+    "Source/RenderData/Public/hs/render_data/terrain_source_constants.hpp",
+    "Source/RenderData/Public/hs/render_data/terrain_surface.hpp",
+    "Source/RendererD3D12/Private/renderer_environment.cpp",
+    "Source/RendererD3D12/Private/renderer_terrain_bake.cpp"};
 
 void Require(bool condition, const std::string &message)
 {
@@ -146,7 +154,7 @@ bool Current(const fs::path &build, const ap::ActionSpec &spec)
 
 int main(int argc, char **argv)
 {
-    fs::path build, pointer;
+    fs::path source, build, pointer;
     bool gpu_validation = false;
     try
     {
@@ -157,7 +165,7 @@ int main(int argc, char **argv)
             if (argument == "--gpu-validation") { gpu_validation = true; continue; }
             const auto separator = argument.find('=');
             const auto name = argument.substr(0, separator);
-            Require(name == "--build-root" || name == "--generation",
+            Require(name == "--source-root" || name == "--build-root" || name == "--generation",
                 "Unknown terrain surface argument: " + std::string(name));
             const std::string key(name);
             Require(seen.emplace(key).second, "Duplicate terrain surface argument: " + key);
@@ -165,12 +173,15 @@ int main(int argc, char **argv)
             if (separator != std::string_view::npos) value = argument.substr(separator + 1);
             else { Require(i + 1 < argc, "Missing argument value: " + key); value = argv[++i]; }
             Require(!value.empty(), "Empty terrain surface argument: " + key);
-            if (name == "--build-root") build = value;
+            if (name == "--source-root") source = value;
+            else if (name == "--build-root") build = value;
             else pointer = value;
         }
-        Require(build.is_absolute() && pointer.is_absolute(),
-            "Terrain surface producer requires absolute build and generation paths");
+        Require(source.is_absolute() && build.is_absolute() && pointer.is_absolute(),
+            "Terrain surface producer requires absolute source/build/generation paths");
+        ap::RequireDirectory(source);
         ap::RequireDirectory(build);
+        source = fs::canonical(source);
         build = fs::canonical(build);
         hs::SelectedGeneration generation;
         Require(hs::LoadSelectedGeneration(pointer, generation));
@@ -183,15 +194,16 @@ int main(int argc, char **argv)
         const TerrainBc7Encoder encoder;
         spec.recipe_id = "project-hs.render.terrain-surface/native-seed-1-bc7-layout6-tiles-apron" + encoder.identity;
         spec.recipe_version = 6;
+        ap::UseSourceIdentity(spec, source, kProducerSources);
         fs::path layout_path;
         Require(generation.Require("game-data/arena-layout", layout_path));
         const auto layout_bytes = ap::ReadBytes(layout_path);
         Require(ap::Sha256Bytes(std::as_bytes(std::span(layout_bytes))) ==
                 generation.product_digests.at("game-data/arena-layout"), "Selected terrain arena layout digest mismatch");
         const auto arena = hs::content::DecodeArenaLayoutPayload(layout_bytes);
-        // The meadow surface uses only the extent. The manifest tracks changes of selected layout.
-        spec.inputs.push_back({"terrain-bake/arena-half-extent", pointer,
-            ap::Sha256Bytes(std::as_bytes(std::span(&arena.half_extent, 1)))});
+        const auto terrain = hs::BuildMeadowSurface(arena.half_extent).front();
+        spec.inputs.push_back({"terrain-bake/surface-instance", pointer,
+            hs::app::BakeInstanceDigest(std::span(&terrain, 1))});
         std::set<std::string> visited;
         std::vector<std::string> pending{
             "render/material/terrain.rpkg", "render/meadow_ground.rpkg",
@@ -222,7 +234,6 @@ int main(int argc, char **argv)
             return 0;
         }
 
-        const auto terrain = hs::BuildMeadowSurface(arena.half_extent).front();
         const auto action_directory = build / "Actions" / kNamespace;
         const auto stage = ap::CreateStage(action_directory);
         try

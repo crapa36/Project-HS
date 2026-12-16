@@ -14,8 +14,6 @@
 #include <utility>
 #include <vector>
 
-namespace hs { class GenerationFileLock; }
-
 namespace hs::asset_pipeline
 {
 namespace fs = std::filesystem;
@@ -56,8 +54,6 @@ struct UpstreamProduct
     std::string digest;
     std::uint64_t size{};
     fs::path result_path;
-    // Keeps the source ProductSet readable while any consumer retains this token.
-    std::shared_ptr<hs::GenerationFileLock> reader_lease;
 };
 
 struct ActionSpec
@@ -68,6 +64,7 @@ struct ActionSpec
     std::string namespace_path;
     std::vector<Input> inputs;
     std::vector<UpstreamProduct> upstream;
+    bool source_identity{};
 };
 
 class ActionResultSnapshot
@@ -89,7 +86,6 @@ class ActionResultSnapshot
                             UpstreamProduct &dependency, std::span<char> scratch = {}) const;
     [[nodiscard]] bool HasProduct(std::string_view product_id) const;
     [[nodiscard]] const Json &ProductMetadata(std::string_view product_id) const;
-    // dependency retains the ProductSet lease when product_path escapes this call.
     void ReadProduct(std::string_view product_id, UpstreamProduct &dependency,
                      fs::path &product_path) const;
     // Decode this owned buffer instead of reopening the verified product path.
@@ -102,7 +98,6 @@ class ActionResultSnapshot
     std::string namespace_path_;
     Json result_;
     std::map<std::string, std::size_t> product_indexes_;
-    std::shared_ptr<hs::GenerationFileLock> reader_lease_;
     void ResolveProduct(std::string_view product_id, UpstreamProduct &dependency,
                         fs::path &product_path) const;
 
@@ -142,7 +137,11 @@ class Sha256Stream
                                   const fs::path &path);
 [[nodiscard]] std::string ProductSetId(std::span<const Product> products);
 [[nodiscard]] std::string ActionKey(const ActionSpec &spec);
-[[nodiscard]] std::string_view ProducerRecipeIdentity();
+// Replaces the executable hash in the Action key with these sources. Bump recipe_version
+// when linked code outside the list changes the product. A source newer than the executable
+// is not the linked code, so the executable hash stays.
+void UseSourceIdentity(ActionSpec &spec, const fs::path &source_root,
+                       std::span<const std::string_view> sources);
 [[nodiscard]] Json ReadActionResult(const fs::path &build_root,
                                     std::string_view namespace_path,
                                     std::string_view product_id,

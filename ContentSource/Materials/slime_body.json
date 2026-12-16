@@ -15,9 +15,14 @@
       "default": 1
     },
     {
-      "id": "transmission_weight",
+      "id": "specular",
       "type": "float",
       "default": 0.5
+    },
+    {
+      "id": "transmission_weight",
+      "type": "float",
+      "default": 0.78
     },
     {
       "id": "ior",
@@ -28,9 +33,9 @@
       "id": "absorption_per_m",
       "type": "float3",
       "default": [
-        0.5,
-        0.5,
-        0.5
+        0.9,
+        0.9,
+        0.9
       ]
     },
     {
@@ -149,6 +154,12 @@
       }
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "basic",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -174,6 +185,10 @@
       },
       "opacity": {
         "node": "opacity",
+        "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
         "type": "float"
       }
     },

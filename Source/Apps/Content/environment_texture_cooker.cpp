@@ -64,6 +64,7 @@ std::vector<Group> Groups(const Json& j)
         const auto id = material.at("id").get<std::string>();
         if (id != "mesh_rock" && id != "mesh_bark" && id != "mesh_ground_detail") throw std::runtime_error("Unknown environment material " + id);
         Group group{id.substr(5)};
+        if (group.name == "rock") group.edge = 4096;
         for (const auto &page : j.at("baked_materials").at(group.name)) group.pages.push_back(page);
         if (group.name == "ground_detail" && group.pages.size() != 2)
             throw std::runtime_error("Expected two shared ground-detail atlas slices");
@@ -219,7 +220,7 @@ void CookRole(const std::filesystem::path& root,const std::filesystem::path& out
     const bool normal=role=="normal"||role=="detail_normal", color=role=="base_color";
     const bool rough=role=="surface_ra"||role=="roughness";
     const int edge=group.edge;
-    const int mips=group.foliage?6:(group.name=="terrain"?HS_TERRAIN_HISTOGRAM_MIPS:12);
+    const int mips=group.foliage?6:(group.name=="terrain"?HS_TERRAIN_HISTOGRAM_MIPS:(edge==4096?13:12));
     DirectX::ScratchImage array;
     Check(array.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM,edge,edge,group.pages.size(),mips),"Allocate environment array");
     std::memset(array.GetPixels(),0,array.GetPixelsSize());

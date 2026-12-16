@@ -10,6 +10,9 @@ struct GeometryErrorBounds
     double lower{}, upper{};
 };
 enum class GeometryErrorCheckMode { Normal, Exhaustive };
+// CoarseToFine bounds only the surviving coarse surface, for LODs that drop
+// whole elements and widen the rest to keep coverage.
+enum class GeometryErrorSides { Both, CoarseToFine };
 struct OpticalMaterialProfile
 {
     std::uint32_t compatibility_group{};
@@ -37,7 +40,7 @@ void IndexVertices(std::span<const render_data::ExpandedVertex> expanded,
 // field intact. Each material submesh is simplified independently.
 [[nodiscard]] std::vector<render_data::ExpandedVertex> SimplifySkinnedGeometry(
     const render_data::GeometryData &fine, float absolute_error);
-// Method ABI 1: symmetric material-aware distance to closed triangle
+// Method ABI 1: material-aware distance (symmetric unless CoarseToFine) to closed triangle
 // surfaces, with adaptive Lipschitz upper bounds (including degenerate faces).
 // ExpandedVertex::material_index may be a shader/atlas entry rather than the
 // actual MaterialDefinition identity. When supplied, material_mapping maps
@@ -47,5 +50,6 @@ void IndexVertices(std::span<const render_data::ExpandedVertex> expanded,
     std::span<const render_data::ExpandedVertex> coarse,
     std::span<const std::uint16_t> material_mapping = {},
     std::uint64_t refinement_budget = 4096,
-    GeometryErrorCheckMode checks = GeometryErrorCheckMode::Normal);
+    GeometryErrorCheckMode checks = GeometryErrorCheckMode::Normal,
+    GeometryErrorSides sides = GeometryErrorSides::Both);
 }

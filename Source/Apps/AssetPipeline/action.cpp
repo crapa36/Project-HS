@@ -14,6 +14,7 @@
 #else
 #include <cerrno>
 #include <fcntl.h>
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -68,6 +69,14 @@ void Require(bool condition, const std::string &message)
 #ifdef _WIN32
 auto ProcessId() { return GetCurrentProcessId(); }
 auto TickCount() { return GetTickCount64(); }
+bool ProcessAlive(unsigned long id)
+{
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, id);
+    if (!process) return GetLastError() != ERROR_INVALID_PARAMETER;
+    const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return alive;
+}
 #else
 auto ProcessId() { return getpid(); }
 auto TickCount()
@@ -75,6 +84,7 @@ auto TickCount()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+bool ProcessAlive(unsigned long id) { return kill(static_cast<pid_t>(id), 0) == 0 || errno != ESRCH; }
 #endif
 
 class Sha256
@@ -215,12 +225,6 @@ std::string EscapeDepfile(const fs::path &path)
     return escaped;
 }
 
-fs::path Utf8Path(std::string_view value)
-{
-    const auto *begin = reinterpret_cast<const char8_t *>(value.data());
-    return fs::path(std::u8string(begin, begin + value.size()));
-}
-
 bool IsDigest(std::string_view digest)
 {
     if (!digest.starts_with("sha256:") || digest.size() != 71)
@@ -267,9 +271,17 @@ void VerifyPublished(const fs::path &directory, std::span<const Product> expecte
 {
     RequireDirectory(directory);
     std::size_t count = 0;
-    for (const auto &entry : fs::directory_iterator(directory))
+    for (const auto &entry : fs::directory_iterator(NativeFilePath(directory)))
     {
-        RequireRegularFile(entry.path());
+        const auto name = entry.path().filename().string();
+        if (fs::is_directory(entry.symlink_status()))
+        {
+            Require(!IsReparsePoint(entry.path()), "reparse point is forbidden: " + (directory / name).string());
+            Require(name != ".leases" && !IsProductSetId(name),
+                    "unexpected hash or lease directory in Products: " + name);
+            continue;
+        }
+        RequireRegularFile(directory / name);
         ++count;
     }
     Require(count == expected.size(), "published ProductSet has unexpected files");
@@ -279,36 +291,6 @@ void VerifyPublished(const fs::path &directory, std::span<const Product> expecte
         Require(digest == product.digest && size == product.size,
                 "published ProductSet differs from expected bytes: " + product.filename);
     }
-}
-
-void Quarantine(const fs::path &published, const fs::path &build_root,
-                std::string_view namespace_path, std::string_view id)
-{
-    RequireDirectory(published);
-    const auto root = build_root / "CorruptProducts" / namespace_path;
-    MakeDirectory(root);
-    for (unsigned i = 0; i < 1024; ++i)
-    {
-        const auto target = root / (std::string(id) + "-" +
-            std::to_string(ProcessId()) + "-" +
-            std::to_string(TickCount()) + "-" + std::to_string(i));
-        RejectReparseAncestors(target);
-        if (fs::exists(target))
-            continue;
-        std::error_code error;
-#ifdef _WIN32
-        fs::rename(published, target, error);
-#else
-        if (renameat2(AT_FDCWD, published.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) != 0)
-            error = std::error_code(errno, std::generic_category());
-#endif
-        if (!error)
-            return;
-        Require(!fs::exists(published),
-                "cannot quarantine corrupt ProductSet: " + error.message());
-        Require(false, "ProductSet disappeared during quarantine");
-    }
-    Require(false, "cannot allocate ProductSet quarantine path");
 }
 
 } // namespace
@@ -464,9 +446,17 @@ const ProducerRecipe &CurrentProducerRecipe()
 }
 } // namespace
 
-std::string_view ProducerRecipeIdentity()
+void UseSourceIdentity(ActionSpec &spec, const fs::path &source_root,
+                       std::span<const std::string_view> sources)
 {
-    return CurrentProducerRecipe().identity;
+    const auto linked = fs::last_write_time(CurrentProducerRecipe().executable);
+    spec.source_identity = true;
+    for (const auto source : sources)
+    {
+        const auto path = source_root / source;
+        spec.inputs.push_back(HashInput("producer-source/" + std::string(source), path));
+        if (fs::last_write_time(path) > linked) spec.source_identity = false;
+    }
 }
 
 std::string ActionKey(const ActionSpec &spec)
@@ -477,7 +467,8 @@ std::string ActionKey(const ActionSpec &spec)
     hash.AddString(spec.action_id);
     hash.AddString(spec.recipe_id);
     hash.AddInteger(spec.recipe_version);
-    hash.AddString(CurrentProducerRecipe().identity);
+    hash.AddString(spec.source_identity ? std::string_view("source-identity")
+                                        : std::string_view(CurrentProducerRecipe().identity));
     hash.AddInteger(spec.inputs.size());
     for (const auto &input : spec.inputs)
     {
@@ -510,13 +501,7 @@ ActionResultSnapshot::ActionResultSnapshot(const fs::path &build_root,
     ValidateActionResult(result_, namespace_path_, product_indexes_);
     const auto &products = result_.at("products");
     Require(products.is_array() && !products.empty(),
-            "ActionResult has no ProductSet to lease");
-    const auto product_set_id = result_.at("product_set_id").get<std::string>();
-    const auto lease_path = build_root_ / "Products" / namespace_path_ /
-        ".leases" / (product_set_id + ".lock");
-    MakeDirectory(lease_path.parent_path());
-    reader_lease_ = std::make_shared<hs::GenerationFileLock>(
-        lease_path, hs::GenerationFileLock::Mode::Shared, true);
+            "ActionResult has no products");
 }
 
 std::string_view ActionResultSnapshot::ActionId() const
@@ -599,7 +584,8 @@ void AtomicPublishFile(const fs::path &temporary, const fs::path &destination)
     RequireRegularFile(temporary);
     RejectReparseAncestors(destination);
 #ifdef _WIN32
-    Require(MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
+    Require(MoveFileExW(NativeFilePath(temporary).c_str(), NativeFilePath(destination).c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0,
             "cannot atomically publish file: " + destination.string());
 #else
     fs::rename(temporary, destination);
@@ -611,15 +597,13 @@ void ActionResultSnapshot::ResolveProduct(std::string_view product_id,
                                        fs::path &product_path) const
 {
     const auto &product = ProductMetadata(product_id);
-    const auto id = result_.at("product_set_id").get<std::string>();
     const auto locator = product.at("locator").get<std::string>();
-    const auto expected = (fs::path("Products") / namespace_path_ / id /
+    const auto expected = (fs::path("Products") / namespace_path_ /
                            fs::path(locator).filename()).generic_string();
     Require(locator == expected, "upstream product locator mismatch");
     product_path = build_root_ / fs::path(locator);
     dependency = {std::string(product_id), product.at("digest").get<std::string>(),
-                  product.at("size").get<std::uint64_t>(), result_path_,
-                  reader_lease_};
+                  product.at("size").get<std::uint64_t>(), result_path_};
     Require(IsDigest(dependency.digest), "invalid upstream product digest");
 }
 
@@ -695,9 +679,21 @@ void AtomicWriteIfDifferent(const fs::path &path, std::string_view bytes)
     }
 }
 
+static void RemoveStagesOfDeadProcesses(const fs::path &actions)
+{
+    for (const auto &entry : fs::directory_iterator(NativeFilePath(actions)))
+    {
+        const auto name = entry.path().filename().string();
+        if (!name.starts_with(".stage-")) continue;
+        if (!ProcessAlive(std::stoul(name.substr(7))))
+            RemoveStage(actions / name);
+    }
+}
+
 fs::path CreateStage(const fs::path &actions)
 {
     MakeDirectory(actions);
+    RemoveStagesOfDeadProcesses(actions);
     for (unsigned i = 0; i < 1024; ++i)
     {
         const auto path = actions /
@@ -787,7 +783,6 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
     const auto products_root = build_root / "Products" / spec.namespace_path;
     MakeDirectory(actions);
     MakeDirectory(products_root);
-    const auto published = products_root / id;
     const auto result_path = actions / "result.json";
     if (fs::exists(result_path))
     {
@@ -802,7 +797,7 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
             for (std::size_t index = 0; index < products.size(); ++index)
             {
                 const auto &product = products[index];
-                const auto locator = (fs::path("Products") / spec.namespace_path / id /
+                const auto locator = (fs::path("Products") / spec.namespace_path /
                                       product.filename).generic_string();
                 const auto &entry = old_products[index];
                 Require(entry.at("logical_id") == product.logical_id &&
@@ -816,37 +811,34 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
             }
         }
     }
-    if (fs::exists(published))
+    bool current = false;
+    try
     {
-        try { VerifyPublished(published, products); }
-        catch (const std::exception &)
-        {
-            const auto product_set_lease = products_root / ".leases" / (id + ".lock");
-            hs::GenerationFileLock product_reader;
-            if (fs::exists(product_set_lease))
-            {
-                product_reader = hs::GenerationFileLock(product_set_lease,
-                    hs::GenerationFileLock::Mode::TryExclusive);
-                Require(product_reader.OwnsLock(),
-                        "product-set-in-use: cannot repair a ProductSet held by a reader");
-            }
-            Quarantine(published, build_root, spec.namespace_path, id);
-        }
+        VerifyPublished(products_root, products);
+        current = true;
     }
-    if (!fs::exists(published))
+    catch (const std::exception &)
     {
-        std::error_code error;
-#ifdef _WIN32
-        fs::rename(stage, published, error);
-#else
-        if (renameat2(AT_FDCWD, stage.c_str(), AT_FDCWD, published.c_str(), RENAME_NOREPLACE) != 0)
-            error = std::error_code(errno, std::generic_category());
-#endif
-        if (error)
+        current = false;
+    }
+    if (!current)
+    {
+        for (const auto &entry : fs::directory_iterator(NativeFilePath(products_root)))
         {
-            Require(fs::exists(published), "cannot publish ProductSet: " + error.message());
-            VerifyPublished(published, products);
+            const auto name = entry.path().filename().string();
+            if (fs::is_directory(entry.symlink_status()))
+            {
+                RejectReparseAncestors(products_root / name);
+                if (name == ".leases" || IsProductSetId(name))
+                    fs::remove_all(NativeFilePath(entry.path()));
+                continue;
+            }
+            RequireRegularFile(products_root / name);
+            if (!filenames.contains(name))
+                fs::remove(NativeFilePath(entry.path()));
         }
+        for (const auto &product : products)
+            AtomicPublishFile(stage / product.filename, products_root / product.filename);
     }
     std::set<fs::path> prerequisites{CurrentProducerRecipe().executable};
     for (const auto &input : inputs)
@@ -871,7 +863,8 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
         {"product_set_id", id},
         {"products", Json::array()},
     };
-    result["recipe_identity"] = CurrentProducerRecipe().identity;
+    if (!spec.source_identity)
+        result["recipe_identity"] = CurrentProducerRecipe().identity;
     for (const auto &input : inputs)
         result["inputs"].push_back({{"logical_id", input.logical_id},
                                      {"digest", input.digest}});
@@ -881,7 +874,7 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
              {"size", entry.size}});
     for (const auto &product : products)
     {
-        const auto locator = (fs::path("Products") / spec.namespace_path / id /
+        const auto locator = (fs::path("Products") / spec.namespace_path /
                               product.filename).generic_string();
         Json entry = {{"logical_id", product.logical_id},
                       {"locator", locator},

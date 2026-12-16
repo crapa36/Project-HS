@@ -13,6 +13,11 @@
       "id": "roughness_scale",
       "type": "float",
       "default": 1
+    },
+    {
+      "id": "specular",
+      "type": "float",
+      "default": 0.5
     }
   ],
   "textures": [],
@@ -102,6 +107,12 @@
       }
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "basic",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -127,6 +138,10 @@
       },
       "opacity": {
         "node": "coverage_float",
+        "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
         "type": "float"
       }
     }

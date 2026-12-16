@@ -120,7 +120,7 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
         const auto locator = product.at("locator").get<std::string>();
         const auto filename = fs::path(locator).filename().string();
         if (!found.insert(id).second ||
-            locator != (fs::path("Products") / spec.namespace_path / set_id / filename).generic_string())
+            locator != (fs::path("Products") / spec.namespace_path / filename).generic_string())
             return false;
         const auto path = build_root / fs::path(locator);
         if (!fs::exists(path))

@@ -15,6 +15,11 @@
       "default": 0.5
     },
     {
+      "id": "specular",
+      "type": "float",
+      "default": 0.5
+    },
+    {
       "id": "sss_weight",
       "type": "float",
       "default": 0.7
@@ -121,6 +126,12 @@
       }
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "basic",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -146,6 +157,10 @@
       },
       "opacity": {
         "node": "opacity",
+        "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
         "type": "float"
       }
     },

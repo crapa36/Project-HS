@@ -15,6 +15,11 @@
       "default": 1.0
     },
     {
+      "id": "specular",
+      "type": "float",
+      "default": 0.08
+    },
+    {
       "id": "tint",
       "type": "float3",
       "default": [
@@ -22,6 +27,16 @@
         1.0,
         1.0
       ]
+    },
+    {
+      "id": "water_roughness",
+      "type": "float",
+      "default": 0.05
+    },
+    {
+      "id": "film_roughness",
+      "type": "float",
+      "default": 0.25
     }
   ],
   "textures": [
@@ -311,6 +326,45 @@
       "field": "ao"
     },
     {
+      "id": "terrain_water",
+      "op": "terrain_field",
+      "type": "float",
+      "input": {
+        "node": "terrain_result",
+        "type": "terrain_result"
+      },
+      "field": "water"
+    },
+    {
+      "id": "water_roughness",
+      "op": "parameter",
+      "type": "float",
+      "name": "water_roughness"
+    },
+    {
+      "id": "film_roughness",
+      "op": "parameter",
+      "type": "float",
+      "name": "film_roughness"
+    },
+    {
+      "id": "coat_roughness",
+      "op": "lerp",
+      "type": "float",
+      "a": {
+        "node": "film_roughness",
+        "type": "float"
+      },
+      "b": {
+        "node": "water_roughness",
+        "type": "float"
+      },
+      "t": {
+        "node": "terrain_water",
+        "type": "float"
+      }
+    },
+    {
       "id": "normal_rnm",
       "op": "normal_rnm",
       "type": "float3",
@@ -472,6 +526,12 @@
       "type": "float"
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "material_closure",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -498,13 +558,34 @@
       "opacity": {
         "node": "material_opaque_opacity",
         "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
+        "type": "float"
+      }
+    },
+    {
+      "id": "water_closure",
+      "op": "coat_closure",
+      "type": "surface_closure",
+      "base": {
+        "node": "material_closure",
+        "type": "surface_closure"
+      },
+      "weight": {
+        "node": "terrain_water",
+        "type": "float"
+      },
+      "roughness": {
+        "node": "coat_roughness",
+        "type": "float"
       }
     }
   ],
   "outputs": {
     "surface": "typed_closure",
     "closure": {
-      "node": "material_closure",
+      "node": "water_closure",
       "type": "surface_closure"
     },
     "normal_space": "world"

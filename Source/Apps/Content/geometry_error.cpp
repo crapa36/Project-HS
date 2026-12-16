@@ -285,10 +285,11 @@ std::vector<SurfaceWitness> BuildSurfaceWitnesses(
     }
     return result;
 }
-GeometryErrorBounds MeasureGeometryError(std::span<const render_data::ExpandedVertex> fine,std::span<const render_data::ExpandedVertex> coarse,std::span<const std::uint16_t> material_mapping,std::uint64_t refinement_budget,GeometryErrorCheckMode checks) {
+GeometryErrorBounds MeasureGeometryError(std::span<const render_data::ExpandedVertex> fine,std::span<const render_data::ExpandedVertex> coarse,std::span<const std::uint16_t> material_mapping,std::uint64_t refinement_budget,GeometryErrorCheckMode checks,GeometryErrorSides sides) {
     const auto a=Surface(fine,material_mapping),b=Surface(coarse,material_mapping);Box box;for(const auto&t:a)for(auto p:t.p)box.Add(p);const double tolerance=std::sqrt(Norm2(box.hi-box.lo))*0.005;
-    const auto forward = Directed(a, b, tolerance, refinement_budget, checks);
     const auto reverse = Directed(b, a, tolerance, refinement_budget, checks);
+    if (sides == GeometryErrorSides::CoarseToFine) return reverse;
+    const auto forward = Directed(a, b, tolerance, refinement_budget, checks);
     return {std::max(forward.lower,reverse.lower),std::max(forward.upper,reverse.upper)};
 }
 } // namespace hs::geometry_content

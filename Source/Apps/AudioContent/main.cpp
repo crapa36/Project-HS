@@ -153,7 +153,8 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec, std::string
     verify("audio/release-pcm", "release_audio.pcm");
     verify("audio/release-identity", "release_audio.identity");
     std::ranges::sort(products, {}, &ap::Product::logical_id);
-    Require(ap::ProductSetId(products) == directory.filename().string(), "cached audio ProductSet identity changed");
+    Require(directory == build_root / "Products" / "audio",
+            "cached audio ProductSet identity changed");
     std::size_t count{};
     for (const auto &entry : fs::directory_iterator(directory))
     {

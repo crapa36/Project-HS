@@ -43,7 +43,7 @@ def paint_straw(x, y, grain, rng):
     compressed = y + .025*np.sin(15*x+11*y) + .019*np.sin(22*x-14*y)
     pockets = .043*np.sin(34*compressed)*np.cos(17*x-11*y)
     fibre_bed = (.5+.5*np.sin(287*compressed))**4
-    straw = np.array([.46,.306,.135]) + (pockets+.064*fibre_bed+grain*.42)[...,None]*[1,.79,.42]
+    straw = np.array([.37,.297,.178]) + (pockets+.064*fibre_bed+grain*.42)[...,None]*[1,.90,.66]
     height = pockets*.22 + .027*fibre_bed
 
     def lay_fibre(start_x, start_y, length, slope, turn, width, tone, depth):
@@ -63,7 +63,7 @@ def paint_straw(x, y, grain, rng):
         shadow = np.clip(1.36-np.abs(across-.48),0,1)*cap
         crest = np.clip(1-np.abs(across+.26)*2,0,1)
         groove = .5+.5*np.cos(7*across+.4*along)
-        colour = np.array([.79,.548,.257]) + (tone+.110*crest-.11*shadow-.033*groove)[...,None]*[1,.85,.54]
+        colour = np.array([.63,.530,.350]) + (tone+.110*crest-.11*shadow-.033*groove)[...,None]*[1,.91,.70]
         stripe = straw[top:bottom,left:right]
         stripe *= 1-.17*shadow[...,None]
         stripe += (colour-stripe)*rib[...,None]
@@ -111,7 +111,7 @@ def paint_straw(x, y, grain, rng):
     height[hemp_strip] = (.089*braid+.018*thread)[hemp_strip]
     stem_strip = (y>.77) & (y<.855)
     stem_grain = .063*np.cos(math.tau*(4*x+36*y))+.025*np.sin(214*y)+.40*grain
-    straw[stem_strip] = np.array([.86,.670,.349]) + stem_grain[stem_strip,None]*[1,.86,.60]
+    straw[stem_strip] = np.array([.69,.590,.400]) + stem_grain[stem_strip,None]*[1,.91,.72]
     height[stem_strip] = .24*stem_grain[stem_strip]
     ao = np.clip(.86+height*1.32,.78,.985)
     return straw, height, ao
@@ -160,9 +160,9 @@ def paint_field_materials(arrays, cell, gutter, rock):
     stone = rock['basecolor'][source_y,source_x,:3]/255 * [.64,.57,.49]
     fire = np.where((x < .445)[...,None], char, stone)
     char_height=np.where(floor,3*grit,-.175*cracks+.06*cinder)
-    # Broken highlights on individual needles give the spray texture at the player camera.
-    pine = np.zeros((*x.shape, 3)) + [.20, .30, .14]
-    pine += (.042*np.cos(18*x-5*y) + .026*np.sin(29*y+7*x) + grain)[...,None]
+    # Shaded inner needles fill the left edge and young tips the right, so each twig picks its age.
+    pine = np.array([.142,.178,.070]) + x[...,None]*[.128,.142,.075]
+    pine += (.018*np.cos(18*x-5*y) + .012*np.sin(29*y+7*x) + .6*grain)[...,None]
     needle_relief = np.zeros_like(x)
     for _ in range(320):
         root_x, root_y = rng.uniform(.07,.93), rng.uniform(.06,1.25)
@@ -172,7 +172,7 @@ def paint_field_materials(arrays, cell, gutter, rock):
         lateral = x-root_x-drift*along*(.75+.25*along)
         width = rng.uniform(.0018,.004)*np.clip(1.10-.58*along,.20,1)
         mask = np.clip(2.0*(1.0-np.abs(lateral)/width),0,1)*((along>0)&(along<1))
-        color = np.array([.39,.50,.20]) + rng.uniform(-.08,.12) + .045*(lateral>0)[...,None]
+        color = pine*(1.35+rng.uniform(-.25,.35)) + .02*(lateral>0)[...,None]
         pine += (color-pine)*mask[...,None]
         needle_relief = np.maximum(needle_relief,.075*mask)
     # Branches keep cooler midtones, letting light through the young margins.
@@ -192,8 +192,8 @@ def paint_field_materials(arrays, cell, gutter, rock):
     for i in range(104):
         u, v = rng.random(2)
         dx = (x-u+.5)%1-.5
-        length = rng.uniform(.013,.128)
-        width = rng.uniform(.0018,.0068 if i < 88 else .025)
+        length = rng.uniform(.04,.22)
+        width = rng.uniform(.0035,.011 if i < 84 else .040)
         dy = (bark_y-v-.038*dx-width*.25*np.sin(math.tau*13*x)+.5)%1-.5
         strip = np.clip((1-np.abs(dx)/length)*4,0,1)
         depth = rng.uniform(.38,1)
@@ -202,7 +202,7 @@ def paint_field_materials(arrays, cell, gutter, rock):
     paper = .037*np.sin(math.tau*(5*x+3*bark_y))+.036*np.cos(math.tau*(3*x-2*bark_y))
     fibres = .016*np.cos(math.tau*(56*x+3*bark_y+.21*np.sin(math.tau*7*bark_y)))
     patina = (.5+.5*np.sin(math.tau*(2*x+2*bark_y)))**4*(.5+.5*np.cos(math.tau*(3*x-bark_y)))
-    birch_bark = np.array([.75,.732,.683]) + (paper+fibres+grain*.51-.47*scar+.073*peel)[...,None]
+    birch_bark = np.array([.70,.682,.630]) + (paper+fibres+grain*.51-.56*scar+.073*peel)[...,None]
     birch_bark -= patina[...,None]*[.100,.083,.059]
     twig = np.clip((y-.831)/.027,0,1)
     twig_bark = np.array([.421,.359,.290]) + (paper+fibres*2+grain*.6-.11*scar)[...,None]

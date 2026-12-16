@@ -7,9 +7,12 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace hs::content
 {
@@ -20,7 +23,7 @@ namespace
 constexpr std::uint32_t kMagic = 0x4d455348;
 constexpr std::array names{"trunk_0", "trunk_1", "trunk_2", "leaf_0", "leaf_1",
     "leaf_2", "rock_0", "rock_1", "rock_2", "rock_3", "grass_0", "grass_1",
-    "grass_2", "grass_3", "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
+    "grass_2", "grass_3", "grass_4", "grass_5", "grass_6", "grass_7", "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
     "ground_leaves", "twig_cluster", "fence_short",
     "shrub_low", "stump_roots", "crate_intact", "crate_broken", "barrel_intact", "barrel_broken", "cart_broken", "fence_broken", "fence_splitrail", "sack_tied", "fallen_log", "rock_mossy", "waypost", "wicker_basket", "haystack", "spent_fire", "trailing_vine", "log_fresh", "log_rotten", "pine_field", "birch_field", "meadow_ground", "meadow_water"};
 struct CanopyGrid
@@ -131,6 +134,163 @@ struct CanopyGrid
     }
 };
 
+// Stores the middle and the root of the plant each vertex belongs to in the unused bone indices,
+// so a whole blade or flower leans as one. The encoding must match HsGrassPlant.
+void StoreGrassPlants(std::span<SkinnedVertex> vertices)
+{
+    std::map<std::array<float,3>, std::size_t> welded;
+    std::vector<std::size_t> parent(vertices.size());
+    const auto find = [&](std::size_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (std::size_t i = 0; i < vertices.size(); ++i)
+    {
+        parent[i] = welded.try_emplace(vertices[i].position, i).first->second;
+        if (i % 3 != 0) parent[find(i)] = find(i - i % 3);
+    }
+    struct Piece { std::array<float,3> center{}, root{0, INFINITY, 0}; float count{}; };
+    std::map<std::size_t, Piece> pieces;
+    for (std::size_t i = 0; i < vertices.size(); ++i)
+    {
+        auto &piece = pieces[find(i)];
+        if (vertices[i].position[1] < piece.root[1]) piece.root = vertices[i].position;
+        for (int j = 0; j < 3; ++j) piece.center[j] += vertices[i].position[j];
+        ++piece.count;
+    }
+    for (auto &[id, piece] : pieces)
+        for (auto &value : piece.center) value /= piece.count;
+    const auto grounded = [](const Piece &piece) { return piece.root[1] < 0.05f; };
+    std::vector<std::pair<std::array<float,3>, const Piece *>> stems;
+    for (const auto &[position, first] : welded)
+        if (const auto &piece = pieces.at(find(first)); grounded(piece)) stems.emplace_back(position, &piece);
+    std::map<std::size_t, const Piece *> plants;
+    for (const auto &[id, piece] : pieces)
+    {
+        auto &plant = plants[id] = &piece;
+        if (grounded(piece)) continue;
+        // Petals and leaves follow the stem they sit on.
+        float nearest = INFINITY;
+        for (const auto &[position, stem] : stems)
+        {
+            float distance{};
+            for (int j = 0; j < 3; ++j)
+            {
+                const float d = position[j] - piece.center[j];
+                distance += d * d;
+            }
+            if (distance < nearest) { nearest = distance; plant = stem; }
+        }
+    }
+    for (std::size_t i = 0; i < vertices.size(); ++i)
+        for (int j = 0; j < 4; ++j)
+        {
+            const auto &plant = *plants.at(find(i));
+            const float stored = std::round((j < 2 ? plant.center : plant.root)[j % 2 * 2] * 200.0f) + 1024.0f;
+            if (stored < 1.0f || stored > 2047.0f) throw std::runtime_error("Grass plant outside its patch.");
+            vertices[i].bone_indices[j] = static_cast<std::uint16_t>(stored);
+        }
+}
+
+using Position = std::array<float, 3>;
+
+struct MeshPieces
+{
+    std::vector<std::vector<std::uint32_t>> vertices;
+    std::vector<Position> centers, roots;
+};
+
+// Connected pieces (a blade, a petal, a floret) with their vertices in index-stream order.
+MeshPieces FindPieces(std::span<const Position> positions, std::span<const std::uint32_t> indices)
+{
+    std::vector<std::uint32_t> parent(positions.size());
+    std::map<Position, std::uint32_t> welded;
+    const auto find = [&](std::uint32_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    for (std::uint32_t i = 0; i < positions.size(); ++i) parent[i] = welded.try_emplace(positions[i], i).first->second;
+    for (std::size_t i = 0; i < indices.size(); i += 3)
+        for (std::size_t k = 1; k < 3; ++k) parent[find(indices[i + k])] = find(indices[i]);
+    MeshPieces pieces;
+    std::map<std::uint32_t, std::size_t> piece_of;
+    std::vector<bool> seen(positions.size());
+    for (const auto index : indices)
+    {
+        const auto [entry, added] = piece_of.try_emplace(find(index), pieces.vertices.size());
+        if (added) pieces.vertices.emplace_back();
+        if (!seen[index]) { seen[index] = true; pieces.vertices[entry->second].push_back(index); }
+    }
+    for (const auto &piece : pieces.vertices)
+    {
+        std::set<Position> unique;
+        for (const auto vertex : piece) unique.insert(positions[vertex]);
+        Position center{}, root{};
+        float low = INFINITY, rooted = 0.0f;
+        for (const auto &p : unique)
+        {
+            for (int j = 0; j < 3; ++j) center[j] += p[j] / static_cast<float>(unique.size());
+            low = std::min(low, p[1]);
+        }
+        for (const auto &p : unique)
+            if (p[1] <= low + 1e-3f)
+            {
+                for (int j = 0; j < 3; ++j) root[j] += p[j];
+                ++rooted;
+            }
+        for (auto &value : root) value /= rooted;
+        pieces.centers.push_back(center);
+        pieces.roots.push_back(root);
+    }
+    return pieces;
+}
+
+// Grass LODs keep a subset of the finer LOD's pieces and resize them
+// (create_environment_blender.py). Each finer vertex gets the offset to its
+// coarser shape; a dropped piece shrinks onto its root.
+// HsLodMorph decodes the offset within kLodMorphReach metres.
+constexpr float kLodMorphReach = 2.0f;
+
+std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const std::uint32_t> fine_indices,
+    std::span<const Position> coarse, std::span<const std::uint32_t> coarse_indices)
+{
+    const auto a = FindPieces(fine, fine_indices), b = FindPieces(coarse, coarse_indices);
+    constexpr auto none = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> match(b.vertices.size(), none);
+    std::vector<bool> used(a.vertices.size());
+    // Kept pieces share their centre exactly; re-placed petals and florets pair with a near piece of the same shape.
+    for (const float reach : {1e-3f, 0.2f})
+        for (std::size_t j = 0; j < b.vertices.size(); ++j)
+        {
+            if (match[j] != none) continue;
+            float best = reach * reach;
+            for (std::size_t i = 0; i < a.vertices.size(); ++i)
+            {
+                if (used[i] || a.vertices[i].size() != b.vertices[j].size()) continue;
+                float distance{};
+                for (int k = 0; k < 3; ++k) distance += (a.centers[i][k] - b.centers[j][k]) * (a.centers[i][k] - b.centers[j][k]);
+                if (distance < best) { best = distance; match[j] = i; }
+            }
+            if (match[j] != none) used[match[j]] = true;
+        }
+    std::vector<Position> morph(fine.size());
+    const auto offset = [&](std::uint32_t vertex, const Position &target) {
+        for (int k = 0; k < 3; ++k)
+        {
+            morph[vertex][k] = target[k] - fine[vertex][k];
+            if (std::abs(morph[vertex][k]) > kLodMorphReach) throw std::runtime_error("LOD morph exceeds its reach.");
+        }
+    };
+    for (std::size_t j = 0; j < b.vertices.size(); ++j)
+        if (match[j] != none)
+            for (std::size_t n = 0; n < b.vertices[j].size(); ++n)
+                offset(a.vertices[match[j]][n], coarse[b.vertices[j][n]]);
+    for (std::size_t i = 0; i < a.vertices.size(); ++i)
+        if (!used[i])
+            for (const auto vertex : a.vertices[i]) offset(vertex, a.roots[i]);
+    return morph;
+}
+
 void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path &output,
                   std::set<std::string> &found)
 {
@@ -221,6 +381,41 @@ void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path
                 grid.BendNormal(vertex);
             }
         }
+        const int lod = name.ends_with("_lod1") ? 1 : name.ends_with("_lod2") ? 2 : 0;
+        if (lod < 2 && base_name.starts_with("grass_"))
+        {
+            const auto coarse_name = base_name + "_lod" + std::to_string(lod + 1);
+            const auto coarse = std::ranges::find_if(meshes, [&](const nlohmann::json &mesh) { return mesh.at("name") == coarse_name; });
+            if (coarse == meshes.end()) throw std::runtime_error("Missing coarser LOD mesh: " + coarse_name);
+            const auto read_indices = [](const nlohmann::json &mesh) {
+                std::vector<std::uint32_t> result;
+                const auto count = mesh.at("vertices").size();
+                if (const auto found = mesh.find("indices"); found != mesh.end())
+                    for (const auto &index : *found)
+                    {
+                        if (!index.is_number_unsigned() || index.get<std::uint64_t>() >= count)
+                            throw std::runtime_error("Invalid environment index range: " + mesh.at("name").get<std::string>());
+                        result.push_back(index.get<std::uint32_t>());
+                    }
+                else
+                    for (std::uint32_t i = 0; i < count; ++i) result.push_back(i);
+                if (result.size() % 3 != 0)
+                    throw std::runtime_error("Invalid environment index count: " + mesh.at("name").get<std::string>());
+                return result;
+            };
+            std::vector<Position> fine, coarse_positions;
+            for (const auto &vertex : mesh_vertices) fine.push_back(vertex.position);
+            for (const auto &record : coarse->at("vertices"))
+                coarse_positions.push_back({record[0].get<float>(), record[1].get<float>(), record[2].get<float>()});
+            const auto morph = LodMorph(fine, read_indices(entry), coarse_positions, read_indices(*coarse));
+            // Grass keeps its plant in the bone indices, so the offset fills normalized weights.
+            for (std::size_t i = 0; i < mesh_vertices.size(); ++i)
+            {
+                auto &vertex = mesh_vertices[i];
+                for (int k = 0; k < 3; ++k) vertex.bone_weights[k + 1] = (morph[i][k] / kLodMorphReach + 1.0f) / 6.0f;
+                vertex.bone_weights[0] = 1.0f - vertex.bone_weights[1] - vertex.bone_weights[2] - vertex.bone_weights[3];
+            }
+        }
         if (indexed)
         {
             // Source-only compression: retain the existing expanded meshbin/GPU ABI and exact triangle order.
@@ -248,6 +443,9 @@ void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path
                 a.material_index != b.material_index || a.material_index != c.material_index)
                 throw std::runtime_error("Degenerate triangle or mixed triangle materials: " + name);
         }
+        if (name.starts_with("grass_") || name.starts_with("flower_") || name.starts_with("clover_") ||
+            name.starts_with("shrub_"))
+            StoreGrassPlants(mesh_vertices);
         const std::array<std::uint32_t,4> header{kMagic,1,static_cast<std::uint32_t>(mesh_vertices.size()),sizeof(SkinnedVertex)};
         std::ofstream file(asset_pipeline::NativeFilePath(output / ("environment_" + name + ".meshbin")), std::ios::binary);
         file.write(reinterpret_cast<const char *>(header.data()), sizeof(header));

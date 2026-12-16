@@ -15,6 +15,11 @@
       "default": 1.0
     },
     {
+      "id": "specular",
+      "type": "float",
+      "default": 0.18
+    },
+    {
       "id": "tint",
       "type": "float3",
       "default": [
@@ -401,6 +406,12 @@
       "type": "float"
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "material_closure",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -426,6 +437,10 @@
       },
       "opacity": {
         "node": "material_opaque_opacity",
+        "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
         "type": "float"
       }
     }

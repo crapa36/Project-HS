@@ -16,21 +16,27 @@
 namespace hs
 {
 inline constexpr std::uint32_t kEnvironmentLayoutAbi = 2;
-inline constexpr Float3 kEnvironmentSunDirection{-0.40f, -0.59f, -0.70136f};
-inline constexpr float kEnvironmentSunIlluminanceLux = 6000.0f;
+inline constexpr Float3 kEnvironmentSunDirection{0.6453f, -0.5878f, 0.4880f};
+inline constexpr float kEnvironmentSunIlluminanceLux = 7500.0f;
 
 [[nodiscard]] constexpr LightView EnvironmentSun() noexcept
 {
     LightView sun{};
     sun.direction = kEnvironmentSunDirection;
     sun.quantity = kEnvironmentSunIlluminanceLux;
-    sun.color = {1.0f, 0.88f, 0.70f};
+    sun.color = {1.0f, 0.80f, 0.42f};
     sun.stable_id = 0x48535f53554e0001ull;
     sun.type = LightType::Directional;
     sun.unit = LightUnit::Lux;
     sun.shadow_flags = kLightShadowRequested;
     return sun;
 }
+
+// Soil patches and worn path under the grass, matching the terrain material.
+struct GrassGround { float bare, path; };
+[[nodiscard]] GrassGround MeadowGrassGround(Float2 position, Float2 local, float landscape_scale) noexcept;
+// Positive where TerrainRoadMoisture floods the road mud.
+[[nodiscard]] float MeadowRoadMoisture(Float2 local) noexcept;
 
 struct EnvironmentStaticMember
 {

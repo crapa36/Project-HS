@@ -5,9 +5,12 @@
 #include <hs/asset_manifest/selected_generation.hpp>
 #include <hs/render_data/material_descriptor.hpp>
 #include <hs/render_data/material_schema.hpp>
+#include <hs/render_data/render_snapshot_values.hpp>
 
 #include <map>
+#include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace hs::app
 {
@@ -24,8 +27,7 @@ public:
         if (found == generation_.product_paths.end())
             throw std::runtime_error("Missing selected bake input: " + id);
         const auto &path = found->second;
-        // LoadSelectedGeneration admits Products/<namespace>/<ProductSet>/<filename>.
-        const auto owner = path.parent_path().parent_path().lexically_relative(products_root_);
+        const auto owner = path.parent_path().lexically_relative(products_root_);
         if (owner.empty() || *owner.begin() == ".." || owner == ".")
             throw std::runtime_error("Selected bake input lies outside build Products: " + id);
         const auto name = owner.generic_string();
@@ -48,6 +50,25 @@ private:
     const std::filesystem::path &manifest_;
     std::map<std::string, asset_pipeline::ActionResultSnapshot> receipts_;
 };
+
+// Covers the instance fields the GPU bakes read, as built by the running executable.
+inline std::string BakeInstanceDigest(std::span<const RenderInstance> instances)
+{
+    std::vector<std::byte> bytes;
+    const auto add = [&](const auto &...values) {
+        const auto append = [&](const auto &value) {
+            const auto view = std::as_bytes(std::span(&value, 1));
+            bytes.insert(bytes.end(), view.begin(), view.end());
+        };
+        (append(values), ...);
+    };
+    for (const auto &instance : instances)
+        add(instance.position.x, instance.position.y, instance.position.z, instance.yaw,
+            instance.scale.x, instance.scale.y, instance.scale.z, instance.color_rgba, instance.mesh,
+            instance.environment_seed, instance.environment_variant,
+            instance.asset_id.value, instance.material_id.value);
+    return asset_pipeline::Sha256Bytes(bytes);
+}
 
 // The capture programs replace the runtime raster shaders of authored materials.
 inline bool IsRuntimeSurfaceShaderDependency(std::string_view parent, std::string_view dependency)

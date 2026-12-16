@@ -10,7 +10,7 @@
   "source_primaries_policy": "authored_rec709_if_unspecified",
   "panorama_mapping": "longitude_atan2_z_x_latitude_acos_y",
   "radiance_scale": 2.495,
-  "orientation_y_degrees": 67.99,
+  "orientation_y_degrees": 177.2,
   "bake": {
     "cube_edge": 256,
     "ggx_samples": 1024

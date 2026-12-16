@@ -12,16 +12,17 @@
     {
       "id": "roughness_scale",
       "type": "float",
-      "default": 1.0
+      "default": 1.15
+    },
+    {
+      "id": "specular",
+      "type": "float",
+      "default": 0.09
     },
     {
       "id": "tint",
       "type": "float3",
-      "default": [
-        0.99,
-        0.90,
-        1.24
-      ]
+      "default": [0.62, 0.45, 0.62]
     },
     {
       "id": "opacity_scale",
@@ -31,16 +32,12 @@
     {
       "id": "transmission_weight",
       "type": "float",
-      "default": 0.45
+      "default": 1.0
     },
     {
       "id": "transmission_tint",
       "type": "float3",
-      "default": [
-        1.08,
-        1.15,
-        0.62
-      ]
+      "default": [2.30, 1.90, 0.70]
     }
   ],
   "textures": [
@@ -390,9 +387,9 @@
     },
     {
       "id": "material_ao",
-      "op": "constant",
+      "op": "context",
       "type": "float",
-      "value": 1.0
+      "name": "sampled_ao"
     },
     {
       "id": "material_tint",
@@ -458,6 +455,12 @@
       }
     },
     {
+      "id": "material_specular",
+      "op": "parameter",
+      "name": "specular",
+      "type": "float"
+    },
+    {
       "id": "material_closure",
       "op": "metallic_roughness_closure",
       "type": "surface_closure",
@@ -483,6 +486,10 @@
       },
       "opacity": {
         "node": "material_scaled_opacity",
+        "type": "float"
+      },
+      "specular": {
+        "node": "material_specular",
         "type": "float"
       }
     },

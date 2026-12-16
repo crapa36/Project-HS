@@ -111,35 +111,13 @@ def build_lods():
     # Game-ready LODs preserve UV0 and tangent-space bake correspondence.
     for base in [o for o in SC.objects if o.type=='MESH' and o.name.startswith(('trunk_','leaf_','rock_','grass_')) and '_lod' not in o.name]:
         base.location=(0,0,0)
-        if base.name.startswith('grass_'):
+        if base.name.startswith(('grass_','trunk_','leaf_')):
             for level in (1, 2):
                 SC.objects[f'{base.name}_lod{level}'].location = base.location
             continue
         for level,ratio in [(1,.50),(2,.20)]:
             ob=base.copy();ob.data=base.data.copy();ob.name=base.name+'_lod'+str(level);SC.collection.objects.link(ob)
-            if base.name.startswith(('leaf','trunk')):
-                # Remove complete independent curved cards, retaining atlas UVs. A
-                # spatially distributed subset avoids intersections and giant holes.
-                import bmesh
-                bm=bmesh.new();bm.from_mesh(ob.data);visited=set();components=[]
-                for v in bm.verts:
-                    if v in visited:continue
-                    todo=[v];visited.add(v);verts=[]
-                    while todo:
-                        item=todo.pop();verts.append(item)
-                        for edge in item.link_edges:
-                            other=edge.other_vert(item)
-                            if other not in visited:visited.add(other);todo.append(other)
-                    components.append(verts)
-                remove=[]
-                for i,verts in enumerate(components):
-                    if base.name.startswith('trunk'):
-                        drop=len(verts)<36 and (level==2 or i%2==0)
-                    else:drop=((i*2654435761)&0xffff)/65536 >= ratio
-                    if drop:remove.extend(verts)
-                bmesh.ops.delete(bm,geom=remove,context='VERTS');bm.to_mesh(ob.data);bm.free()
-            else:
-                mod=ob.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True;apply_modifier(ob,mod.name)
+            mod=ob.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True;apply_modifier(ob,mod.name)
     # Conservative simple contact proxies, exported in metres at the same pivots.
     for name in ['trunk_'+str(i) for i in range(3)]+['rock_'+str(i) for i in range(4)]:
         if name.startswith('trunk'):

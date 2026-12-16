@@ -12,6 +12,7 @@
 #include <hs/render_data/scene_probe_revision.hpp>
 #include <hs/render_data/scene_probe.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -39,6 +40,20 @@ constexpr std::string_view kAction = "render.lighting.scene-probes-baked";
 constexpr std::string_view kNamespace = "render/lighting/scene-probes-baked";
 constexpr std::string_view kProduct = "render/lighting/local_probes.spkg";
 constexpr std::string_view kFilename = "local_probes.spkg";
+constexpr std::string_view kProducerSources[]{
+    "Source/Apps/Common/bake_product_inputs.hpp",
+    "Source/Apps/SceneProbeBake/main.cpp",
+    "Source/RenderData/Private/scene_probe.cpp",
+    "Source/RenderData/Private/scene_probe_grid_bake.cpp",
+    "Source/RenderData/Public/hs/render_data/scene_probe.hpp",
+    "Source/RenderData/Public/hs/render_data/scene_probe_grid_bake.hpp",
+    "Source/RenderData/Public/hs/render_data/terrain_source_constants.hpp",
+    "Source/RendererD3D12/Private/renderer_local_probe.cpp",
+    "Source/RendererD3D12/Private/renderer_local_probe.hpp",
+    "Source/RendererD3D12/Private/renderer_local_probe_draws.hpp",
+    "Source/RendererD3D12/Private/renderer_local_probe_runtime.cpp",
+    "Source/RendererD3D12/Private/renderer_local_probe_runtime.hpp",
+    "Source/RendererD3D12/Private/renderer_probe_grid_storage.hpp"};
 
 void Require(bool value, const std::string &message) { if (!value) throw std::runtime_error(message); }
 
@@ -64,6 +79,7 @@ bool Current(const fs::path &build, const ap::ActionSpec &spec,
 }
 
 std::vector<std::byte> BakeSceneProbe(SelectedGeneration &&generation,
+    const std::shared_ptr<const StaticRenderScene> &scene, const LightView &sun,
     const std::filesystem::path &artifacts, std::uint32_t maximum_cube_views,
     std::uint32_t maximum_iterations, double absolute_tolerance, double relative_tolerance)
 {
@@ -76,9 +92,6 @@ std::vector<std::byte> BakeSceneProbe(SelectedGeneration &&generation,
     config.foliage_quality = GraphicsQuality::Ultra;
     config.texture_quality = GraphicsQuality::Ultra;
     config.geometry_quality = GraphicsQuality::Ultra;
-    constexpr std::uint64_t kDefaultGameplaySeed = 1;
-    const auto scene = app::WorldTransportScene(generation, kDefaultGameplaySeed);
-    if (!scene) throw std::runtime_error("Scene probe world transport scene is empty");
     config.content_generation_id = std::move(generation.id);
     config.product_paths = std::move(generation.product_paths);
     config.product_digests = std::move(generation.product_digests);
@@ -86,7 +99,6 @@ std::vector<std::byte> BakeSceneProbe(SelectedGeneration &&generation,
         std::make_shared<const SelectedGeneration>(std::move(generation));
     TaskSystem workers(4);
     config.task_system = &workers;
-    const auto sun = EnvironmentSun();
     std::vector<std::byte> bytes;
     if (auto baked = D3D12Renderer::BakeSceneProbePackage(std::move(config), scene, sun, bytes, maximum_cube_views,
         {maximum_iterations, absolute_tolerance, relative_tolerance}); !baked)
@@ -156,6 +168,7 @@ int ProduceSceneProbe(int argc, char **argv)
         spec.namespace_path = kNamespace;
         spec.recipe_id = "project-hs.render.scene-probes/native-irradiance-grid";
         spec.recipe_version = 7;
+        ap::UseSourceIdentity(spec, source, kProducerSources);
         // The bake layout is an explicit byte input. Its logical product id is
         // also the final baked product id, so it must not be represented as
         // an upstream product of this Action.
@@ -184,6 +197,15 @@ int ProduceSceneProbe(int argc, char **argv)
         spec.inputs.push_back({"scene-probe/source", source_path,
             ap::Sha256Bytes(std::as_bytes(std::span(source_bytes.data(), source_bytes.size())))});
         spec.inputs.push_back(ap::HashInput("scene-probe/schema", source / "Schemas/scene_probe.schema.json"));
+
+        constexpr std::uint64_t kDefaultGameplaySeed = 1;
+        const auto scene = app::WorldTransportScene(generation, kDefaultGameplaySeed);
+        if (!scene) throw std::runtime_error("Scene probe world transport scene is empty");
+        const auto sun = EnvironmentSun();
+        const std::array sun_values{sun.direction.x, sun.direction.y, sun.direction.z, sun.quantity,
+            sun.color.x, sun.color.y, sun.color.z};
+        spec.inputs.push_back({"scene-probe/instances", pointer, app::BakeInstanceDigest(scene->instances)});
+        spec.inputs.push_back({"scene-probe/sun", pointer, ap::Sha256Bytes(std::as_bytes(std::span(sun_values)))});
 
         hs::app::BakeProductInputs inputs(build, generation, pointer);
         std::set<std::string> closure;
@@ -214,7 +236,7 @@ int ProduceSceneProbe(int argc, char **argv)
         const auto stage = ap::CreateStage(action_directory);
         try
         {
-            const auto baked_bytes = BakeSceneProbe(std::move(generation), action_directory,
+            const auto baked_bytes = BakeSceneProbe(std::move(generation), scene, sun, action_directory,
                 maximum_cube_views, static_cast<std::uint32_t>(iteration_limit), abs_tolerance, rel_tolerance);
             const auto baked = rd::ReadSceneProbePackage(baked_bytes, MakeAssetId(kProduct));
             Require(baked.payload == rd::SceneProbePayload::Baked && baked.description.grid.NodeCount() &&

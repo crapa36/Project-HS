@@ -31,7 +31,7 @@ land=source['landform']
 southern_shoulders=[(*r['center_xz_m'],*r['radii_xz_m'],r['rise_m']) for r in land['southern_shoulders']]
 northern_shoulders=[(*r['center_xz_m'],*r['radii_xz_m'],r['rise_m']) for r in land['northern_shoulders']]
 north_rise_start,north_rise_end=land['northern_road_rise_z_m']
-base_bound=sum(land['amplitudes_m'])+max(r[4] for r in southern_shoulders+northern_shoulders)+.025+128/height_quantization
+base_bound=sum(land['amplitudes_m'])+max(r[4] for r in southern_shoulders+northern_shoulders)+.22+128/height_quantization
 ground_bound=base_bound+max(r['depth'] for r in records)*max(1.22,relief['rut_bank_scale'])
 ground_bound_text=f'{(math.ceil(ground_bound*1_000_000)+1)/1_000_000:.6f}'
 terrain_metadata=json.loads(TERRAIN_SOURCE.read_text())['terrain']
@@ -217,7 +217,7 @@ def meadow_road_distance(x,z):
     distance=abs(across)-1.35
     if across>0:
         trail=abs(z-(.5*x+1.05*math.sin(.13*x)))
-        distance=min(distance,.90*trail+.34)
+        distance=min(distance,.90*trail-1.20)
     return distance
 def meadow_worn_ground_distance(x,z):
     distance=meadow_road_distance(x,z)
@@ -255,17 +255,50 @@ def meadow_wetness(x,z):
     ids=contact_tiles.get((math.floor(x/10),math.floor(z/10)),())
     return max((max(0,1-shape(records[i],x,z)/2.5) for i in ids if records[i]['fill']>0), default=0.0)
 def meadow_blend(x,z): return smoothstep(0,1.5,12-max(abs(x),abs(z)))
+def seeded_gradient_noise(x,y,seed):
+    # Port of SeededGradientNoise in terrain_ground_abi.hlsli.
+    ix=math.floor(x);iy=math.floor(y);fx=x-ix;fy=y-iy
+    ux=fx*fx*fx*(fx*(fx*6-15)+10);uy=fy*fy*fy*(fy*(fy*6-15)+10)
+    y0=terrain_hash(u32(int(iy)))^seed;y1=terrain_hash(u32(int(iy)+1))^seed
+    def gradient(key,dx,dy):
+        h=terrain_hash(u32(key));return ((h&0xffff)/32767.5-1)*dx+((h>>16)/32767.5-1)*dy
+    x0=u32(int(ix));x1=u32(int(ix)+1)
+    bottom=gradient(x0^y0,fx,fy)+(gradient(x1^y0,fx-1,fy)-gradient(x0^y0,fx,fy))*ux
+    top=gradient(x0^y1,fx,fy-1)+(gradient(x1^y1,fx-1,fy-1)-gradient(x0^y1,fx,fy-1))*ux
+    return max(-1.0,min(1.0,(bottom+(top-bottom)*uy)*2.55))
+def wheel_tracks(offset,along,key):
+    # Port of TerrainWheelTracks.
+    untouched=1.0
+    for lane in range(4):
+        row=key+3.7*lane
+        centre=.12*(lane-1.5)+.14*seeded_gradient_noise(along/4.3,row,7001)+.05*seeded_gradient_noise(along/1.1,row,7003)
+        width=.24+.10*seeded_gradient_noise(along/1.3,row,7013)
+        used=smoothstep(-.45,.20,seeded_gradient_noise(along/3.1,row,7027)+(.35 if lane in (1,2) else 0))
+        untouched*=1-used*smoothstep(0,width,width-abs(offset-centre))
+    return 1-untouched
 def meadow_cart_wear(x,z):
+    # Port of TerrainRoadRuts.
     if max(abs(x),abs(z))>12:return 0.0
-    center=cart(z)
-    wave=center/6.5
+    across=x-cart(z)
+    wave=math.sin(z*.085)
     half_axle=.82*math.sqrt(1+.5525**2*(1-wave*wave))
-    a=abs(abs(x-center)-half_axle)
-    return max(0.0,min(1.0,1-a/.35))
+    ragged=.07*seeded_gradient_noise(x/.45,z/.45,7039)+.03*seeded_gradient_noise(x/.15,z/.15,7043)
+    ruts=wheel_tracks(abs(across)-half_axle+ragged,z,.5 if across<0 else 20.5)
+    if across<=0:return ruts
+    trail=abs(.90*(z-(.5*x+1.05*math.sin(.13*x))))
+    return max(ruts,wheel_tracks(trail-.82+ragged,x,40.5)*smoothstep(.1,.9,across))
 def meadow_walk_wear(x,z):
     if max(abs(x),abs(z))>12:return 0.0
     return .5*smoothstep(-7,-5,z)*(1-smoothstep(-1,1,z))*max(0.0,min(1.0,1-abs(x-(cart(z)-1.85))/.7))
 def meadow_pressed(x,z): return max(meadow_cart_wear(x,z),meadow_walk_wear(x,z))
+
+def road_depression(x,z):
+    across=x-cart(z)
+    value=.22*(1-smoothstep(.45,2.55,abs(across)-1.35))
+    if across>0:
+        trail=abs(z-(.5*x+1.05*math.sin(.13*x)))
+        value=max(value,.15*(1-smoothstep(.40,2.20,.90*trail-1.20)))
+    return value
 
 def shoulder_height(shoulders, x, z):
     return max(rise*max(0,1-((x-cx)/rx)**2-((z-cz)/rz)**2)**2
@@ -282,7 +315,7 @@ def landscape_height(x,z):
     # Beyond the boundary trees, the road follows the same rise as the shoulders.
     north_blend=max(smoothstep(2.5,11.0,road_distance),smoothstep(north_rise_start,north_rise_end,z))
     vista=north_blend*shoulder_height(northern_shoulders,x,z)
-    return grade+(1-road)*banks+.025*road+max(verge,vista)
+    return grade+(1-road)*banks+max(verge,vista)
 
 def build_base_height_grid():
     grid=np.array([[round(height_quantization*landscape_height(x,z)) for x in axis] for z in axis],dtype=np.int16)
@@ -324,6 +357,8 @@ def build_base_height_grid():
             grid[iz+16,ix+16]=quantized
     return grid
 
+def graded(x,z): return base(x,z)-road_depression(x,z)
+
 @lru_cache(maxsize=262144)
 def height(x,z,nearby=None):
     bank=cut=0.0
@@ -332,7 +367,7 @@ def height(x,z,nearby=None):
         u,v=shape_coordinates(r,x,z)
         q=u*u+v*v
         bank=max(bank,ridge(r,u,v,q));cut=max(cut,depth(r,x,z,q))
-    return base(x,z)+bank-cut
+    return graded(x,z)+bank-cut
 def basin_point(r,u,v):
     if r['kind']==0:
         bend,width=rut_warp(r,v);u=u*width+bend
@@ -416,6 +451,7 @@ packed_height_words=[height_samples[i] | (height_samples[i+1]<<16)
 packed_height_cpp=',\n'.join(f'  0x{value:08X}u' for value in packed_height_words)
 cpp='''#pragma once
 // Generated by Tools/art/meadow/generate_surface.py from the authored meadow records.
+#include <hs/render_data/material_noise.hpp>
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <array>
 #include <algorithm>
@@ -491,6 +527,17 @@ inline float MeadowRutBank(const MeadowDepression& r, Float2 local, float q) noe
  const float t=1-radial*radial,rim=t*t;
  return r.depth*BANKf*rim*(.08f+.65f*clod+.12f*broad)*(.45f+.55f*outer);
 }
+inline float MeadowCartCenter(float z) noexcept { return std::sin(z*.085f)*6.5f; }
+inline float MeadowRoadDepression(Float2 p) noexcept {
+ const auto smooth=[](float a,float b,float x){float t=std::clamp((x-a)/(b-a),0.0f,1.0f);return t*t*(3-2*t);};
+ const float across=p.x-MeadowCartCenter(p.y);
+ float dep=0.22f*(1-smooth(.45f,2.55f,std::abs(across)-1.35f));
+ if(across>0){
+  const float trail=std::abs(p.y-(.5f*p.x+1.05f*std::sin(.13f*p.x)));
+  dep=std::max(dep,0.15f*(1-smooth(.40f,2.20f,.90f*trail-1.20f)));
+ }
+ return dep;
+}
 inline float MeadowGroundHeight(Float2 p) noexcept {
  static constexpr std::array<std::uint32_t,256> ranges{TILE_WORDS};
  const int x=std::clamp(int(std::floor(p.x*.1f))+8,0,15),z=std::clamp(int(std::floor(p.y*.1f))+8,0,15);
@@ -503,7 +550,7 @@ inline float MeadowGroundHeight(Float2 p) noexcept {
   b=std::max(b,MeadowRutBank(r,local,q));
   if(q<1)d=std::max(d,r.depth*(1-q)*(1-q)*(1+.22f*std::clamp((p.y-r.z)/r.rz,-1.0f,1.0f)));
  }
- return MeadowBaseHeight(p)+b-d;
+ return MeadowBaseHeight(p)-MeadowRoadDepression(p)+b-d;
 }
 inline float MeadowWetness(Float2 p) noexcept {
  float w=0; for(const auto&r:kMeadowDepressions)if(r.fill>0)w=std::max(w,std::clamp(1-MeadowDepressionQ(r,p)/2.5f,0.0f,1.0f)); return w;
@@ -525,14 +572,13 @@ WATER_BOUNDS
  }
  return nearest;
 }
-inline float MeadowCartCenter(float z) noexcept { return std::sin(z*.085f)*6.5f; }
 inline float MeadowWornGroundCoverage(Float2 p,float edge=0) noexcept {
  const auto smooth=[](float a,float b,float x){float t=std::clamp((x-a)/(b-a),0.0f,1.0f);return t*t*(3-2*t);};
  const float across=p.x-MeadowCartCenter(p.y);
  float distance=std::abs(across)-1.35f;
  if(across>0) {
   const float trail=std::abs(p.y-(.5f*p.x+1.05f*std::sin(.13f*p.x)));
-  distance=std::min(distance,.90f*trail+.34f);
+  distance=std::min(distance,.90f*trail-1.20f);
  }
  const float limit=std::max(2.3f,1.92f-edge+.27f),limit_sq=limit*limit;
  float nearest_sq=limit_sq;
@@ -542,11 +588,7 @@ inline float MeadowWornGroundCoverage(Float2 p,float edge=0) noexcept {
 }
 inline float MeadowWalkCenter(float z) noexcept { return MeadowCartCenter(z)-1.85f; }
 inline float MeadowCartWear(Float2 p) noexcept {
- if(!MeadowContains(p))return 0;
- const float center=MeadowCartCenter(p.y),wave=center/6.5f;
- const float half_axle=.82f*std::sqrt(1+.5525f*.5525f*(1-wave*wave));
- const float a=std::abs(std::abs(p.x-center)-half_axle);
- return std::clamp(1-a/.35f,0.0f,1.0f);
+ return MeadowContains(p) ? render_data::terrain_ground::TerrainRoadRuts(p.x,p.y) : 0.0f;
 }
 inline float MeadowWalkWear(Float2 p) noexcept {if(!MeadowContains(p))return 0;const float start=std::clamp((p.y+7)*.5f,0.0f,1.0f),end=std::clamp((p.y+1)*.5f,0.0f,1.0f);return .5f*start*start*(3-2*start)*(1-end*end*(3-2*end))*std::clamp(1-std::abs(p.x-MeadowWalkCenter(p.y))/.7f,0.0f,1.0f);}
 inline float MeadowPressed(Float2 p) noexcept {return std::max(MeadowCartWear(p),MeadowWalkWear(p));}
@@ -602,6 +644,15 @@ float MeadowBaseHeight(float2 p){
  return h00+(h10-h00)*f.x+(h01-h00)*f.y+(h11-h10-h01+h00)*min(f.x,f.y);
 }
 static const uint MeadowContactRanges[256]={TILE_WORDS};
+float MeadowRoadDepression(float2 p){
+ float across=p.x-sin(p.y*.085)*6.5;
+ float dep=0.22*(1-smoothstep(.45,2.55,abs(across)-1.35));
+ if(across>0){
+  float trail=abs(p.y-(.5*p.x+1.05*sin(.13*p.x)));
+  dep=max(dep,0.15*(1-smoothstep(.40,2.20,.90*trail-1.20)));
+ }
+ return dep;
+}
 float MeadowGroundHeight(float2 p){
  int2 tile=clamp(int2(floor(p*.1))+8,0,15);
  uint range=MeadowContactRanges[tile.y*16+tile.x];
@@ -613,7 +664,7 @@ float MeadowGroundHeight(float2 p){
   b=max(b,MeadowRutBank(r,local,q));
   if(q<1)d=max(d,r.depth*(1-q)*(1-q)*(1+.22*clamp((p.y-r.z)/r.rz,-1,1)));
  }
- return MeadowBaseHeight(p)+b-d;
+ return MeadowBaseHeight(p)-MeadowRoadDepression(p)+b-d;
 }
 #endif
 '''.replace('COUNT',str(len(records))).replace('ROWS',record_rows(record_fields))
@@ -637,19 +688,12 @@ float MeadowWornGroundCoverage(float2 p,float edge){
  float distance=abs(across)-1.35;
  if(across>0){
   float trail=abs(p.y-(.5*p.x+1.05*sin(.13*p.x)));
-  distance=min(distance,.90*trail+.34);
+  distance=min(distance,.90*trail-1.20);
  }
  float limit=max(2.3,1.92-edge+.27),limit_sq=limit*limit,nearest_sq=limit_sq;
  [unroll]for(uint i=0;i<PATCHSIZE;++i){float2 d=(p-MeadowWornGrounds[i].xy)*MeadowWornGrounds[i].zw;float d2=dot(d,d);if(d2<nearest_sq)nearest_sq=d2;}
  if(nearest_sq<limit_sq)distance=min(distance,sqrt(nearest_sq)+.16*sin(2.95*p.x+1.27*p.y)+.11*sin(3.2*p.y-.9*p.x));
  return 1-smoothstep(.95,1.92,distance+edge);
-}
-float MeadowCartWear(float2 p){
- if(any(abs(p)>12))return 0.0;
- const float wave=sin(p.y*.085),center=wave*6.5;
- const float half_axle=.82*sqrt(1+.5525*.5525*(1-wave*wave));
- const float a=abs(abs(p.x-center)-half_axle);
- return saturate(1-a/.35);
 }
 float MeadowWalkWear(float2 p){if(any(abs(p)>12))return 0;return .5*smoothstep(-7,-5,p.y)*(1-smoothstep(-1,1,p.y))*saturate(1-abs(p.x-(sin(p.y*.085)*6.5-1.85))/.7);}
 #endif
@@ -677,7 +721,7 @@ def vertex(x,z,y=None,normal=None):
  tx=normal[1];ty=-normal[0];l=math.sqrt(tx*tx+ty*ty)
  wet=meadow_wetness(x,z) if ground_vertex else 0
  # Bias the signed relief in metres so the page baker can retain its [0, 1] UV range.
- relief_control=.5+y-base(x,z) if ground_vertex else 0
+ relief_control=.5+y-graded(x,z) if ground_vertex else 0
  return (x,y,z,*normal,wet,relief_control,tx/l,ty/l,0,-1,0)
 def water_triangle_cooks(pts):
  # Match the source's native float32 positions and the cooker's cross-product gate.
@@ -879,11 +923,16 @@ def boundary(leaf, maps):
          [point(a+size,t) for t in reversed(right[bisect_right(right,b):bisect_right(right,b+size)])]+
          [point(t,b) for t in reversed(bottom[bisect_right(bottom,a):bisect_right(bottom,a+size)])])
 
+def crosses_verge(x0,z0,x1,z1):
+    values=[road_depression(x0+(x1-x0)*i/4,z0+(z1-z0)*j/4) for i in range(5) for j in range(5)]
+    return max(values)-min(values)>.002
+
 def outer_cells():
     cells=[]
     def divide(x0,z0,x1,z1,nearby):
         nearby=[box for box in nearby if overlaps(box,x0,z0,x1,z1)]
-        if not nearby or max(x1-x0,z1-z0)<=.125:
+        size=max(x1-x0,z1-z0)
+        if size<=.125 or not nearby and (size<=1 or not crosses_verge(x0,z0,x1,z1)):
             cells.append((x0,z0,x1,z1,bool(nearby)))
         elif x1-x0>z1-z0:
             mid=(x0+x1)/2
@@ -994,7 +1043,7 @@ header = ROOT/'Source/Presentation/Public/hs/presentation/meadow_surface.hpp'
 cpp = cpp.replace('WATER_BOUNDS', water_bounds_rows(water_mesh['vertices']))
 def write_changed(path, contents):
     if not path.exists() or path.read_text()!=contents:
-        path.write_text(contents)
+        path.write_text(contents, newline='\n')
 
 write_changed(terrain_constants_path,terrain_constants)
 write_changed(OUT/'meadow_surface.json',json.dumps(source,indent=2)+'\n')

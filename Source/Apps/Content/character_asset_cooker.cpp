@@ -649,7 +649,7 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
         }
     }
 
-    // Ground the retargeted archer using its skinned support surface, rather
+    // Ground the retargeted archer using its lowest skinned body point, rather
     // than the pelvis height. Do not apply this to authored slime hops.
     std::vector<const hs::SkinnedVertex *> support_vertices;
     double bind_floor = std::numeric_limits<double>::max();
@@ -658,16 +658,9 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
         for (const auto &vertex : output.vertices)
         {
             const auto &material = output.materials[vertex.material_index].name;
-            if (material != "Bow_MAT" && material != "Arrow_MAT")
-                bind_floor = std::min(bind_floor, static_cast<double>(vertex.position[1]));
-        }
-        for (const auto &vertex : output.vertices)
-        {
-            const auto &material = output.materials[vertex.material_index].name;
-            if (material != "Bow_MAT" && material != "Arrow_MAT" &&
-                (clip == hs::CharacterAnimationClip::Death ||
-                 vertex.position[1] <= bind_floor + 0.12))
-                support_vertices.push_back(&vertex);
+            if (material == "Bow_MAT" || material == "Arrow_MAT") continue;
+            bind_floor = std::min(bind_floor, static_cast<double>(vertex.position[1]));
+            support_vertices.push_back(&vertex);
         }
         if (support_vertices.empty() || !std::isfinite(bind_floor))
             throw std::runtime_error("Archer animation has no body support vertices");
@@ -678,7 +671,10 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
     std::vector<FbxAMatrix> skin_matrices(model_bones.size());
     std::vector<FbxAMatrix> current_globals(model_bones.size());
     std::vector<FbxAMatrix> target_globals(model_bones.size());
-    std::vector<FbxAMatrix> corrected_globals(model_bones.size());
+    std::vector<std::vector<FbxAMatrix>> frame_globals(frame_count,
+                                                       std::vector<FbxAMatrix>(model_bones.size()));
+    struct Support { double skinned{}, authored{}; };
+    std::vector<Support> supports(frame_count);
     for (std::uint32_t frame = 0; frame < frame_count; ++frame)
     {
         FbxTime sample_time;
@@ -710,6 +706,7 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
         FbxAMatrix root_correction;
         root_correction.SetIdentity();
         root_correction.SetT(FbxVector4(-root_delta[0], 0.0, -root_delta[2]));
+        auto &corrected_globals = frame_globals[frame];
         for (std::size_t bone_index = 0; bone_index < model_bones.size(); ++bone_index)
             corrected_globals[bone_index] = root_correction * target_globals[bone_index];
         if (ground_archer)
@@ -729,7 +726,28 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
             }
             if (!std::isfinite(support_y))
                 throw std::runtime_error("Archer skinned support is non-finite");
-            const auto correction = bind_floor - support_y;
+            // Retargeting mirrors the pelvis rise, so the authored height comes from the source pelvis.
+            supports[frame] = {support_y, support_y - target_globals.front().GetT()[1] +
+                                              current_globals.front().GetT()[1]};
+        }
+    }
+    double authored_floor = 0.0;
+    if (ground_archer)
+    {
+        std::vector<double> authored;
+        for (const auto &support : supports) authored.push_back(support.authored);
+        const auto middle = authored.begin() + static_cast<std::ptrdiff_t>(authored.size() / 2);
+        std::ranges::nth_element(authored, middle);
+        authored_floor = *middle;
+    }
+    for (std::uint32_t frame = 0; frame < frame_count; ++frame)
+    {
+        auto &corrected_globals = frame_globals[frame];
+        if (ground_archer)
+        {
+            // Most frames stand on the ground: keep the rise above it and drop any sinking below it.
+            const auto correction = bind_floor - supports[frame].skinned +
+                std::max(0.0, supports[frame].authored - authored_floor);
             FbxAMatrix ground_correction;
             ground_correction.SetIdentity();
             ground_correction.SetT(FbxVector4(0.0, correction, 0.0));

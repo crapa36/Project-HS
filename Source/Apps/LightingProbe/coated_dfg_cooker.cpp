@@ -2,6 +2,10 @@
 #include "../AssetPipeline/action.hpp"
 #include "../Content/bake_sampling.hpp"
 
+#define HS_BSDF_LAYERS_NATIVE
+#include "../../../Content/Shaders/bsdf_layers.hlsli"
+#undef HS_BSDF_LAYERS_NATIVE
+
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -15,14 +19,9 @@ namespace hs::lighting_probe
 {
 namespace
 {
-// Recipe identity: hs.ggx-vndf-schlick-fullcoat/v2;extent=256x256;noV=u^2;samples=4096;
-// alpha=max(r*r,0.002);moments=ABCD-fullFcNoL;sample=hammersley-base2
-// The formula mirrors
-// HsBsdfAlpha/D/Smith and Schlick F in bsdf_metallic_roughness.hlsli plus
-// HsBsdfCoatFresnel in bsdf_layers.hlsli. XY are the original (A,B) moments;
-// ZW use the same integrand multiplied by full coat Fresnel at NoL.
 constexpr std::uint32_t kExtent = 256;
 constexpr std::uint32_t kSamples = 4096;
+constexpr double kCoatF0 = HS_BSDF_COAT_F0;
 constexpr double kPi = 3.141592653589793238462643383279502884;
 
 struct Vec3
@@ -139,7 +138,7 @@ std::array<double, 4> IntegrateTexel(double no_v, double roughness,
         const double weight = 2.0 * no_l / light_denominator;
         const double q_view = FifthPower(1.0 - view_half);
         const double q_light = FifthPower(1.0 - no_l);
-        const double coat_fresnel = 0.04 + 0.96 * q_light;
+        const double coat_fresnel = kCoatF0 + (1.0 - kCoatF0) * q_light;
         accumulated[0].Add(weight * (1.0 - q_view));
         accumulated[1].Add(weight * q_view);
         accumulated[2].Add(weight * (1.0 - q_view) * coat_fresnel);
@@ -193,7 +192,7 @@ void ProduceCoatedDfg(const std::filesystem::path &build_root)
     constexpr auto id = "render/lighting/coated_ggx_dfg.dds";
     constexpr auto filename = "coated_ggx_dfg.dds";
     const ap::ActionSpec spec{.action_id = "render.lighting.coated-dfg",
-        .recipe_id = "project-hs.render.coated-dfg", .recipe_version = 1,
+        .recipe_id = "project-hs.render.coated-dfg", .recipe_version = 2,
         .namespace_path = "render/lighting/coated-dfg"};
     const auto stage = ap::CreateStage(build_root / "Actions" / spec.namespace_path);
     try

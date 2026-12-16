@@ -478,18 +478,12 @@ void CheckProductNamespace(const Product &product)
     const auto relative = RelativeLocator(product.locator, product.action_id);
     if (relative.generic_string() != product.locator)
         Fail("invalid-locator", product.action_id, "noncanonical product locator");
-    const auto prefix = "Products/" + product.namespace_path + "/" +
-                        product.product_set_id + "/";
+    const auto prefix = "Products/" + product.namespace_path + "/";
     if (!product.locator.starts_with(prefix) ||
-        product.locator.size() == prefix.size())
+        product.locator.size() == prefix.size() ||
+        product.locator.find('/', prefix.size()) != std::string::npos)
         Fail("invalid-locator", product.action_id,
              "product locator does not belong to its ProductSet");
-}
-
-std::pair<std::string, std::string> ProductNamespace(const Product &product)
-{
-    CheckProductNamespace(product);
-    return {product.namespace_path, product.product_set_id};
 }
 
 Json ProductJson(const Product &product)
@@ -738,21 +732,6 @@ void Compose(const fs::path &root, const std::string &scope,
     const std::string generation_id = manifest["generation_id"].get<std::string>();
     const std::string manifest_bytes = manifest.dump(2) + "\n";
     VerifyProducts(root, products, "-");
-    std::set<std::pair<std::string, std::string>> product_sets;
-    for (const auto &product : products)
-        product_sets.insert(ProductNamespace(product));
-    for (const auto &[name_space, product_set_id] : product_sets)
-    {
-        const auto lease_directory = fs::path("Products") / name_space / ".leases";
-        CheckPath(root, lease_directory, "-");
-        fs::create_directories(root / lease_directory);
-        CheckPath(root, lease_directory, "-");
-        const auto lease_path = lease_directory / (product_set_id + ".lock");
-        CheckPath(root, lease_path, "-");
-        const hs::GenerationFileLock lease(root / lease_path,
-            hs::GenerationFileLock::Mode::Shared, true);
-    }
-
     const auto manifest_relative = ManifestRelativePath(scope);
     CheckPath(root, manifest_relative, "-");
     fs::create_directories((root / manifest_relative).parent_path());
@@ -871,24 +850,14 @@ void CheckTree(const fs::path &root, const fs::path &directory)
         CheckPath(root, entry.path().lexically_relative(root), "-");
 }
 
-struct RetiredProductSet
-{
-    fs::path path;
-    fs::path lease_path;
-    hs::GenerationFileLock lock;
-    bool had_lease_file{};
-    bool remove{};
-};
-
 void GarbageCollect(const fs::path &root)
 {
-    using ProductSet = std::pair<std::string, std::string>;
-    std::set<ProductSet> retained_sets;
+    std::set<std::string> retained_locators;
     const auto retain_products = [&](const std::vector<Product> &products) {
         for (const auto &product : products)
         {
-            const auto identity = ProductNamespace(product);
-            retained_sets.insert(identity);
+            CheckProductNamespace(product);
+            retained_locators.insert(product.locator);
         }
     };
 
@@ -917,8 +886,6 @@ void GarbageCollect(const fs::path &root)
             const auto product_set_id = RequiredString(result, "product_set_id", action_id);
             auto products = ParseProducts(result, action_id, false,
                                           namespace_path, product_set_id);
-            for (const auto &product : products)
-                CheckProductNamespace(product);
             retain_products(products);
         }
     }
@@ -942,7 +909,9 @@ void GarbageCollect(const fs::path &root)
         }
     }
 
-    std::vector<RetiredProductSet> candidates;
+    std::vector<fs::path> retired_files;
+    std::vector<fs::path> retired_dirs;
+    std::vector<fs::path> product_dirs;
     const auto products_root = root / "Products";
     CheckPath(root, "Products", "-");
     if (fs::exists(products_root))
@@ -951,64 +920,51 @@ void GarbageCollect(const fs::path &root)
              iterator != fs::recursive_directory_iterator(); ++iterator)
         {
             const auto &entry = *iterator;
-            CheckPath(root, entry.path().lexically_relative(root), "-");
-            if (!entry.is_directory())
-                continue;
-            if (entry.path().filename() == ".leases")
+            const auto relative = entry.path().lexically_relative(root);
+            CheckPath(root, relative, "-");
+            if (entry.is_directory())
             {
-                iterator.disable_recursion_pending();
+                const auto name = entry.path().filename().string();
+                if (name == ".leases" || IsLowerSha256(name))
+                {
+                    iterator.disable_recursion_pending();
+                    retired_dirs.push_back(entry.path());
+                }
+                else
+                {
+                    product_dirs.push_back(entry.path());
+                }
                 continue;
             }
-            const auto product_set_id = entry.path().filename().string();
-            if (!IsLowerSha256(product_set_id))
-                continue;
-            const auto name_space = entry.path().parent_path()
-                .lexically_relative(products_root).generic_string();
-            NamespacePath(name_space, "-");
-            iterator.disable_recursion_pending();
-            if (retained_sets.contains({name_space, product_set_id}))
-                continue;
-            const auto lease_directory = entry.path().parent_path() / ".leases";
-            const auto lease_path = lease_directory / (product_set_id + ".lock");
-            CheckPath(root, lease_directory.lexically_relative(root), "-");
-            CheckPath(root, lease_path.lexically_relative(root), "-");
-            candidates.push_back({entry.path(), lease_path, {}, fs::exists(lease_path), false});
+            if (!retained_locators.contains(relative.generic_string()))
+                retired_files.push_back(entry.path());
         }
     }
 
-    for (auto &candidate : candidates)
-    {
-        if (candidate.had_lease_file)
-        {
-            candidate.lock = hs::GenerationFileLock(
-                candidate.lease_path, hs::GenerationFileLock::Mode::TryExclusive);
-            candidate.remove = candidate.lock.OwnsLock();
-        }
-        else
-            candidate.remove = true;
-    }
-    // Validate the complete deletion set before removing any ProductSet.
-    for (const auto &candidate : candidates)
-        if (candidate.remove)
-        {
-            CheckTree(root, candidate.path);
-            CheckPath(root, candidate.lease_path.lexically_relative(root), "-");
-        }
+    for (const auto &dir : retired_dirs)
+        CheckTree(root, dir);
 
     std::size_t removed = 0;
-    for (auto &candidate : candidates)
-        if (candidate.remove)
-        {
-            fs::remove_all(candidate.path);
-            if (candidate.had_lease_file)
-            {
-                candidate.lock = {};
-                fs::remove(candidate.lease_path);
-                std::error_code ignored;
-                fs::remove(candidate.lease_path.parent_path(), ignored);
-            }
+    for (const auto &file : retired_files)
+    {
+        if (fs::remove(file))
             ++removed;
-        }
+    }
+    for (const auto &dir : retired_dirs)
+    {
+        fs::remove_all(dir);
+        ++removed;
+    }
+    std::sort(product_dirs.begin(), product_dirs.end(),
+              [](const fs::path &left, const fs::path &right) {
+                  return left.native().size() > right.native().size();
+              });
+    for (const auto &dir : product_dirs)
+    {
+        std::error_code ignored;
+        if (fs::exists(dir, ignored) && fs::is_empty(dir, ignored))
+            fs::remove(dir, ignored);
+    }
     std::cout << "generation.gc removed_product_sets=" << removed << '\n';
 }
 } // namespace

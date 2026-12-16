@@ -3,66 +3,122 @@
   "assets": [
     {
       "name": "trunk_0",
-      "triangles": 6784,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 7902,
+      "bounds_blender_m": [
+        [
+          -2.0529305934906006,
+          -2.1219136714935303,
+          -0.05033532902598381
+        ],
+        [
+          2.4581122398376465,
+          1.9868688583374023,
+          5.621126174926758
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "leaf_0",
-      "triangles": 9240,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 10000,
+      "bounds_blender_m": [
+        [
+          -2.2954680919647217,
+          -2.3226072788238525,
+          1.820589303970337
+        ],
+        [
+          2.745466709136963,
+          2.16195011138916,
+          5.815461158752441
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "trunk_1",
-      "triangles": 6784,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 5809,
+      "bounds_blender_m": [
+        [
+          -1.6496880054473877,
+          -2.0089995861053467,
+          -0.03881833702325821
+        ],
+        [
+          1.6491625308990479,
+          2.0176432132720947,
+          5.620458126068115
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "leaf_1",
-      "triangles": 9240,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 10728,
+      "bounds_blender_m": [
+        [
+          -1.772559642791748,
+          -2.2077345848083496,
+          1.8176923990249634
+        ],
+        [
+          1.848408818244934,
+          2.178101062774658,
+          5.817569732666016
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "trunk_2",
-      "triangles": 6784,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 4058,
+      "bounds_blender_m": [
+        [
+          -1.510329008102417,
+          -1.427422046661377,
+          -0.0341343879699707
+        ],
+        [
+          1.4975703954696655,
+          1.468616008758545,
+          6.4206132888793945
+        ]
+      ],
+      "species": "serrated_oval"
     },
     {
       "name": "leaf_2",
-      "triangles": 9240,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 10152,
+      "bounds_blender_m": [
+        [
+          -1.719995141029358,
+          -1.6156282424926758,
+          2.141450881958008
+        ],
+        [
+          1.7181944847106934,
+          1.7100821733474731,
+          6.612957000732422
+        ]
+      ],
+      "species": "serrated_oval"
     },
     {
       "name": "grass_0",
-      "triangles": 210,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1222,
+      "bounds_blender_m": [
+        [
+          -0.945393443107605,
+          -0.9524518251419067,
+          -0.008081687614321709
+        ],
+        [
+          1.1715848445892334,
+          1.004624605178833,
+          0.47770705819129944
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_0",
@@ -75,12 +131,20 @@
     },
     {
       "name": "grass_1",
-      "triangles": 190,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1374,
+      "bounds_blender_m": [
+        [
+          -1.1238090991973877,
+          -1.06209135055542,
+          0.0
+        ],
+        [
+          1.1376891136169434,
+          1.0365066528320312,
+          0.7240740656852722
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_1",
@@ -93,12 +157,20 @@
     },
     {
       "name": "grass_2",
-      "triangles": 240,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1529,
+      "bounds_blender_m": [
+        [
+          -1.1876006126403809,
+          -1.0379555225372314,
+          -0.04755394905805588
+        ],
+        [
+          0.9384517073631287,
+          1.0472608804702759,
+          0.6797133088111877
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_2",
@@ -111,12 +183,20 @@
     },
     {
       "name": "grass_3",
-      "triangles": 220,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1275,
+      "bounds_blender_m": [
+        [
+          -1.1438812017440796,
+          -1.266042947769165,
+          0.0
+        ],
+        [
+          1.416529893875122,
+          1.33394193649292,
+          1.0553624629974365
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_3",
@@ -129,75 +209,139 @@
     },
     {
       "name": "leaf_0_lod1",
-      "triangles": 4616,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 6496,
+      "bounds_blender_m": [
+        [
+          -2.328970193862915,
+          -2.350642681121826,
+          1.7921186685562134
+        ],
+        [
+          2.7675933837890625,
+          2.1938250064849854,
+          5.800241947174072
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "leaf_0_lod2",
-      "triangles": 1848,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 3496,
+      "bounds_blender_m": [
+        [
+          -2.2643210887908936,
+          -2.4020416736602783,
+          1.7399224042892456
+        ],
+        [
+          2.808159351348877,
+          2.252262830734253,
+          5.825167179107666
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "leaf_1_lod1",
-      "triangles": 4616,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 6970,
+      "bounds_blender_m": [
+        [
+          -1.8142510652542114,
+          -2.2257742881774902,
+          1.7846773862838745
+        ],
+        [
+          1.873051643371582,
+          2.184221029281616,
+          5.832773685455322
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "leaf_1_lod2",
-      "triangles": 1848,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 3752,
+      "bounds_blender_m": [
+        [
+          -1.893490195274353,
+          -2.258847236633301,
+          1.7241498231887817
+        ],
+        [
+          1.9182301759719849,
+          2.1992430686950684,
+          5.860610485076904
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "leaf_2_lod1",
-      "triangles": 4616,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 6596,
+      "bounds_blender_m": [
+        [
+          -1.7502211332321167,
+          -1.631316065788269,
+          2.101459503173828
+        ],
+        [
+          1.736051321029663,
+          1.6832102537155151,
+          6.630424499511719
+        ]
+      ],
+      "species": "serrated_oval"
     },
     {
       "name": "leaf_2_lod2",
-      "triangles": 1848,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 3550,
+      "bounds_blender_m": [
+        [
+          -1.8056354522705078,
+          -1.6827983856201172,
+          2.105320453643799
+        ],
+        [
+          1.7715424299240112,
+          1.7583762407302856,
+          6.662448883056641
+        ]
+      ],
+      "species": "serrated_oval"
     },
     {
       "name": "grass_0_lod1",
-      "triangles": 126,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 733,
+      "bounds_blender_m": [
+        [
+          -0.945393443107605,
+          -0.9524518251419067,
+          0.0
+        ],
+        [
+          1.1715848445892334,
+          1.004624605178833,
+          0.47770705819129944
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "grass_0_lod2",
-      "triangles": 42,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 353,
+      "bounds_blender_m": [
+        [
+          -0.9358618259429932,
+          -0.9024134278297424,
+          0.0
+        ],
+        [
+          1.1715848445892334,
+          1.004624605178833,
+          0.47770705819129944
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_0_lod1",
@@ -219,21 +363,37 @@
     },
     {
       "name": "grass_1_lod1",
-      "triangles": 114,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 827,
+      "bounds_blender_m": [
+        [
+          -0.9517214298248291,
+          -1.0405985116958618,
+          0.0
+        ],
+        [
+          1.0332151651382446,
+          0.7471206188201904,
+          0.7202891111373901
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "grass_1_lod2",
-      "triangles": 38,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 408,
+      "bounds_blender_m": [
+        [
+          -0.9517214298248291,
+          -0.9586836099624634,
+          0.0
+        ],
+        [
+          1.0332151651382446,
+          0.7209123969078064,
+          0.7202891111373901
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_1_lod1",
@@ -255,21 +415,37 @@
     },
     {
       "name": "grass_2_lod1",
-      "triangles": 144,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 908,
+      "bounds_blender_m": [
+        [
+          -0.9779231548309326,
+          -0.9096546173095703,
+          -0.035100944340229034
+        ],
+        [
+          0.9384517073631287,
+          0.9997755289077759,
+          0.6797133088111877
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "grass_2_lod2",
-      "triangles": 48,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 450,
+      "bounds_blender_m": [
+        [
+          -0.9779231548309326,
+          -0.9096546173095703,
+          -0.035100944340229034
+        ],
+        [
+          0.9209646582603455,
+          1.0065046548843384,
+          0.6797133088111877
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_2_lod1",
@@ -291,21 +467,37 @@
     },
     {
       "name": "grass_3_lod1",
-      "triangles": 132,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 754,
+      "bounds_blender_m": [
+        [
+          -1.1438812017440796,
+          -1.266042947769165,
+          0.0
+        ],
+        [
+          1.416529893875122,
+          1.33394193649292,
+          0.9807046055793762
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "grass_3_lod2",
-      "triangles": 44,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 359,
+      "bounds_blender_m": [
+        [
+          -0.7996962070465088,
+          -1.266042947769165,
+          0.0
+        ],
+        [
+          1.416529893875122,
+          1.33394193649292,
+          0.8330756425857544
+        ]
+      ],
+      "species": ""
     },
     {
       "name": "rock_3_lod1",
@@ -327,57 +519,360 @@
     },
     {
       "name": "trunk_0_lod1",
-      "triangles": 5524,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 3587,
+      "bounds_blender_m": [
+        [
+          -2.0504722595214844,
+          -2.1207804679870605,
+          -0.05033532902598381
+        ],
+        [
+          2.4570717811584473,
+          1.9862174987792969,
+          5.621126174926758
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "trunk_0_lod2",
-      "triangles": 3634,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1976,
+      "bounds_blender_m": [
+        [
+          -2.0504722595214844,
+          -2.1207804679870605,
+          -0.05033532902598381
+        ],
+        [
+          2.3154218196868896,
+          1.7447450160980225,
+          5.4565019607543945
+        ]
+      ],
+      "species": "oak_lobed"
     },
     {
       "name": "trunk_1_lod1",
-      "triangles": 5524,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 3138,
+      "bounds_blender_m": [
+        [
+          -1.6496880054473877,
+          -2.0091054439544678,
+          -0.037559688091278076
+        ],
+        [
+          1.6491625308990479,
+          2.017202615737915,
+          5.620458126068115
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "trunk_1_lod2",
-      "triangles": 3634,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 1485,
+      "bounds_blender_m": [
+        [
+          -1.4483377933502197,
+          -2.0091054439544678,
+          -0.037282928824424744
+        ],
+        [
+          1.5846478939056396,
+          2.017202615737915,
+          5.612197399139404
+        ]
+      ],
+      "species": "maple_lobed"
     },
     {
       "name": "trunk_2_lod1",
-      "triangles": 5524,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 2024,
+      "bounds_blender_m": [
+        [
+          -1.509446382522583,
+          -1.427706003189087,
+          -0.03341488167643547
+        ],
+        [
+          1.4968324899673462,
+          1.468616008758545,
+          6.4203057289123535
+        ]
+      ],
+      "species": "serrated_oval"
     },
     {
       "name": "trunk_2_lod2",
-      "triangles": 3634,
-      "units": "metres",
-      "pivot": "ground origin",
-      "uv0": true,
-      "normal": true,
-      "tangent": true
+      "triangles": 866,
+      "bounds_blender_m": [
+        [
+          -1.035357117652893,
+          -1.427706003189087,
+          -0.03341488167643547
+        ],
+        [
+          1.267142653465271,
+          1.2874442338943481,
+          6.4203057289123535
+        ]
+      ],
+      "species": "serrated_oval"
+    },
+    {
+      "name": "grass_4",
+      "triangles": 1514,
+      "bounds_blender_m": [
+        [
+          -1.3109676837921143,
+          -1.5239338874816895,
+          0.0
+        ],
+        [
+          0.9549779891967773,
+          1.1508716344833374,
+          0.822036862373352
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_4_lod1",
+      "triangles": 911,
+      "bounds_blender_m": [
+        [
+          -1.3109676837921143,
+          -1.3288965225219727,
+          0.0
+        ],
+        [
+          0.9549779891967773,
+          0.8085798025131226,
+          0.7758723497390747
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_4_lod2",
+      "triangles": 443,
+      "bounds_blender_m": [
+        [
+          -1.3109676837921143,
+          -1.3288965225219727,
+          0.0
+        ],
+        [
+          0.9549779891967773,
+          0.7413619756698608,
+          0.6990181803703308
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_5",
+      "triangles": 1035,
+      "bounds_blender_m": [
+        [
+          -1.239504098892212,
+          -1.1999616622924805,
+          0.0
+        ],
+        [
+          1.2472283840179443,
+          1.1714441776275635,
+          0.8154428601264954
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_5_lod1",
+      "triangles": 616,
+      "bounds_blender_m": [
+        [
+          -1.1599080562591553,
+          -1.1999616622924805,
+          0.0
+        ],
+        [
+          1.2472283840179443,
+          1.1714441776275635,
+          0.8154428601264954
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_5_lod2",
+      "triangles": 298,
+      "bounds_blender_m": [
+        [
+          -1.1599080562591553,
+          -1.1999616622924805,
+          0.0
+        ],
+        [
+          1.2225781679153442,
+          0.8192561268806458,
+          0.7004838585853577
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_6",
+      "triangles": 1714,
+      "bounds_blender_m": [
+        [
+          -1.100377082824707,
+          -0.9914171695709229,
+          -0.011865990236401558
+        ],
+        [
+          1.040834665298462,
+          0.8931475877761841,
+          0.8918028473854065
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_6_lod1",
+      "triangles": 1028,
+      "bounds_blender_m": [
+        [
+          -0.8958876132965088,
+          -0.9681631326675415,
+          -0.011865990236401558
+        ],
+        [
+          1.0006566047668457,
+          0.8931475877761841,
+          0.8784725666046143
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_6_lod2",
+      "triangles": 508,
+      "bounds_blender_m": [
+        [
+          -0.8958876132965088,
+          -0.8127237558364868,
+          0.0
+        ],
+        [
+          1.0006566047668457,
+          0.8931475877761841,
+          0.8784725666046143
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_7",
+      "triangles": 1998,
+      "bounds_blender_m": [
+        [
+          -0.9418059587478638,
+          -1.15199613571167,
+          -0.0029047802090644836
+        ],
+        [
+          1.0000851154327393,
+          1.2088984251022339,
+          0.9392269849777222
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_7_lod1",
+      "triangles": 1237,
+      "bounds_blender_m": [
+        [
+          -0.8973488211631775,
+          -1.151237964630127,
+          0.0
+        ],
+        [
+          1.0000851154327393,
+          1.0031707286834717,
+          0.9306555986404419
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "grass_7_lod2",
+      "triangles": 635,
+      "bounds_blender_m": [
+        [
+          -0.9004462361335754,
+          -0.8520895838737488,
+          0.0
+        ],
+        [
+          1.0000851154327393,
+          0.7231927514076233,
+          0.9106555581092834
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "birch_field",
+      "triangles": 3464,
+      "bounds_blender_m": [
+        [
+          -1.5098484754562378,
+          -1.4267441034317017,
+          -0.011529872193932533
+        ],
+        [
+          1.496882438659668,
+          1.4677183628082275,
+          6.4201812744140625
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "birch_field_lod1",
+      "triangles": 1628,
+      "bounds_blender_m": [
+        [
+          -1.509080410003662,
+          -1.4269912242889404,
+          -0.011156711727380753
+        ],
+        [
+          1.4962403774261475,
+          1.4677183628082275,
+          6.419913291931152
+        ]
+      ],
+      "species": ""
+    },
+    {
+      "name": "birch_field_lod2",
+      "triangles": 602,
+      "bounds_blender_m": [
+        [
+          -1.034590482711792,
+          -1.4269912242889404,
+          -0.011156711727380753
+        ],
+        [
+          1.2627291679382324,
+          1.2870306968688965,
+          6.419913291931152
+        ]
+      ],
+      "species": ""
     }
   ],
   "highpoly": [

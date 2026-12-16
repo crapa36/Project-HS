@@ -47,21 +47,29 @@ float EnvironmentUnit(std::uint32_t value) noexcept
 {
     return static_cast<float>(render_data::SeededNoiseHash(value) & 0xffffu) / 65535.0f;
 }
-struct GrassGround { float bare, path; };
-GrassGround MeadowGrassGround(Float2 position, float road) noexcept
+struct GrassExclusion
 {
-    const auto seed = render_data::kMeadowSurfaceSeed;
-    const auto warp_x = render_data::SeededNoiseValue(position.x / 7.0f, position.y / 7.0f, seed + 413u);
-    const auto warp_y = render_data::SeededNoiseValue(position.x / 7.0f, position.y / 7.0f, seed + 827u);
-    const auto meso = render_data::SeededNoiseValue(position.x / .85f, position.y / .85f, seed + 571u);
-    const auto patch = render_data::SeededNoiseValue((position.x + 2.0f * warp_x) / 16.0f,
-        (position.y + 2.0f * warp_y) / 16.0f, seed + 9u);
-    const auto value = patch + .045f * meso;
-    const auto t = std::clamp((value - .35f) / (.80f - .35f), 0.0f, 1.0f);
-    const float edge = meso * .52f + warp_x * .19f + warp_y * .12f;
-    const float path = std::clamp((road + edge * (4 * road * (1 - road)) - .12f) / .76f, 0.0f, 1.0f);
-    return {.48f * t * t * (3.0f - 2.0f * t), path * path * (3.0f - 2.0f * path)};
+    Float2 center, axis{1.0f, 0.0f}, half{};
+    float radius{};
+    float headroom{};
+};
+float ExclusionDistance(const GrassExclusion &solid, Float2 position) noexcept
+{
+    const auto delta = Subtract(position, solid.center);
+    const Float2 outside{
+        std::max(0.0f, std::abs(delta.x * solid.axis.x + delta.y * solid.axis.y) - solid.half.x),
+        std::max(0.0f, std::abs(delta.y * solid.axis.x - delta.x * solid.axis.y) - solid.half.y)};
+    return std::sqrt(LengthSquared(outside)) - solid.radius;
 }
+struct SolidExtent { float min_x, max_x, min_z, max_z; };
+constexpr std::array<SolidExtent, kGroundDetailVariantCount> kSolidExtents{{
+    {}, {}, {}, {}, {}, {}, {}, {},
+    {-.50f, .50f, -.48f, .52f}, {-.45f, .45f, -.43f, .43f}, {-.45f, .45f, -.43f, .50f},
+    {-.34f, .34f, -.34f, .34f}, {-.34f, .42f, -.34f, .34f}, {-.97f, .95f, -.54f, 1.62f}, {}, {},
+    {-.26f, .28f, -.24f, .23f}, {-1.36f, 1.22f, -.29f, .37f}, {-.60f, .66f, -.46f, .47f},
+    {-.08f, .10f, -.07f, .09f}, {-.26f, .26f, -.20f, .20f}, {-1.18f, 1.17f, -.62f, .62f},
+    {-.46f, .49f, -.47f, .47f}, {}, {-1.60f, 1.60f, -.21f, .22f}, {-1.15f, 1.15f, -.27f, .29f},
+    {-.16f, .16f, -.15f, .15f}, {-.12f, .12f, -.10f, .10f}}};
 void HashWord(Sha256Stream &digest, std::uint32_t value)
 {
     std::array<std::byte, 4> bytes;
@@ -75,6 +83,25 @@ void HashId(Sha256Stream &digest, std::uint64_t value)
     HashWord(digest, static_cast<std::uint32_t>(value >> 32));
 }
 } // namespace
+
+GrassGround MeadowGrassGround(Float2 position, Float2 local, float landscape_scale) noexcept
+{
+    namespace ground = render_data::terrain_ground;
+    constexpr auto seed = render_data::kMeadowSurfaceSeed;
+    const float warp_x = ground::TerrainWarpX(position.x, position.y, seed);
+    const float warp_z = ground::TerrainWarpZ(position.x, position.y, seed);
+    const float meso = ground::TerrainMeso(position.x, position.y, seed);
+    const float edge = ground::TerrainRoadEdge(warp_x, ground::TerrainVerge(position.x, position.y, seed), meso);
+    return {ground::TerrainBareCoverage(position.x, position.y, warp_x, warp_z, meso, seed),
+        ground::TerrainPathCoverage(MeadowWornGroundCoverage(local, edge / landscape_scale))};
+}
+
+float MeadowRoadMoisture(Float2 local) noexcept
+{
+    namespace ground = render_data::terrain_ground;
+    return ground::TerrainRoadMoisture(local.x, local.y, ground::TerrainRoadRuts(local.x, local.y),
+        ground::TerrainRoadBedCoverage(local.x, local.y), render_data::kMeadowSurfaceSeed);
+}
 
 EnvironmentLayout BuildEnvironmentLayout(
     float arena_half_extent, const ArenaBoundary &boundary,
@@ -96,10 +123,48 @@ EnvironmentLayout BuildEnvironmentLayout(
     const float landscape_scale = meadow_surfaces.front().scale.x;
     const auto add_environment = [&](Float3 position, float yaw, Float3 scale,
                                      std::uint32_t color, RenderMesh mesh, std::uint32_t variant, std::uint64_t stable_id, std::uint64_t object_id = 0) {
-        position.y += MeadowGroundHeight({position.x / landscape_scale, position.z / landscape_scale});
+        const float center_ground = MeadowGroundHeight({position.x / landscape_scale, position.z / landscape_scale});
+        position.y += center_ground;
+        Float2 surface_slope{};
+        if (mesh == RenderMesh::Grass)
+        {
+            const float eps = std::clamp(0.65f * std::max(std::abs(scale.x), std::abs(scale.z)), 0.18f, 0.70f);
+            const float inv_scale = 1.0f / landscape_scale;
+            const float h_px = MeadowGroundHeight({(position.x + eps) * inv_scale, position.z * inv_scale});
+            const float h_mx = MeadowGroundHeight({(position.x - eps) * inv_scale, position.z * inv_scale});
+            const float h_pz = MeadowGroundHeight({position.x * inv_scale, (position.z + eps) * inv_scale});
+            const float h_mz = MeadowGroundHeight({position.x * inv_scale, (position.z - eps) * inv_scale});
+            surface_slope.x = std::clamp((h_px - h_mx) * (0.5f / eps), -2.0f, 2.0f);
+            surface_slope.y = std::clamp((h_pz - h_mz) * (0.5f / eps), -2.0f, 2.0f);
+            const float convex_drop = std::min(0.12f, std::max({0.0f,
+                center_ground - 0.5f * (h_px + h_mx),
+                center_ground - 0.5f * (h_pz + h_mz)}));
+            position.y -= convex_drop;
+        }
+        else if (mesh == RenderMesh::GroundDetail &&
+                 (variant == 17u || variant == 21u || variant == 24u || variant == 25u))
+        {
+            // Long props follow the ground along and across their axis and rest on its lower end.
+            const float inv_scale = 1.0f / landscape_scale;
+            const float half_length = (variant == 24u ? 1.6f : variant == 17u ? 1.3f : 1.15f) * std::abs(scale.x);
+            const float half_width = (variant == 21u ? .6f : .3f) * std::abs(scale.z);
+            const Float2 axis{std::cos(yaw), -std::sin(yaw)};
+            const auto ground = [&](Float2 offset) {
+                return MeadowGroundHeight({(position.x + offset.x) * inv_scale, (position.z + offset.y) * inv_scale});
+            };
+            const float h_pa = ground(Multiply(axis, half_length)), h_ma = ground(Multiply(axis, -half_length));
+            const float h_pc = ground({-axis.y * half_width, axis.x * half_width});
+            const float h_mc = ground({axis.y * half_width, -axis.x * half_width});
+            const float along = (h_pa - h_ma) * (.5f / half_length);
+            const float across = (h_pc - h_mc) * (.5f / half_width);
+            surface_slope = {std::clamp(along * axis.x - across * axis.y, -2.0f, 2.0f),
+                             std::clamp(along * axis.y + across * axis.x, -2.0f, 2.0f)};
+            position.y -= std::max(0.0f, center_ground - .5f * (h_pa + h_ma));
+        }
         RenderInstance instance{
             position, yaw, scale, color, mesh, stable_id, 0,
             static_cast<std::uint32_t>(seed ^ (seed >> 32)), variant};
+        instance.surface_slope = surface_slope;
         PopulateRenderInstanceIdentity(instance);
         Require(layout.instances.size() < 3'000'000, "layout allocation cap");
         if (object_id != 0)
@@ -107,29 +172,55 @@ EnvironmentLayout BuildEnvironmentLayout(
                 static_cast<std::uint32_t>(layout.instances.size())});
         layout.instances.push_back(instance);
     };
-    const auto add_tree = [&](Float2 position, std::uint32_t variation,
-                              float size_multiplier, std::uint64_t object_id, bool fixed_scale = false) {
-        const auto size = size_multiplier * (fixed_scale ? 1.0f : 0.85f + EnvironmentUnit(variation) * 0.3f);
+    constexpr std::array<Float3, 3> species_scale{{{1.0f,.98f,.95f}, {1.0f,1.05f,.96f}, {.80f,1.12f,.88f}}};
+    const auto tree_size = [](std::uint32_t variation, float size) {
+        return size * (0.85f + EnvironmentUnit(variation) * 0.3f);
+    };
+    constexpr std::array<float, 5> species_crown_radius{2.5f, 2.1f, 1.6f, 1.5f, 1.8f};
+    const auto crown_radius = [&](std::uint32_t variant, float size) {
+        return size * species_crown_radius[variant];
+    };
+    std::vector<std::pair<Float2, float>> crowns;
+    const auto add_tree = [&](Float2 position, std::uint32_t variation, float size, std::uint64_t object_id) {
         const auto yaw = EnvironmentUnit(variation + 2) * 2.0f * kPi;
         const auto variant = variation % 5;
+        // Neighbours of one species differ in height against spread, so a row never repeats an outline.
+        const float tall = .86f + .30f * EnvironmentUnit(variation + 5), wide = 1.14f - .5f * (tall - .86f);
+        crowns.emplace_back(position, crown_radius(variant, size));
         if (variant >= 3u)
         {
-            add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
-                            0xFFFFFFFFu, RenderMesh::GroundDetail, variant == 3u ? 26u : 27u,
-                            object_id | 1u, object_id);
+            const bool birch = variant == 4u;
+            const Float3 scale = birch ? Float3{.90f * size * wide, 1.10f * size * tall, .90f * size * wide}
+                                       : Float3{size * wide, size * tall, size * wide};
+            add_environment({position.x, 0.0f, position.y}, yaw, scale,
+                            0xFFFFFFFFu, RenderMesh::GroundDetail, birch ? 27u : 26u, object_id | 1u, object_id);
+            if (birch)
+                add_environment({position.x, 0.0f, position.y}, yaw, scale,
+                                0xFFFFFFFFu, RenderMesh::TreeCanopy, 2u, object_id | 2u, object_id);
             return;
         }
         // Sink the radial root tips into the hillside while keeping the joined canopy on the trunk.
-        const Float3 base{position.x, -.19f * size, position.y};
-        constexpr std::array<Float3, 3> species_scale{{{1.30f,.89f,1.23f}, {1.03f,1.02f,.99f}, {.68f,1.24f,.76f}}};
-        const auto scale = Float3{size * species_scale[variant].x, size * species_scale[variant].y,
-                                  size * species_scale[variant].z};
+        const Float3 base{position.x, -.11f * size, position.y};
+        const auto scale = Float3{size * wide * species_scale[variant].x, size * tall * species_scale[variant].y,
+                                  size * wide * species_scale[variant].z};
         add_environment(base, yaw, scale,
                         0xFFFFFFFFu, RenderMesh::TreeTrunk, variant, object_id | 1u, object_id);
         add_environment(base, yaw, scale,
                         0xFFFFFFFFu, RenderMesh::TreeCanopy, variant, object_id | 2u, object_id);
     };
 
+    std::vector<GrassExclusion> grass_exclusions;
+    const auto add_rock = [&](Float2 position, float yaw, float scale, std::uint32_t color,
+                              std::uint32_t variant, std::uint64_t object_id) {
+        constexpr float stretch = 1.12f, embed = .34f;
+        constexpr std::array<Float2, 4> contact{{{1.10f,.81f}, {.87f,1.06f}, {1.16f,.87f}, {.90f,1.12f}}};
+        add_environment({position.x, -embed * stretch * scale, position.y}, yaw, {scale, stretch * scale, scale},
+                        color, RenderMesh::Rock, variant, object_id | 1u, object_id);
+        const Float2 extent = Multiply(contact[variant], .88f * scale);
+        const float radius = std::min(extent.x, extent.y);
+        grass_exclusions.push_back({.center = position, .axis = {std::cos(yaw), -std::sin(yaw)},
+                                    .half = {extent.x - radius, extent.y - radius}, .radius = radius});
+    };
     layout.instances.insert(layout.instances.end(), meadow_surfaces.begin(), meadow_surfaces.end());
 
     for (std::size_t index = 0; index < obstacles.size(); ++index)
@@ -139,19 +230,18 @@ EnvironmentLayout BuildEnvironmentLayout(
         const auto variation = render_data::SeededNoiseHash(static_cast<std::uint32_t>(index) +
                                                0x524F434Bu);
         if (obstacle.kind == ArenaObstacleKind::Tree)
+        {
+            grass_exclusions.push_back({.center = obstacle.center, .radius = std::max(.19f, obstacle.radius)});
             add_tree(obstacle.center, variation,
-                     ObstacleVisualRadius(obstacle) / 1.0409733f, ProvenanceId(3) | (std::uint64_t(index) << 8), true);
+                     ObstacleVisualRadius(obstacle) / 1.0409733f, ProvenanceId(3) | (std::uint64_t(index) << 8));
+        }
         else
         {
             constexpr std::array rock_radius{1.202624f, 1.155475f, 1.373369f, 1.245674f};
             const auto scale = ObstacleVisualRadius(obstacle) / rock_radius[variation % 4];
-            add_environment({obstacle.center.x, 0.0f, obstacle.center.y},
-                            EnvironmentUnit(variation + 3) * 2.0f * kPi,
-                            {scale, scale, scale},
-                            (variation & 1u) ? 0xFF76766Fu : 0xFF8A897Du,
-                            RenderMesh::Rock, variation % 4,
-                            ProvenanceId(3) | (std::uint64_t(index) << 8) | 1u,
-                            ProvenanceId(3) | (std::uint64_t(index) << 8));
+            add_rock(obstacle.center, EnvironmentUnit(variation + 3) * 2.0f * kPi, scale,
+                     (variation & 1u) ? 0xFF76766Fu : 0xFF8A897Du, variation % 4,
+                     ProvenanceId(3) | (std::uint64_t(index) << 8));
         }
     }
 
@@ -161,56 +251,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         const auto tangent = Normalize(Subtract(boundary.points[(edge + 1) % boundary.count],
                                                 boundary.points[edge]));
         edge_outward_normals[edge] = {-tangent.y, tangent.x};
-    }
-    for (std::uint32_t edge = 0; edge < boundary.count; ++edge)
-    {
-        const auto from = boundary.points[edge];
-        const auto to = boundary.points[
-            (edge + 1) % boundary.count];
-        const auto segment = Subtract(to, from);
-        const auto length = std::sqrt(LengthSquared(segment));
-        Require(std::isfinite(length) && length > 0.0f && std::ceil(double(length) / 2.6) <= 0xffffff,
-                "border provenance tree range");
-        const auto tree_count = std::max(1u, static_cast<std::uint32_t>(
-                                                std::ceil(length / 2.6f)));
-        const auto tangent = Normalize(segment);
-        const auto outward = edge_outward_normals[edge];
-        for (std::uint32_t row = 0; row < 3; ++row)
-        {
-            for (std::uint32_t tree = 0; tree < tree_count; ++tree)
-            {
-                const auto variation = render_data::SeededNoiseHash(
-                    edge * 1'013u + row * 313u + tree * 37u + 0x54524545u);
-                const auto t = (static_cast<float>(tree) + 0.5f +
-                                (EnvironmentUnit(variation) - 0.5f) * 0.78f) /
-                               static_cast<float>(tree_count);
-                auto position = Add(from, Multiply(segment, t));
-                // Let neighbouring trees share a clearing or a tall stand across the polygon's corners.
-                const float stand = .5f + .5f * render_data::SeededNoiseValue(
-                    position.x / 11.0f, position.y / 11.0f, 0x464F5245u);
-                const float drift = EnvironmentUnit(variation + 4);
-                const float setback = row == 0u ? .25f + 2.6f*(1.0f-stand) + drift
-                    : row == 1u ? 3.0f + 5.0f*stand + 2.4f*drift
-                    : 9.4f + 3.4f*stand + 1.8f*drift;
-                position = Add(position,
-                               Add(Multiply(outward, setback),
-                                   Multiply(tangent,
-                                            (EnvironmentUnit(variation + 1) - 0.5f) *
-                                                1.25f)));
-                const bool at_road = MeadowWornGroundCoverage(Multiply(position, 1.0f / landscape_scale),
-                                                             -.70f / landscape_scale) > 0.0f;
-                if (row < 2u && at_road) continue;
-                const float cover = row == 0u ? .58f + .42f * stand
-                    : row == 1u ? .22f + .78f * stand : .40f + .60f * stand;
-                // Fill the end of the road with the rear stand and let the other gaps reveal depth.
-                if (!(row == 2u && at_road) && EnvironmentUnit(variation + 3) > cover) continue;
-                add_tree(position, variation,
-                         std::clamp(.42f + 1.23f * stand * stand + EnvironmentUnit(variation + 5) * .40f + row * .24f,
-                                    .55f, 2.05f),
-                         ProvenanceId(4) | (std::uint64_t(edge) << 48) |
-                             (std::uint64_t(row) << 40) | (std::uint64_t(tree) << 8));
-            }
-        }
     }
     std::vector<std::pair<Float2, float>> prop_footprints;
     const auto worn_ground_coverage = [&](Float2 position, float clearance) {
@@ -247,12 +287,39 @@ EnvironmentLayout BuildEnvironmentLayout(
         else if (variant == 8u || variant == 17u || variant == 24u || variant == 25u) size *= 1.35f;
         else if (variant == 16u) size *= 1.5f;
         const auto id = ProvenanceId(5) | key;
-        add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
-                        0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,
-                        HasEnvironmentWind(RenderMesh::GroundDetail, variant) ? 0u : id);
+        if (variant == 7u && size < 1.45f)
+        {
+            for (std::uint32_t plant = 0; plant < 3u; ++plant)
+            {
+                const float turn = yaw + 2.0943951f * float(plant), scale = size * (1.25f - .22f * float(plant));
+                add_environment({position.x + .42f * size * std::cos(turn), 0.0f, position.y + .42f * size * std::sin(turn)},
+                                2.4f * turn, {scale, scale, scale}, 0xFFFFFFFFu, RenderMesh::GroundDetail, variant,
+                                id | (std::uint64_t(plant) << 40));
+            }
+        }
+        else if (variant == 7u)
+        {
+            const float spread = .34f * size, rise = .27f * size;
+            add_environment({position.x, -2.75f * rise, position.y}, yaw, {spread, rise, spread},
+                            0xFFFFFFFFu, RenderMesh::TreeCanopy, static_cast<std::uint32_t>(key % 3u), id, id);
+        }
+        else
+            add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
+                            0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,
+                            HasEnvironmentWind(RenderMesh::GroundDetail, variant) ? 0u : id);
         if (variant >= 7u) prop_footprints.emplace_back(position, footprint[variant] * size);
+        if (const auto &solid = kSolidExtents[variant]; solid.max_x > 0.0f)
+        {
+            const Float2 axis{std::cos(yaw), -std::sin(yaw)};
+            const Float2 offset{.5f * size * (solid.min_x + solid.max_x), .5f * size * (solid.min_z + solid.max_z)};
+            grass_exclusions.push_back({.center = {position.x + offset.x * axis.x - offset.y * axis.y,
+                                                   position.y + offset.x * axis.y + offset.y * axis.x},
+                .axis = axis,
+                .half = {.5f * size * (solid.max_x - solid.min_x), .5f * size * (solid.max_z - solid.min_z)},
+                .headroom = variant == 13u ? .30f * size : 0.0f});
+        }
         if (variant == 17u || variant == 21u || variant == 24u || variant == 25u) {
-            const float length = variant == 17u ? 2.71f : variant == 24u ? 3.25f : 2.33f;
+            const float length = variant == 17u ? 2.58f : variant == 24u ? 3.25f : 2.33f;
             const float verge = variant == 21u ? 1.23f : .68f;
             ground_covers.push_back({position, {std::cos(yaw), -std::sin(yaw)}, length*.5f*size, verge*size});
         }
@@ -291,9 +358,9 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({3.11f, -5.54f}, 2u, 0x825006u, 1.17f, -.82f);
         ground_covers.push_back({{.97f, -6.83f}, Normalize({1.05f, -.87f}), .66f, .71f, .68f});
         ground_covers.push_back({{2.93f, -5.61f}, Normalize({.36f, .14f}), .28f, .65f, .61f});
-        place_detail({4.5f, -6.62f}, 11u, 0x20000bu, .92f, 2.64f);
-        field_prop({3.72f, -4.75f}, -.78f, 14u, 0x500002u, .95f);
-        place_detail({4.58f, -4.15f}, 6u, 0x200006u, .94f, .73f);
+        place_detail({3.65f, -6.25f}, 11u, 0x20000bu, .92f, 2.35f);
+        field_prop({4.65f, -3.55f}, -.82f, 14u, 0x500002u, .95f);
+        place_detail({5.45f, -2.65f}, 6u, 0x200006u, .92f, -.95f);
         field_prop({-4.90f, -2.85f}, -1.26f, 14u, 0x500001u, .88f);
         place_detail({-7.4f, -3.6f}, 7u, 0x500020u, 1.0f, .3f);
         field_prop({.96f, 8.5f}, -1.16f, 15u, 0x810000u);
@@ -314,9 +381,9 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({-1.10f, -41.36f}, -1.94f, 14u, 0x81000fu);
         field_prop({-3.64f, 37.48f}, -2.00f, 15u, 0x810010u);
         const auto &fork_hearth = render_data::kMeadowForkHearth;
-        place_detail(Multiply({fork_hearth[0], fork_hearth[1]}, landscape_scale), 22u, 0x820000u, 1.75f, .28f);
+        place_detail(Multiply({fork_hearth[0], fork_hearth[1]}, landscape_scale), 22u, 0x820000u, 1.05f, .28f);
         place_detail(Multiply({-3.5f, 3.8f}, landscape_scale), 23u, 0x820005u, .88f, -.94f);
-        place_detail({2.92f, -7.13f}, 12u, 0x820007u, .91f, 2.11f);
+        place_detail({2.55f, -7.15f}, 12u, 0x820007u, .91f, 1.95f);
         field_prop({7.45f, 2.10f}, -.53f, 14u, 0x820008u, .92f);
         field_prop({10.55f, 3.75f}, -.47f, 15u, 0x820009u, .98f);
         place_detail({7.84f, .0f}, 23u, 0x82000au, .78f, -2.64f);
@@ -370,64 +437,84 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({28.1f, -27.1f}, -.8f, 5u, 0x822019u, .75f);
         const auto &southwest_hearth = render_data::kMeadowSouthwestHearth;
         field_prop(Multiply({southwest_hearth[0], southwest_hearth[1]}, landscape_scale),
-                   2.93f, 22u, 0x822020u, 1.75f);
+                   2.93f, 22u, 0x822020u, 1.05f);
         field_prop({-26.5f, -15.8f}, -.8f, 5u, 0x822028u, .90f);
         field_prop({-28.5f, 27.0f}, -.7f, 5u, 0x822037u, .90f);
         field_prop({-32.5f, 38.8f}, -.8f, 5u, 0x822061u, .95f);
         field_prop({-34.0f, 42.0f}, .2f, 7u, 0x822062u, .75f);
         field_prop({-8.9f, -31.6f}, .9f, 5u, 0x822072u, .90f);
         struct SiteProp { Float2 position; float yaw; std::uint32_t variant; float size; };
-        constexpr std::array<SiteProp, 50> site_props{{
-            {{-6.15f, 5.59f}, -2.46f, 17u, 0.9f},
-            {{-10.0f, 3.8f}, 1.57f, 24u, 0.78f},
-            {{-8.0f, 0.52f}, -1.93f, 20u, 0.85f},
-            {{-8.99f, 6.9f}, 3.1f, 9u, 0.9f},
-            {{-25.04f, -18.42f}, 2.04f, 24u, 0.78f},
-            {{-25.73f, -20.99f}, -1.7f, 16u, 0.8f},
-            {{-24.73f, -22.25f}, -1.12f, 20u, 0.85f},
-            {{-22.74f, -16.1f}, 2.43f, 9u, 0.9f},
-            {{21.7f, -20.5f}, 2.14f, 24u, 1.0f},
-            {{22.62f, -21.44f}, 2.12f, 17u, 0.95f},
-            {{22.86f, -17.04f}, -2.53f, 8u, 0.85f},
-            {{24.84f, -20.13f}, 2.26f, 10u, 0.9f},
-            {{-29.7f, 23.6f}, 1.12f, 9u, 0.95f},
-            {{-29.43f, 21.99f}, 1.01f, 12u, 0.9f},
-            {{-29.78f, 24.8f}, 0.42f, 20u, 0.85f},
-            {{11.0f, -42.7f}, 0.71f, 21u, 1.05f},
-            {{13.35f, -40.9f}, 0.76f, 21u, 0.95f},
-            {{10.8f, -44.77f}, 0.07f, 11u, 0.92f},
-            {{8.97f, -43.06f}, 0.32f, 9u, 0.9f},
-            {{10.33f, -40.41f}, -2.97f, 16u, 0.85f},
-            {{34.85f, -11.05f}, 1.45f, 21u, 1.05f},
-            {{37.8f, -11.3f}, 1.34f, 21u, 0.95f},
-            {{33.31f, -12.45f}, 2.29f, 11u, 0.92f},
-            {{33.11f, -9.95f}, 2.44f, 9u, 0.9f},
-            {{35.9f, -8.91f}, -2.92f, 16u, 0.85f},
-            {{34.53f, 38.23f}, 0.18f, 24u, 1.0f},
-            {{30.91f, 38.63f}, -1.35f, 8u, 0.85f},
-            {{38.4f, 39.43f}, -0.22f, 8u, 0.7f},
-            {{33.5f, 41.22f}, -2.86f, 10u, 0.9f},
-            {{35.09f, 22.63f}, -2.48f, 25u, 1.0f},
-            {{33.5f, 22.23f}, 2.04f, 18u, 0.85f},
-            {{34.58f, 21.0f}, -1.07f, 18u, 0.6f},
-            {{34.19f, 25.37f}, 2.47f, 8u, 0.75f},
-            {{-40.14f, 9.05f}, -0.29f, 25u, 1.0f},
-            {{-39.55f, 10.58f}, -0.74f, 18u, 0.85f},
-            {{-41.17f, 10.42f}, -0.01f, 18u, 0.6f},
-            {{-37.38f, 8.2f}, 0.23f, 8u, 0.75f},
-            {{-32.46f, -37.35f}, -1.01f, 25u, 1.0f},
-            {{-33.03f, -35.81f}, 0.63f, 18u, 0.85f},
-            {{-34.14f, -37.01f}, -2.22f, 18u, 0.6f},
-            {{-29.83f, -36.17f}, 2.57f, 8u, 0.75f},
-            {{-43.02f, -28.28f}, -2.26f, 18u, 0.81f},
-            {{-51.81f, 1.53f}, 2.18f, 18u, 0.84f},
-            {{37.63f, 4.54f}, -1.38f, 18u, 0.8f},
-            {{14.35f, 48.78f}, 1.15f, 18u, 0.69f},
-            {{27.6f, -13.68f}, 2.35f, 25u, 0.81f},
-            {{41.96f, 0.3f}, -1.07f, 17u, 0.86f},
-            {{-10.27f, -2.01f}, -2.38f, 24u, 0.88f},
-            {{45.61f, -16.78f}, 2.6f, 21u, 0.93f},
-            {{-43.14f, 3.27f}, 1.93f, 20u, 0.82f},
+        constexpr std::array<SiteProp, 70> site_props{{
+            {{-6.25f, 4.95f}, -2.90f, 17u, 0.64f},
+            {{-8.60f, 3.40f}, 1.35f, 25u, 0.62f},
+            {{-10.30f, 4.30f}, 2.55f, 9u, 0.86f},
+            {{-9.75f, 5.85f}, -1.80f, 16u, 0.84f},
+            {{-7.85f, 2.15f}, 0.65f, 5u, 1.25f},
+            {{-7.30f, 1.95f}, -1.45f, 5u, 1.05f},
+            {{4.95f, -3.15f}, 0.55f, 7u, 1.05f},
+            {{4.15f, -4.05f}, -0.80f, 4u, 1.10f},
+            {{-24.35f, -18.55f}, 2.45f, 25u, 0.64f},
+            {{-22.15f, -19.55f}, -1.20f, 8u, 0.58f},
+            {{-22.55f, -18.95f}, 0.90f, 5u, 1.05f},
+            {{-22.75f, -20.65f}, -2.10f, 5u, 0.95f},
+            {{-26.65f, -21.25f}, -1.55f, 16u, 0.86f},
+            {{-26.55f, -19.15f}, 2.20f, 9u, 0.85f},
+            {{22.35f, -19.45f}, 2.45f, 24u, 0.94f},
+            {{25.25f, -16.85f}, -2.40f, 8u, 0.88f},
+            {{19.75f, -23.45f}, 1.55f, 17u, 0.84f},
+            {{18.45f, -20.25f}, 0.75f, 8u, 0.74f},
+            {{21.55f, -18.75f}, -0.65f, 5u, 1.15f},
+            {{22.95f, -21.15f}, 1.85f, 5u, 1.05f},
+            {{19.05f, -22.35f}, -2.20f, 5u, 0.95f},
+            {{21.45f, -21.55f}, 0.40f, 4u, 1.25f},
+            {{26.05f, -21.05f}, 2.05f, 10u, 0.88f},
+            {{-30.85f, 24.35f}, 0.72f, 9u, 0.94f},
+            {{-28.55f, 23.05f}, 1.65f, 12u, 0.92f},
+            {{-29.45f, 24.75f}, -1.85f, 16u, 0.86f},
+            {{-31.25f, 21.65f}, -0.45f, 25u, 0.56f},
+            {{-28.65f, 24.35f}, 0.95f, 4u, 1.15f},
+            {{10.75f, -42.35f}, 0.42f, 21u, 1.05f},
+            {{13.25f, -40.85f}, 1.18f, 21u, 0.92f},
+            {{12.05f, -44.95f}, 0.35f, 11u, 0.92f},
+            {{9.15f, -44.25f}, 0.62f, 9u, 0.90f},
+            {{35.35f, -11.45f}, 1.88f, 21u, 1.02f},
+            {{38.45f, -9.95f}, 0.95f, 21u, 0.90f},
+            {{33.05f, -13.15f}, 2.15f, 11u, 0.92f},
+            {{33.75f, -9.55f}, 2.75f, 9u, 0.88f},
+            {{32.85f, -10.65f}, -1.20f, 5u, 0.95f},
+            {{34.85f, 38.15f}, -0.42f, 24u, 0.96f},
+            {{31.95f, 39.45f}, -1.15f, 8u, 0.88f},
+            {{37.45f, 40.35f}, 0.85f, 8u, 0.72f},
+            {{38.95f, 41.85f}, -0.60f, 7u, 1.15f},
+            {{34.25f, 37.35f}, 0.75f, 5u, 1.10f},
+            {{36.15f, 38.95f}, -1.65f, 5u, 1.00f},
+            {{33.60f, 38.60f}, 2.10f, 4u, 1.20f},
+            {{33.15f, 41.25f}, -2.15f, 10u, 0.90f},
+            {{34.85f, 22.85f}, -2.15f, 25u, 0.98f},
+            {{33.75f, 22.35f}, 1.85f, 5u, 1.15f},
+            {{36.95f, 20.35f}, -0.80f, 7u, 1.15f},
+            {{33.65f, 26.05f}, 2.35f, 8u, 0.80f},
+            {{33.15f, 23.35f}, 0.45f, 4u, 1.15f},
+            {{-39.85f, 9.15f}, -0.48f, 17u, 0.94f},
+            {{-42.25f, 10.65f}, 0.65f, 7u, 1.25f},
+            {{-38.55f, 10.55f}, -1.40f, 5u, 1.05f},
+            {{-37.25f, 8.15f}, 0.45f, 8u, 0.84f},
+            {{-40.60f, 7.35f}, -0.95f, 4u, 1.20f},
+            {{-32.25f, -37.25f}, -0.78f, 25u, 1.02f},
+            {{-33.75f, -35.75f}, 0.90f, 5u, 1.10f},
+            {{-35.15f, -39.45f}, -1.95f, 7u, 1.30f},
+            {{-29.25f, -36.05f}, 2.60f, 8u, 0.78f},
+            {{-31.15f, -38.35f}, 1.60f, 4u, 1.25f},
+            {{-32.75f, -36.65f}, -0.70f, 2u, 0.95f},
+            {{-43.02f, -28.28f}, -2.10f, 8u, 0.88f},
+            {{-50.80f, 2.20f}, 2.10f, 8u, 0.82f},
+            {{37.60f, 3.20f}, -1.20f, 7u, 1.20f},
+            {{14.35f, 48.78f}, 1.15f, 7u, 1.30f},
+            {{28.40f, -14.80f}, 2.15f, 25u, 0.82f},
+            {{42.40f, 0.60f}, -0.85f, 17u, 0.88f},
+            {{-14.20f, 0.80f}, -1.25f, 24u, 0.84f},
+            {{45.20f, -17.80f}, 2.20f, 8u, 0.86f},
+            {{-39.60f, 4.40f}, 0.85f, 7u, 1.25f},
         }};
         for (std::uint32_t i = 0; i < site_props.size(); ++i)
             field_prop(site_props[i].position, site_props[i].yaw, site_props[i].variant, 0x830000u + i, site_props[i].size);
@@ -447,17 +534,16 @@ EnvironmentLayout BuildEnvironmentLayout(
         detail_patch({-6.83f, -2.93f}, 0u, 0x82002bu, .87f, .54f);
         detail_patch({-6.55f, -2.50f}, 1u, 0x82002cu, .76f, -1.48f);
         detail_patch({-7.10f, -3.20f}, 2u, 0x82002du, .72f, .30f);
-        const Float2 rock{-5.7f, -4.5f};
-        const auto rock_id = ProvenanceId(9) | 0x200u;
-        add_environment({rock.x, 0, rock.y}, .6f, {.42f,.38f,.42f}, 0xFF8A897Du,
-                        RenderMesh::Rock, 1u, rock_id, rock_id);
+        const Float2 rock{-7.85f, -4.85f};
+        add_rock(rock, .6f, .46f, 0xFF8A897Du, 1u, ProvenanceId(9) | 0x200u);
         prop_footprints.emplace_back(rock, .55f);
         const Float2 tree{-8.8f, -5.8f};
-        add_tree(tree, 0x51554554u, .65f, ProvenanceId(9) | 0x100u, true);
+        add_tree(tree, 0x51554554u, .65f, ProvenanceId(9) | 0x100u);
         prop_footprints.emplace_back(tree, 1.1f);
+        grass_exclusions.push_back({.center = tree, .radius = .24f});
         constexpr std::array<Float2, 6> pine_stands{{
-            {-18.0f, 14.0f}, {-25.0f, 16.0f}, {22.0f, 8.0f},
-            {28.0f, 5.0f}, {32.0f, -10.0f}, {-12.0f, -16.0f}}};
+            {-18.0f, 14.0f}, {-24.5f, 3.5f}, {24.0f, 4.0f},
+            {30.5f, 3.5f}, {32.0f, -10.0f}, {-12.0f, -16.0f}}};
         constexpr std::array<Float2, 6> birch_stands{{
             {-20.0f, 31.0f}, {25.0f, 31.0f}, {31.0f, -30.0f},
             {-28.0f, -31.0f}, {35.0f, 20.0f}, {-18.0f, -2.0f}}};
@@ -469,8 +555,8 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const auto bounded_hash = hash & 0x7FFFFFFFu;
                 const auto variation = bounded_hash - bounded_hash % 5u + species;
                 const auto size = .92f + EnvironmentUnit(hash + 1u) * .22f;
-                add_tree(stands[index], variation, size,
-                    ProvenanceId(9) | (object_base + index * 0x100u), false);
+                add_tree(stands[index], variation, tree_size(variation, size),
+                    ProvenanceId(9) | (object_base + index * 0x100u));
             }
         };
         add_species_stand(pine_stands, 3u, 0x50494E45u, 0x300u);
@@ -487,7 +573,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         {
             const auto &vista_tree = north_grove[i];
             add_tree(Multiply(vista_tree.local, landscape_scale), vista_tree.variation, vista_tree.size,
-                     ProvenanceId(9) | (0x2000u + (std::uint64_t(i) << 8)), true);
+                     ProvenanceId(9) | (0x2000u + (std::uint64_t(i) << 8)));
         }
         // Brush on the shoulders screens the ground beneath the trunks and leaves the track open.
         place_detail(Multiply({-13.2f, 63.6f}, landscape_scale), 7u, 0x826000u, 1.6f, .8f);
@@ -586,12 +672,75 @@ EnvironmentLayout BuildEnvironmentLayout(
             {{-1.16f,-3.92f},.049f,-.86f,1}, {{-5.20f,-7.62f},.053f,.69f,3},
             {{-5.37f,-7.54f},.033f,-1.60f,2}, {{-5.07f,-7.36f},.039f,.16f,1}});
     }
-    constexpr float kGrassCellSpacing = 1.79f;
+    constexpr std::uint32_t kForestRows = 5;
+    constexpr float kForestDepth = 24.0f;
+    struct BorderTree { Float2 position; std::uint32_t variation; float size, spacing; std::uint64_t object_id; };
+    std::vector<BorderTree> border_trees;
+    for (std::uint32_t edge = 0; edge < boundary.count; ++edge)
+    {
+        const auto from = boundary.points[edge];
+        const auto to = boundary.points[
+            (edge + 1) % boundary.count];
+        const auto segment = Subtract(to, from);
+        const auto length = std::sqrt(LengthSquared(segment));
+        Require(std::isfinite(length) && length > 0.0f && std::ceil(double(length) / 2.6) <= 0xffffff,
+                "border provenance tree range");
+        const auto tree_count = std::max(1u, static_cast<std::uint32_t>(
+                                                std::ceil(length / 2.6f)));
+        const auto tangent = Normalize(segment);
+        const auto outward = edge_outward_normals[edge];
+        for (std::uint32_t row = 0; row < kForestRows; ++row)
+        {
+            for (std::uint32_t tree = 0; tree < tree_count; ++tree)
+            {
+                const auto variation = render_data::SeededNoiseHash(
+                    edge * 1'013u + row * 313u + tree * 37u + 0x54524545u);
+                const auto t = (static_cast<float>(tree) + 0.5f +
+                                (EnvironmentUnit(variation) - 0.5f) * 0.78f) /
+                               static_cast<float>(tree_count);
+                auto position = Add(from, Multiply(segment, t));
+                const float stand = .5f + .5f * render_data::SeededNoiseValue(
+                    position.x / 11.0f, position.y / 11.0f, 0x464F5245u);
+                const float drift = EnvironmentUnit(variation + 4);
+                const float setback = row == 0u ? .25f + 2.6f*(1.0f-stand) + drift
+                    : row == 1u ? 3.0f + 5.0f*stand + 2.4f*drift
+                    : 5.2f*row - 1.0f + 3.4f*stand + 1.8f*drift;
+                position = Add(position,
+                               Add(Multiply(outward, setback),
+                                   Multiply(tangent,
+                                            (EnvironmentUnit(variation + 1) - 0.5f) *
+                                                1.25f)));
+                const bool at_road = MeadowWornGroundCoverage(Multiply(position, 1.0f / landscape_scale),
+                                                             -.70f / landscape_scale) > 0.0f;
+                if (row < 2u && at_road) continue;
+                const float cover = row == 0u ? .58f + .42f * stand
+                    : row == 1u ? .22f + .78f * stand : .40f + .60f * stand;
+                if (!(row >= 2u && at_road) && EnvironmentUnit(variation + 3) > cover) continue;
+                border_trees.push_back({position, variation,
+                         std::clamp(.42f + 1.23f * stand * stand + EnvironmentUnit(variation + 5) * .40f + row * .24f,
+                                    .55f, 2.05f), row >= 2u ? .50f : .80f,
+                         ProvenanceId(4) | (std::uint64_t(edge) << 48) |
+                             (std::uint64_t(row) << 40) | (std::uint64_t(tree) << 8)});
+            }
+        }
+    }
+    std::ranges::stable_sort(border_trees, std::ranges::greater{}, &BorderTree::size);
+    for (const auto &tree : border_trees)
+    {
+        const float size = tree_size(tree.variation, tree.size);
+        const float radius = crown_radius(tree.variation % 5u, size);
+        if (std::ranges::none_of(crowns, [&](const auto &crown) {
+                const float spacing = tree.spacing * (radius + crown.second);
+                return LengthSquared(Subtract(tree.position, crown.first)) < spacing * spacing;
+            }))
+            add_tree(tree.position, tree.variation, size, tree.object_id);
+    }
+    constexpr float kGrassCellSpacing = 1.62f;
     constexpr std::uint32_t kClumpsPerSide = 3;
     constexpr auto kClumpsPerCell = kClumpsPerSide * kClumpsPerSide;
     constexpr float kGrassSubcellSpacing = kGrassCellSpacing / kClumpsPerSide;
     const auto terrain_half_extent = landscape_scale * render_data::kMeadowLandscapeHalfExtent;
-    const auto grass_limit = std::min(arena_half_extent + 10.5f, terrain_half_extent);
+    const auto grass_limit = std::min(arena_half_extent + kForestDepth, terrain_half_extent);
     const auto grass_seed = render_data::SeededNoiseHash(static_cast<std::uint32_t>(seed) ^
         render_data::SeededNoiseHash(static_cast<std::uint32_t>(seed >> 32)));
     const auto cells_per_axis = std::ceil(double(arena_half_extent) * 2.0 / kGrassCellSpacing) + 1.0;
@@ -622,22 +771,60 @@ EnvironmentLayout BuildEnvironmentLayout(
         for (std::uint32_t edge = 0; edge < boundary.count; ++edge)
         {
             const auto offset = Subtract(position, boundary.points[edge]);
-            if (offset.x * edge_outward_normals[edge].x + offset.y * edge_outward_normals[edge].y > 10.5f)
+            if (offset.x * edge_outward_normals[edge].x + offset.y * edge_outward_normals[edge].y > kForestDepth)
                 return false;
         }
         return true;
     };
     const auto clear_grass = [&](Float2 position, float soil, std::uint32_t variation) {
         if (!grass_in_scope(position)) return false;
-        if (soil > 0.0f && EnvironmentUnit(variation ^ 0x53484f55u) <= soil) return false;
-        return std::ranges::none_of(obstacles, [&](const auto &obstacle) {
-            if (obstacle.kind == ArenaObstacleKind::Prop) return false;
-            const float radius = obstacle.kind == ArenaObstacleKind::Tree
-                ? std::max(.19f, obstacle.radius) : obstacle.radius;
-            return LengthSquared(Subtract(position, obstacle.center)) < radius * radius;
-        });
+        return !(soil > 0.0f && EnvironmentUnit(variation ^ 0x53484f55u) <= soil);
     };
-    const auto flower_chance = static_cast<float>(std::min(.28, 700.0 / (cells_per_axis * cells_per_axis)));
+    struct GrassCommunity { float height, height_growth; std::array<float, 3> color; };
+    constexpr std::array<GrassCommunity, kGrassVariantCount> communities{{
+        {.40f, .18f, {.84f, .90f, .74f}}, {.54f, .28f, {.78f, .88f, .80f}},
+        {.48f, .20f, {.72f, .86f, .68f}}, {.58f, .30f, {.96f, .96f, .74f}},
+        {.50f, .24f, {.92f, .96f, .72f}}, {.56f, .28f, {.80f, .94f, .74f}},
+        {.52f, .22f, {.62f, .82f, .64f}}, {.52f, .22f, {.72f, .84f, .70f}}}};
+    struct GrassSite { float growth, wear, shade; };
+    const auto grass_community = [&](Float2 position, const GrassSite &site, std::uint32_t variation) {
+        constexpr std::array<float, communities.size()> bias{.02f, .08f, .08f, -.02f, .08f, .06f, .06f, -.08f};
+        const auto [growth, wear, shade] = site;
+        const std::array<float, communities.size()> habitat{
+            1.0f * wear - .30f * growth, .10f * growth - .5f * wear,
+            .60f * wear * (1.0f - wear) + .10f * shade, .30f * growth - .9f * wear - .60f * shade,
+            -.3f * wear - .05f * shade, .20f * growth - .5f * wear,
+            .15f * growth + .15f * shade - .7f * wear, .15f * growth - .7f * wear - .30f * shade};
+        std::uint32_t best{};
+        float best_score = -10.0f;
+        for (std::uint32_t species = 0; species < communities.size(); ++species)
+        {
+            const float score = bias[species] + habitat[species] +
+                .34f * render_data::SeededNoiseValue(position.x / 7.5f, position.y / 7.5f, grass_seed + 101u * (species + 1u)) +
+                .46f * render_data::SeededNoiseValue(position.x / 1.7f, position.y / 1.7f, grass_seed + 211u * (species + 1u)) +
+                .80f * EnvironmentUnit(variation + 11u + species);
+            if (score > best_score)
+            {
+                best_score = score;
+                best = species;
+            }
+        }
+        return best;
+    };
+    const auto grass_color = [&](Float2 position, const GrassCommunity &community, std::uint32_t variation) {
+        const float dry = .5f + .5f * render_data::SeededNoiseValue(position.x / 11.0f, position.y / 11.0f, grass_seed + 907u);
+        const float value = (.86f + .14f * EnvironmentUnit(variation + 4u)) * (.88f + .12f * dry);
+        const std::array<float, 3> drought{1.0f, .90f + .04f * dry, 1.0f - .28f * dry};
+        std::uint32_t packed = 0xFF000000u;
+        for (std::uint32_t channel = 0; channel < 3; ++channel)
+        {
+            const float wet = channel == 0u ? .78f + .22f * dry : 1.0f;
+            const float shade = std::clamp(community.color[channel] * drought[channel] * wet * value, 0.0f, 1.0f);
+            packed |= static_cast<std::uint32_t>(shade * 255.0f + .5f) << (8u * channel);
+        }
+        return packed;
+    };
+    const auto flower_chance = static_cast<float>(std::min(.55, 1800.0 / (cells_per_axis * cells_per_axis)));
     std::vector<WeightedGroundCover> row_covers;
     const auto grass_id = [](const GrassAxisPoint &z, const GrassAxisPoint &x, std::uint32_t member) {
         if (z.original && x.original)
@@ -646,6 +833,31 @@ EnvironmentLayout BuildEnvironmentLayout(
         const auto encode = [](std::int32_t value) { return std::uint64_t(std::int64_t(value) + 65536); };
         return ProvenanceId(10) | (encode(z.index) << 34) | (encode(x.index) << 16) | member;
     };
+    const auto grass_cell = [&](const GrassAxisPoint &z, const GrassAxisPoint &x) {
+        return grass_seed ^ (static_cast<std::uint32_t>(z.index) * 0x1f123bb5u) ^
+               (static_cast<std::uint32_t>(x.index) * 0x5f356495u);
+    };
+    const auto grass_growth = [&](Float2 position) {
+        return .5f + .5f * render_data::SeededNoiseValue(position.x / 5.0f, position.y / 5.0f, grass_seed);
+    };
+    // Broadleaf plants come first, so the grass around them stays low enough to show their leaves.
+    if (arena_half_extent >= 14.0f)
+        for (const auto &grid_z : grass_axis)
+            for (const auto &grid_x : grass_axis)
+            {
+                if (!grid_z.original || !grid_x.original) continue;
+                const Float2 position{grid_x.position, grid_z.position};
+                const auto cell = grass_cell(grid_z, grid_x);
+                const float growth = grass_growth(position);
+                if (EnvironmentUnit(cell + 12u) >= .008f + .050f * growth * growth) continue;
+                const float size = .85f + .45f * EnvironmentUnit(cell + 13u);
+                if (!clear_detail(position, footprint[7] * size)) continue;
+                place_detail(position, 7u, (1ull << 54) |
+                                 (std::uint64_t(static_cast<std::uint32_t>(grid_z.index)) << 16) |
+                                 static_cast<std::uint32_t>(grid_x.index),
+                             size, EnvironmentUnit(cell + 14u) * 2.0f * kPi);
+                ground_covers.push_back({position, {1.0f, 0.0f}, 0.0f, 1.25f * size, .85f});
+            }
     for (const auto &grid_z : grass_axis)
     {
         const float z = grid_z.position;
@@ -656,10 +868,12 @@ EnvironmentLayout BuildEnvironmentLayout(
         for (const auto &grid_x : grass_axis)
         {
             const float x = grid_x.position;
-            const auto cell = grass_seed ^ (static_cast<std::uint32_t>(grid_z.index) * 0x1f123bb5u) ^
-                (static_cast<std::uint32_t>(grid_x.index) * 0x5f356495u);
-            const float growth = .5f + .5f * render_data::SeededNoiseValue(x / 5.0f, z / 5.0f, grass_seed);
-            const auto dominant = std::min(3u, static_cast<std::uint32_t>(4.0f * growth));
+            const auto cell = grass_cell(grid_z, grid_x);
+            const float growth = grass_growth({x, z});
+            float canopy{};
+            for (const auto &[center, radius] : crowns)
+                canopy = std::max(canopy, 1.3f - std::sqrt(LengthSquared(Subtract({x, z}, center))) / radius);
+            canopy = std::min(canopy, 1.0f);
             const auto flower_member = render_data::SeededNoiseHash(cell + 7u) % kClumpsPerCell;
             const bool flowering = grid_z.original && grid_x.original && arena_half_extent > 8.0f &&
                 EnvironmentUnit(cell + 8u) < flower_chance * (.35f + 1.3f * growth);
@@ -670,7 +884,7 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const Float2 position{x + (float(member % kClumpsPerSide) - 1.0f + .87f * jitter.x) * kGrassSubcellSpacing,
                                       z + (float(member / kClumpsPerSide) - 1.0f + .87f * jitter.y) * kGrassSubcellSpacing};
                 const auto local = Multiply(position, 1.0f / landscape_scale);
-                const auto ground = MeadowGrassGround(position, MeadowWornGroundCoverage(local));
+                const auto ground = MeadowGrassGround(position, local, landscape_scale);
                 const bool meadow = arena_half_extent >= 14.0f && MeadowContains(local);
                 if (!clear_grass(position, ground.path, variation)) continue;
                 float wear = meadow ? std::max(ground.path, MeadowPressed(local)) : ground.path;
@@ -682,30 +896,100 @@ EnvironmentLayout BuildEnvironmentLayout(
                     const auto distance_sq = LengthSquared(Subtract(delta, Multiply(cover.axis, along)));
                     wear = std::max(wear, cover.max_wear * (1.0f - distance_sq/(cover.verge*cover.verge)));
                 }
-                const auto source_height = std::lerp(.36f + .38f * growth * growth,
-                    .10f + .06f * growth, wear) * (1.0f - .32f * (meadow ? ground.bare : 0.0f));
-                const auto source_width = (.14f + source_height * 1.4f) *
-                    (1.0f + EnvironmentUnit(variation + 2u) * .14f);
-                const auto height = source_height * .9f;
-                const auto width = source_width * .9f;
+                float room = 2.0f;
+                for (const auto &solid : grass_exclusions)
+                    room = std::min(room, ExclusionDistance(solid, position));
+                const float shade = std::max(canopy, .60f * (1.0f - room / 1.2f));
+                const auto species = grass_community(position, {growth, wear, shade}, variation);
+                const auto &community = communities[species];
+                const auto height = std::lerp(community.height + community.height_growth * growth,
+                    .25f + .14f * growth, wear) * (1.0f - .32f * (meadow ? ground.bare : 0.0f));
+                const auto width = (.50f + height * .72f) * (1.0f + EnvironmentUnit(variation + 2u) * .14f);
                 const float fit = grass_fit(local, width, height);
                 if (height * fit < .035f) continue;
+                const float narrow = std::clamp(room / width, 0.0f, 1.0f);
+                if (narrow < .12f) continue;
                 const auto yaw = EnvironmentUnit(variation + 3u) * 2.0f * kPi;
-                const auto shade = growth + EnvironmentUnit(variation + 4u) * .12f;
-                const float blade_choice = static_cast<float>((variation >> 8u) & 0xffu) / 256.0f;
-                const auto grass_variant = blade_choice < .80f * wear + .42f * (1.0f - growth) ? 0u :
-                    ((variation & 4u) ? dominant : variation % 4u);
-                add_environment({position.x, 0.0f, position.y}, yaw, {width * fit, height * fit, width * fit},
-                    shade > .7f ? 0xFFE8F0E6u : shade < .42f ? 0xFFF0F5FAu : 0xFFF3F8F0u,
-                    RenderMesh::Grass, grass_variant, grass_id(grid_z, grid_x, member));
+                add_environment({position.x, 0.0f, position.y}, yaw,
+                    {width * std::min(fit, narrow), height * std::min(fit, std::sqrt(narrow)), width * std::min(fit, narrow)},
+                    grass_color(position, community, variation),
+                    RenderMesh::Grass, species, grass_id(grid_z, grid_x, member));
                 if (flowering && member == flower_member)
                 {
-                    const auto species = render_data::SeededNoiseHash(cell + 9u) % 4u;
+                    constexpr std::array<std::uint32_t, 6> kColonies{0u, 0u, 0u, 1u, 1u, 2u};
+                    const auto flower = kColonies[render_data::SeededNoiseHash(cell + 9u) % kColonies.size()];
                     const auto key = (1ull << 55) |
                         (std::uint64_t(static_cast<std::uint32_t>(grid_z.index)) << 32) |
                         (std::uint64_t(static_cast<std::uint32_t>(grid_x.index)) << 16);
-                    detail_patch(position, species, key, .80f + .32f * EnvironmentUnit(cell + 10u), yaw);
+                    const auto sprigs = 2u + static_cast<std::uint32_t>(5.0f * EnvironmentUnit(cell + 10u));
+                    const float stretch = EnvironmentUnit(cell + 11u) * 2.0f * kPi;
+                    for (std::uint32_t sprig = 0; sprig < sprigs; ++sprig)
+                    {
+                        const auto seed = render_data::SeededNoiseHash(cell + 31u + sprig);
+                        const float angle = EnvironmentUnit(seed) * 2.0f * kPi;
+                        const float reach = sprig == 0u ? 0.0f : .25f + .95f * EnvironmentUnit(seed + 1u);
+                        const Float2 offset{1.5f * reach * std::cos(angle), .6f * reach * std::sin(angle)};
+                        detail_patch({position.x + offset.x * std::cos(stretch) - offset.y * std::sin(stretch),
+                                      position.y + offset.x * std::sin(stretch) + offset.y * std::cos(stretch)},
+                                     flower, key | sprig, .62f + .42f * EnvironmentUnit(seed + 2u),
+                                     EnvironmentUnit(seed + 3u) * 2.0f * kPi);
+                    }
                 }
+            }
+        }
+    }
+    for (std::size_t index = 0; index < grass_exclusions.size(); ++index)
+    {
+        const auto &solid = grass_exclusions[index];
+        std::uint32_t tuft{};
+        if (solid.headroom > 0.0f)
+        {
+            constexpr float kTuftSpacing = .24f;
+            for (float z = -solid.half.y; z < solid.half.y; z += kTuftSpacing)
+                for (float x = -solid.half.x; x < solid.half.x; x += kTuftSpacing, ++tuft)
+                {
+                    const auto variation = render_data::SeededNoiseHash(grass_seed ^
+                        (static_cast<std::uint32_t>(index) * 0x1f123bb5u) ^ (tuft * 0x9e3779b9u));
+                    const Float2 offset{x + kTuftSpacing * EnvironmentUnit(variation), z + kTuftSpacing * EnvironmentUnit(variation + 1u)};
+                    const Float2 position{solid.center.x + offset.x * solid.axis.x - offset.y * solid.axis.y,
+                                          solid.center.y + offset.x * solid.axis.y + offset.y * solid.axis.x};
+                    const auto local = Multiply(position, 1.0f / landscape_scale);
+                    if (!clear_grass(position, MeadowGrassGround(position, local, landscape_scale).path, variation)) continue;
+                    const float height = solid.headroom * (.6f + .4f * EnvironmentUnit(variation + 2u));
+                    add_environment({position.x, 0.0f, position.y}, EnvironmentUnit(variation + 3u) * 2.0f * kPi,
+                        {.26f, height, .26f}, grass_color(position, communities[0], variation), RenderMesh::Grass, 0u,
+                        ProvenanceId(11) | (std::uint64_t(index) << 16) | tuft);
+                }
+        }
+        for (const float fringe : {.12f, .27f, .46f})
+        {
+            const float corner = solid.radius + fringe;
+            const float perimeter = 4.0f * (solid.half.x + solid.half.y) + 2.0f * kPi * corner;
+            const auto count = static_cast<std::uint32_t>(perimeter / (.12f + .42f * fringe));
+            for (std::uint32_t member = 0; member < count; ++member, ++tuft)
+            {
+                const auto variation = render_data::SeededNoiseHash(grass_seed ^
+                    (static_cast<std::uint32_t>(index) * 0x1f123bb5u) ^ (tuft * 0x9e3779b9u));
+                const float angle = (float(member) + EnvironmentUnit(variation)) * 2.0f * kPi / float(count);
+                const Float2 ray{std::cos(angle), std::sin(angle)};
+                const Float2 extent{solid.half.x + corner, solid.half.y + corner};
+                const float length = 1.0f / std::max(std::abs(ray.x) / extent.x, std::abs(ray.y) / extent.y);
+                const Float2 edge{std::clamp(ray.x * length, -solid.half.x, solid.half.x),
+                                  std::clamp(ray.y * length, -solid.half.y, solid.half.y)};
+                const auto out = Normalize(Subtract(Multiply(ray, length), edge));
+                const Float2 offset = Add(edge, Multiply(out, corner + .10f * EnvironmentUnit(variation + 1u)));
+                const Float2 position{solid.center.x + offset.x * solid.axis.x - offset.y * solid.axis.y,
+                                      solid.center.y + offset.x * solid.axis.y + offset.y * solid.axis.x};
+                const auto local = Multiply(position, 1.0f / landscape_scale);
+                if (!clear_grass(position, MeadowGrassGround(position, local, landscape_scale).path, variation)) continue;
+                const float height = .22f + .20f * EnvironmentUnit(variation + 2u);
+                float room = .60f;
+                for (const auto &other : grass_exclusions)
+                    room = std::min(room, ExclusionDistance(other, position));
+                if (room < .06f || grass_fit(local, room, height) < 1.0f) continue;
+                add_environment({position.x, 0.0f, position.y}, EnvironmentUnit(variation + 3u) * 2.0f * kPi,
+                    {room, height, room}, grass_color(position, communities[0], variation), RenderMesh::Grass,
+                    variation % 2u, ProvenanceId(11) | (std::uint64_t(index) << 16) | tuft);
             }
         }
     }

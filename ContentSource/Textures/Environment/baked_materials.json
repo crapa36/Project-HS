@@ -8,16 +8,16 @@
       "detail_normal": "baked/bark_tile_detail_normal.png"
     },
     {
-      "base_color": "textures/mesh_bark_basecolor.png",
-      "normal": "baked/bark_tile_normal.png",
-      "surface_ra": "textures/mesh_bark_surface_ra.png",
-      "detail_normal": "baked/bark_tile_detail_normal.png"
+      "base_color": "textures/mesh_bark_oak_basecolor.png",
+      "normal": "baked/bark_oak_normal.png",
+      "surface_ra": "textures/mesh_bark_oak_surface_ra.png",
+      "detail_normal": "baked/bark_oak_detail.png"
     },
     {
-      "base_color": "textures/mesh_bark_basecolor.png",
-      "normal": "baked/bark_tile_normal.png",
-      "surface_ra": "textures/mesh_bark_surface_ra.png",
-      "detail_normal": "baked/bark_tile_detail_normal.png"
+      "base_color": "textures/mesh_bark_zelkova_basecolor.png",
+      "normal": "baked/bark_zelkova_normal.png",
+      "surface_ra": "textures/mesh_bark_zelkova_surface_ra.png",
+      "detail_normal": "baked/bark_zelkova_detail.png"
     },
     {
       "base_color": "textures/mesh_plank_basecolor.png",
