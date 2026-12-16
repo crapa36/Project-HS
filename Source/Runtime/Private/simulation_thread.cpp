@@ -313,7 +313,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
     std::array<UiAction, 64> ui_action_storage{};
     auto previous_phase = config.smoke ? SessionPhase::Playing : SessionPhase::MainMenu;
     EnemyAnimationState enemy_animations;
-    PlayerFootstepTimeline footstep_timeline;
+    RippleTimeline ripples;
     std::shared_ptr<const StaticRenderScene> launch_environment;
     std::shared_ptr<const MeadowGroundQuery> launch_ground = std::make_shared<MeadowGroundQuery>();
     const auto configure_dynamic_camera = [&] {
@@ -369,7 +369,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         retain_line_signals(model);
         // Seed the preceding endpoint without consuming or replaying pending events.
         enemy_animations.Update(model, {});
-        footstep_timeline.Reset(model, enemy_animations.PlayerMotionEpoch());
 #ifdef HS_DEVELOPMENT_TOOLS
         if (config.test_room)
         {
@@ -568,11 +567,16 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             if (config.diagnostic_enemy_count)
             {
                 const auto player = simulation.GetSessionProbe().player_position;
-                constexpr std::array corners{Float3{-4, 0, -4}, Float3{4, 0, -4},
-                                              Float3{4, 0, 4}, Float3{-4, 0, 4}};
-                input.held.move_held = true;
-                input.held.move_target_world = corners[((input.target_tick - 1) / 300) % corners.size()];
-                input.held.basic_attack_held = true;
+                constexpr std::array route{Float3{25, 0, 10}, Float3{38, 0, -22}, Float3{8, 0, -42},
+                                           Float3{-28, 0, -34}, Float3{-42, 0, 2}, Float3{-24, 0, 36},
+                                           Float3{12, 0, 42}, Float3{0, 0, 0}};
+                // Right-click style move orders: a one-tick press routes through the player flow
+                // field. Basic attack roots the player and clears the order, so it closes each leg.
+                constexpr std::uint64_t leg_ticks = 600, attack_ticks = 90;
+                const auto leg_tick = (input.target_tick - 1) % leg_ticks;
+                input.held.move_held = leg_tick < leg_ticks - attack_ticks && leg_tick % 60 == 0;
+                input.held.move_target_world = route[((input.target_tick - 1) / leg_ticks) % route.size()];
+                input.held.basic_attack_held = leg_tick >= leg_ticks - attack_ticks;
                 input.held.aim_world = {player.x, 0, player.y + 8};
                 if (input.target_tick >= 180 && (input.target_tick - 180) % 90 == 0)
                 {
@@ -724,9 +728,10 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                     channels.ProjectDomainSignalsOnce(model.domain_signals, *launch_ground,
                         false, nullptr);
 #endif
-                    if (const auto footstep = footstep_timeline.Advance(
-                            model, enemy_animations.PlayerMotionEpoch(), *launch_ground))
+                    const auto step = project_dynamic ? enemy_animations.Step() : std::nullopt;
+                    if (const auto footstep = ProjectPlayerFootstep(model, step, *launch_ground))
                         channels.PublishAudioEvent(*footstep);
+                    ripples.Advance(model, step, *launch_ground);
 #ifdef HS_DEVELOPMENT_TOOLS
                     if (config.record_playtest)
                     {
@@ -786,6 +791,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                         record_thread_failure(projected);
                         break;
                     }
+                    dynamic_current.SetRipples(ripples.Ripples());
                 }
                 if (project_dynamic) ++dynamic_pair_revision;
                 dynamic_current.header.checksum = model.checksum;
@@ -849,7 +855,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                                     backdrop.kind = UiModel::Kind::Panel;
                                     backdrop.anchor_pixels = {550, 360};
                                     backdrop.size_pixels = {820, 360};
-                                    backdrop.color_rgba = 0xF0202430u;
+                                    backdrop.color_argb = 0xF0202430u;
                                     const auto title = SettingsStatusText(
                                         modal_phase == GraphicsUiPhase::AwaitingDisplayConfirmation
                                             ? "화면 모드를 유지하시겠습니까? (15초 안에 확인)"

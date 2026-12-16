@@ -66,7 +66,7 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
         {
             const auto mesh = render_data::EnvironmentMeshForOrdinal(ordinal);
             const std::uint32_t first = ordinal < 3 ? 0 : ordinal < 6 ? 3 : ordinal < 10 ? 6 :
-                ordinal < 14 ? 10 : ordinal < render_data::kMeadowGeometryBegin ? 14 : render_data::kMeadowGeometryBegin;
+                ordinal < render_data::kGroundDetailGeometryBegin ? 10 : ordinal < render_data::kMeadowGeometryBegin ? render_data::kGroundDetailGeometryBegin : render_data::kMeadowGeometryBegin;
             entries.push_back({mesh, ordinal - first, {}, {}, std::string(render_data::kEnvironmentMaterialNames[ordinal]), 1});
             entries.back().group = Group::Model;
         }

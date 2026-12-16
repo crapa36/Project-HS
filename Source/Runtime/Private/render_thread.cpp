@@ -619,7 +619,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
                     "Could not initialize GPU timing capture."));
             gpu_live_lines.emplace(gpu_live_file, true,
-                "completed_frame,view_id,critical_path_ms,critical_path_valid,fence_completed,pass_id,queue,nanoseconds,measured,timestamp_frequency,begin_qpc,end_qpc,qpc_frequency,clock_calibrated,pass_name,gpu_timings_valid,cpu_qpc_frequency,cpu_record_begin_qpc,cpu_record_end_qpc,cpu_record_valid,cpu_provider_submit_begin_qpc,cpu_provider_submit_end_qpc,cpu_provider_submit_valid,frame_metric_kind,timing_main_view,source_frame_sequence,is_generated_frame,source_ready_cadence_ms,calibration_valid,cadence_valid,gpu_backlog_proven,cadence_gap,cadence_exclusions_valid\n");
+                "completed_frame,view_id,critical_path_ms,critical_path_valid,fence_completed,pass_id,queue,nanoseconds,measured,timestamp_frequency,begin_qpc,end_qpc,qpc_frequency,clock_calibrated,pass_name,gpu_timings_valid,cpu_qpc_frequency,cpu_record_begin_qpc,cpu_record_end_qpc,cpu_record_valid,cpu_provider_submit_begin_qpc,cpu_provider_submit_end_qpc,cpu_provider_submit_valid,frame_metric_kind,source_frame_sequence,is_generated_frame,source_ready_cadence_ms,calibration_valid,cadence_valid,gpu_backlog_proven,cadence_gap,cadence_exclusions_valid\n");
         }
     }
     bool gpu_drain_succeeded{true};
@@ -648,7 +648,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 gpu.metric_kind == GpuFrameTimingKind::OutputDependencyInterval ? "output_dependency_interval" :
                 gpu.metric_kind == GpuFrameTimingKind::SourceOutputReady ? "source_output_ready" : "unavailable");
         runtime_detail::AppendCsvValues(gpu_live_suffix,
-            static_cast<unsigned>(gpu.main_view), gpu.source_frame_sequence,
+            gpu.source_frame_sequence,
             static_cast<unsigned>(gpu.generated_frame), gpu.source_ready_cadence_ms,
             static_cast<unsigned>(gpu.calibration_valid), static_cast<unsigned>(gpu.cadence_valid),
             static_cast<unsigned>(gpu.gpu_backlog_proven), static_cast<unsigned>(gpu.cadence_gap),
@@ -1984,7 +1984,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #endif
             const auto *displayed_ui =
 #if defined(HS_DEVELOPMENT_TOOLS)
-                asset_test_room ? nullptr :
+                asset_test_room || config.preview_camera_override ? nullptr :
 #endif
                 snapshots.ui_frame.get();
             RenderPackage render_input{
@@ -2262,6 +2262,13 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                     record_thread_failure(capture);
                     break;
                 }
+                if (config.capture_diagnostics)
+                    if (auto surfaces = renderer.Capture({.path = artifact_directory / "surfaces" / "surfaces.json",
+                            .kind = CaptureKind::SurfaceDiagnostics}); !surfaces)
+                    {
+                        record_thread_failure(surfaces);
+                        break;
+                    }
                 if (config.test_room_capture)
                 {
                     std::ofstream receipt(artifact_directory / "test-room-capture.json", std::ios::binary | std::ios::trunc);
@@ -2415,16 +2422,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                               "\"typed_vfx_distortion_peak\":{},"
                               "\"typed_vfx_decal_peak\":{},"
                               "\"typed_vfx_volume_peak\":{},"
-                              "\"baked_static_shadow_active\":{},"
-                              "\"baked_static_shadow_pages\":{},"
-                              "\"baked_static_shadow_staging_bytes\":{},"
-                              "\"baked_static_shadow_cpu_plan_prepared\":{},"
-                              "\"baked_static_shadow_csm_required\":{},"
-                              "\"baked_static_shadow_guarantee_reason_bits\":{},"
-                              "\"baked_static_shadow_required_coarse_pages\":{},"
-                              "\"baked_static_shadow_maximum_coarse_commands\":{},"
-                              "\"baked_static_shadow_coarse_command_total\":{},"
-                              "\"baked_static_shadow_command_capacity\":{},"
+                              "\"virtual_shadow_cpu_plan_prepared\":{},"
                               "\"typed_vfx_unsupported_inputs\":{}}}\n",
                               enhanced ? "true" : "false", validation_errors,
                               validation_status.message_collection_attempted ? "true" : "false",
@@ -2441,10 +2439,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                               typed_vfx_ribbon_peak, typed_vfx_ribbon_dropped,
                               typed_vfx_light_peak, typed_vfx_distortion_peak, typed_vfx_decal_peak,
                               typed_vfx_volume_peak,
-                              shadow_cache.baked_active, shadow_cache.baked_pages, shadow_cache.baked_staging_bytes,
-                              shadow_cache.cpu_plan_prepared, shadow_cache.csm_required, shadow_cache.guarantee_reason_bits,
-                              shadow_cache.required_coarse_pages, shadow_cache.maximum_coarse_commands,
-                              shadow_cache.coarse_command_total, shadow_cache.command_capacity,
+                              shadow_cache.cpu_plan_prepared,
                               typed_vfx_unsupported_inputs));
     }
 #endif

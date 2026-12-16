@@ -513,6 +513,9 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             if (phase == SessionPhase::Paused && page == UiPage::Root)
                 for (std::uint32_t i = 0; i < ui_layout::kPauseButtonCount; ++i)
                     if (ui_layout::PauseButton(i).Contains(point)) return 30 + i;
+            if ((phase == SessionPhase::Victory || phase == SessionPhase::Defeat) &&
+                ui_layout::kResultMainMenu.Contains(point))
+                return 40;
             return 0;
         }();
         if (hover_target != previous_hover_target)

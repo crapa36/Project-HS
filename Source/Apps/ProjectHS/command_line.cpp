@@ -95,6 +95,12 @@ ApplicationConfig ParseProjectHsArguments(
         }
         if (argument == "--smoke") { EnableOffscreenSmoke(config); continue; }
         if (argument == "--smoke-render-lockstep") { config.smoke_render_lockstep = true; continue; }
+        if (const auto value = OptionValue(argument, "--graphics-preset="))
+        {
+            if (const auto preset = ParseGraphicsEnumToken<GraphicsPreset>(*value)) config.graphics_preset = *preset;
+            else invalid();
+            continue;
+        }
         if (argument == "--warp") { config.warp = true; continue; }
         if (argument == "--validation") { config.validation = true; continue; }
         if (argument == "--single-queue") { config.single_queue = true; continue; }

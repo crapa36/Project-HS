@@ -29,6 +29,7 @@ class MeadowGroundQuery
   public:
     [[nodiscard]] Result Prepare(std::span<const RenderInstance> instances);
     [[nodiscard]] float Height(Float2 world) const noexcept;
+    [[nodiscard]] bool Wet(Float2 world) const noexcept;
   private:
     struct Surface { Float3 position, scale; float sine, cosine; };
     std::vector<Surface> surfaces;
@@ -45,9 +46,10 @@ struct CharacterRenderAppearance
     switch (mesh)
     {
     case RenderMesh::Archer: return {{.97174913f, .97174913f, .97174913f}, 0xffffffffu};
-    case RenderMesh::MonsterMelee: return {{1.25f, 1.25f, 1.25f}, 0xff5d66e8u};
-    case RenderMesh::MonsterRanged: return {{1.40625f, 1.40625f, 1.40625f}, 0xff40b060u};
-    case RenderMesh::MonsterSuicide: return {{1.5625f, 1.5625f, 1.5625f}, 0xff40d8e8u};
+    // Slimes keep the width of their collision circle and sag under their own weight.
+    case RenderMesh::MonsterMelee: return {{1.25f, .95f, 1.25f}, 0xff5d66e8u};
+    case RenderMesh::MonsterRanged: return {{1.40625f, 1.06f, 1.40625f}, 0xff40b060u};
+    case RenderMesh::MonsterSuicide: return {{1.5625f, 1.18f, 1.5625f}, 0xff40d8e8u};
     case RenderMesh::BossFiveMinute: return {{4.23f, 4.23f, 4.23f}, 0xffe86040u};
     case RenderMesh::BossTenMinute: return {{4.71f, 4.71f, 4.71f}, 0xffb040e8u};
     case RenderMesh::BossFinal: return {{3.51f, 3.51f, 3.51f}, 0xff4040e8u};
@@ -137,6 +139,13 @@ inline constexpr std::size_t kCharacterUpgradesPerPage = 4, kCharacterRelicsPerP
 [[nodiscard]] std::optional<std::string> NextGraphicsSettingToken(
     const GraphicsSettings &, SettingId, int direction, const GraphicsSettingsUiModel *);
 
+// A toe of the running player landing on or leaving the ground this tick.
+struct PlayerStep
+{
+    Float2 position{};
+    bool landing{};
+};
+
 // Updated once per simulation tick, independently of snapshot availability.
 class EnemyAnimationState
 {
@@ -161,8 +170,11 @@ class EnemyAnimationState
     [[nodiscard]] Sample AnimationSample(std::uint64_t id) const;
     [[nodiscard]] std::span<const DeathPose> DeathPoses() const { return deaths_; }
     [[nodiscard]] Sequence PlayerMotionEpoch() const noexcept { return player_motion_epoch_; }
+    [[nodiscard]] float PlayerRunPhase() const noexcept { return player_run_phase_; }
+    [[nodiscard]] const std::optional<PlayerStep> &Step() const noexcept { return player_step_; }
 
   private:
+    void AdvancePlayerRun(const TickReadView &model, bool next_tick);
     struct LivingPose { std::int32_t health{}; std::optional<Tick> recoil; std::optional<Tick> release; Float3 release_direction{}; bool seen{}; bool attacking{}; Tick attack_started{}, attack_resolve{}; std::optional<Tick> cancel_started; float cancel_progress{}; bool attack_recoil{}; };
     struct LivingEntry { std::uint64_t id{}; LivingPose pose{}; };
     std::vector<LivingEntry> living_;
@@ -170,23 +182,28 @@ class EnemyAnimationState
     Tick tick_{};
     std::uint64_t seed_{}, session_id_{};
     Sequence player_motion_epoch_{};
+    Float2 player_position_{};
+    float player_run_phase_{};
+    std::optional<PlayerStep> player_step_;
     SessionPhase phase_{};
     bool initialized_{};
 };
 
-// Advances only on actual simulation samples; render retries cannot emit audio.
-class PlayerFootstepTimeline
+[[nodiscard]] std::optional<PresentationEvent> ProjectPlayerFootstep(
+    const TickReadView &model, const std::optional<PlayerStep> &step, const MeadowGroundQuery &ground) noexcept;
+
+// Ripples of the player and every walker, advanced once per simulation tick.
+class RippleTimeline
 {
   public:
-    void Reset(const TickReadView &model, Sequence motion_epoch = 0) noexcept;
-    [[nodiscard]] std::optional<PresentationEvent> Advance(
-        const TickReadView &model, Sequence motion_epoch, const MeadowGroundQuery &ground) noexcept;
+    void Advance(const TickReadView &model, const std::optional<PlayerStep> &step, const MeadowGroundQuery &ground);
+    [[nodiscard]] std::span<const WaterRipple> Ripples() const noexcept { return ripples_; }
 
   private:
+    std::vector<WaterRipple> ripples_;
     Tick tick_{};
     std::uint64_t session_id_{};
-    Sequence motion_epoch_{};
-    bool initialized_{};
+    Float2 last_splash_{};
 };
 
 [[nodiscard]] std::size_t ProjectDomainSignal(

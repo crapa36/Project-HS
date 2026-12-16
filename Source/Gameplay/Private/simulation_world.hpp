@@ -538,6 +538,12 @@ struct GameSimulation::SimulationWorld
     {
         return {rules.arena_obstacles.data(), rules.arena_obstacle_count};
     }
+    // A boss dash passes over obstacles; the tick after it resolves to the nearest free edge.
+    std::span<const ArenaObstacle2D> EnemyObstacles(ConstEnemyRow enemy) const noexcept
+    {
+        if (enemy.life.boss && tick < enemy.action.dash_until) return {};
+        return ArenaObstacles();
+    }
     std::uint64_t Random(std::uint64_t entity, std::uint64_t purpose) const noexcept;
     float RandomUnit(std::uint64_t entity, std::uint64_t purpose) const noexcept;
     EntityId AllocateEntityId();
@@ -558,6 +564,8 @@ struct GameSimulation::SimulationWorld
     void RecordUpgradeDisplacement(SkillKind skill, std::uint8_t upgrade,
                                    Float2 before, Float2 after) noexcept;
     void QueueEnemyDisplacement(EnemyRow enemy, Float2 displacement) noexcept;
+    // A self-destruct windup holds its ground against crowd pushes and skill displacement.
+    static bool HoldsSelfDestructWindup(ConstEnemyRow enemy) noexcept;
     float EffectiveMagnetRadius() const noexcept;
     static std::size_t EnemyTelemetryIndex(ConstEnemyRow enemy) noexcept;
     float CooldownReduction() const noexcept;

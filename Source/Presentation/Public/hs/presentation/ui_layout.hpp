@@ -47,5 +47,7 @@ inline constexpr std::size_t kPauseButtonCount = 3; // resume, settings, quit
     return {760.0f, 420.0f + static_cast<float>(index) * 100.0f, 400.0f, 72.0f};
 }
 
+inline constexpr UiRect kResultMainMenu{760.0f, 895.0f, 400.0f, 64.0f};
+
 } // namespace ui_layout
 } // namespace hs

@@ -28,6 +28,8 @@ constexpr Tick Seconds(float v) noexcept { return static_cast<Tick>(v*60.0f+0.5f
 constexpr Tick kRecoilClipTicks=41, kAnimationBlendOutTicks=6;
 constexpr float kPi=std::numbers::pi_v<float>;
 constexpr std::uint64_t kPlayerRenderId=1ull<<60,kEnemyRenderId=2ull<<60,kProjectileRenderId=3ull<<60,kAreaRenderId=4ull<<60,kPickupRenderId=5ull<<60;
+// Ground covered by one cycle of the run clip while its feet stay planted.
+constexpr float kRunCycleMetres = 3.12f;
 constexpr std::uint8_t kBossTelemetryBase =
     static_cast<std::uint8_t>(EnemyKind::Suicide) + 1u;
 bool HasUpgrade(std::uint8_t m,std::uint8_t o) noexcept{return o&&(m&(1u<<(o-1)));}
@@ -48,6 +50,31 @@ std::uint64_t StableVisualId(std::initializer_list<std::uint64_t> parts) noexcep
 }
 } // namespace
 
+void EnemyAnimationState::AdvancePlayerRun(const TickReadView &model, bool next_tick)
+{
+    const auto &player = model.player;
+    const auto travel = Subtract(player.position, player_position_);
+    player_position_ = player.position;
+    player_step_.reset();
+    if (!next_tick) return;
+    const float distance = std::sqrt(LengthSquared(travel));
+    const float before = player_run_phase_;
+    // A dash outruns the legs, so the cycle stops speeding up at 25 ticks.
+    const float after = before + std::min(distance / kRunCycleMetres, 1.0f / 25.0f);
+    player_run_phase_ = after - std::floor(after);
+    if (!player.locomotion_moving || distance < .001f) return;
+    // Toe landings and lift-offs of the run clip: its phase, then metres ahead of the hips and to the right.
+    struct Contact { float phase, ahead, right; bool landing; };
+    constexpr std::array contacts{Contact{.154f, -.61f, .08f, false}, Contact{.356f, .35f, -.08f, true},
+                                  Contact{.673f, -.61f, -.08f, false}, Contact{.856f, .35f, .08f, true}};
+    const Float2 heading{travel.x / distance, travel.y / distance};
+    for (const auto &contact : contacts)
+        if (before < contact.phase && after >= contact.phase)
+            player_step_ = PlayerStep{{player.position.x + heading.x * contact.ahead + heading.y * contact.right,
+                                       player.position.y + heading.y * contact.ahead - heading.x * contact.right},
+                                      contact.landing};
+}
+
 void EnemyAnimationState::Update(const TickReadView &model,
                                  std::span<const DomainSignal> signals)
 {
@@ -55,6 +82,7 @@ void EnemyAnimationState::Update(const TickReadView &model,
         (model.tick < tick_ || model.seed != seed_ || model.session_id != session_id_ ||
          (model.session.phase == SessionPhase::MainMenu && phase_ != SessionPhase::MainMenu));
     if (reset) { living_.clear(); deaths_.clear(); player_motion_epoch_ = 0; }
+    AdvancePlayerRun(model, initialized_ && !reset && model.tick == tick_ + 1);
     initialized_ = true;
     tick_ = model.tick;
     seed_ = model.seed;
@@ -198,38 +226,67 @@ EnemyAnimationState::Sample EnemyAnimationState::AnimationSample(std::uint64_t i
     return sample;
 }
 
-void PlayerFootstepTimeline::Reset(const TickReadView &model, Sequence motion_epoch) noexcept
+std::optional<PresentationEvent> ProjectPlayerFootstep(
+    const TickReadView &model, const std::optional<PlayerStep> &step, const MeadowGroundQuery &ground) noexcept
 {
-    tick_ = model.tick;
-    session_id_ = model.session_id;
-    motion_epoch_ = motion_epoch;
-    initialized_ = true;
-}
-
-std::optional<PresentationEvent> PlayerFootstepTimeline::Advance(
-    const TickReadView &model, Sequence motion_epoch, const MeadowGroundQuery &ground) noexcept
-{
-    if (!initialized_ || model.session_id != session_id_ || motion_epoch != motion_epoch_ ||
-        tick_ == std::numeric_limits<Tick>::max() ||
-        model.tick != tick_ + 1)
-    {
-        Reset(model, motion_epoch);
-        return std::nullopt;
-    }
-    tick_ = model.tick;
-    const auto crossing = model.tick % 45 == 0 || model.tick % 45 == 23;
-    if (!crossing || model.player.locomotion_blend <= 0.01f) return std::nullopt;
+    if (!step || !step->landing) return std::nullopt;
     PresentationEvent event;
     event.sequence = model.tick;
     event.tick = model.tick;
     event.kind = PresentationKind::Audio;
     event.session_id = model.session_id;
-    event.position = {model.player.position.x, 0.0f, model.player.position.y};
-    event.position.y = ground.Height({event.position.x, event.position.z});
+    event.position = {step->position.x, ground.Height(step->position), step->position.y};
     event.asset = MakeAssetId(model.player.locomotion_blend >= 0.5f
                                   ? "audio.player.footstep_run"
                                   : "audio.player.footstep_walk");
     return event;
+}
+
+void RippleTimeline::Advance(const TickReadView &model, const std::optional<PlayerStep> &step,
+                             const MeadowGroundQuery &ground)
+{
+    const auto &player = model.player;
+    if (model.session_id != session_id_ || model.tick < tick_)
+    {
+        ripples_.clear();
+        last_splash_ = player.position;
+    }
+    tick_ = model.tick;
+    session_id_ = model.session_id;
+    std::erase_if(ripples_, [&](const WaterRipple &ripple) {
+        return model.tick - ripple.started >= kWaterRippleLifetime;
+    });
+    const auto leave = [&](Float2 position, float strength) {
+        if (ripples_.size() >= kWaterRippleCapacity) ripples_.erase(ripples_.begin());
+        ripples_.push_back({position, strength, model.tick});
+    };
+    if (step && ground.Wet(step->position)) leave(step->position, step->landing ? 1.0f : .6f);
+    // A roll or dash drags the whole body through the water instead of stepping.
+    constexpr float kSplashSpacing = .45f;
+    if (model.tick >= player.retreat_until) last_splash_ = player.position;
+    else if (LengthSquared(Subtract(player.position, last_splash_)) >= kSplashSpacing * kSplashSpacing)
+    {
+        last_splash_ = player.position;
+        if (ground.Wet(player.position)) leave(player.position, 1.4f);
+    }
+    for (const auto &enemy : model.enemies)
+    {
+        // A crowd leaves room for the player and lets running rings finish.
+        if (ripples_.size() + 4 >= kWaterRippleCapacity) break;
+        const auto beat = model.tick + enemy.id.value * 17;
+        if (enemy.dead || beat % 20 != 0 || LengthSquared(enemy.velocity) <= .0001f) continue;
+        // A wide body touches water at its rim, so the rings start where the rim is wet.
+        constexpr std::array<Float2, 4> rim{Float2{1, 0}, Float2{0, 1}, Float2{-1, 0}, Float2{0, -1}};
+        for (std::size_t side = 0; side < rim.size(); ++side)
+        {
+            const auto way = rim[(beat / 20 + side) % rim.size()];
+            const Float2 touch{enemy.position.x + way.x * enemy.footprint_radius,
+                               enemy.position.y + way.y * enemy.footprint_radius};
+            if (!ground.Wet(touch)) continue;
+            leave(touch, std::clamp(enemy.footprint_radius * 2.0f, 1.0f, 2.0f));
+            break;
+        }
+    }
 }
 
 namespace
@@ -354,6 +411,20 @@ Result MeadowGroundQuery::Prepare(std::span<const RenderInstance> instances)
     return Result::Success();
 }
 
+bool MeadowGroundQuery::Wet(Float2 world) const noexcept
+{
+    for (const auto &surface : surfaces)
+    {
+        const float x = world.x - surface.position.x, z = world.y - surface.position.z;
+        const Float2 local{(surface.cosine * x - surface.sine * z) / surface.scale.x,
+                           (surface.sine * x + surface.cosine * z) / surface.scale.z};
+        if (std::max(std::abs(local.x), std::abs(local.y)) > render_data::kMeadowLandscapeHalfExtent) continue;
+        return MeadowHasWater(local) || (MeadowGrassGround(world, local, surface.scale.x).path > .5f &&
+                                         MeadowRoadMoisture(local) > -.12f);
+    }
+    return false;
+}
+
 float MeadowGroundQuery::Height(Float2 world) const noexcept
 {
     float height = 0; bool found = false;
@@ -391,6 +462,13 @@ Result ProjectDynamicTick(const TickReadView &model,
 
     const auto terrain_height = [&](Float2 position) {
         return ground.Height(position);
+    };
+    // A rigid slime rests on the mean ground under its body.
+    const auto body_height = [&](Float2 position, float radius) {
+        float height = ground.Height(position);
+        for (const auto side : {Float2{.7f, 0}, Float2{-.7f, 0}, Float2{0, .7f}, Float2{0, -.7f}})
+            height += ground.Height({position.x + radius * side.x, position.y + radius * side.y});
+        return height * .2f;
     };
     struct ProjectileGroundHeights { float current{}, previous{}; };
     const auto grounded = [&](Float3 position) {
@@ -553,11 +631,14 @@ Result ProjectDynamicTick(const TickReadView &model,
         model.player.active_animation_start <= model.tick &&
         model.tick < model.player.retreat_until)
     {
-        // CastSkill records active_animation_start on this successful Trap
-        // cast, before its forward roll is scheduled. Play the actual source
-        // clip at its authored rate; no duration is invented in Presentation.
+        // The tumble of the clip, from the crouch to standing up again, fills the forced move.
+        constexpr double kTumbleStart = 14.0 / 60.0, kTumbleEnd = 84.0 / 60.0;
+        const auto move_seconds = static_cast<double>(
+            model.player.retreat_until - model.player.active_animation_start) / 60.0;
+        const double rate = (kTumbleEnd - kTumbleStart) / move_seconds;
         player_instance.animation_clip_id = HS_STATIC_ASSET_ID("character/archer/animation/DiveForward");
-        player_instance.animation_time_seconds =
+        player_instance.animation_playback_rate = static_cast<float>(rate);
+        player_instance.animation_time_seconds = kTumbleStart / rate +
             static_cast<double>(model.tick - model.player.active_animation_start) / 60.0;
     }
     else if (model.session.phase != SessionPhase::Defeat &&
@@ -578,7 +659,7 @@ Result ProjectDynamicTick(const TickReadView &model,
     pose.clip = CharacterAnimationClip::Idle;
     pose.normalized_time = static_cast<float>(model.tick % 120) / 120.0f;
     pose.secondary_clip = CharacterAnimationClip::Run;
-    pose.secondary_normalized_time = static_cast<float>(model.tick % 45) / 45.0f;
+    pose.secondary_normalized_time = enemy_animations ? enemy_animations->PlayerRunPhase() : 0.0f;
     pose.secondary_weight = model.player.locomotion_blend;
     if (model.session.phase == SessionPhase::Defeat)
     {
@@ -678,8 +759,10 @@ Result ProjectDynamicTick(const TickReadView &model,
         const auto facing = projected.facing;
         const auto instance_index = snapshot.InstanceCount();
         const float enemy_ground = terrain_height(enemy.position);
+        const float body_ground = enemy.boss ? enemy_ground
+            : body_height(enemy.position, .5f * projected.instance.scale.x);
         const ProjectileGroundHeights enemy_ground_pair{enemy_ground, enemy_ground};
-        add_instance(projected.instance, &enemy_ground);
+        add_instance(projected.instance, &body_ground);
         constexpr std::array status_kinds{PersistentVfxKind::EnemyBleedStatus, PersistentVfxKind::EnemyBurnStatus,
             PersistentVfxKind::EnemySlowStatus, PersistentVfxKind::EnemyMarkStatus};
         static const std::array status_assets{MakeAssetId("persistent.status.bleed"), MakeAssetId("persistent.status.burn"),
@@ -835,10 +918,11 @@ Result ProjectDynamicTick(const TickReadView &model,
                                                                  RenderMesh::MonsterMelee;
             const auto appearance = DefaultCharacterRenderAppearance(mesh);
             const auto index = snapshot.InstanceCount();
+            const float body_ground = body_height({death.position.x, death.position.z}, .5f * appearance.scale.x);
             add_instance(
-                {death.position, std::atan2(death.direction.x, death.direction.z),
+                {{death.position.x, 0.0f, death.position.z}, std::atan2(death.direction.x, death.direction.z),
                  appearance.scale, appearance.color_rgba, mesh,
-                 kEnemyRenderId | death.id});
+                 kEnemyRenderId | death.id}, &body_ground);
             AnimationPoseRef pose;
             pose.instance_index = static_cast<std::uint32_t>(index);
             pose.clip = CharacterAnimationClip::Death;
@@ -917,14 +1001,13 @@ Result ProjectDynamicTick(const TickReadView &model,
             default: break;
             }
         }
-        // Fly level at the launch ground height; follow the terrain only where it departs
-        // far enough that the projectile would visibly pass over or under its target.
-        constexpr float kFlightHeightTolerance = 0.4f;
+        const float hit_low = projectile.player_owned ? 0.45f : 0.2f;
+        const float hit_high = projectile.player_owned ? 1.35f : 1.3f;
         const auto launch_ground = terrain_height(projectile.launch_position);
         const auto flight_ground = [&](Float2 position) {
             const auto local = terrain_height(position);
-            return std::clamp(launch_ground, local - kFlightHeightTolerance,
-                              local + kFlightHeightTolerance);
+            return std::clamp(launch_ground, local + hit_low - render_height,
+                              local + hit_high - render_height);
         };
         const ProjectileGroundHeights projectile_ground{
             flight_ground(projectile.position), flight_ground(projectile.previous_position)};
@@ -1551,7 +1634,7 @@ void ProjectTickUi(const TickReadView &model,
         model.kind = kind;
         model.anchor_pixels = anchor;
         model.size_pixels = size;
-        model.color_rgba = color;
+        model.color_argb = color;
         model.value = value;
         model.font_pixels = font;
         auto byte_count = std::min(text.size(), model.utf8_text.size() - 1);
@@ -1843,20 +1926,20 @@ void ProjectTickUi(const TickReadView &model,
     {
         const auto time = probe.final_boss_spawned ? probe.boss_fight_ticks
                                                    : probe.growth_ticks;
-        add_ui(UiModel::Kind::Panel, {20, 20}, {452, 146}, 0xA8181D28u, "");
+        add_ui(UiModel::Kind::Panel, {20, 20}, {444, 148}, 0x98101419u, "");
         add_ui(UiModel::Kind::Text, {32, 32}, {680, 50}, 0xFFFFFFFFu,
                std::format("LV {}  {:02}:{:02}  적 {}", probe.level,
                            (time / 60) / 60, (time / 60) % 60,
                            probe.normal_enemy_count));
-        add_ui(UiModel::Kind::Bar, {32, 92}, {420, 30}, 0xFFE85050u,
+        add_ui(UiModel::Kind::Bar, {32, 92}, {420, 30}, 0xFFC23A33u,
                std::format("HP {}/{}", probe.health, probe.max_health),
                static_cast<float>(std::max(probe.health, 0)) /
                    static_cast<float>(probe.max_health));
-        add_ui(UiModel::Kind::Bar, {32, 132}, {420, 24}, 0xFFFFC840u,
+        add_ui(UiModel::Kind::Bar, {32, 132}, {420, 22}, 0xFFB98A2Eu,
                std::format("XP {}/{}", probe.experience, probe.experience_to_next),
                static_cast<float>(probe.experience) /
                    static_cast<float>(probe.experience_to_next));
-        add_ui(UiModel::Kind::Button, {530, 948}, {180, 92}, 0xFF31425Au,
+        add_ui(UiModel::Kind::Button, {530, 948}, {180, 92}, 0xD01B222Bu,
                std::format("LMB\n{} Lv{}", skill_names[0], probe.skill_levels[0]),
                1.0f, 22);
         std::array<std::string, 4> keys;
@@ -1874,7 +1957,7 @@ void ProjectTickUi(const TickReadView &model,
                                   static_cast<std::size_t>(skill) - 1]) / 60.0f);
             add_ui(UiModel::Kind::Button,
                    {730.0f + static_cast<float>(slot) * 190.0f, 948},
-                   {180, 92}, 0xFF31425Au, text, 1.0f, 20);
+                   {180, 92}, skill == SkillKind::Count ? 0xA8101419u : 0xD01B222Bu, text, 1.0f, 20);
         }
         std::string relic_hud = std::format("유물 {}", std::popcount(probe.relic_mask));
         std::size_t shown_relics{};
@@ -1886,8 +1969,9 @@ void ProjectTickUi(const TickReadView &model,
         }
         const auto hidden_relics = std::popcount(probe.relic_mask) - shown_relics;
         if (hidden_relics > 0) relic_hud += std::format("  외 {}개", hidden_relics);
-        add_ui(UiModel::Kind::Panel, {1'510, 24}, {380, 122}, 0xB8202B3Au, "");
-        add_ui(UiModel::Kind::Text, {1'530, 34}, {340, 102}, 0xFFF0D890u,
+        const auto relic_lines = 1 + static_cast<float>(shown_relics);
+        add_ui(UiModel::Kind::Panel, {1'510, 24}, {380, 18 + 26 * relic_lines}, 0x98101419u, "");
+        add_ui(UiModel::Kind::Text, {1'530, 32}, {340, 4 + 26 * relic_lines}, 0xFFF0D890u,
                relic_hud, 1.0f, 18);
 
         for (const auto &wave : model.waves)
@@ -2324,8 +2408,8 @@ void ProjectTickUi(const TickReadView &model,
                            probe.stat_points[2], probe.stat_points[3],
                            probe.stat_points[4], probe.stat_points[5], model.seed),
                1.0f, 25);
-        add_ui(UiModel::Kind::Text, {550, 900}, {820, 50}, 0xFFFFFFFFu,
-               "클릭: 메인 메뉴", 1.0f, 26);
+        add_ui(UiModel::Kind::Button, ui_layout::kResultMainMenu.Anchor(),
+               ui_layout::kResultMainMenu.Size(), 0xFF34495Eu, "메인 메뉴", 1.0f, 28);
     }
     return;
 }

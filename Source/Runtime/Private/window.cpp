@@ -11,6 +11,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hs
@@ -196,8 +197,8 @@ Result Window::Create(std::uint32_t width, std::uint32_t height, bool visible, b
         return Result::Failure(ErrorCode::InvalidState, "hs_runtime",
                                std::format("CreateWindowExW failed: {}", GetLastError()));
     }
-    if (!borderless && GetWindowRect(window_, &windowed_rect_))
-        has_windowed_rect_ = true;
+    if (RECT rect{}; !borderless && GetWindowRect(window_, &rect))
+        windowed_rect_ = rect;
 
     RAWINPUTDEVICE devices[] = {
         {HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_KEYBOARD, 0, window_},
@@ -369,9 +370,9 @@ Result Window::SetBorderless(bool borderless)
     }
     else
     {
-        if (has_windowed_rect_)
+        if (windowed_rect_)
         {
-            target = windowed_rect_;
+            target = *windowed_rect_;
         }
         else
         {
@@ -411,7 +412,6 @@ Result Window::SetBorderless(bool borderless)
     if (borderless)
     {
         windowed_rect_ = previous_rect;
-        has_windowed_rect_ = true;
     }
     borderless_ = borderless;
     return Result::Success();
@@ -532,12 +532,10 @@ Result Window::ApplyDisplayPlacement(const GraphicsDisplayId &output, bool borde
     if (borderless && !borderless_)
     {
         windowed_rect_ = previous_rect;
-        has_windowed_rect_ = true;
     }
     else if (!borderless)
     {
         windowed_rect_ = target;
-        has_windowed_rect_ = true;
     }
     windowed_client_width_ = client_width;
     windowed_client_height_ = client_height;
@@ -618,7 +616,7 @@ LRESULT Window::HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM l
             if (!dpi_error_) dpi_error_ = ERROR_GEN_FAILURE;
             return 0;
         }
-        if (!popup) { windowed_rect_ = target; has_windowed_rect_ = true; }
+        if (!popup) { windowed_rect_ = target; }
         return 0;
     }
     case WM_DISPLAYCHANGE:
@@ -683,22 +681,17 @@ LRESULT Window::HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM l
         // An interactive border drag sends WM_SIZE for every mouse step. The
         // STRETCH swapchain scales the old buffers meanwhile; one resize at
         // WM_EXITSIZEMOVE avoids a GPU drain and target reallocation per step.
-        if (in_size_move_)
-            size_changed_during_move_ = true;
-        else
+        if (size_move_ == SizeMove::Idle)
             channels_->resize_commands.Publish({client_width_, client_height_});
+        else
+            size_move_ = SizeMove::DraggingResized;
         return 0;
     case WM_ENTERSIZEMOVE:
-        in_size_move_ = true;
-        size_changed_during_move_ = false;
+        size_move_ = SizeMove::Dragging;
         return 0;
     case WM_EXITSIZEMOVE:
-        in_size_move_ = false;
-        if (size_changed_during_move_)
-        {
-            size_changed_during_move_ = false;
+        if (std::exchange(size_move_, SizeMove::Idle) == SizeMove::DraggingResized)
             channels_->resize_commands.Publish({client_width_, client_height_});
-        }
         return 0;
     case WM_CLOSE:
         // Keep the HWND alive until the render thread drains and releases DXGI.

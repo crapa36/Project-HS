@@ -218,6 +218,11 @@ void GameSimulation::SimulationWorld::QueueEnemyDisplacement(
     enemy.motion.displacement_ticks = kDisplacementTicks;
 }
 
+bool GameSimulation::SimulationWorld::HoldsSelfDestructWindup(ConstEnemyRow enemy) noexcept
+{
+    return enemy.life.kind == EnemyKind::Suicide && enemy.action.attacking;
+}
+
 float GameSimulation::SimulationWorld::EffectiveMagnetRadius() const noexcept
 {
     const auto index = static_cast<std::size_t>(StatKind::MagnetRadius);
@@ -636,21 +641,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
     StartSkillCooldown(skill);
     actors.player.active_animation_start = tick;
     actors.player.basic_attack_animation_until = tick;
-    // A successful skill supersedes the pending basic attack release and its
-    // cast-owned followups. Input observes the last completed simulation tick.
-    if (actors.player.basic_attack_cast_id != 0 && tick < actors.player.basic_attack_release_tick)
-    {
-        const auto basic_cast = actors.player.basic_attack_cast_id;
-        std::erase_if(combat_state.scheduled_actions,
-                      [basic_cast](const ScheduledAction &action) {
-                          return action.skill == SkillKind::BasicAttack &&
-                                 action.cast_id == basic_cast;
-                      });
-        if (combat_state.scheduled_actions.empty())
-            combat_state.next_scheduled_sequence = 0;
-        actors.player.basic_attack_cast_id = 0;
-        actors.player.basic_attack_release_tick = 0;
-    }
+    CancelPendingBasicAttack();
     constexpr std::array<Tick, kCombatSkillCount> recovery_ticks{
         0, 15, 18, 9, 18, 15, 15, 15, 13};
     actors.player.active_cast_tick = tick + recovery_ticks[skill_index];
@@ -1717,11 +1708,8 @@ void GameSimulation::SimulationWorld::MovementPhase()
     const bool forced_motion = tick < actors.player.retreat_until;
     const bool locomotion_moving = !forced_motion && moved > 0.0f;
     // Moving before the arrow leaves the bow cancels the motion and its shot.
-    if (locomotion_moving && tick < actors.player.basic_attack_release_tick)
-    {
+    if (locomotion_moving)
         CancelPendingBasicAttack();
-        actors.player.basic_attack_animation_until = tick;
-    }
     if (forced_motion || locomotion_moving)
         actors.player.movement_stopped_tick = 0;
     else if (actors.player.locomotion_moving)
@@ -1751,18 +1739,24 @@ void GameSimulation::SimulationWorld::MovementPhase()
         }
         enemy.motion.previous_position = enemy.motion.position;
         const auto enemy_radius = EnemyCollisionRadius(rules, enemy.life);
+        const auto obstacles = EnemyObstacles(enemy);
+        if (enemy.motion.displacement_ticks > 0 && HoldsSelfDestructWindup(enemy))
+        {
+            enemy.motion.displacement_ticks = 0;
+            enemy.motion.displacement_per_tick = {};
+        }
         if (enemy.motion.displacement_ticks > 0)
         {
             enemy.motion.velocity = Multiply(enemy.motion.displacement_per_tick, 1.0f / kTickSeconds);
             enemy.motion.position = MoveDisc2D(enemy.motion.position, enemy.motion.displacement_per_tick,
-                                        enemy_radius, navigation.arena, ArenaObstacles(), &enemy.motion.tick_motion);
+                                        enemy_radius, navigation.arena, obstacles, &enemy.motion.tick_motion);
             if (--enemy.motion.displacement_ticks == 0) enemy.motion.displacement_per_tick = {};
         }
         else
         {
             enemy.motion.position = MoveDisc2D(enemy.motion.position,
                                         Multiply(enemy.motion.velocity, kTickSeconds), enemy_radius,
-                                        navigation.arena, ArenaObstacles(), &enemy.motion.tick_motion);
+                                        navigation.arena, obstacles, &enemy.motion.tick_motion);
         }
         enemy.motion.position = navigation.arena.Clamp(enemy.motion.position, enemy_radius);
         enemy.motion.tick_motion.final_position = enemy.motion.position;
@@ -1829,10 +1823,16 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
         }
         combat_state.enemy_grid.FinishBuild();
     };
-    const auto separate = [this, &positions](std::size_t left, std::size_t right) {
+    const auto anchored = [this](std::size_t index) {
+        return HoldsSelfDestructWindup(actors.enemies[index]);
+    };
+    const auto separate = [this, &positions, &anchored](std::size_t left, std::size_t right) {
         const auto delta = Subtract(positions[left], positions[right]);
         const auto distance_squared = LengthSquared(delta);
         if (distance_squared >= 0.64f) return;
+        const auto left_anchored = anchored(left);
+        const auto right_anchored = anchored(right);
+        if (left_anchored && right_anchored) return;
         // One sqrt serves both the direction and the push; the branches match Normalize.
         const auto distance = std::sqrt(distance_squared);
         const auto direction = distance_squared > 0.0000000001f
@@ -1840,6 +1840,16 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
                                    : Float2{0.0f, 1.0f})
             : Float2{actors.enemies[left].id.value < actors.enemies[right].id.value
                          ? -1.0f : 1.0f, 0.0f};
+        if (left_anchored)
+        {
+            positions[right] = Subtract(positions[right], Multiply(direction, 0.8f - distance));
+            return;
+        }
+        if (right_anchored)
+        {
+            positions[left] = Add(positions[left], Multiply(direction, 0.8f - distance));
+            return;
+        }
         const auto push = Multiply(direction, (0.8f - distance) * 0.5f);
         positions[left] = Add(positions[left], push);
         positions[right] = Subtract(positions[right], push);
@@ -1886,7 +1896,7 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
         const auto radius = EnemyCollisionRadius(rules, enemy.life);
         enemy.motion.position = ProjectOutsideObstacles(
             navigation.arena.Clamp(enemy.motion.position, radius),
-            radius, navigation.arena, ArenaObstacles());
+            radius, navigation.arena, EnemyObstacles(enemy));
         enemy.motion.tick_motion.final_position = enemy.motion.position;
     }
     // Separation uses final centers once; only projectile collision needs swept bounds.
@@ -3891,6 +3901,9 @@ void GameSimulation::SimulationWorld::CancelPendingBasicAttack()
         combat_state.next_scheduled_sequence = 0;
     actors.player.basic_attack_cast_id = 0;
     actors.player.basic_attack_release_tick = 0;
+    actors.player.basic_attack_animation_until = tick;
+    actors.player.next_basic_attack = tick;
+    --actors.player.basic_sequence;
 }
 
 void GameSimulation::SimulationWorld::CancelChargedShot(bool released) noexcept

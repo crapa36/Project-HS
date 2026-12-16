@@ -50,7 +50,7 @@ inline UiModel SettingsStatusText(std::string_view label, Float2 anchor,
     model.kind = UiModel::Kind::Text;
     model.anchor_pixels = anchor;
     model.size_pixels = {920, 27};
-    model.color_rgba = color;
+    model.color_argb = color;
     model.font_pixels = 18;
     std::copy_n(label.data(), std::min(label.size(), model.utf8_text.size() - 1),
                 model.utf8_text.data());
@@ -66,7 +66,7 @@ inline UiModel SettingsConfirmButton(std::string_view label, const UiRect &rect)
     auto model = SettingsStatusText(label, rect.Anchor(), 0xFFFFFFFFu);
     model.kind = UiModel::Kind::Button;
     model.size_pixels = rect.Size();
-    model.color_rgba = 0xFF34495Eu;
+    model.color_argb = 0xFF34495Eu;
     model.font_pixels = 25;
     return model;
 }

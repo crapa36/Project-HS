@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <format>
 #include <string_view>
+#include <vector>
 
 namespace gameplay_test
 {
@@ -208,6 +209,36 @@ void TestBossWarningExecutionAndPhaseCancellation()
     }
     Check(executed, "warned boss attack executes after its delay");
     Check(simulation.Shutdown().Succeeded(), "boss warning shutdown");
+
+    const auto dash_path = [](const hs::ArenaObstacle2D *rock) {
+        auto data = QuietGameData();
+        data.arena_obstacle_count = rock ? 1 : 0;
+        if (rock) data.arena_obstacles[0] = *rock;
+        hs::GameSimulation dash;
+        Check(dash.Initialize({53}, data).Succeeded(), "boss dash initialize");
+        Debug(dash, hs::DebugCommandKind::SpawnBoss, static_cast<std::uint64_t>(hs::BossKind::FiveMinute));
+        std::vector<hs::Float2> path;
+        for (std::uint32_t attempt = 0; attempt < 2'000; ++attempt)
+        {
+            (void)Tick(dash);
+            if (dash.GetObservation().boss_dashing_count == 0)
+            {
+                if (!path.empty()) break;
+                continue;
+            }
+            const auto read = dash.BorrowTickReadView();
+            path.push_back(read.View().enemies.begin()->position);
+        }
+        Check(dash.Shutdown().Succeeded(), "boss dash shutdown");
+        return path;
+    };
+    const auto clear_path = dash_path(nullptr);
+    Check(clear_path.size() > 2, "boss dashes");
+    const hs::ArenaObstacle2D rock{hs::ArenaObstacleKind::Rock, clear_path.back(), 0.5f};
+    const auto rock_path = dash_path(&rock);
+    Check(std::ranges::equal(clear_path, rock_path, [](hs::Float2 left, hs::Float2 right) {
+              return left.x == right.x && left.y == right.y;
+          }), "boss dash passes a rock");
 
     hs::GameSimulation phase_simulation;
     Check(phase_simulation.Initialize({54}, QuietGameData()).Succeeded(),

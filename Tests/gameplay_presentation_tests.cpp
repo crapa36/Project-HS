@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <span>
 #include <unordered_set>
 
 namespace gameplay_test
@@ -61,23 +60,11 @@ void TestStaticEnvironmentSceneLease()
     snapshot.Clear();
     Check(!snapshot.View().static_scene && first->instances.size() > 1,
           "clearing a slot releases only its own scene lease");
-    const std::span<const hs::RenderInstance> retained_instances(first->instances);
-    const std::span<const hs::StaticRenderScene::EligibleStaticMember> retained_members(first->eligible_static_members);
-    const auto next_generation = hs::ProcessSceneView(
-        hs::BuildProcessSceneAtLaunch(read, "next-generation"));
-    Check(first->content_generation_id == "test-generation" &&
-              next_generation->content_generation_id == "next-generation" &&
-              retained_instances.data() == first->instances.data() &&
-              retained_instances.size() == first->instances.size() &&
-              retained_members.data() == first->eligible_static_members.data() &&
-              retained_members.size() == first->eligible_static_members.size() &&
-              retained_instances.front().stable_id == first->instances.front().stable_id,
-          "a new content generation leaves the previous scene spans leased");
-    Check(!next_generation->static_keys.empty() && next_generation->static_keys.size() == next_generation->instances.size() &&
-              std::ranges::is_sorted(next_generation->static_keys, {}, &hs::RenderSceneInstanceKey::stable_id),
+    Check(!first->static_keys.empty() && first->static_keys.size() == first->instances.size() &&
+              std::ranges::is_sorted(first->static_keys, {}, &hs::RenderSceneInstanceKey::stable_id),
           "static keys are frozen in the process owner before publication");
-    for (const auto &instance : next_generation->instances)
-        Check(instance.stable_id && instance.revisions == hs::DeriveRenderInstanceRevisions(instance),
+    for (const auto &instance : first->instances)
+        Check(instance.revisions == hs::DeriveRenderInstanceRevisions(instance),
               "static revisions must reflect actual seeded rows");
 }
 

@@ -130,9 +130,9 @@ void TestBasicAttackSkillCancellationAndBufferRules()
     }
 }
 
-void TestAttacksRespectTerrain()
+void TestAttacksPassTerrain()
 {
-    const auto player_damage = [](bool wall, float enemy_x) {
+    const auto player_damage = [](bool wall) {
         auto data = QuietGameData();
         data.arena_obstacle_count = wall ? 1 : 0;
         data.arena_obstacles[0] = {hs::ArenaObstacleKind::Rock, {5.0f, 0.0f}, 1.0f};
@@ -140,7 +140,7 @@ void TestAttacksRespectTerrain()
         data.enemies[0].move_speed = 0.0f;
         hs::GameSimulation simulation;
         Check(simulation.Initialize({0x0B51u}, data).Succeeded(), "player terrain initialize");
-        Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {enemy_x, 0});
+        Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {8.0f, 0.0f});
         hs::HeldInputState held; held.aim_world = {20, 0, 0}; held.basic_attack_held = true;
         (void)Tick(simulation, held); held.basic_attack_held = false;
         for (int i = 0; i < 80; ++i) (void)Tick(simulation, held);
@@ -148,9 +148,8 @@ void TestAttacksRespectTerrain()
         Check(simulation.Shutdown().Succeeded(), "player terrain shutdown");
         return damage;
     };
-    Check(player_damage(true, 8.0f) == 0, "rock blocks player arrow behind it");
-    Check(player_damage(false, 8.0f) > 0, "clear control arrow reaches same enemy");
-    Check(player_damage(true, 2.0f) > 0, "enemy before rock receives arrow damage");
+    const auto clear_damage = player_damage(false);
+    Check(clear_damage > 0 && player_damage(true) == clear_damage, "player arrow passes a rock");
     const auto incoming_damage = [](hs::EnemyKind kind, bool wall) {
         auto data = QuietGameData();
         data.arena_obstacle_count = wall ? 1 : 0;
@@ -170,8 +169,8 @@ void TestAttacksRespectTerrain()
     };
     for (const auto kind : {hs::EnemyKind::Melee, hs::EnemyKind::Ranged})
     {
-        Check(incoming_damage(kind, true) == 0, "tree blocks enemy attack against player");
-        Check(incoming_damage(kind, false) > 0, "clear control enemy attack damages player");
+        const auto clear = incoming_damage(kind, false);
+        Check(clear > 0 && incoming_damage(kind, true) == clear, "enemy attack passes a tree");
     }
 }
 
@@ -182,8 +181,6 @@ void TestRedirectedArrowUsesRemainingTick()
     for (const bool returning : {false, true})
     {
         auto data = QuietGameData();
-        data.arena_obstacle_count = 1;
-        data.arena_obstacles[0] = {hs::ArenaObstacleKind::Rock, {1.1f, -0.5f}, 0.1f};
         data.enemies[0].health = 1000;
         data.enemies[0].move_speed = 0;
         data.enemies[0].damage = 0;
@@ -217,7 +214,7 @@ void TestRedirectedArrowUsesRemainingTick()
             const auto arrow = std::ranges::find_if(view.projectiles, [&](const auto &p) {
                 return p.id.value == before.id.value;
             });
-            Check(arrow != view.projectiles.end(), "redirected arrow survives the obsolete wall intersection");
+            Check(arrow != view.projectiles.end(), "redirected arrow survives its contact");
             Check(arrow->returning == returning && arrow->position.x < 0.66f,
                   "redirect uses its contact point and travels only the remaining tick");
             Check(std::abs(arrow->previous_position.x - before.position.x) < 0.0001f,
@@ -391,45 +388,6 @@ void TestRicochetClipsMovingTargetTime()
               return signal.tick == result.tick && signal.kind == hs::DomainSignalKind::RicochetArrowHit;
           }) == 2, "moving ricochet hits each target once in the same tick");
     Check(simulation.Shutdown().Succeeded(), "moving ricochet shutdown");
-}
-
-void TestPiercingAndWallContactOrder()
-{
-    const auto run = [](bool tie, bool wall) {
-        auto data = QuietGameData();
-        data.arena_obstacle_count = wall ? 1 : 0;
-        data.arena_obstacles[0] = tie
-            ? hs::ArenaObstacle2D{hs::ArenaObstacleKind::Rock, {5, 1}, 0.63f}
-            : hs::ArenaObstacle2D{hs::ArenaObstacleKind::Rock, {6, 0}, 0.3f};
-        data.enemies[0].health = 1000;
-        data.enemies[0].move_speed = 0;
-        data.enemies[0].damage = 0;
-        data.skills[0].projectile_speed = 600;
-        data.skills[0].collision_radius = 0.44f;
-        data.skills[0].pierce_count = 3;
-        hs::GameSimulation simulation;
-        Check(simulation.Initialize({0xC051u}, data).Succeeded(), "piercing order initialize");
-        if (tie) Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {5, -1});
-        else
-            for (const auto x : {2.0f, 4.0f, 8.0f})
-                Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {x, 0});
-        hs::HeldInputState held; held.aim_world = {20, 0, 0}; held.basic_attack_held = true;
-        (void)Tick(simulation, held); held.basic_attack_held = false;
-        for (int i = 0; i < 30; ++i) (void)Tick(simulation, held);
-        std::vector<std::int32_t> health;
-        {
-            const auto read = simulation.BorrowTickReadView();
-            for (const auto &enemy : read.View().enemies) health.push_back(enemy.health);
-        }
-        Check(simulation.Shutdown().Succeeded(), "piercing order shutdown");
-        return health;
-    };
-    const auto pierce = run(false, true);
-    Check(pierce.size() == 3 && pierce[0] < 1000 && pierce[1] < 1000 && pierce[2] == 1000,
-          "one straight segment pierces both front enemies and stops at the wall");
-    const auto tie = run(true, true), clear = run(true, false);
-    Check(tie.size() == 1 && clear.size() == 1 && tie[0] == 1000 && clear[0] < 1000,
-          "opaque terrain wins an equal actor TOI without dropping the clear control hit");
 }
 
 void TestZeroTimeRicochetsAreBounded()
@@ -674,12 +632,11 @@ void TestHighFanoutChainsTerminate()
 
 void RunGameplayCombatTests()
 {
-    TestAttacksRespectTerrain();
+    TestAttacksPassTerrain();
     TestRedirectedArrowUsesRemainingTick();
     TestProjectilesHitMovingTargets();
     TestMovingPlayerHitsStationaryEnemyProjectile();
     TestRicochetClipsMovingTargetTime();
-    TestPiercingAndWallContactOrder();
     TestZeroTimeRicochetsAreBounded();
     TestChargeBufferAndRecovery();
     TestSkillMovementPauseAndResume();

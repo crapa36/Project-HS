@@ -104,14 +104,12 @@ class Window
     std::array<bool, 3> test_room_keys_{};
 #endif
     bool borderless_{};
-    bool has_windowed_rect_{};
-    RECT windowed_rect_{};
+    std::optional<RECT> windowed_rect_;
     std::uint32_t windowed_client_width_{1280};
     std::uint32_t windowed_client_height_{720};
     std::uint32_t client_width_{1};
     std::uint32_t client_height_{1};
-    bool in_size_move_{};
-    bool size_changed_during_move_{};
+    enum class SizeMove : std::uint8_t { Idle, Dragging, DraggingResized } size_move_{};
 };
 
 } // namespace hs

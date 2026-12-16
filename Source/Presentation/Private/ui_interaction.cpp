@@ -476,7 +476,8 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
         if (in(ui_layout::PauseButton(1))) { ui.page = UiPage::PauseSettings; return {}; }
         if (in(ui_layout::PauseButton(2))) return action(UiActionKind::Quit);
     }
-    if (probe.phase == SessionPhase::Victory || probe.phase == SessionPhase::Defeat)
+    if ((probe.phase == SessionPhase::Victory || probe.phase == SessionPhase::Defeat) &&
+        in(ui_layout::kResultMainMenu))
         return action(UiActionKind::ReturnToMainMenu);
     return {};
 }
