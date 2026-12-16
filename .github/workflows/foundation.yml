@@ -7,6 +7,9 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'Docs/**', 'ContentSource/**', 'tools/art/**', 'tools/audio/**']
 
+env:
+  SCCACHE_GHA_ENABLED: "true"
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -22,13 +25,10 @@ jobs:
             /*
             !/ContentSource/
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
-      - uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607
-        with:
-          key: ${{ github.job }}
-          max-size: 1G
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       - name: Configure CPU contracts without runtime or content SDKs
         shell: pwsh
-        run: ./Tools/cmake.ps1 --preset msvc-core -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        run: ./Tools/cmake.ps1 --preset msvc-core -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
       - name: Build CPU contracts
         shell: pwsh
         run: ./Tools/cmake.ps1 --build --preset msvc-core
@@ -48,15 +48,12 @@ jobs:
             /*
             !/ContentSource/
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
-      - uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607
-        with:
-          key: ${{ github.job }}
-          max-size: 2G
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
       # Compile the production libraries without requiring the proprietary FBX
       # cooker or a GPU. This supplements, and does not replace, native verify.
       - name: Configure runtime compilation
         shell: pwsh
-        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
       - name: Compile runtime and renderer
         shell: pwsh
         run: ./Tools/cmake.ps1 --build Build/msvc-debug --target hs_runtime hs_renderer_d3d12 --parallel 4
