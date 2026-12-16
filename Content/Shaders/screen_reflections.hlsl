@@ -165,7 +165,7 @@ HsSurfaceClosure SsrLoadClosure(SsrGuide g)
     HsSurfaceClosure closure = HsReflectionLoadClosure(uint2(g.pixel), g.metadata,
         GBufferBase.Load(pixel), GBufferNormal.Load(pixel).xy, material);
     if (material.a > 0.001 && !closure.unlit && HsBsdfThinTransmissionWeight(closure) <= 0.0)
-        HsApplyWetSurface(closure, saturate(material.a));
+        HsApplyLiquidFilm(closure, saturate(material.a));
     return closure;
 }
 // Depth/metadata/model validity only; SsrFinishGuide decodes the closure.
@@ -371,6 +371,7 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
         const float effective_ao = saturate(closure.ao * ao);
         const float no_v = max(dot(g.normal, view), 1e-4);
         const float visibility = saturate(pow(max(no_v + effective_ao, 1e-4), exp2(-16.0 * g.roughness - 1.0)) - 1.0 + effective_ao);
+        const HsBsdfDirectView prepared = HsBsdfPrepareDirectView(closure, view, g.normal);
         uint samples = max(SsrBudget.x, 1u);
         [loop] for (uint sampleIndex = 0; sampleIndex < samples; ++sampleIndex)
         {
@@ -382,7 +383,7 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
             int2 hitPixel; float confidence;
             if (!SsrTraceRay(g, sample.wi, hitPixel, confidence)) continue;
             float3 diffuse, specular;
-            HsBsdfEvaluateComponents(closure, view, sample.wi, diffuse, specular);
+            HsBsdfEvaluateComponentsOpticalView(closure, view, g.normal, sample.wi, -1.0, prepared, diffuse, specular);
             // Trace the lighting snapshot before replacement, excluding its
             // view-dependent environment specular. There is no SSR feedback.
             float3 radiance = max(SsrOpaqueHDR.Load(int3(hitPixel, 0)).rgb -
@@ -405,7 +406,8 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
     uint2 pixel = dispatch.xy;
     float4 current = SsrRawOutput[pixel], result = current;
     const uint4 selected = SsrCurrentValidation[pixel];
-    if (SsrFrameInfo.x == 0u || selected.x == 0u)
+    if (SsrFrameInfo.x == 0u || selected.x == 0u ||
+        SsrUnpackRoughness(selected.y) >= SsrTraceParameters.w)
     {
         SsrCurrentRadiance[pixel] = current;
         return;

@@ -930,18 +930,9 @@ void D3D12Renderer::Impl::ResetClusterViewResources(ClusterViewRuntime &bank) no
     bank = {};
 }
 
-void D3D12Renderer::Impl::ResetInactiveClusterViewResources() noexcept
-{
-    // The active OwnedView is an empty exchange placeholder; its native bank
-    // resides in cluster_runtime. All other bank leases live with their view.
-    for (auto &[id, view] : owned_views) ResetClusterViewResources(view->cluster_view);
-    for (auto &candidate : unresolved_view_candidates) ResetClusterViewResources(candidate->cluster_view);
-}
-
 void D3D12Renderer::Impl::ResetClusterResources() noexcept
 {
     // Caller drains all GPU queues first; cancel outstanding streaming requests.
-    ResetInactiveClusterViewResources();
     if (!cluster_runtime) return;
     auto &runtime = *cluster_runtime;
     for (auto &stream : runtime.streams)

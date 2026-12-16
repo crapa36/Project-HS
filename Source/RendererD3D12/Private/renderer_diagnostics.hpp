@@ -28,8 +28,7 @@ class RendererDiagnosticsRecorder
     void RecordRenderedFrame(std::uint64_t frame_id, std::uint64_t submit_qpc,
         std::uint64_t present_begin_qpc, std::uint64_t present_end_qpc, std::uint64_t qpc_frequency,
         const RendererQueueStats &, const RendererDiagnosticsMemory &,
-        bool validation, bool gpu_validation, bool presented = true,
-        std::uint32_t view_id = 0) noexcept;
+        bool validation, bool gpu_validation, std::uint32_t view_id) noexcept;
     void RecordCompleted(const GpuFrameTiming &) noexcept;
     [[nodiscard]] bool HasCompleted(std::uint64_t frame_id, std::uint32_t view_id) const noexcept;
     void ObserveTransition(std::uint64_t local_usage_bytes) noexcept;
@@ -41,7 +40,7 @@ class RendererDiagnosticsRecorder
     {
         std::uint64_t rendered_frame_id{}, submit_qpc{}, view_render_sequence{};
         std::uint32_t view_id{};
-        bool presented{}, fence_completed{}, validation{};
+        bool fence_completed{}, validation{};
     };
     RendererDiagnosticsFrame latest_{};
     std::array<CadenceFrame, kRendererDiagnosticsFrameCapacity> frames_{};

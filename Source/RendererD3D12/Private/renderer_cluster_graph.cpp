@@ -11,12 +11,15 @@ Result GraphFailure(std::string message)
 {
     return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", std::move(message));
 }
-void DispatchCluster(ID3D12GraphicsCommandList *list, std::uint32_t elements)
+void DispatchClusterGroups(ID3D12GraphicsCommandList *list, std::uint64_t groups)
 {
-    const auto groups = (static_cast<std::uint64_t>(elements) + 63u) / 64u;
     if (!groups) return;
     list->Dispatch(static_cast<UINT>(std::min<std::uint64_t>(groups, 65535u)),
         static_cast<UINT>((groups + 65534u) / 65535u), 1u);
+}
+void DispatchCluster(ID3D12GraphicsCommandList *list, std::uint32_t elements)
+{
+    DispatchClusterGroups(list, (static_cast<std::uint64_t>(elements) + 63u) / 64u);
 }
 }
 
@@ -322,7 +325,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             {
                 if (!state.cuts[ordinal].active) continue;
                 bind(list, ordinal, 0);
-                DispatchCluster(list, cluster_runtime->frames[frame_slot].cuts[ordinal].candidate_count);
+                DispatchClusterGroups(list, cluster_runtime->frames[frame_slot].cuts[ordinal].candidate_count);
             }
         });
         for (std::uint32_t stage = 0; stage < 3; ++stage)
@@ -407,7 +410,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             {
                 if (!state.cuts[ordinal].active) continue;
                 bind(list, ordinal, 0);
-                DispatchCluster(list, cluster_runtime->frames[frame_slot].cuts[ordinal].candidate_count);
+                DispatchClusterGroups(list, cluster_runtime->frames[frame_slot].cuts[ordinal].candidate_count);
             }
         });
         auto readback=make_pass(50u,"ClusterDemandStatusReadback",QueueHint::Copy,
@@ -606,13 +609,13 @@ Result D3D12Renderer::Impl::DrawClusterGeometry(ID3D12GraphicsCommandList *list,
         if (mesh)
         {
             auto *indexed = view ? environment_material_shadow_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get()
-                : visibility ? environment_material_visibility_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get()
+                : visibility ? EnvironmentVisibilityPipeline(ordinal, false)
                 : environment_material_scene_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get();
             for (const auto &pair : mesh_pipeline_pairs)
                 if (pair.indexed == indexed) { pipeline = pair.mesh.Get(); break; }
         }
         else pipeline = view ? cluster_shadow_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get()
-            : visibility ? cluster_visibility_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get() : cluster_scene_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get();
+            : visibility ? EnvironmentVisibilityPipeline(ordinal, true) : cluster_scene_pipelines[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)].Get();
         auto *signature = mesh ? cluster_mesh_signature.Get() : cluster_draw_signature.Get();
         if (!pipeline || !signature)
             return GraphFailure("Cluster material/frontend has no compatible pipeline/indirect signature.");

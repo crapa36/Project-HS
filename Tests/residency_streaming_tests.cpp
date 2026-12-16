@@ -313,56 +313,15 @@ void CheckPackAssetReads(bool native)
         "pack source did not read its nonzero-offset range");
     const auto previous = output;
     const std::string shader_id = "render/shader/test.dxil";
-    const std::string feedback_id = "render/shader/test_feedback.dxil";
-    std::array shader_bulks{
+    const std::array shader_bulks{
         hs::render_data::RendererBulkDescriptor{hs::MakeAssetId(shader_id),
-            {64, payload.size(), hs::render_data::RenderBulkFormat::ShaderDxil, hs::Sha256(payload)}},
-        hs::render_data::RendererBulkDescriptor{hs::MakeAssetId(feedback_id),
-            {0, 4, hs::render_data::RenderBulkFormat::ShaderDxil, hs::Sha256(std::span(pack_bytes).first(4))}}};
-    std::ranges::sort(shader_bulks, {}, [](const auto &bulk) { return bulk.asset_id.value; });
-    const auto base_index = static_cast<std::uint32_t>(std::ranges::find_if(shader_bulks,
-        [&](const auto &bulk) { return bulk.asset_id.value == hs::MakeAssetId(shader_id).value; }) - shader_bulks.begin());
+            {64, payload.size(), hs::render_data::RenderBulkFormat::ShaderDxil, hs::Sha256(payload)}}};
     hs::RendererConfig shader_config;
     shader_config.packed_content = owner; shader_config.packed_bulks = shader_bulks;
     hs::render_data::MaterialProgramDescriptor program{hs::render_data::MaterialProgramKind::OpaqueScenePS,
-        base_index, hs::MakeAssetId(shader_id), shader_id};
+        0, hs::MakeAssetId(shader_id), shader_id};
     Check(bool(hs::ReadRendererMaterialProgram(shader_config, program, output)) && output == previous,
         "dense material program did not read base shader");
-    shader_config.selected_texture_feedback = true;
-    Check(bool(hs::ReadRendererMaterialProgram(shader_config, program, output)) &&
-        output == std::vector<std::byte>(pack_bytes.begin(), pack_bytes.begin() + 4), "dense shader feedback selection differs");
-    {
-        const auto effective_digest = hs::RendererProductDigest(shader_config, shader_id);
-        const auto canonical_digest = hs::RendererProductDigest(shader_config, shader_id, false);
-        hs::RendererAssetSource effective, canonical;
-        Check(effective_digest != canonical_digest &&
-            bool(hs::ResolveRendererAsset(shader_config, shader_id, effective)) &&
-            bool(hs::ResolveRendererAsset(shader_config, shader_id, canonical, false)) &&
-            bool(effective.Read(output)) && hs::Sha256(output) == shader_bulks[1u-base_index].range.expected_digest &&
-            bool(canonical.Read(output)) && hs::Sha256(output) == shader_bulks[base_index].range.expected_digest,
-            "packed feedback selection changed canonical shader identity or selected the wrong bytes");
-        hs::RendererConfig loose;
-        loose.selected_texture_feedback = true;
-        loose.product_paths[shader_id] = path;
-        loose.product_paths[feedback_id] = old_path;
-        loose.product_digests[shader_id] = canonical_digest;
-        loose.product_digests[feedback_id] = effective_digest;
-        Check(bool(hs::ResolveRendererAsset(loose, shader_id, effective)) && effective.Loose().path == old_path &&
-            bool(hs::ResolveRendererAsset(loose, shader_id, canonical, false)) && canonical.Loose().path == path &&
-            hs::RendererProductDigest(loose, shader_id) == effective_digest &&
-            hs::RendererProductDigest(loose, shader_id, false) == canonical_digest &&
-            loose.product_paths.at(shader_id) == path && loose.product_digests.at(shader_id) == canonical_digest,
-            "loose feedback selection changed canonical shader identity or selected the wrong path");
-    }
-    const std::array base_only{shader_bulks[base_index]};
-    shader_config.packed_bulks = base_only;
-    auto fallback_program = program; fallback_program.bulk_index = 0;
-    Check(bool(hs::ReadRendererMaterialProgram(shader_config, fallback_program, output)) && output == previous,
-        "absent feedback variant must fall back to base shader");
-    shader_config.packed_bulks = shader_bulks;
-    shader_config.selected_texture_feedback = false;
-    Check(bool(hs::ReadRendererMaterialProgram(shader_config, program, output)) && output == previous,
-        "disabled shader feedback must select base");
 
     hs::ResidencyManager residency;
     constexpr std::uint32_t staging = 32u * 1024u * 1024u;

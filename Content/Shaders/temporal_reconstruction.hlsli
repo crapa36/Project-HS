@@ -13,14 +13,12 @@ struct HsTemporalInput
     uint2 render_extent;
     uint2 output_extent;
     float2 current_jitter_uv;
-    float2 previous_jitter_uv;
     float current_depth;
     float expected_previous_depth;
-    float3 current_normal;
-    uint2 material_key;
     float2 motion_uv;
     float history_confidence;
     float reactive;
+    bool moving_actor;
     float current_pre_exposure;
     float previous_pre_exposure;
     bool history_valid;
@@ -28,70 +26,6 @@ struct HsTemporalInput
     row_major float4x4 current_inverse_unjittered_view_projection;
     row_major float4x4 previous_unjittered_view_projection;
 };
-
-struct HsTemporalResult
-{
-    float4 color_depth;
-    float2 normal_oct;
-    uint2 material_key;
-};
-
-float2 HsTemporalSignNotZero(float2 value)
-{
-    return float2(value.x < 0.0 ? -1.0 : 1.0, value.y < 0.0 ? -1.0 : 1.0);
-}
-
-float2 HsTemporalEncodeNormal(float3 normal)
-{
-    normal /= abs(normal.x) + abs(normal.y) + abs(normal.z);
-    return normal.z < 0.0 ? (1.0 - abs(normal.yx)) * HsTemporalSignNotZero(normal.xy) : normal.xy;
-}
-
-float3 HsTemporalDecodeNormal(float2 oct)
-{
-    float3 normal = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
-    if (normal.z < 0.0)
-    {
-        normal.xy = (1.0 - abs(normal.yx)) * HsTemporalSignNotZero(normal.xy);
-    }
-    return normalize(normal);
-}
-
-float4 HsTemporalCatmullRomWeights(float fraction)
-{
-    float square = fraction * fraction;
-    float cube = square * fraction;
-    return float4(-0.5 * fraction + square - 0.5 * cube,
-                   1.0 - 2.5 * square + 1.5 * cube,
-                   0.5 * fraction + 2.0 * square - 1.5 * cube,
-                  -0.5 * square + 0.5 * cube);
-}
-
-float3 HsTemporalReconstructColor(Texture2D<float4> color, float2 uv, uint2 active_extent)
-{
-    float2 pixel = uv * float2(active_extent) - 0.5;
-    int2 base_pixel = int2(floor(pixel));
-    float2 fraction = frac(pixel);
-    float4 weights_x = HsTemporalCatmullRomWeights(fraction.x);
-    float4 weights_y = HsTemporalCatmullRomWeights(fraction.y);
-    float3 reconstructed = 0.0;
-    float3 minimum = 3.402823466e+38;
-    float3 maximum = -3.402823466e+38;
-    [unroll] for (int y = 0; y < 4; ++y)
-    {
-        [unroll] for (int x = 0; x < 4; ++x)
-        {
-            int2 coordinate = clamp(base_pixel + int2(x - 1, y - 1), int2(0, 0), int2(active_extent) - 1);
-            float3 value = color.Load(int3(coordinate, 0)).rgb;
-            reconstructed += value * weights_x[x] * weights_y[y];
-            minimum = min(minimum, value);
-            maximum = max(maximum, value);
-        }
-    }
-    // Catmull-Rom's negative weights can ring around emissive silhouettes.
-    // Bound the reconstructed radiance by the footprint used for that sample.
-    return max(clamp(reconstructed, minimum, maximum), 0.0);
-}
 
 bool HsTemporalSkyPreviousUv(HsTemporalInput input, out float2 previous_uv)
 {
@@ -107,91 +41,103 @@ bool HsTemporalSkyPreviousUv(HsTemporalInput input, out float2 previous_uv)
     return all(isfinite(previous_uv));
 }
 
-HsTemporalResult HsResolveTemporal(
-    HsTemporalInput input, Texture2D<float4> scene_color,
-    Texture2D<float4> history_color_depth, Texture2D<float2> history_normal_oct,
-    Texture2D<uint2> history_material)
+float3 HsTemporalEncode(float3 color)
 {
-    HsTemporalResult result = (HsTemporalResult)0;
-    bool surface_valid = input.current_depth > 0.0;
-    float2 current_render_uv = input.uv + input.current_jitter_uv;
-    float3 current = HsTemporalReconstructColor(scene_color, current_render_uv, input.render_extent);
-    result.color_depth = float4(current, surface_valid ? input.current_depth : 0.0);
-    result.normal_oct = surface_valid ? HsTemporalEncodeNormal(normalize(input.current_normal)) : 0.0;
-    result.material_key = surface_valid ? input.material_key : uint2(0, 0);
-    if (!input.history_valid || !isfinite(input.previous_pre_exposure) ||
-        !isfinite(input.current_pre_exposure) || input.previous_pre_exposure <= 0.0 ||
-        input.current_pre_exposure <= 0.0 ||
-        (surface_valid && (!isfinite(input.history_confidence) || input.history_confidence <= 0.0))) return result;
+    const float3 ycocg = float3(dot(color, float3(0.25, 0.5, 0.25)),
+                                dot(color, float3(0.5, 0.0, -0.5)),
+                                dot(color, float3(-0.25, 0.5, -0.25)));
+    return ycocg * rcp(1.0 + ycocg.x);
+}
 
-    float2 previous_uv;
-    if (surface_valid)
-    {
-        previous_uv = input.uv + input.motion_uv;
-    }
-    else if (!HsTemporalSkyPreviousUv(input, previous_uv))
-    {
-        return result;
-    }
-    float2 half_texel = 0.5 / float2(input.output_extent);
-    if (!all(isfinite(previous_uv)) || any(previous_uv < half_texel) || any(previous_uv > 1.0 - half_texel))
-        return result;
-    const float2 history_position = previous_uv * float2(input.output_extent) - 0.5;
-    const int2 history_base = int2(floor(history_position));
-    const float2 history_fraction = frac(history_position);
-    float3 history = 0.0;
-    float valid_history_weight = 0.0;
-    // Validate the same bilinear footprint that contributes history radiance.
-    [unroll] for (int y = 0; y < 2; ++y)
-    {
-        [unroll] for (int x = 0; x < 2; ++x)
-        {
-            const float weight = (x == 0 ? 1.0 - history_fraction.x : history_fraction.x) *
-                (y == 0 ? 1.0 - history_fraction.y : history_fraction.y);
-            if (weight <= 0.0) continue;
-            const int3 coordinate = int3(clamp(history_base + int2(x, y),
-                int2(0, 0), int2(input.output_extent) - 1), 0);
-            const float4 sample = history_color_depth.Load(coordinate);
-            if (!all(isfinite(sample))) continue;
-            if (surface_valid)
-            {
-                if (sample.a <= 0.0 || !isfinite(input.expected_previous_depth) ||
-                    abs(sample.a - input.expected_previous_depth) > 0.002) continue;
-                if (any(history_material.Load(coordinate) != input.material_key)) continue;
-                const float2 previous_oct = history_normal_oct.Load(coordinate);
-                if (!all(isfinite(previous_oct))) continue;
-                const float3 previous_normal = HsTemporalDecodeNormal(previous_oct);
-                const float agreement = dot(normalize(input.current_normal), previous_normal);
-                if (!isfinite(agreement) || agreement < 0.85) continue;
-            }
-            else if (sample.a > 0.0) continue;
-            history += sample.rgb * weight;
-            valid_history_weight += weight;
-        }
-    }
-    if (valid_history_weight <= 0.00001) return result;
-    history = (history / valid_history_weight) * (input.current_pre_exposure / input.previous_pre_exposure);
-    if (!all(isfinite(history))) return result;
-    int2 current_pixel = clamp(int2(current_render_uv * float2(input.render_extent)),
-        int2(0, 0), int2(input.render_extent) - 1);
-    float3 minimum = current;
-    float3 maximum = current;
+float3 HsTemporalDecode(float3 ycocg)
+{
+    ycocg *= rcp(max(1.0 - ycocg.x, 1e-4));
+    const float shared_part = ycocg.x - ycocg.z;
+    return max(float3(shared_part + ycocg.y, ycocg.x + ycocg.z, shared_part - ycocg.y), 0.0);
+}
+
+float3 HsTemporalSampleHistory(Texture2D<float4> history, SamplerState linear_clamp,
+                               float2 uv, float2 extent)
+{
+    const float2 position = uv * extent;
+    const float2 center = floor(position - 0.5) + 0.5;
+    const float2 f = position - center;
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+    const float2 w12 = w1 + w2;
+    const float2 texel = 1.0 / extent;
+    const float2 uv0 = (center - 1.0) * texel;
+    const float2 uv12 = (center + w2 / w12) * texel;
+    const float2 uv3 = (center + 2.0) * texel;
+    float4 sum = float4(history.SampleLevel(linear_clamp, uv12, 0).rgb, 1.0) * (w12.x * w12.y);
+    sum += float4(history.SampleLevel(linear_clamp, float2(uv12.x, uv0.y), 0).rgb, 1.0) * (w12.x * w0.y);
+    sum += float4(history.SampleLevel(linear_clamp, float2(uv0.x, uv12.y), 0).rgb, 1.0) * (w0.x * w12.y);
+    sum += float4(history.SampleLevel(linear_clamp, float2(uv3.x, uv12.y), 0).rgb, 1.0) * (w3.x * w12.y);
+    sum += float4(history.SampleLevel(linear_clamp, float2(uv12.x, uv3.y), 0).rgb, 1.0) * (w12.x * w3.y);
+    return max(sum.rgb / sum.w, 0.0);
+}
+
+float4 HsResolveTemporal(HsTemporalInput input, Texture2D<float4> scene_color,
+                         Texture2D<float4> history_color_depth, SamplerState linear_clamp)
+{
+    const bool surface_valid = input.current_depth > 0.0;
+    const float2 render_position = (input.uv + input.current_jitter_uv) * float2(input.render_extent);
+    const int2 center = clamp(int2(render_position), int2(0, 0), int2(input.render_extent) - 1);
+    float3 filtered = 0.0, mean = 0.0, square = 0.0;
+    float3 minimum = 3.402823466e+38, maximum = -3.402823466e+38;
+    float filter_weight = 0.0;
     [unroll] for (int y = -1; y <= 1; ++y)
     {
         [unroll] for (int x = -1; x <= 1; ++x)
         {
-            int2 coordinate = clamp(current_pixel + int2(x, y), int2(0, 0), int2(input.render_extent) - 1);
-            float3 neighbor = scene_color.Load(int3(coordinate, 0)).rgb;
-            minimum = min(minimum, neighbor);
-            maximum = max(maximum, neighbor);
+            const int2 coordinate = clamp(center + int2(x, y), int2(0, 0), int2(input.render_extent) - 1);
+            const float3 value = HsTemporalEncode(scene_color.Load(int3(coordinate, 0)).rgb);
+            const float2 offset = float2(center + int2(x, y)) + 0.5 - render_position;
+            const float weight = exp(-2.29 * dot(offset, offset));
+            filtered += value * weight;
+            filter_weight += weight;
+            mean += value;
+            square += value * value;
+            minimum = min(minimum, value);
+            maximum = max(maximum, value);
         }
     }
-    float3 clipped_history = clamp(history, minimum, maximum);
-    float change = saturate(length(current - clipped_history) / max(1.0, length(current)));
-    float confidence = (surface_valid ? saturate(input.history_confidence) : 1.0) * saturate(valid_history_weight);
-    float history_weight = 0.88 * confidence * (1.0 - saturate(input.reactive)) * (1.0 - change);
-    result.color_depth.rgb = lerp(current, clipped_history, history_weight);
-    return result;
+    filtered /= filter_weight;
+    const float4 current = float4(HsTemporalDecode(filtered), surface_valid
+        ? (input.moving_actor ? -input.current_depth : input.current_depth) : 0.0);
+    const float confidence = surface_valid ? input.history_confidence : 1.0;
+    if (!input.history_valid || !(confidence > 0.0) ||
+        !(input.previous_pre_exposure > 0.0) || !(input.current_pre_exposure > 0.0)) return current;
+
+    float2 previous_uv = input.uv + input.motion_uv;
+    if (!surface_valid && !HsTemporalSkyPreviousUv(input, previous_uv)) return current;
+    if (!all(isfinite(previous_uv)) || any(previous_uv < 0.0) || any(previous_uv > 1.0)) return current;
+    float3 history = HsTemporalSampleHistory(history_color_depth, linear_clamp, previous_uv,
+        float2(input.output_extent)) * (input.current_pre_exposure / input.previous_pre_exposure);
+    if (!all(isfinite(history))) return current;
+    history = HsTemporalEncode(history);
+
+    mean /= 9.0;
+    const float3 deviation = 1.25 * sqrt(max(square / 9.0 - mean * mean, 0.0));
+    minimum = max(minimum, mean - deviation);
+    maximum = min(maximum, mean + deviation);
+    const float3 box_center = 0.5 * (minimum + maximum);
+    const float3 box_extent = 0.5 * (maximum - minimum) + 1e-5;
+    const float3 units = abs((history - box_center) / box_extent);
+    history = box_center + (history - box_center) / max(1.0, max(units.x, max(units.y, units.z)));
+
+    float blend = lerp(0.05, 0.2, saturate(length((previous_uv - input.uv) * float2(input.output_extent)) / 40.0));
+    const float4 history_depth = history_color_depth.GatherAlpha(linear_clamp, previous_uv);
+    const float4 history_distance = abs(history_depth);
+    const float history_back = min(min(history_distance.x, history_distance.y), min(history_distance.z, history_distance.w));
+    const float expected = surface_valid ? input.expected_previous_depth : 0.0;
+    float uncovered = saturate((history_back - 1.03 * expected) * 20.0 / max(expected, 1e-6));
+    if (!input.moving_actor && any(history_depth < 0.0)) uncovered = 1.0;
+    filtered = lerp(filtered, mean, uncovered);
+    blend = max(max(blend, uncovered), max(1.0 - saturate(confidence), saturate(input.reactive)));
+    return float4(HsTemporalDecode(lerp(history, filtered, blend)), current.a);
 }
 
 float3 HsSharpenTemporalTaps(float3 center, float3 north, float3 south, float3 east, float3 west,

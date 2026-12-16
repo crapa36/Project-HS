@@ -140,23 +140,6 @@ struct ReconstructionGuidesSystem::Impl
 ReconstructionGuidesSystem::ReconstructionGuidesSystem() : impl_(std::make_unique<Impl>()) {}
 ReconstructionGuidesSystem::~ReconstructionGuidesSystem() = default;
 
-#if defined(HS_DEVELOPMENT_TOOLS)
-AllocationResource ReconstructionGuidesSystem::RetainPreExposedOutput() const
-{
-    AllocationResource retained;
-    const auto storage = impl_->targets;
-    if (!storage || !storage->raw_output.resource || !storage->raw_output.allocation)
-        return retained;
-    retained.resource = storage->raw_output.resource;
-    retained.allocation = storage->raw_output.allocation;
-    retained.allocation->AddRef();
-    retained.graph_access = storage->raw_output.graph_access;
-    retained.graph_queue = storage->raw_output.graph_queue;
-    retained.graph_completion = storage->raw_output.graph_completion;
-    return retained;
-}
-#endif
-
 Result ReconstructionGuidesSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocator,
     ViewExtent capacity, ViewExtent output, std::uint32_t frameSlots, const ShaderReader &readShader,
     ReconstructionGuidesCandidate &candidate, bool compositionGuide) const

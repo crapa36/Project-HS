@@ -452,7 +452,8 @@ void ValidateNode(const MaterialGraph &graph, std::size_t index,
                 (node.terrain_field == TerrainField::Normal && node.type == MaterialType::Float3) ||
                 (node.terrain_field == TerrainField::Detail && node.type == MaterialType::Float3) ||
                 (node.terrain_field == TerrainField::Roughness && node.type == MaterialType::Float) ||
-                (node.terrain_field == TerrainField::Ao && node.type == MaterialType::Float),
+                (node.terrain_field == TerrainField::Ao && node.type == MaterialType::Float) ||
+                (node.terrain_field == TerrainField::Water && node.type == MaterialType::Float),
                 "terrain field type mismatch");
         break;
     case MaterialOp::SampledBaseColor:
@@ -491,7 +492,8 @@ void ValidateNode(const MaterialGraph &graph, std::size_t index,
                 node.type == MaterialType::SurfaceClosure &&
                 type(0) == MaterialType::Float3 && type(1) == MaterialType::Float3 &&
                 type(2) == MaterialType::Float && type(3) == MaterialType::Float &&
-                type(4) == MaterialType::Float && type(5) == MaterialType::Float,
+                type(4) == MaterialType::Float && type(5) == MaterialType::Float &&
+                type(6) == MaterialType::Float,
                 "metallic roughness closure signature mismatch");
         break;
     case MaterialOp::CoatClosure: case MaterialOp::AnisotropyClosure:
@@ -1008,7 +1010,7 @@ std::string Expression(const MaterialNode &node, const std::optional<Value> &val
     case MaterialOp::Convert: return call(TypeName(node.type), 1);
     case MaterialOp::Select: return input(0) + " ? " + input(1) + " : " + input(2);
     case MaterialOp::MetallicRoughnessClosure:
-        return call("HsMaterialMakeSurfaceClosure", 6);
+        return call("HsMaterialMakeSurfaceClosure", 7);
     case MaterialOp::CoatClosure: return call("HsMaterialApplyCoat", 3);
     case MaterialOp::AnisotropyClosure: return call("HsMaterialApplyAnisotropy", 3);
     case MaterialOp::SheenClosure: return call("HsMaterialApplySheen", 4);
@@ -1122,13 +1124,16 @@ std::string ContextExpression(const OptimizedGraph &graph, const MaterialGraph &
         constexpr std::array sampler_names{"LinearClamp", "MaterialSampler", "EnvironmentWrap", "FoliageClamp"};
         const auto profile = static_cast<std::size_t>(source.samplers[sampler_index].profile);
         Require(profile >= 1 && profile <= sampler_names.size(), "invalid sampler profile");
+        const bool anisotropic = profile >= static_cast<std::size_t>(MaterialSamplerProfile::EnvironmentAnisotropicWrap);
         const auto texture = "HsMaterialTexture" + std::to_string(texture_index);
         const auto prefix = texture_slot_base == kNoMaterialInput
             ? texture + (node.op == MaterialOp::SampleGrad ? ".SampleGrad(" : ".SampleLevel(") +
                 sampler_names[profile - 1] + ", float3(" + input(2) + ", " + input(3) + "), " + input(4)
             : (node.op == MaterialOp::SampleGrad ? "HsTextureSampleGrad(" : "HsTextureSampleLevel(") +
                 texture + ", " + std::to_string(texture_slot_base + texture_index) + "u, " +
-                sampler_names[profile - 1] + ", float3(" + input(2) + ", " + input(3) + "), " + input(4);
+                sampler_names[profile - 1] +
+                (node.op == MaterialOp::SampleGrad ? (anisotropic ? ", true" : ", false") : "") +
+                ", float3(" + input(2) + ", " + input(3) + "), " + input(4);
         return prefix + (node.op == MaterialOp::SampleGrad ? ", " + input(5) : "") + ")";
     }
     case MaterialOp::DecodeNormalXY: return "HsMaterialDecodeNormalXY(" + input(0) + ")";
@@ -1156,7 +1161,7 @@ std::string ContextExpression(const OptimizedGraph &graph, const MaterialGraph &
     }
     case MaterialOp::TerrainField:
     {
-        constexpr std::array fields{"base_color", "normal", "detail", "roughness", "ao"};
+        constexpr std::array fields{"base_color", "normal", "detail", "roughness", "ao", "water"};
         return input(0) + "." + std::string(fields[static_cast<std::size_t>(node.terrain_field)]);
     }
     case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic:
@@ -1709,6 +1714,11 @@ std::string EmitEnvironmentMaterialContextHlsl(const PreparedMaterial &material,
     if (graph.kind != MaterialGraphKind::Terrain) ValidateEnvironmentDomain(graph);
     Require(graph.normal_space == MaterialNormalSpace::Tangent ||
             graph.normal_space == MaterialNormalSpace::World, "invalid normal output space");
+    constexpr auto frame = MaterialContextInputMask(MaterialContextInput::Normal) |
+        MaterialContextInputMask(MaterialContextInput::Tangent) |
+        MaterialContextInputMask(MaterialContextInput::ShadingNormal);
+    Require((material.impl_->context_demand.opacity_mask & frame) == 0u,
+            "masked environment opacity cannot read the normal/tangent frame");
     const auto &optimized = material.impl_->optimized;
     std::string result = ContextDemandConstants() + "// Validated authored context MaterialIR; shader binding ABI 2.\n";
     result += "uint HsEnvironmentSurfaceContextDemand() { return " +

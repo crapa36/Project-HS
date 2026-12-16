@@ -87,6 +87,7 @@ class RenderSnapshotStorage
     void AddLight(const LightView &light);
     void AddUi(const UiModel &ui);
     void AddPersistentVfx(const PersistentVfxVisual &visual);
+    void SetRipples(std::span<const WaterRipple> ripples);
     [[nodiscard]] std::vector<UiModel> TakeUiModels();
     [[nodiscard]] std::size_t InstanceCount() const noexcept;
     [[nodiscard]] RenderSnapshot View() const noexcept;
@@ -102,6 +103,7 @@ class RenderSnapshotStorage
     std::vector<LightView> lights_;
     std::vector<UiModel> ui_;
     std::vector<PersistentVfxVisual> persistent_vfx_;
+    std::vector<WaterRipple> ripples_;
     std::shared_ptr<const StaticRenderScene> static_scene_;
     bool retained_dynamic_identity_valid_{};
     std::uint64_t retained_session_id_{}, retained_dynamic_pair_revision_{};

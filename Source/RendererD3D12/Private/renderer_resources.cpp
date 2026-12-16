@@ -586,7 +586,7 @@ Result D3D12Renderer::Impl::PrepareOptionTargets(OptionTargets &targets,
                                       black, output_width, output_height); !result)
             return result;
     if (auto result = PrepareViewTargets(targets, target_width, target_height,
-                                         output_width, output_height, native_resolve); !result)
+                                         output_width, output_height); !result)
         return result;
 
     if (auto result = PrepareMaterialSidecars(targets.material_sidecars, target_width, target_height); !result)
@@ -643,8 +643,6 @@ Result D3D12Renderer::Impl::PrepareOptionPools(
 void D3D12Renderer::Impl::CommitOptionTargets(OwnedView &owner, OptionTargets &targets) noexcept
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
-    owner.hdr_capture_source.Reset();
-    owner.hdr_capture_valid = false;
     owner.shadow_atlas_active = false;
 #endif
     using std::swap;
@@ -659,8 +657,7 @@ void D3D12Renderer::Impl::CommitOptionTargets(OwnedView &owner, OptionTargets &t
     swap(current.oit_revealage, targets.oit_revealage); swap(current.post_a, targets.post_a); swap(current.post_b, targets.post_b);
     swap(current.display_linear, targets.display_linear);
     swap(current.composite_hdr, targets.composite_hdr); swap(current.temporal_history, targets.temporal_history);
-    swap(current.temporal_normal_history, targets.temporal_normal_history);
-    swap(current.temporal_material_history, targets.temporal_material_history); swap(current.hzb_history, targets.hzb_history);
+    swap(current.hzb_history, targets.hzb_history);
     if (config.surface_frontend == SurfaceFrontend::VisibilityBuffer)
     {
         swap(current.visibility_ids, targets.visibility_ids);
@@ -1307,6 +1304,10 @@ Result D3D12Renderer::Impl::CreateGpuData()
         {
             return created;
         }
+        if (auto created = CreateAllocation(contact_map, default_allocation,
+                BufferDescription(kContactMapWords * sizeof(std::uint32_t), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS); !created)
+            return created;
         const auto indirect_description =
             BufferDescription(kParticleDrawBinCount * kRibbonArgumentStride,
                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);

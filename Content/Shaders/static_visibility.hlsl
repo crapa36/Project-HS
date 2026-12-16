@@ -40,6 +40,7 @@ cbuffer VisibilityConstants : register(b1)
 {
     uint VisibleRefStride;
     float GrassDeformationRadius;
+    uint VisibilityChunkGroups;
 };
 
 struct InstanceData
@@ -73,6 +74,7 @@ RWStructuredBuffer<StaticDrawRef> RejectedDraws : register(u2);
 RWByteAddressBuffer RejectedArgs : register(u3);
 RWByteAddressBuffer GeometryDrawRecords : register(u1, space3);
 RWByteAddressBuffer LodStates : register(u2, space3);
+RWByteAddressBuffer ChunkCounts : register(u3, space3);
 
 void ClearEmptyGeometryArguments(VisibilityRange range, uint bucket, uint view)
 {
@@ -111,7 +113,6 @@ void StoreGeometryArguments(VisibilityRange range, uint bucket, uint view, uint 
     }
 }
 
-#define HS_VISIBILITY_GROUP_SIZE 256u
 #define HS_VISIBILITY_MASK_WORDS 8u
 groupshared uint compact_masks[4][6][HS_VISIBILITY_MASK_WORDS];
 
@@ -214,12 +215,29 @@ uint SelectLodBucket(LodPage pages[3], uint canonical[3], float errors[3],
     return selected;
 }
 
+// Grass LOD k vertices carry their LOD k+1 shape (environment_mesh_cooker).
+// Progress reaches 1 before the coarser LOD is chosen, through the hysteresis
+// band, so the swap shows the same surface. LodThreshold stores 1 - progress.
+static const float kLodMorphStart = 2.0;
+
+float LodMorphThreshold(InstanceData instance, LodPage pages[3], uint canonical[3],
+                        float errors[3], uint current, float tolerance)
+{
+    if ((instance.Mesh & 0xffu) != 19u) return 1.0;
+    [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+        if (canonical[bucket] == bucket &&
+            pages[bucket].PhysicalLod == pages[current].PhysicalLod + 1u)
+            return saturate((errors[bucket] - tolerance * (1.0 + LodOptions.y)) /
+                (tolerance * (kLodMorphStart - 1.0 - LodOptions.y)));
+    return 1.0;
+}
+
 // Each persistent scene slot owns one state per view. Only the first bucket in
 // its family evaluates the unique input span and writes these states.
 uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
                       uint canonical[3], uint finest, uint epoch,
                       InstanceData instance, float3 center, float radius,
-                      StaticDrawRef source, out StaticDrawRef selected[3])
+                      StaticDrawRef source, bool commit, out StaticDrawRef selected[3])
 {
     const float world_scale = max(abs(instance.Scale.x),
         max(abs(instance.Scale.y), abs(instance.Scale.z)));
@@ -232,11 +250,7 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     bool near_bound = false;
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
     {
-        float world_error = pages[bucket].ErrorLocal * world_scale;
-        // Coarse grass does not preserve every deformed fine vertex. The
-        // deformation amplitude is already in world units.
-        if (HsEnvironmentWind(instance.Mesh) && pages[bucket].PhysicalLod != 0u)
-            world_error += 2.0 * abs(GrassDeformationRadius);
+        const float world_error = pages[bucket].ErrorLocal * world_scale;
         if (view == 0u)
         {
             const float distance = view_center.z - radius - world_error;
@@ -255,11 +269,12 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     if (view != 0u)
     {
         const uint direct = SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
+        const float morph = LodMorphThreshold(instance, pages, canonical, errors, direct, LodOptions.x);
         [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
         {
             selected[bucket] = source;
             selected[bucket].MeshFlags &= ~0x120000u;
-            selected[bucket].LodThreshold = 1.0;
+            selected[bucket].LodThreshold = morph;
         }
         return 1u << direct;
     }
@@ -267,6 +282,18 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     const uint address = (source.InstanceIndex * 4u + view) * 32u;
     const uint4 identity = LodStates.Load4(address);
     const uint4 temporal = LodStates.Load4(address + 16u);
+    if (!commit)
+    {
+        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
+        {
+            selected[bucket] = source;
+            selected[bucket].MeshFlags &= ~0x120000u;
+            selected[bucket].LodThreshold = asfloat(temporal.x);
+            if (temporal.z != 0u)
+                selected[bucket].MeshFlags |= 0x100000u;
+        }
+        return 1u << identity.z;
+    }
     bool known = LodClock.z != 0u && identity.x == source.InstanceGeneration &&
         identity.y == epoch && identity.z < 3u && identity.w < 3u;
     if (known)
@@ -276,82 +303,36 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
 
     uint desired = near_bound ? finest :
         SelectLodBucket(pages, canonical, errors, LodOptions.x, finest);
-    uint current = valid ? identity.z : desired;
-    uint target = valid ? identity.w : desired;
-    float progress = valid ? saturate(asfloat(temporal.x)) : 1.0;
-    bool invalidate_history = !valid &&
-        !(known && identity.z == identity.w && identity.z == desired);
-    if (valid)
+    if (valid && !near_bound)
     {
-        // The target is the cut toward which an active transition is moving.
-        // Compare physical LODs because resident fallback may alias requests.
-        if (!near_bound)
+        const uint current = identity.z;
+        if (pages[desired].PhysicalLod > pages[current].PhysicalLod)
         {
-            if (pages[desired].PhysicalLod > pages[target].PhysicalLod)
-            {
-                const uint coarse = SelectLodBucket(pages, canonical, errors,
-                    LodOptions.x * (1.0 - LodOptions.y), finest);
-                desired = pages[coarse].PhysicalLod > pages[target].PhysicalLod
-                    ? coarse : target;
-            }
-            else if (pages[desired].PhysicalLod < pages[target].PhysicalLod &&
-                     errors[target] <= LodOptions.x * (1.0 + LodOptions.y))
-                desired = target;
+            const uint coarse = SelectLodBucket(pages, canonical, errors,
+                LodOptions.x * (1.0 - LodOptions.y), finest);
+            desired = pages[coarse].PhysicalLod > pages[current].PhysicalLod
+                ? coarse : current;
         }
-
-        invalidate_history = current != target;
-        if (current != target && desired == current)
-        {
-            // Swapping endpoints and complementing the threshold preserves
-            // both pages' coverage when the desired cut reverses direction.
-            const uint previous_current = current;
-            current = target;
-            target = previous_current;
-            progress = 1.0 - progress;
-        }
-        else if (desired != target)
-        {
-            // A third page cannot join the pair. Finish at its nearer endpoint
-            // before starting a new two-page transition.
-            if (current != target)
-                current = progress < 0.5 ? current : target;
-            target = desired;
-            progress = 0.0;
-        }
-        if (current != target)
-        {
-            invalidate_history = true;
-            if (temporal.y != LodClock.x)
-                progress = saturate(progress + LodOptions.w);
-            if (progress >= 1.0)
-            {
-                current = target;
-                progress = 1.0;
-            }
-        }
+        else if (pages[desired].PhysicalLod < pages[current].PhysicalLod &&
+                 errors[current] <= LodOptions.x * (1.0 + LodOptions.y))
+            desired = current;
     }
+    const bool invalidate_history = !known ||
+        (identity.z != desired && (source.MeshFlags & 0x40000u) != 0u);
 
     LodStates.Store4(address,
-        uint4(source.InstanceGeneration, epoch, current, target));
-    LodStates.Store4(address + 16u,
-        uint4(asuint(progress), LodClock.x, 0u, 0u));
+        uint4(source.InstanceGeneration, epoch, desired, desired));
+    const float morph = LodMorphThreshold(instance, pages, canonical, errors, desired, LodOptions.x);
+    LodStates.Store4(address + 16u, uint4(asuint(morph), LodClock.x, invalidate_history ? 1u : 0u, 0u));
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
     {
         selected[bucket] = source;
         selected[bucket].MeshFlags &= ~0x120000u;
-        selected[bucket].LodThreshold = 1.0;
+        selected[bucket].LodThreshold = morph;
         if (invalidate_history)
             selected[bucket].MeshFlags |= 0x100000u;
     }
-    if (current == target)
-        return 1u << current;
-
-    // The incoming page keeps samples below progress and the outgoing page
-    // keeps its exact complement, so their union always covers one full cut.
-    selected[current].MeshFlags |= 0x20000u;
-    selected[current].LodThreshold = progress;
-    selected[target].LodThreshold = progress;
-    return (1u << current) | (1u << target);
+    return 1u << desired;
 }
 
 struct PreparedFrustum
@@ -523,216 +504,191 @@ bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_proj
     return isfinite(conservative_nearest) && conservative_nearest + 0.0005 < region_farthest;
 }
 
-void StaticLodFamilyVisibility(uint owner_bucket, uint view, uint thread_id)
+struct VisibilityGroup
 {
-    VisibilityRange family_ranges[3];
+    VisibilityRange input;
+    bool family;
     LodPage pages[3];
-    uint output_begin[3];
-    uint running_visible[3] = {0u, 0u, 0u};
-    uint running_rejected[3] = {0u, 0u, 0u};
-    [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-    {
-        family_ranges[bucket] = Ranges[owner_bucket + bucket];
-        pages[bucket] = LoadLodPage(family_ranges[bucket], view);
-        output_begin[bucket] = GeometryDrawRecords.Load(
-            (family_ranges[bucket].DrawRecordBase + view) * 64u + 20u);
-    }
     uint canonical[3];
-    [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
-        canonical[bucket] = CanonicalLodBucket(bucket, pages);
-    const uint finest = FinestLodBucket(pages, canonical);
+    uint finest;
+    uint epoch;
+    uint output_begin[3];
+    bool check_hlod_leaf;
+    PreparedFrustum frustum;
+    PreparedHzb hzb;
+};
 
-    const VisibilityRange input_range = family_ranges[0];
-    const uint epoch = input_range.Reserved ^ LodClock.y;
-    const bool check_hlod_leaf =
-        (GeometryDrawRecords.Load(input_range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
-    const float4x4 view_projection = view == 0u ? ViewProjection : ShadowViewProjection[view - 1u];
-    const PreparedFrustum frustum = PrepareFrustum(view_projection, view);
-    const PreparedHzb hzb = PrepareHzb(PreviousViewProjection, view == 0u);
-
-    ClearCompactSlot(0u, 6u, thread_id);
-    GroupMemoryBarrierWithGroupSync();
-
-    for (uint chunk = 0u, iter = 0u; chunk < input_range.Count;
-         chunk += HS_VISIBILITY_GROUP_SIZE, ++iter)
+VisibilityGroup PrepareVisibilityGroup(uint bucket, uint view)
+{
+    VisibilityGroup group = (VisibilityGroup)0;
+    group.input = Ranges[bucket];
+    group.family = (group.input.Flags & HsVisibilityLodFamily) != 0u;
+    [unroll] for (uint member = 0; member < 3u; ++member)
     {
-        const uint local = chunk + thread_id;
-        bool visible = false;
-        bool rejected = false;
-        uint selected_mask = 0u;
-        StaticDrawRef selected[3];
-        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-            selected[bucket] = (StaticDrawRef)0;
-        if (local < input_range.Count)
-        {
-            const StaticDrawRef draw = StaticSceneDraws[input_range.Begin + local];
-            const InstanceData instance = HsLoadGpuSceneInstance(draw.InstanceIndex);
-            float3 center;
-            float radius;
-            ResolveVisibilitySphere(instance, draw, center, radius);
-            visible = SphereInPreparedFrustum(center, radius, frustum) &&
-                (!check_hlod_leaf ||
-                (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) != 0u);
-            if (visible)
-                selected_mask = ResolveFamilyLod(input_range, view, pages, canonical, finest, epoch,
-                    instance, center, radius, draw, selected);
-            if (visible && hzb.enabled)
-            {
-                rejected = SphereOccludedByPreparedHzb(
-                    center, radius, PreviousViewProjection, hzb);
-                visible = !rejected;
-            }
-        }
-        const uint cur = iter & 3u;
-        const uint nxt = (iter + 1u) & 3u;
-        ClearCompactSlot(nxt, 6u, thread_id);
-        [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
-        {
-            const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
-            AccumulateCompactMask(cur, bucket, visible && selected_bucket, thread_id);
-            if (hzb.enabled)
-                AccumulateCompactMask(cur, 3u + bucket, rejected && selected_bucket, thread_id);
-        }
-        GroupMemoryBarrierWithGroupSync();
-        [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
-        {
-            const bool selected_bucket = (selected_mask & (1u << bucket)) != 0u;
-            if (visible && selected_bucket)
-                VisibleDraws[output_begin[bucket] + running_visible[bucket] +
-                    PrefixBitCount(cur, bucket, thread_id)] = selected[bucket];
-            running_visible[bucket] += TotalBitCount(cur, bucket);
-            if (hzb.enabled)
-            {
-                if (rejected && selected_bucket)
-                    RejectedDraws[output_begin[bucket] + running_rejected[bucket] +
-                        PrefixBitCount(cur, 3u + bucket, thread_id)] = selected[bucket];
-                running_rejected[bucket] += TotalBitCount(cur, 3u + bucket);
-            }
-        }
+        const VisibilityRange range = Ranges[bucket + (group.family ? member : 0u)];
+        group.pages[member] = LoadLodPage(range, view);
+        group.output_begin[member] = GeometryDrawRecords.Load((range.DrawRecordBase + view) * 64u + 20u);
     }
-    if (thread_id == 0u)
+    [unroll] for (uint canonical = 0u; canonical < 3u; ++canonical)
+        group.canonical[canonical] = CanonicalLodBucket(canonical, group.pages);
+    group.finest = FinestLodBucket(group.pages, group.canonical);
+    group.epoch = group.input.Reserved ^ LodClock.y;
+    group.check_hlod_leaf = (GeometryDrawRecords.Load(group.input.DrawRecordBase * 64u + 28u) & 4u) != 0u;
+    const float4x4 view_projection = view == 0u ? ViewProjection : ShadowViewProjection[view - 1u];
+    group.frustum = PrepareFrustum(view_projection, view);
+    group.hzb = PrepareHzb(PreviousViewProjection, view == 0u);
+    return group;
+}
+
+void EvaluateStaticDraw(VisibilityGroup group, uint view, uint local, bool commit,
+    out uint visible_mask, out uint rejected_mask, out StaticDrawRef output)
+{
+    visible_mask = 0u;
+    rejected_mask = 0u;
+    output = (StaticDrawRef)0;
+    if (local >= group.input.Count) return;
+    const StaticDrawRef draw = StaticSceneDraws[group.input.Begin + local];
+    output = draw;
+    if (!group.family && (draw.MeshFlags & 0x440000u) == 0x400000u) return;
+    const InstanceData instance = HsLoadGpuSceneInstance(draw.InstanceIndex);
+    float3 center;
+    float radius;
+    ResolveVisibilitySphere(instance, draw, center, radius);
+    if (!SphereInPreparedFrustum(center, radius, group.frustum) ||
+        (group.check_hlod_leaf &&
+        (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << view)) == 0u))
+        return;
+    uint selected = 1u;
+    if (group.family)
     {
-        // The owner writes all three commands, including unused aliases and
-        // empty families. No stale command can survive a changed resident cut.
-        [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-        {
-            StoreGeometryArguments(family_ranges[bucket], owner_bucket + bucket,
-                view, running_visible[bucket]);
-            if (view == 0u &&
-                (GeometryDrawRecords.Load(family_ranges[bucket].DrawRecordBase * 64u + 28u) & 4u) != 0u)
-            {
-                RejectedArgs.Store4((owner_bucket + bucket) * 24u,
-                    uint4(0u, family_ranges[bucket].IndexCount,
-                        running_rejected[bucket], 0u));
-                RejectedArgs.Store2((owner_bucket + bucket) * 24u + 16u,
-                    uint2(0u, 0u));
-            }
-        }
+        StaticDrawRef refs[3];
+        selected = ResolveFamilyLod(group.input, view, group.pages, group.canonical, group.finest,
+            group.epoch, instance, center, radius, draw, commit, refs);
+        output = refs[0];
+    }
+    if (group.hzb.enabled && SphereOccludedByPreparedHzb(center, radius, PreviousViewProjection, group.hzb))
+        rejected_mask = selected;
+    else
+        visible_mask = selected;
+}
+
+void AccumulateVerdict(VisibilityGroup group, uint visible_mask, uint rejected_mask, uint thread_id)
+{
+    [unroll] for (uint bucket = 0u; bucket < 3u; ++bucket)
+    {
+        AccumulateCompactMask(0u, bucket, (visible_mask & (1u << bucket)) != 0u, thread_id);
+        if (group.hzb.enabled)
+            AccumulateCompactMask(0u, 3u + bucket, (rejected_mask & (1u << bucket)) != 0u, thread_id);
     }
 }
 
-[numthreads(HS_VISIBILITY_GROUP_SIZE, 1, 1)]
-void StaticVisibilityCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex)
+uint ChunkCountOffset(VisibilityRange range, uint bucket, uint chunk, uint view)
 {
-    const VisibilityRange range = Ranges[group_id.x];
+    return ((view * range.ArgumentStride + bucket) * VisibilityChunkGroups + chunk) * 32u;
+}
+
+[numthreads(HS_VISIBILITY_GROUP_SIZE, 1, 1)]
+void StaticVisibilityCountCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex)
+{
+    const uint bucket = group_id.x;
+    const uint chunk = group_id.y;
+    const uint view = group_id.z;
+    const VisibilityRange range = Ranges[bucket];
+    if ((range.Flags & HsVisibilityEmptySource) != 0u ||
+        ((range.Flags & HsVisibilityLodFamily) != 0u && bucket % 3u != 0u) ||
+        chunk * HS_VISIBILITY_GROUP_SIZE >= range.Count)
+        return;
+    const VisibilityGroup group = PrepareVisibilityGroup(bucket, view);
+    uint visible_mask;
+    uint rejected_mask;
+    StaticDrawRef draw;
+    EvaluateStaticDraw(group, view, chunk * HS_VISIBILITY_GROUP_SIZE + thread_id, true,
+        visible_mask, rejected_mask, draw);
+    ClearCompactSlot(0u, 6u, thread_id);
+    GroupMemoryBarrierWithGroupSync();
+    AccumulateVerdict(group, visible_mask, rejected_mask, thread_id);
+    GroupMemoryBarrierWithGroupSync();
+    if (thread_id < 6u)
+        ChunkCounts.Store(ChunkCountOffset(range, bucket, chunk, view) + thread_id * 4u,
+            TotalBitCount(0u, thread_id));
+}
+
+groupshared uint chunk_prefix[6];
+groupshared uint chunk_total[6];
+
+[numthreads(HS_VISIBILITY_GROUP_SIZE, 1, 1)]
+void StaticVisibilityWriteCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex)
+{
+    const uint bucket = group_id.x;
+    const uint chunk = group_id.y;
+    const uint view = group_id.z;
+    const VisibilityRange range = Ranges[bucket];
+    const bool family = (range.Flags & HsVisibilityLodFamily) != 0u;
     if ((range.Flags & HsVisibilityEmptySource) != 0u)
     {
-        if ((range.Flags & HsVisibilityLodFamily) != 0u)
+        if (chunk == 0u && thread_id == 0u)
         {
-            if (group_id.x % 3u == 0u && thread_id == 0u)
+            if (!family)
+                ClearEmptyGeometryArguments(range, bucket, view);
+            else if (bucket % 3u == 0u)
             {
-                [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
-                    ClearEmptyGeometryArguments(Ranges[group_id.x + bucket], group_id.x + bucket, group_id.y);
+                [unroll] for (uint member = 0; member < 3u; ++member)
+                    ClearEmptyGeometryArguments(Ranges[bucket + member], bucket + member, view);
             }
         }
-        else if (thread_id == 0u)
-            ClearEmptyGeometryArguments(range, group_id.x, group_id.y);
         return;
     }
-    if ((range.Flags & HsVisibilityLodFamily) != 0u)
+    const uint chunks = (range.Count + HS_VISIBILITY_GROUP_SIZE - 1u) / HS_VISIBILITY_GROUP_SIZE;
+    if ((family && bucket % 3u != 0u) || chunk >= max(chunks, 1u)) return;
+    const VisibilityGroup group = PrepareVisibilityGroup(bucket, view);
+    if (thread_id < 6u)
     {
-        // Family input spans are shared; only the first bucket may consume
-        // them. This branch and return are uniform across the entire group.
-        if (group_id.x % 3u != 0u) return;
-        StaticLodFamilyVisibility(group_id.x, group_id.y, thread_id);
-        return;
+        chunk_prefix[thread_id] = 0u;
+        chunk_total[thread_id] = 0u;
     }
-    // Every light cascade owns its own compaction output. Camera visibility
-    // cannot reject off-camera geometry that can cast into a light's view.
-    const float4x4 view_projection = group_id.y == 0u ? ViewProjection : ShadowViewProjection[group_id.y - 1u];
-    const PreparedFrustum frustum = PrepareFrustum(view_projection, group_id.y);
-    const PreparedHzb hzb = PrepareHzb(PreviousViewProjection, group_id.y == 0u);
-    const bool check_hlod_leaf =
-        (GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 28u) & 4u) != 0u;
-    const uint output_begin = GeometryDrawRecords.Load(
-        (range.DrawRecordBase + group_id.y) * 64u + 20u);
-    uint running_visible = 0u;
-    uint running_rejected = 0u;
-
-    ClearCompactSlot(0u, 2u, thread_id);
+    ClearCompactSlot(0u, 6u, thread_id);
     GroupMemoryBarrierWithGroupSync();
-
-    // One group owns one bucket. Sequential chunks keep the input order stable.
-    for (uint chunk = 0u, iter = 0u; chunk < range.Count;
-         chunk += HS_VISIBILITY_GROUP_SIZE, ++iter)
+    const uint summed = chunk == 0u ? chunks : chunk;
+    for (uint preceding = thread_id; preceding < summed; preceding += HS_VISIBILITY_GROUP_SIZE)
     {
-        const uint local = chunk + thread_id;
-        bool visible = false;
-        bool rejected = false;
-        StaticDrawRef draw = (StaticDrawRef)0;
-        if (local < range.Count)
+        const uint offset = ChunkCountOffset(range, bucket, preceding, view);
+        const uint4 low = ChunkCounts.Load4(offset);
+        const uint2 high = ChunkCounts.Load2(offset + 16u);
+        const uint counts[6] = {low.x, low.y, low.z, low.w, high.x, high.y};
+        [unroll] for (uint channel = 0u; channel < 6u; ++channel)
         {
-            draw = StaticSceneDraws[range.Begin + local];
-            // Qualified bounds without allocated skin have no package consumer.
-            if ((draw.MeshFlags & 0x440000u) != 0x400000u)
-            {
-                const InstanceData instance = HsLoadGpuSceneInstance(draw.InstanceIndex);
-                float3 center;
-                float radius;
-                ResolveVisibilitySphere(instance, draw, center, radius);
-                visible = SphereInPreparedFrustum(center, radius, frustum) &&
-                    (!check_hlod_leaf ||
-                    (HsHlodLeafViewMask(draw.InstanceIndex, draw.InstanceGeneration) & (1u << group_id.y)) != 0u);
-                if (visible && hzb.enabled)
-                {
-                    rejected = SphereOccludedByPreparedHzb(
-                        center, radius, PreviousViewProjection, hzb);
-                    visible = !rejected;
-                }
-            }
-        }
-        const uint cur = iter & 3u;
-        const uint nxt = (iter + 1u) & 3u;
-        ClearCompactSlot(nxt, 2u, thread_id);
-        AccumulateCompactMask(cur, 0u, visible, thread_id);
-        if (hzb.enabled)
-            AccumulateCompactMask(cur, 1u, rejected, thread_id);
-        GroupMemoryBarrierWithGroupSync();
-        if (visible)
-            VisibleDraws[output_begin + running_visible +
-                PrefixBitCount(cur, 0u, thread_id)] = draw;
-        running_visible += TotalBitCount(cur, 0u);
-        if (hzb.enabled)
-        {
-            if (rejected)
-                RejectedDraws[output_begin + running_rejected +
-                    PrefixBitCount(cur, 1u, thread_id)] = draw;
-            running_rejected += TotalBitCount(cur, 1u);
+            if (chunk == 0u) InterlockedAdd(chunk_total[channel], counts[channel]);
+            else InterlockedAdd(chunk_prefix[channel], counts[channel]);
         }
     }
-    if (thread_id == 0)
+    uint visible_mask;
+    uint rejected_mask;
+    StaticDrawRef draw;
+    EvaluateStaticDraw(group, view, chunk * HS_VISIBILITY_GROUP_SIZE + thread_id, false,
+        visible_mask, rejected_mask, draw);
+    AccumulateVerdict(group, visible_mask, rejected_mask, thread_id);
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint member = 0u; member < 3u; ++member)
     {
-        StoreGeometryArguments(range, group_id.x, group_id.y, running_visible);
-        if (group_id.y == 0)
+        if ((visible_mask & (1u << member)) != 0u)
+            VisibleDraws[group.output_begin[member] + chunk_prefix[member] +
+                PrefixBitCount(0u, member, thread_id)] = draw;
+        if ((rejected_mask & (1u << member)) != 0u)
+            RejectedDraws[group.output_begin[member] + chunk_prefix[3u + member] +
+                PrefixBitCount(0u, 3u + member, thread_id)] = draw;
+    }
+    if (chunk != 0u || thread_id != 0u) return;
+    [unroll] for (uint member = 0u; member < 3u; ++member)
+    {
+        if (!family && member != 0u) break;
+        const VisibilityRange member_range = Ranges[bucket + member];
+        StoreGeometryArguments(member_range, bucket + member, view, chunk_total[member]);
+        if (view == 0u &&
+            (GeometryDrawRecords.Load(member_range.DrawRecordBase * 64u + 28u) & 4u) != 0u)
         {
-            if (check_hlod_leaf)
-            {
-                // Retest candidates keep their count at byte 8, independent
-                // of the native command type chosen for the raster output.
-                RejectedArgs.Store4(group_id.x * 24u,
-                    uint4(0u, range.IndexCount, running_rejected, 0u));
-                RejectedArgs.Store2(group_id.x * 24u + 16u, uint2(0u, 0u));
-            }
+            RejectedArgs.Store4((bucket + member) * 24u,
+                uint4(0u, member_range.IndexCount, chunk_total[3u + member], 0u));
+            RejectedArgs.Store2((bucket + member) * 24u + 16u, uint2(0u, 0u));
         }
     }
 }

@@ -5,6 +5,7 @@
     X(begin,Begin) X(count,Count) X(index_count,IndexCount) \
     X(argument_stride,ArgumentStride) X(draw_record_base,DrawRecordBase) \
     X(meshlet_count,MeshletCount) X(flags,Flags) X(reserved,Reserved)
+#define HS_VISIBILITY_GROUP_SIZE 256u
 #define HS_VISIBILITY_MESH_ELIGIBLE 2u
 #define HS_VISIBILITY_LOD_FAMILY 4u
 #define HS_VISIBILITY_EMPTY_SOURCE 8u

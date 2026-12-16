@@ -76,7 +76,11 @@ constexpr std::array kRocks{
     ProductAssetId("render/rock_2.rpkg"), ProductAssetId("render/rock_3.rpkg")};
 constexpr std::array kGrasses{
     ProductAssetId("render/grass_0.rpkg"), ProductAssetId("render/grass_1.rpkg"),
-    ProductAssetId("render/grass_2.rpkg"), ProductAssetId("render/grass_3.rpkg")};
+    ProductAssetId("render/grass_2.rpkg"), ProductAssetId("render/grass_3.rpkg"),
+    ProductAssetId("render/grass_4.rpkg"), ProductAssetId("render/grass_5.rpkg"),
+    ProductAssetId("render/grass_6.rpkg"), ProductAssetId("render/grass_7.rpkg")};
+static_assert(kGrasses.size() == kGrassVariantCount &&
+              kGrassMaterials.size() == kGrassMaterialCount);
 constexpr std::array<AssetId, kGroundDetailVariantCount> kGroundDetails{
     ProductAssetId("render/flower_daisy.rpkg"), ProductAssetId("render/flower_buttercup.rpkg"),
     ProductAssetId("render/flower_violet.rpkg"), ProductAssetId("render/clover_patch.rpkg"),
@@ -186,7 +190,8 @@ RenderInstance::Revisions DeriveRenderInstanceRevisions(
     revisions.transform = kFnvOffset;
     for (const auto value : {instance.position.x, instance.position.y, instance.position.z,
                              instance.yaw, instance.scale.x, instance.scale.y,
-                             instance.scale.z})
+                             instance.scale.z, instance.surface_slope.x,
+                             instance.surface_slope.y})
         HashFloat(revisions.transform, value);
 
     revisions.material = kFnvOffset;
@@ -268,6 +273,7 @@ RenderSnapshotStorage &RenderSnapshotStorage::operator=(const RenderSnapshotStor
     lights_ = other.lights_;
     ui_ = other.ui_;
     persistent_vfx_ = other.persistent_vfx_;
+    ripples_ = other.ripples_;
     static_scene_ = other.static_scene_;
     retained_session_id_ = other.retained_session_id_;
     retained_dynamic_pair_revision_ = other.retained_dynamic_pair_revision_;
@@ -280,7 +286,8 @@ RenderSnapshotStorage::RenderSnapshotStorage(RenderSnapshotStorage &&other) noex
     : header(other.header), camera(other.camera), instances_(std::move(other.instances_)),
       poses_(std::move(other.poses_)), captured_instances_(std::move(other.captured_instances_)),
       lights_(std::move(other.lights_)), ui_(std::move(other.ui_)),
-      persistent_vfx_(std::move(other.persistent_vfx_)), static_scene_(std::move(other.static_scene_)),
+      persistent_vfx_(std::move(other.persistent_vfx_)),
+      ripples_(std::move(other.ripples_)), static_scene_(std::move(other.static_scene_)),
       retained_dynamic_identity_valid_(std::exchange(other.retained_dynamic_identity_valid_, false)),
       retained_session_id_(other.retained_session_id_),
       retained_dynamic_pair_revision_(other.retained_dynamic_pair_revision_),
@@ -304,6 +311,7 @@ RenderSnapshotStorage &RenderSnapshotStorage::operator=(RenderSnapshotStorage &&
     lights_ = std::move(other.lights_);
     ui_ = std::move(other.ui_);
     persistent_vfx_ = std::move(other.persistent_vfx_);
+    ripples_ = std::move(other.ripples_);
     static_scene_ = std::move(other.static_scene_);
     retained_dynamic_identity_valid_ = std::exchange(other.retained_dynamic_identity_valid_, false);
     retained_session_id_ = other.retained_session_id_;
@@ -321,6 +329,7 @@ void RenderSnapshotStorage::Clear() noexcept
     lights_.clear();
     ui_.clear();
     persistent_vfx_.clear();
+    ripples_.clear();
     static_scene_.reset();
 }
 
@@ -334,6 +343,7 @@ void RenderSnapshotStorage::CopyDynamicFrom(const RenderSnapshot &sample)
     captured_instances_.assign(sample.captured_instances.begin(), sample.captured_instances.end());
     lights_.assign(sample.lights.begin(), sample.lights.end());
     persistent_vfx_.assign(sample.persistent_vfx.begin(), sample.persistent_vfx.end());
+    ripples_.assign(sample.ripples.begin(), sample.ripples.end());
     static_scene_ = sample.static_scene;
     ui_.clear();
 }
@@ -359,6 +369,7 @@ bool RenderSnapshotStorage::CopyRetainedDynamicFrom(const RenderSnapshot &sample
     captured_instances_.assign(sample.captured_instances.begin(), sample.captured_instances.end());
     lights_.assign(sample.lights.begin(), sample.lights.end());
     persistent_vfx_.assign(sample.persistent_vfx.begin(), sample.persistent_vfx.end());
+    ripples_.assign(sample.ripples.begin(), sample.ripples.end());
     if (identified)
     {
         retained_session_id_ = sample.header.session_id;
@@ -404,6 +415,12 @@ void RenderSnapshotStorage::AddPersistentVfx(const PersistentVfxVisual &visual)
     persistent_vfx_.push_back(visual);
 }
 
+void RenderSnapshotStorage::SetRipples(std::span<const WaterRipple> ripples)
+{
+    retained_dynamic_identity_valid_ = false;
+    ripples_.assign(ripples.begin(), ripples.end());
+}
+
 std::vector<UiModel> RenderSnapshotStorage::TakeUiModels()
 {
     auto models = std::move(ui_);
@@ -419,7 +436,7 @@ std::size_t RenderSnapshotStorage::InstanceCount() const noexcept
 RenderSnapshot RenderSnapshotStorage::View() const noexcept
 {
     return {header, instances_, poses_, lights_, ui_, persistent_vfx_, camera,
-            static_scene_, captured_instances_};
+            static_scene_, captured_instances_, ripples_};
 }
 
 void RenderSnapshotStorage::SetStaticScene(

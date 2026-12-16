@@ -107,6 +107,7 @@ struct FrameContext
     AllocationResource static_draw_args;
     AllocationResource static_rejected_refs;
     AllocationResource static_rejected_args;
+    AllocationResource static_visibility_chunks;
     AllocationResource static_retest_refs;
     AllocationResource static_retest_args;
     AllocationResource dynamic_visible_refs;
@@ -172,7 +173,7 @@ struct FrameContext
     std::uint64_t timing_generation{}, timing_resize_epoch{};
     std::uint64_t timing_source_sequence{}, timing_quality_generation{}, timing_provider_generation{};
     ViewExtent timing_render_active;
-    bool timing_main_view{}, timing_frame_generation_enabled{};
+    bool timing_frame_generation_enabled{};
 #if defined(HS_DEVELOPMENT_TOOLS)
     struct ClockAnchor
     {

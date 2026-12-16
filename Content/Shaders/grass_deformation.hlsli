@@ -1,6 +1,10 @@
 #ifndef HS_GRASS_DEFORMATION_HLSLI
 #define HS_GRASS_DEFORMATION_HLSLI
 
+#include "contact_map.hlsli"
+
+ByteAddressBuffer ContactMap : register(t31, space3);
+
 uint HsGrassCandidateMask(float2 world, uint bender_count, float4 grid, uint4 masks[16])
 {
     const uint count = min(bender_count, 32u);
@@ -8,6 +12,7 @@ uint HsGrassCandidateMask(float2 world, uint bender_count, float4 grid, uint4 ma
     if (count <= 3u || grid.w < 0.5) return all_benders;
     // Match the CPU's subtract-then-scale coordinates even far from the origin.
     precise float2 cell = (world - grid.xy) * grid.z;
+    if (any(cell < -1e-3) || any(cell > 8.001)) return 0u;
     // The producer clamps each padded influence range to the same edge cells.
     const uint2 index = uint2(clamp(cell, 0.0, 7.0));
     const uint flat = index.y * 8u + index.x;
@@ -22,9 +27,78 @@ struct HsGrassDeformation
     float3 dz;
 };
 
-HsGrassDeformation HsDeformGrass(float3 world, float local_height,
-    float height_scale, float3 root_yaw, float time, float4 benders[32], uint bender_count,
-    float4 grid, uint4 masks[16], bool evaluate_frame)
+// Lean of grass pressed by the player's body, and the lean it had when last touched.
+struct HsGrassPressSample
+{
+    float2 lean, previous_lean, touch;
+};
+
+float2 HsBushPush(uint4 stored, int2 cell, float age_shift)
+{
+    const float age = max(0.0, HsContactAge(stored.w, cell, 9, ContactStep.z) - age_shift);
+    return HsUnpackLean(stored.z) * (exp(-4.0 * age) * cos(9.0 * age));
+}
+
+HsGrassPressSample HsSampleGrassPress(float2 world, bool bush)
+{
+    HsGrassPressSample result = (HsGrassPressSample)0;
+    if (ContactWindow.z == 0) return result;
+    const float2 position = world / kGrassCellMetres - 0.5;
+    const int2 cell = int2(floor(position));
+    const int2 offset = abs(cell - ContactWindow.xy);
+    const float edge = saturate((kGrassEdge / 2 - 2 - max(offset.x, offset.y)) / 20.0);
+    if (edge <= 0.0) return result;
+    const float2 f = position - float2(cell);
+    const int2 cell_b = cell + int2(1, 0), cell_c = cell + int2(0, 1), cell_d = cell + int2(1, 1);
+    const uint4 a = ContactMap.Load4(HsGrassAddress(cell)), b = ContactMap.Load4(HsGrassAddress(cell_b));
+    const uint4 c = ContactMap.Load4(HsGrassAddress(cell_c)), d = ContactMap.Load4(HsGrassAddress(cell_d));
+    if (all((a.xyz | b.xyz | c.xyz | d.xyz) == 0u)) return result;
+    if (bush)
+    {
+        result.lean = edge * lerp(lerp(HsBushPush(a, cell, 0.0), HsBushPush(b, cell_b, 0.0), f.x),
+                                  lerp(HsBushPush(c, cell_c, 0.0), HsBushPush(d, cell_d, 0.0), f.x), f.y);
+        result.previous_lean = edge * lerp(lerp(HsBushPush(a, cell, ContactStep.w), HsBushPush(b, cell_b, ContactStep.w), f.x),
+                                           lerp(HsBushPush(c, cell_c, ContactStep.w), HsBushPush(d, cell_d, ContactStep.w), f.x), f.y);
+        return result;
+    }
+    const float2 la = HsUnpackLean(a.x), lb = HsUnpackLean(b.x), lc = HsUnpackLean(c.x), ld = HsUnpackLean(d.x);
+    result.lean = edge * lerp(lerp(la, lb, f.x), lerp(lc, ld, f.x), f.y);
+    result.previous_lean = edge * lerp(lerp(HsUnpackLean(a.y), HsUnpackLean(b.y), f.x),
+                                       lerp(HsUnpackLean(c.y), HsUnpackLean(d.y), f.x), f.y);
+    result.touch = edge * lerp(lerp(HsUnpackLean(a.z), HsUnpackLean(b.z), f.x),
+                               lerp(HsUnpackLean(c.z), HsUnpackLean(d.z), f.x), f.y);
+    return result;
+}
+
+// Middle (xy) and root (zw) of the plant a vertex belongs to, cooked by StoreGrassPlants.
+float4 HsGrassPlant(uint4 stored, float2 world, float3 instance_position, float3 scale, float sine_yaw, float cosine_yaw)
+{
+    if (stored.x == 0u) return world.xyxy;
+    const float4 local = (float4(stored) - 1024.0) / 200.0 * scale.xzxz;
+    return instance_position.xzxz + local.xyzw * cosine_yaw + local.yxwz * float4(sine_yaw, -sine_yaw, sine_yaw, -sine_yaw);
+}
+
+// LOD k grass vertices carry the offset to their LOD k+1 shape
+// (environment_mesh_cooker, Ghost of Tsushima style): kept blades resize and
+// dropped blades shrink onto their root as the LOD progress reaches 1.
+static const float kLodMorphReach = 2.0;
+
+float3 HsLodMorph(float3 position, uint mesh, float4 bone_weights, float threshold)
+{
+    const float progress = 1.0 - threshold;
+    if (progress <= 0.0 || mesh != 19u || bone_weights.x + bone_weights.y <= 0.0) return position;
+    return position + (bone_weights.yzw * 6.0 - 1.0) * (kLodMorphReach * progress);
+}
+
+float2 HsGrassBladeAxis(float3 local_tangent, float3 scale, float sine_yaw, float cosine_yaw)
+{
+    const float2 t = local_tangent.xz * scale.xz;
+    return float2(t.x * cosine_yaw + t.y * sine_yaw, -t.x * sine_yaw + t.y * cosine_yaw);
+}
+
+HsGrassDeformation HsDeformGrass(float3 world, float4 plant, float local_height,
+    float height_scale, float3 patch_yaw, float2 blade_axis, float time, float4 benders[32],
+    uint bender_count, float4 grid, uint4 masks[16], HsGrassPressSample press, bool bush, bool evaluate_frame)
 {
     HsGrassDeformation result;
     result.position = world;
@@ -33,42 +107,50 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     result.dz = float3(0, 0, 1);
     if (local_height <= 0.0) return result;
     const float height = saturate(local_height);
-    const float blade_height = local_height * height_scale;
-    float4 contact = 0.0, contact_dx = 0.0, contact_dz = 0.0;
-    uint candidates = HsGrassCandidateMask(world.xz, bender_count, grid, masks);
+    const float blade_height = max(0.0, local_height * height_scale);
+    float2 lean = bush ? press.lean : 0.0;
+    const float touch = length(press.touch);
+    // A short blade slips under parts of the body that only bend a tall one.
+    if (!bush && touch > 0.001) lean = press.lean * (saturate(1.0 - 0.4 * (1.0 - touch) / max(height_scale, 0.05)) / touch);
+    // Bender 0 is the player, whose body is already in the map.
+    uint candidates = HsGrassCandidateMask(plant.xy, bender_count, grid, masks) & ~1u;
     while (candidates != 0u)
     {
         const uint index = firstbitlow(candidates);
         candidates &= candidates - 1u;
         const float inverse_radius = rcp(benders[index].w);
-        const float2 offset = (world.xz - benders[index].xz) * inverse_radius;
-        const float pressure = 1.0 - dot(offset, offset);
-        if (pressure <= 0.0) continue;
-        const float weight = pressure * pressure;
-        const float4 direction = float4(offset.x, -0.9 * pressure, offset.y, 1.0);
-        contact += weight * direction;
-        if (evaluate_frame)
-        {
-            float4 pressure_gradient = 2.0 * pressure * direction;
-            pressure_gradient.y -= 0.9 * weight;
-            contact_dx += inverse_radius * (float4(weight, 0, 0, 0) - 2.0 * offset.x * pressure_gradient);
-            contact_dz += inverse_radius * (float4(0, 0, weight, 0) - 2.0 * offset.y * pressure_gradient);
-        }
+        const float2 offset = (plant.xy - benders[index].xz) * inverse_radius;
+        const float distance_sq = dot(offset, offset);
+        if (distance_sq >= 1.0) continue;
+        // A slime's soft body only parts the grass under it.
+        const float pressure = 0.3 * saturate(2.45 * (1.0 - distance_sq));
+        lean += offset * (pressure * rsqrt(max(distance_sq, 0.06)));
     }
-    // Overlapping feet share one bend. Displacement scales with the blade's
-    // height in metres and stays inside the renderer's half-metre envelope.
-    const float inverse_weight = rcp(0.25 + contact.w);
-    const float3 bend = contact.xyz * inverse_weight;
-    const float height_factor = rcp(1.0 + 2.0 * max(0.0, blade_height));
-    const float reach = max(0.0, blade_height) * height_factor;
+    const float lean_length = length(lean);
+    if (lean_length > 1.0) lean /= lean_length;
+    const float flatness = bush ? 0.0 : dot(lean, lean);
+    // A trampled blade also turns around its root toward the side it falls to.
+    const float2 along = plant.xy - plant.zw;
+    if (flatness > 0.0 && dot(along, along) > 1e-4)
+    {
+        float s, c;
+        sincos(0.85 * flatness * atan2(along.x * lean.y - along.y * lean.x, dot(along, lean)), s, c);
+        const float2 offset = world.xz - plant.zw;
+        world.xz = plant.zw + float2(offset.x * c - offset.y * s, offset.x * s + offset.y * c);
+        result.dx = float3(c, 0, s);
+        result.dz = float3(-s, 0, c);
+    }
+    const float axis_length = dot(blade_axis, blade_axis);
+    float2 across = float2(cos(patch_yaw.z), -sin(patch_yaw.z));
+    if (axis_length > 1e-8) across = blade_axis * rsqrt(axis_length);
     const float g_phase = time * 0.55 + world.x * 0.035 + world.z * 0.025;
     const float g2_phase = time * 0.31 - world.x * 0.021 + world.z * 0.047;
     const float gust = 0.5 + 0.25 * (sin(g_phase) + sin(g2_phase));
-    const uint clump = asuint(root_yaw.x * 37.0) * 747796405u ^ asuint(root_yaw.y * 53.0) * 2891336453u;
+    const uint clump = asuint(patch_yaw.x * 37.0) * 747796405u ^ asuint(patch_yaw.y * 53.0) * 2891336453u;
     const float clump_phase = (clump & 0xffffu) * (6.2831853 / 65535.0);
     const float clump_rate = lerp(0.8, 1.2, (clump >> 16u) * (1.0 / 65535.0)) *
-        rsqrt(max(abs(height_scale), 0.25)) * (1.0 + 0.15 * sin(root_yaw.x * 0.05 + root_yaw.y * 0.07));
-    const float facing = abs(sin(root_yaw.z) * 0.819 + cos(root_yaw.z) * 0.573);
+        rsqrt(max(abs(height_scale), 0.25)) * (1.0 + 0.15 * sin(patch_yaw.x * 0.05 + patch_yaw.y * 0.07));
+    const float facing = abs(across.x * 0.573 - across.y * 0.819);
     const float catch_wind = lerp(0.55, 1.15, facing);
     const float p_phase = time * 1.85 * clump_rate + clump_phase + world.x * 0.14 + world.z * 0.09;
     const float amp = (0.032 + 0.046 * gust) * catch_wind;
@@ -76,10 +158,13 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
     const float f_phase = time * 4.2 * clump_rate + clump_phase * 1.7 + world.x * 0.43 - world.z * 0.37;
     const float flutter = sin(f_phase) * (0.011 * height);
     const float3 wind_displacement = float3(sway + flutter, 0.0, sway * 0.7 - flutter * 0.5);
-    // The weight left over after contact is the fraction still free to sway.
-    const float free_weight = 0.25 * inverse_weight;
-    const float wind_height = height * free_weight;
-    result.position = world + bend * reach + wind_displacement * wind_height;
+    // A leaning blade keeps its length, so it drops as it reaches outward.
+    const float reach = 1.3 - 0.35 * flatness;
+    const float3 fall = bush ? float3(lean.x, 0.0, lean.y) * (0.8 * height)
+                             : float3(lean.x * reach, -0.82 * flatness, lean.y * reach);
+    const float free_wind = 1.0 - 0.9 * flatness;
+    const float wind_height = height * free_wind;
+    result.position = world + fall * blade_height + wind_displacement * wind_height;
     if (evaluate_frame)
     {
         const float d_gust_dx = 0.25 * (cos(g_phase) * 0.035 - cos(g2_phase) * 0.021);
@@ -90,15 +175,58 @@ HsGrassDeformation HsDeformGrass(float3 world, float local_height,
         const float d_flut_dz = cos(f_phase) * (0.011 * height * -0.37);
         const float3 d_wind_dx = float3(d_sway_dx + d_flut_dx, 0.0, d_sway_dx * 0.7 - d_flut_dx * 0.5);
         const float3 d_wind_dz = float3(d_sway_dz + d_flut_dz, 0.0, d_sway_dz * 0.7 - d_flut_dz * 0.5);
-        result.dx += d_wind_dx * wind_height - wind_displacement * (wind_height * inverse_weight * contact_dx.w);
-        result.dz += d_wind_dz * wind_height - wind_displacement * (wind_height * inverse_weight * contact_dz.w);
-        result.dx += (contact_dx.xyz - bend * contact_dx.w) * (inverse_weight * reach);
-        result.dz += (contact_dz.xyz - bend * contact_dz.w) * (inverse_weight * reach);
-        if (blade_height > 0.0) result.dy += bend * (height_factor * height_factor);
+        result.dx += d_wind_dx * wind_height;
+        result.dz += d_wind_dz * wind_height;
+        result.dy += bush ? 2.0 * fall : fall;
         if (local_height < 1.0 && abs(height_scale) > 0.000001)
-            result.dy += (wind_displacement + float3(flutter, 0.0, -flutter * 0.5)) * (free_weight / height_scale);
+            result.dy += (wind_displacement + float3(flutter, 0.0, -flutter * 0.5)) * (free_wind / height_scale);
     }
     return result;
+}
+
+float HsSoilDent(int2 cell)
+{
+    const uint stored = ContactMap.Load(HsSoilAddress(cell));
+    return HsUnpackDent(stored) * (1.0 - smoothstep(25.0, 30.0, HsContactAge(stored, cell, 11, ContactStep.z)));
+}
+
+// Depth in metres and its gradient over world xz.
+float3 HsFootprints(float2 world)
+{
+    if (ContactWindow.z == 0) return 0.0;
+    const int2 grass_cell = int2(floor(world / kGrassCellMetres));
+    if (HsContactAge(ContactMap.Load(HsGrassAddress(grass_cell) + 12u), grass_cell, 9, ContactStep.z) > 60.0) return 0.0;
+    const float2 position = world / kSoilCellMetres;
+    const int2 cell = int2(floor(position));
+    const float2 f = position - float2(cell);
+    const float2 weight[3] = {0.5 * (1.0 - f) * (1.0 - f), 0.5 + f * (1.0 - f), 0.5 * f * f};
+    const float2 slope[3] = {f - 1.0, 1.0 - 2.0 * f, f};
+    float3 result = 0.0;
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x)
+            result += HsSoilDent(cell + int2(x, y) - 1) * float3(weight[x].x * weight[y].y,
+                slope[x].x * weight[y].y / kSoilCellMetres, weight[x].x * slope[y].y / kSoilCellMetres);
+    return 0.026 * result;
+}
+
+// Surface tilt of the expanding rings: a short wave packet rides just behind each front.
+float2 HsRippleTilt(float2 world)
+{
+    float2 tilt = 0.0;
+    uint candidates = HsGrassCandidateMask(world, uint(ContactWindow.w), RippleGrid, RippleMasks);
+    while (candidates != 0u)
+    {
+        const float4 ripple = Ripples[firstbitlow(candidates)];
+        candidates &= candidates - 1u;
+        const float2 offset = world - ripple.xy;
+        const float distance = length(offset);
+        const float behind = 0.08 + 0.85 * ripple.z - distance;
+        const float packet = (behind - 0.10) / 0.14;
+        if (distance < 1e-4 || abs(packet) > 2.5) continue;
+        const float fade = saturate(1.0 - ripple.z / 1.5);
+        tilt += offset * (ripple.w * fade * exp(-packet * packet) * cos(behind * 57.0) / distance);
+    }
+    return tilt;
 }
 
 float3 HsDeformTreeCanopy(float3 world, float flex, float time)

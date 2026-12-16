@@ -24,7 +24,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
     validation_status.gpu_validation_requested = config.gpu_validation;
     native_graphics_capabilities = {};
     view.view_id = kMainRenderViewId;
-    view.role = RenderViewRole::Main;
     view.width = std::max(config.width, 1u);
     view.height = std::max(config.height, 1u);
     // Native feature admission is not known until the device capability query
@@ -219,24 +218,10 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
     copy_queue_timestamp_queries_supported = false;
 #endif
     D3D12_FEATURE_DATA_D3D12_OPTIONS texture_options{};
-    D3D12_FEATURE_DATA_D3D12_OPTIONS7 feedback_options{};
-    // The feedback support bit describes the opaque map. Its paired texture is sampled through an SRV.
-    D3D12_FEATURE_DATA_FORMAT_SUPPORT feedback_map_format{DXGI_FORMAT_SAMPLER_FEEDBACK_MIN_MIP_OPAQUE};
-    D3D12_FEATURE_DATA_SHADER_MODEL feedback_shader_model{D3D_SHADER_MODEL_6_5};
-    ComPtr<ID3D12Device8> feedback_device;
     const bool texture_options_available = SUCCEEDED(device->CheckFeatureSupport(
         D3D12_FEATURE_D3D12_OPTIONS, &texture_options, sizeof(texture_options)));
     texture_streaming_capabilities.tiled_resources = texture_options_available &&
         texture_options.TiledResourcesTier >= D3D12_TILED_RESOURCES_TIER_2;
-    texture_streaming_capabilities.sampler_feedback =
-        texture_options_available && texture_options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3 &&
-        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &feedback_options, sizeof(feedback_options))) &&
-        feedback_options.SamplerFeedbackTier != D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED &&
-        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &feedback_map_format, sizeof(feedback_map_format))) &&
-        (feedback_map_format.Support2 & D3D12_FORMAT_SUPPORT2_SAMPLER_FEEDBACK) != 0 &&
-        SUCCEEDED(device.As(&feedback_device)) &&
-        SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &feedback_shader_model, sizeof(feedback_shader_model))) &&
-        feedback_shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_5;
     texture_streaming_capabilities.packed_mip_arrays = texture_streaming_capabilities.tiled_resources &&
         texture_options.TiledResourcesTier >= D3D12_TILED_RESOURCES_TIER_4;
     const auto has_shader = [&](const auto &id) {
@@ -667,7 +652,6 @@ GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
     timings.render_active = frame.timing_render_active;
     timings.quality_generation = frame.timing_quality_generation;
     timings.provider_generation = frame.timing_provider_generation;
-    timings.main_view = frame.timing_main_view;
     timings.frame_generation_enabled = frame.timing_frame_generation_enabled;
     timings.cpu_recording_ms = frame.cpu_recording_ms;
     timings.cpu_recording_valid = frame.cpu_recording_ms_valid &&
@@ -896,7 +880,6 @@ GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
         current.provider_generation = timings.provider_generation;
         current.render_active = timings.render_active;
         current.completed = timings.fence_completed;
-        current.main_view = timings.main_view;
         current.generated = timings.generated_frame;
         current.ready_tick = timings.output_ready_ticks;
         current.ready_frequency = timings.output_ready_frequency;
@@ -1024,7 +1007,7 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
     struct UavRange { UINT offset, count; };
     constexpr std::array uav_ranges{
         UavRange{kVisibilityUavDescriptorOffset, kVisibilityUavDescriptorCount},
-        UavRange{kTextureFeedbackDescriptorOffset + 1, kTextureFeedbackBindingCount},
+        UavRange{kTextureFeedbackDescriptorOffset + 1, 1},
         UavRange{kDecalSurfaceDescriptorOffset + kDecalSurfaceUavOffset, kDecalSurfaceUavCount}};
     D3D12_UNORDERED_ACCESS_VIEW_DESC empty_uav{};
     empty_uav.Format = DXGI_FORMAT_R32_UINT;

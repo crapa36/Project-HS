@@ -27,10 +27,9 @@ float HsBsdfSolidDielectricF0(HsSurfaceClosure surface)
 
 float3 HsBsdfF0(HsSurfaceClosure surface)
 {
-    float metallic = saturate(surface.metallic);
-    float dielectric = lerp(0.04, HsBsdfSolidDielectricF0(surface),
+    float dielectric = lerp(0.08 * saturate(surface.specular), HsBsdfSolidDielectricF0(surface),
         saturate(surface.solid_transmission_weight));
-    return lerp(dielectric.xxx, surface.base_color, metallic);
+    return lerp(dielectric.xxx, surface.base_color, saturate(surface.metallic));
 }
 
 float HsBsdfMetallic(HsSurfaceClosure surface)
@@ -69,9 +68,14 @@ float HsBsdfPow5(float x)
     return x2 * x2 * x;
 }
 
+float3 HsBsdfF90(float3 f0)
+{
+    return saturate(50.0 * f0);
+}
+
 float3 HsBsdfSchlickFresnel(float3 f0, float vo_h)
 {
-    return f0 + (1.0 - f0) * HsBsdfPow5(1.0 - vo_h);
+    return f0 + (HsBsdfF90(f0) - f0) * HsBsdfPow5(1.0 - vo_h);
 }
 
 float3 HsBsdfTangent(float3 normal)
@@ -149,10 +153,9 @@ void HsBsdfBaseEvaluateOpticalComponentsView(HsSurfaceClosure surface, float3 no
     // single-scatter diffuse approximation; half-vector Fresnel belongs to
     // the reflected microfacet path and overcounts diffuse energy at grazing.
     // Hammon, PBR Diffuse Lighting for GGX+Smith Microsurfaces, GDC 2017.
-    // 1 - Schlick(f0, c) = (1 - f0)(1 - (1 - c)^5); the view factor is prepared once.
-    const float3 one_minus_f0 = 1.0 - f0;
-    float3 diffuse_transmission = one_minus_f0 * one_minus_f0 *
-        ((1.0 - prepared.view_fresnel) * (1.0 - HsBsdfPow5(1.0 - no_l)));
+    const float3 grazing_gain = HsBsdfF90(f0) - f0;
+    float3 diffuse_transmission = (1.0 - f0 - grazing_gain * prepared.view_fresnel) *
+        (1.0 - f0 - grazing_gain * HsBsdfPow5(1.0 - no_l));
     diffuse = diffuse_transmission * ((1.0 - metallic) * surface.base_color) * HsBsdfInvPi;
     specular = distribution * fresnel / (view_smith_denominator * light_smith_denominator);
 }

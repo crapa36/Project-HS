@@ -31,8 +31,7 @@ Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
     PostSubgraphPlan candidate;
     candidate.outputs = {targets.temporal, targets.bloom_half, targets.bloom_quarter,
                          targets.bloom_half_combined, targets.post_a, targets.post_b,
-                         targets.back_buffer, targets.temporal_normal,
-                         targets.temporal_material, targets.display_linear};
+                         targets.back_buffer, targets.display_linear};
     candidate.passes.reserve(4 + (inputs.bloom ? 4 : 0));
     const auto next_pass = [&](std::uint32_t id, std::string_view name,
                                std::initializer_list<ResourceVersion> reads,
@@ -67,20 +66,9 @@ Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
                  inputs.motion, inputs.surface_history, inputs.depth, inputs.temporal_history},
                 candidate.outputs.temporal); !added) return added;
         auto &pass = candidate.passes.back();
-        for (const auto version : {inputs.temporal_normal_history, inputs.temporal_material_history})
-            if (version.resource) pass.reads.push_back({version, Access::ShaderRead});
         if (inputs.exposure.resource) pass.reads.push_back({inputs.exposure, Access::ShaderRead});
         for (const auto guide : inputs.transparent_guides)
             if (guide.resource) pass.reads.push_back({guide, Access::ShaderRead});
-        for (auto *version : {&candidate.outputs.temporal_normal, &candidate.outputs.temporal_material})
-            if (version->resource)
-            {
-                if (!IsTexture(*version) || version->ordinal == UINT32_MAX)
-                    return PostFailure("Temporal guide target is invalid or has no next resource version.");
-                const auto predecessor = *version;
-                ++version->ordinal;
-                pass.additional_outputs.emplace_back(predecessor, *version);
-            }
     }
     auto color = candidate.outputs.temporal;
     if (inputs.bloom)

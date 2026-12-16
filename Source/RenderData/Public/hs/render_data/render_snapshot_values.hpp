@@ -152,6 +152,8 @@ enum class RenderMesh : std::uint8_t
     MeadowSurface,
 };
 
+inline constexpr std::uint32_t kGrassVariantCount = 8;
+inline constexpr std::uint32_t kGrassMaterialCount = 4;
 inline constexpr std::uint32_t kGroundDetailVariantCount = 28;
 
 [[nodiscard]] constexpr bool HasEnvironmentWind(RenderMesh mesh, std::uint32_t variant) noexcept
@@ -197,6 +199,7 @@ struct RenderInstance
     float animation_playback_rate{1.0f};
     // Last instantaneous movement signal; independent of content and pose identity.
     Sequence motion_epoch{};
+    Float2 surface_slope{};
 };
 
 struct AnimationPoseRef
@@ -294,7 +297,7 @@ struct UiModel
     Kind kind{Kind::Text};
     Float2 anchor_pixels{32.0f, 32.0f};
     Float2 size_pixels{};
-    std::uint32_t color_rgba{0xFFFFFFFFu};
+    std::uint32_t color_argb{0xFFFFFFFFu};
     float value{1.0f};
     std::uint16_t font_pixels{28};
     std::array<char, 512> utf8_text{};
@@ -304,9 +307,9 @@ struct CameraView
 {
     Float3 target{};
     float yaw_degrees{45.0f};
-    float pitch_degrees{55.0f};
+    float pitch_degrees{48.0f};
     float vertical_fov_degrees{45.0f};
-    float distance{28.0f};
+    float distance{24.0f};
     // Included in target.y; keep user zoom offset out of dynamic follow interpolation.
     float target_height_offset{};
     Sequence target_motion_epoch{};
@@ -360,6 +363,16 @@ struct CapturedRenderInstance
     AnimationPoseRef animation_pose;
 };
 
+// A ring that starts where something touched the water. Its look follows from age alone.
+inline constexpr std::size_t kWaterRippleCapacity = 32;
+inline constexpr Tick kWaterRippleLifetime = 90;
+struct WaterRipple
+{
+    Float2 position{};
+    float strength{};
+    Tick started{};
+};
+
 struct RenderSnapshot
 {
     RenderSnapshotHeader header{};
@@ -371,6 +384,7 @@ struct RenderSnapshot
     CameraView camera{};
     std::shared_ptr<const StaticRenderScene> static_scene;
     std::span<const CapturedRenderInstance> captured_instances;
+    std::span<const WaterRipple> ripples;
 };
 
 struct RenderSnapshotPair

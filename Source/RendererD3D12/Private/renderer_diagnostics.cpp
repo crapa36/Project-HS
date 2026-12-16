@@ -46,13 +46,13 @@ std::uint64_t RendererDiagnosticsCounter() noexcept
 void RendererDiagnosticsRecorder::RecordRenderedFrame(std::uint64_t id, std::uint64_t submit,
     std::uint64_t present_begin, std::uint64_t present_end, std::uint64_t frequency, const RendererQueueStats &queues,
     const RendererDiagnosticsMemory &memory, bool validation, bool gpu_validation,
-    bool presented, std::uint32_t view_id) noexcept
+    std::uint32_t view_id) noexcept
 {
     if (id <= latest_.rendered_frame_id) return;
-    latest_ = {id, submit, presented ? present_begin : 0, presented ? present_end : 0,
+    latest_ = {id, submit, present_begin, present_end,
         frequency, view_id, validation, gpu_validation, queues, memory};
     const auto sequence = view_id == kMainRenderViewId.value ? ++rendered_main_sequence_ : 0;
-    frames_[next_frame_] = {id, submit, sequence, view_id, presented, false, validation || gpu_validation};
+    frames_[next_frame_] = {id, submit, sequence, view_id, false, validation || gpu_validation};
     next_frame_ = (next_frame_ + 1) % frames_.size();
     frame_count_ = std::min(frame_count_ + 1, frames_.size());
     ++rendered_;
@@ -95,7 +95,7 @@ RendererDiagnosticsSnapshot RendererDiagnosticsRecorder::Snapshot() const
     {
         const auto &frame = frames_[index];
         index = (index + 1) % frames_.size();
-        if (!frame.fence_completed || !frame.presented) continue;
+        if (!frame.fence_completed) continue;
         output.newest_presented_frame_id = frame.rendered_frame_id;
         if (!frame.submit_qpc || !latest_.qpc_frequency) { previous = nullptr; continue; }
         const auto validation_index = frame.validation ? 1u : 0u;

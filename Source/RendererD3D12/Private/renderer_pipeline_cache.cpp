@@ -614,9 +614,13 @@ HRESULT RendererPipelineCache::CreateGraphics(const D3D12_GRAPHICS_PIPELINE_STAT
         HS_PSO_DIAGNOSTICS(RecordCacheDuration(key_start, impl_->stats.key_build_ns, &impl_->stats.key_build_max_ns);)
         if(!use_library)
         {
-            HS_PSO_DIAGNOSTICS(++impl_->stats.native_creates;)
-            HS_PSO_DIAGNOSTICS(CacheDuration timing(impl_->stats.capture_timings, impl_->stats.native_create_ns, &impl_->stats.native_create_max_ns);)
-            return impl_->device->CreateGraphicsPipelineState(description,iid,output);
+            auto native_device=impl_->device;
+            state.unlock();
+            HS_PSO_DIAGNOSTICS(const auto create_start=CacheStart(impl_->timing_enabled.load(std::memory_order_relaxed));)
+            native=native_device->CreateGraphicsPipelineState(description,iid,output);
+            HS_PSO_DIAGNOSTICS(const auto create_ns=CacheElapsed(create_start);)
+            HS_PSO_DIAGNOSTICS({ std::lock_guard lock(impl_->mutex); ++impl_->stats.native_creates; impl_->stats.native_create_ns+=create_ns; impl_->stats.native_create_max_ns=std::max(impl_->stats.native_create_max_ns,create_ns); })
+            return native;
         }
         return impl_->CreateCached(name,state,output,
             [&](ID3D12PipelineLibrary *library,const wchar_t *pipeline_name,void **result) {
@@ -656,9 +660,13 @@ HRESULT RendererPipelineCache::CreateCompute(const D3D12_COMPUTE_PIPELINE_STATE_
         HS_PSO_DIAGNOSTICS(RecordCacheDuration(key_start, impl_->stats.key_build_ns, &impl_->stats.key_build_max_ns);)
         if(!use_library)
         {
-            HS_PSO_DIAGNOSTICS(++impl_->stats.native_creates;)
-            HS_PSO_DIAGNOSTICS(CacheDuration timing(impl_->stats.capture_timings, impl_->stats.native_create_ns, &impl_->stats.native_create_max_ns);)
-            return impl_->device->CreateComputePipelineState(description,iid,output);
+            auto native_device=impl_->device;
+            state.unlock();
+            HS_PSO_DIAGNOSTICS(const auto create_start=CacheStart(impl_->timing_enabled.load(std::memory_order_relaxed));)
+            native=native_device->CreateComputePipelineState(description,iid,output);
+            HS_PSO_DIAGNOSTICS(const auto create_ns=CacheElapsed(create_start);)
+            HS_PSO_DIAGNOSTICS({ std::lock_guard lock(impl_->mutex); ++impl_->stats.native_creates; impl_->stats.native_create_ns+=create_ns; impl_->stats.native_create_max_ns=std::max(impl_->stats.native_create_max_ns,create_ns); })
+            return native;
         }
         return impl_->CreateCached(name,state,output,
             [&](ID3D12PipelineLibrary *library,const wchar_t *pipeline_name,void **result) {
@@ -709,9 +717,12 @@ HRESULT RendererPipelineCache::CreateMesh(ID3D12Device2 *device,const D3D12_GRAP
         const D3D12_PIPELINE_STATE_STREAM_DESC description{sizeof(stream),&stream};
         if(!use_library)
         {
-            HS_PSO_DIAGNOSTICS(++impl_->stats.uncached_mesh_creates; ++impl_->stats.native_creates;)
-            HS_PSO_DIAGNOSTICS(CacheDuration timing(impl_->stats.capture_timings, impl_->stats.native_create_ns, &impl_->stats.native_create_max_ns);)
-            return device->CreatePipelineState(&description,__uuidof(ID3D12PipelineState),reinterpret_cast<void **>(output));
+            state.unlock();
+            HS_PSO_DIAGNOSTICS(const auto create_start=CacheStart(impl_->timing_enabled.load(std::memory_order_relaxed));)
+            native=device->CreatePipelineState(&description,__uuidof(ID3D12PipelineState),reinterpret_cast<void **>(output));
+            HS_PSO_DIAGNOSTICS(const auto create_ns=CacheElapsed(create_start);)
+            HS_PSO_DIAGNOSTICS({ std::lock_guard lock(impl_->mutex); ++impl_->stats.uncached_mesh_creates; ++impl_->stats.native_creates; impl_->stats.native_create_ns+=create_ns; impl_->stats.native_create_max_ns=std::max(impl_->stats.native_create_max_ns,create_ns); })
+            return native;
         }
         auto gate=impl_->KeyMutex(name);
         auto library=impl_->library1;

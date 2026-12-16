@@ -2234,7 +2234,8 @@
               "roughness",
               "metallic",
               "ao",
-              "opacity"
+              "opacity",
+              "specular"
             ],
             "properties": {
               "id": {
@@ -2262,6 +2263,9 @@
                 "$ref": "#/$defs/edge_float"
               },
               "opacity": {
+                "$ref": "#/$defs/edge_float"
+              },
+              "specular": {
                 "$ref": "#/$defs/edge_float"
               }
             }

@@ -64,13 +64,11 @@ class StreamlineSession
                                          StreamlineInputExtent &range);
     // Drain graph evaluation uses and call ReleaseReconstructionAfterCompletion
     // before changing this configuration.
-    [[nodiscard]] Result ConfigureReconstruction(const GraphicsModeId &quality, ViewExtent output,
-                                                std::uint32_t viewport_id = 0);
+    [[nodiscard]] Result ConfigureReconstruction(const GraphicsModeId &quality, ViewExtent output);
     // Inputs enter NON_PIXEL_SHADER_RESOURCE, output UNORDERED_ACCESS. Graph
     // completion retains their owners. Subsequent passes rebind all CL state.
     [[nodiscard]] Result ExecuteSuperResolution(ID3D12GraphicsCommandList *commands,
                                                const SdkReconstructionFrame &frame);
-    [[nodiscard]] Result SelectReconstructionViewAfterCompletion(std::uint32_t viewport_id);
     [[nodiscard]] Result ReleaseReconstructionAfterCompletion();
     [[nodiscard]] Result BeginFrame(SdkFrameIdentity identity);
     [[nodiscard]] std::optional<std::uint64_t> NativeFrameToken(SdkFrameIdentity identity) const noexcept;

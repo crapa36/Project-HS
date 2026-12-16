@@ -3515,10 +3515,11 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         found->claimed = true;
         impl_->claimed_backing_bytes += found->size;
         const auto pool_index = static_cast<std::size_t>(found - entries.begin());
-        // The prepared prefix already records every claim, including a failed first view.
+        // The prepared prefix already records every claim, including one whose frame later fails.
         impl_->resources[group.resources.front()].pool_index = pool_index;
         ++claimed_group_count;
-        const bool alias_group = impl_->alias_plan.resource_groups[group.resources.front()] != render_graph::AliasPlan::kExcluded;
+        const bool alias_group = group.resources.size() > 1 &&
+            impl_->alias_plan.resource_groups[group.resources.front()] != render_graph::AliasPlan::kExcluded;
         // A previous export or partial submission can leave a view owned by a
         // different queue in a non-COMMON state. The block is completed here;
         // recreate those views so activation starts from a legal neutral state.
@@ -3561,8 +3562,7 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             r.native = found->active_views[member].Get();
             r.pool_index = pool_index;
             r.pool_view_index = member;
-            r.alias_activation = impl_->alias_plan.resource_groups[resource_index] !=
-                render_graph::AliasPlan::kExcluded;
+            r.alias_activation = alias_group;
             if (r.alias_activation)
             {
                 r.initial = Access::Undefined;

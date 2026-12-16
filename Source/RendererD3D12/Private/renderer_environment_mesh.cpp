@@ -386,7 +386,6 @@ Result D3D12Renderer::Impl::DemandEnvironmentGeometry(std::uint32_t ordinal,
     if (!stream.request)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "Could not create environment geometry streaming request.");
-    ++stream.requests;
     return Result::Success();
 }
 
@@ -413,7 +412,7 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
             if (!stream.retirement.IsSatisfiedBy(completed)) return Result::Success();
             static_cast<void>(residency.ReleaseNow(stream.candidate.residency));
             stream.candidate.Reset(); stream.request = {}; stream.retiring = false;
-            stream.retirement = {}; ++stream.reclaims;
+            stream.retirement = {};
         }
         if (!stream.request) return Result::Success();
         if (stream.upload_submitted && stream.upload_completion.IsSatisfiedBy(completed))
@@ -430,7 +429,6 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
                 stream.upload.Reset();
                 static_cast<void>(residency.ReleaseNow(stream.upload_residency));
                 stream.upload_residency = {};
-                ++stream.reclaims;
             }
             stream.upload_submitted = false;
         }
@@ -448,7 +446,6 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
             static_cast<GeometryPageGpu &>(mesh) = std::move(stream.candidate);
             stream.candidate.Reset();
             stream.generation = mesh.generation;
-            ++stream.publications;
         }
 
         const auto *page = streaming.Find(stream.request);

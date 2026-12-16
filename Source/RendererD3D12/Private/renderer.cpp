@@ -2,7 +2,6 @@
 #include "renderer_development_catalog.hpp"
 #include "renderer_reconstruction.hpp"
 #include "renderer_packed_assets.hpp"
-#include <hs/render_data/static_shadow.hpp>
 #include <iterator>
 #include <stdexcept>
 #include <tuple>
@@ -181,9 +180,7 @@ Result D3D12Renderer::Impl::PrepareHardwareTextureStreaming()
         return result;
     if (auto result = texture_streaming.Initialize(device.Get(), allocator, config.texture_quality,
         QualityProfileFor(config.texture_quality).texture_finest_mip, config.texture_budget_mib, texture_streaming_capabilities, kFrameCount); !result) return result;
-    if (auto result = texture_feedback.Initialize(device.Get(), allocator,
-        texture_streaming_capabilities.sampler_feedback && texture_streaming_capabilities.tiled_resources,
-        kFrameCount); !result) return result;
+    if (auto result = texture_feedback.Initialize(device.Get(), allocator, kFrameCount); !result) return result;
     std::vector<ShadowOpacityTexture> textures(kEnvironmentTextureCount + environment_material_textures.size());
     for (std::size_t material = 0; material < environment_material_bindings.size(); ++material)
     {
@@ -266,7 +263,6 @@ Result D3D12Renderer::Initialize(RendererConfig config)
     auto &main_view = *impl_->owned_views.try_emplace(
         kMainRenderViewId.value, std::make_unique<Impl::OwnedView>()).first->second;
     main_view.view_id = kMainRenderViewId;
-    main_view.role = RenderViewRole::Main;
     if (config.packed_content)
     {
         if (auto valid = ValidatePackedCatalog(config); !valid) return valid;
@@ -528,13 +524,9 @@ Result D3D12Renderer::Initialize(RendererConfig config)
     impl_->prepared_scene_package = {};
     impl_->canonical_skin_frames.clear();
     main_view.view_session_id = 0;
-    main_view.configuration_revision = impl_->view_configuration_revision;
     main_view.history_output_extent = main_view.state.output_extent;
     main_view.ready = true;
     impl_->active_view_id = kMainRenderViewId;
-    impl_->active_view_role = RenderViewRole::Main;
-    impl_->active_native_viewport_id = 0;
-    impl_->next_native_viewport_id = 1;
     impl_->initialized = true;
     if (impl_->config.requested_graphics)
         if (auto result = MeasureStartupStep(RendererStartupStep::InitialGraphicsSettings, [&] { return InitializeGraphicsSettings(*impl_->config.requested_graphics); }); !result)
@@ -568,11 +560,11 @@ Result D3D12Renderer::InitializeWorldTransportBake(RendererConfig &&native_confi
 {
     if (native_config.content_generation_id.empty())
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Static shadow bootstrap requires a selected Generation identity.");
+                               "World transport bake requires a selected Generation identity.");
 
     if (native_config.packed_content)
         return Result::Failure(ErrorCode::InvalidArgument, "RendererPack",
-                               "One-shot static shadow baking requires a loose SelectedGeneration.");
+                               "One-shot world transport baking requires a loose SelectedGeneration.");
     if (native_config.prepared_renderer_catalog || !native_config.packed_bulks.empty() || !native_config.packed_textures.empty() ||
         !native_config.packed_geometry.empty() || !native_config.packed_materials.empty() ||
         !native_config.packed_characters.empty() || !native_config.packed_animations.empty() ||
@@ -587,7 +579,6 @@ Result D3D12Renderer::InitializeWorldTransportBake(RendererConfig &&native_confi
     auto &main_view = *impl_->owned_views.try_emplace(
         kMainRenderViewId.value, std::make_unique<Impl::OwnedView>()).first->second;
     main_view.view_id = kMainRenderViewId;
-    main_view.role = RenderViewRole::Main;
     if (kind == WorldTransportBakeKind::SceneProbe)
         if (auto loaded = impl_->LoadQualityProfiles(native_config); !loaded) return loaded;
     if (auto created = impl_->CreateDevice(std::move(native_config), main_view); !created) return created;
@@ -614,54 +605,20 @@ Result D3D12Renderer::InitializeWorldTransportBake(RendererConfig &&native_confi
     for (std::uint32_t frame = 0; frame < kFrameCount; ++frame)
         impl_->InitializeFrameSamplerDescriptors(frame);
 
-    // Static depth capture needs the renderer's shared root ABI and the native
-    // geometry/material inputs, but has no color scene, post, swapchain, or UI work.
     constexpr auto material_scope = Impl::MaterialPreparationScope::StaticEnvironment;
     if (auto loaded = impl_->LoadMaterialSurfaceProfile(impl_->config, material_scope); !loaded) return loaded;
     if (auto root = impl_->CreateRootSignature(); !root) return root;
-    if (auto geometry = impl_->CreateStaticShadowBakeGeometry(); !geometry) return geometry;
+    if (auto geometry = impl_->CreateWorldTransportBakeGeometry(); !geometry) return geometry;
     if (auto parameters = impl_->PrepareMaterialParameters(impl_->config, material_scope); !parameters) return parameters;
     impl_->CommitMaterialParameters();
     std::array<std::uint32_t, kEnvironmentMaterialNames.size()> shadow_pages{};
     constexpr auto lod_count = static_cast<std::uint32_t>(render_data::kEnvironmentGeometryLodCount);
     for (std::size_t ordinal = 0; ordinal < shadow_pages.size(); ++ordinal)
-        shadow_pages[ordinal] = kind == WorldTransportBakeKind::SceneProbe ? static_cast<std::uint32_t>(ordinal) * lod_count :
-            render_data::EnvironmentShadowPage(static_cast<std::uint32_t>(ordinal));
+        shadow_pages[ordinal] = static_cast<std::uint32_t>(ordinal) * lod_count;
     if (auto meshes = impl_->CreateEnvironmentMeshes(shadow_pages,
         Impl::EnvironmentMaterialResidency::CaptureOnly); !meshes) return meshes;
     if (auto waited = impl_->WaitForGpu(); !waited) return waited;
     return Result::Success();
-}
-
-Result D3D12Renderer::BakeStaticShadowPages(RendererConfig configuration,
-    const std::shared_ptr<const StaticRenderScene> &scene, const LightView &light,
-    const std::function<Result(const render_data::StaticShadowArchiveDescription &)> &begin,
-    const std::function<Result(std::uint32_t, std::int32_t, std::int32_t, std::span<const float>)> &page_sink)
-{
-    if (!scene || scene->instances.empty() || !begin || !page_sink)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Static shadow bake requires a nonempty scene and both archive callbacks.");
-    D3D12Renderer owner;
-    const auto finish = [&](Result primary) -> Result {
-        const auto cleanup = owner.Shutdown();
-        if (!cleanup)
-        {
-            std::string message;
-            if (!primary) message = std::string(primary.Message());
-            if (!message.empty()) message += "; ";
-            message += "cleanup failed: ";
-            message += std::string(cleanup.Message());
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", message);
-        }
-        if (!primary) return primary;
-        if (!owner.ValidationStatus().MessageCollectionValid() || owner.ValidationErrorCount())
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Static shadow producer validation failed or message collection was incomplete.");
-        return Result::Success();
-    };
-    if (auto initialized = owner.InitializeWorldTransportBake(std::move(configuration), WorldTransportBakeKind::StaticShadow); !initialized)
-        return finish(initialized);
-    return finish(owner.BakeStaticShadowPagesPrepared(scene, light, begin, page_sink));
 }
 
 #endif
@@ -1157,13 +1114,8 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
         for (auto &frame : impl_->frames) frame.auto_fg_cadence_pending = false;
     }
     impl_->config = std::move(feature_config);
-#if defined(HS_DEVELOPMENT_TOOLS)
-    owned_view.hdr_capture_valid = false;
-    owned_view.hdr_capture_source.Reset();
-#endif
     ++impl_->view_configuration_revision;
     ++owned_view.history_generation;
-    owned_view.configuration_revision = impl_->view_configuration_revision;
     owned_view.temporal_history_valid = false;
     owned_view.hzb_history_valid = false;
     owned_view.last_history_frame_slot = UINT32_MAX;
@@ -1367,11 +1319,7 @@ RendererLightingStatus D3D12Renderer::GetLightingStatus() const
             adaptive_reason(adaptive.compute_ready, plan.adaptive_compute_reason)}};
     const auto cache = main_view.virtual_shadows.CacheStatus();
     status.shadow_cache = {UINT64(impl_->QualityProfileFor(request.shadow_quality).shadow_cache_mib) * 1024u * 1024u,
-        cache.admitted_bytes, cache.physical_pages, cache.baked_active, cache.baked_pages, cache.baked_staging_bytes,
-        cache.cpu_plan_prepared, cache.guarantee.csm_required,
-        cache.cpu_plan_prepared ? 1u << static_cast<std::uint32_t>(cache.guarantee.reason) : 0u,
-        cache.guarantee.required_coarse_pages, cache.guarantee.maximum_coarse_commands,
-        cache.guarantee.coarse_command_total, cache.guarantee.command_capacity};
+        cache.admitted_bytes, cache.physical_pages, cache.cpu_plan_prepared};
     return status;
 }
 
@@ -1473,8 +1421,6 @@ Result D3D12Renderer::Shutdown()
         (void)id;
         for (auto &pool : view->targets.transient_pools) pool.Clear();
     }
-    for (auto &view : impl_->unresolved_view_candidates)
-        for (auto &pool : view->targets.transient_pools) pool.Clear();
     if (auto r = impl_->ResetOwnedViewsAfterCompletion(); !r) return r;
     impl_->canonical_skin_current.reset();
     impl_->canonical_instance_current.reset();
@@ -1589,6 +1535,7 @@ Result D3D12Renderer::Shutdown()
         frame.static_draw_args.Reset();
         frame.static_rejected_refs.Reset();
         frame.static_rejected_args.Reset();
+        frame.static_visibility_chunks.Reset();
         frame.static_retest_refs.Reset();
         frame.static_retest_args.Reset();
         frame.dynamic_visible_refs.Reset();
@@ -1615,6 +1562,8 @@ Result D3D12Renderer::Shutdown()
     impl_->mesh_pipeline_pairs.clear();
     impl_->virtual_shadow_indexed_pipelines.clear();
     impl_->virtual_shadow_mesh_pipelines.clear();
+    impl_->virtual_shadow_level_indexed_pipelines.clear();
+    impl_->virtual_shadow_level_mesh_pipelines.clear();
     impl_->indexed_geometry_signature.Reset();
     impl_->mesh_geometry_signature.Reset();
     impl_->cluster_draw_signature.Reset();
@@ -1665,11 +1614,18 @@ Result D3D12Renderer::Shutdown()
     }
     impl_->particle_dead.Reset();
     impl_->particle_counters.Reset();
+    impl_->contact_map.Reset();
     impl_->indirect_arguments.Reset();
     impl_->material_sidecar_layout = {};
     impl_->material_surface_layouts = {};
     for (auto &visibility : impl_->visibility_frames) visibility.Reset();
     impl_->visibility_pipeline.Reset();
+    impl_->opaque_visibility_pipeline.Reset();
+    impl_->cluster_opaque_visibility_pipeline.Reset();
+    impl_->opaque_two_sided_visibility_pipeline.Reset();
+    impl_->cluster_opaque_two_sided_visibility_pipeline.Reset();
+    impl_->cutout_visibility_pipeline.Reset();
+    impl_->cluster_cutout_visibility_pipeline.Reset();
     impl_->surface_resolve_pipeline.Reset();
     for (auto &pipeline : impl_->environment_material_visibility_pipelines) pipeline.Reset();
     for (auto &pipeline : impl_->environment_material_resolve_pipelines) pipeline.Reset();
@@ -1838,8 +1794,6 @@ Result D3D12Renderer::ConsumeCompletedTranslucencyDiagnostics(std::vector<Render
         (void)id;
         if (auto result = view->translucency.ConsumeCompletedWork(completed, output); !result) return result;
     }
-    for (auto &view : impl_->unresolved_view_candidates)
-        if (auto result = view->translucency.ConsumeCompletedWork(completed, output); !result) return result;
     std::ranges::sort(output, [](const auto &a, const auto &b) {
         return std::tie(a.completed_frame, a.view_id, a.phase, a.layer, a.contributor) <
             std::tie(b.completed_frame, b.view_id, b.phase, b.layer, b.contributor);
@@ -1866,7 +1820,6 @@ RendererTranslucencyDiagnosticsStatus D3D12Renderer::TranslucencyDiagnosticsStat
     auto status = impl_->translucency_diagnostics_retired; status.enabled = impl_->config.capture_translucency_diagnostics;
     for (const auto &[id, view] : impl_->owned_views)
     { (void)id; AddTranslucencyDiagnosticsStatus(status, view->translucency.WorkStatus(), true); }
-    for (const auto &view : impl_->unresolved_view_candidates) AddTranslucencyDiagnosticsStatus(status, view->translucency.WorkStatus(), true);
     return status;
 #else
     return {};
@@ -1933,69 +1886,5 @@ RendererQueueStats D3D12Renderer::LastQueueStats() const noexcept
 #else
     return {};
 #endif
-}
-
-RendererResidencyStats D3D12Renderer::ResidencyStats() const noexcept
-{
-#if defined(HS_DEVELOPMENT_TOOLS)
-    const auto &budget = impl_->residency.Budget();
-    const auto accounting = impl_->residency.Accounting();
-    const auto completed = impl_->graph_queue_executor.Completed();
-    const auto texture = impl_->texture_streaming.Statistics(impl_->streaming, completed);
-    std::uint64_t geometry_requests{}, geometry_uploads{}, geometry_publications{}, geometry_reclaims{};
-    std::uint64_t geometry_generation{2};
-    auto geometry_state = StreamingPageState::Resident;
-    for (const auto &stream : impl_->environment_geometry_streams)
-    {
-        geometry_requests += stream.requests;
-        geometry_uploads += stream.uploads;
-        geometry_publications += stream.publications;
-        geometry_reclaims += stream.reclaims;
-        if (!stream.request) continue;
-        geometry_generation = std::min(geometry_generation, stream.generation);
-        const auto *geometry_page = impl_->streaming.Find(stream.request);
-        const auto state = geometry_page ? geometry_page->state : StreamingPageState::Cancelled;
-        if (state == StreamingPageState::Cancelled ||
-            (geometry_state != StreamingPageState::Cancelled && state < geometry_state))
-            geometry_state = state;
-    }
-    if (geometry_requests == 0)
-    {
-        geometry_generation = 1;
-        geometry_state = StreamingPageState::Cancelled;
-    }
-    return {
-        budget.valid,
-        budget.local_budget,
-        budget.local_usage,
-        accounting.live_total,
-        accounting.retiring_total,
-        accounting.reclaimed_total,
-        texture.requests,
-        texture.uploads,
-        texture.publications,
-        texture.reclaims,
-        texture.revision,
-        texture.state,
-        geometry_requests,
-        geometry_uploads,
-        geometry_publications,
-        geometry_reclaims,
-        geometry_generation,
-        static_cast<std::uint8_t>(geometry_state),
-    };
-#else
-    return {};
-#endif
-}
-
-RendererTextureProductStatus D3D12Renderer::GetTextureStreamingStatus(std::string_view logical_id) const noexcept
-{
-    if (!impl_ || !impl_->initialized) return {};
-    const auto status = impl_->texture_streaming.ProductStatus(logical_id, impl_->streaming,
-        impl_->graph_queue_executor.Completed());
-    return {status.registered, status.pending, status.publication_complete,
-        status.requests, status.uploads, status.publications, status.reclaims, status.revision,
-        status.actual_resident_mip, status.effective_desired_mip, status.target_mip};
 }
 } // namespace hs

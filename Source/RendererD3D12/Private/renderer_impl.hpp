@@ -19,6 +19,7 @@
 #include "renderer_options.hpp"
 #include "renderer_caster_storage.hpp"
 #include "renderer_geometry.hpp"
+#include "renderer_grass_benders.hpp"
 #include "renderer_geometry_demand.hpp"
 #include "renderer_skin_ranges.hpp"
 #include "render_graph.hpp"
@@ -133,6 +134,11 @@ constexpr auto &kAuthoredMaterialNames = render_data::kAuthoredMaterialNames;
 constexpr auto &kCharacterMaterialNames = render_data::kCharacterMaterialNames;
 constexpr auto kResidentMaterialCount = kAuthoredMaterialNames.size() + kCharacterMaterialNames.size();
 constexpr auto kTerrainMaterialOrdinal = render_data::kTerrainMaterialOrdinal;
+[[nodiscard]] constexpr bool EnvironmentGeometryCutout(std::size_t ordinal) noexcept
+{
+    const auto name = kEnvironmentMaterialNames[ordinal];
+    return name.starts_with("trunk_") || name == "pine_field" || name == "birch_field";
+}
 constexpr std::uint32_t kVisibilityVariantCount = static_cast<std::uint32_t>(kResidentMaterialCount + 1);
 constexpr std::uint32_t kParticleCount = 10'000;
 constexpr std::uint32_t kParticleDrawBinCount = 9; // sprite, seven atlas meshes, legacy shell
@@ -220,7 +226,7 @@ constexpr std::uint32_t kVisibilityUavDescriptorCount = 14;
 constexpr std::uint32_t kMaterialParameterDescriptorOffset =
     kVisibilityUavDescriptorOffset + kVisibilityUavDescriptorCount;
 constexpr std::uint32_t kViewDescriptorOffset = kMaterialParameterDescriptorOffset + 1;
-constexpr std::uint32_t kViewDescriptorCount = 7;
+constexpr std::uint32_t kViewDescriptorCount = 5;
 constexpr std::uint32_t kCharacterBindingDescriptorOffset = kViewDescriptorOffset + kViewDescriptorCount;
 constexpr std::uint32_t kProbeDescriptorOffset = kCharacterBindingDescriptorOffset + 1;
 constexpr std::uint32_t kLightListDescriptorOffset = kProbeDescriptorOffset + ProbeSrvCount;
@@ -235,7 +241,8 @@ constexpr std::uint32_t kEntitySurfaceNoiseDescriptorOffset = kVfxScreenReadDesc
 constexpr std::uint32_t kDecalSurfaceDescriptorOffset = kEntitySurfaceNoiseDescriptorOffset + 1;
 constexpr std::uint32_t kLayeredTranslucencyDescriptorOffset = kDecalSurfaceDescriptorOffset + kDecalSurfaceDescriptorCount;
 constexpr std::uint32_t kViewSkinDescriptorOffset = kLayeredTranslucencyDescriptorOffset + kLayeredTranslucencyDescriptorsPerFrame;
-constexpr std::uint32_t kTextureDescriptorCount = kViewSkinDescriptorOffset + 4;
+// Previous scene, view skin and contact map for scene draws, then the same table shape for ribbons.
+constexpr std::uint32_t kTextureDescriptorCount = kViewSkinDescriptorOffset + 6;
 struct VolumetricFrameInputCopy { std::uint32_t target, source, count; };
 
 // Native latency token for the Main view, advanced in this order by
@@ -253,7 +260,6 @@ constexpr std::array kVolumetricFrameInputCopies{
         kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount, VmExternalCountGradient},
     VolumetricFrameInputCopy{kVolumetricLightOffset, kLightListDescriptorOffset, VmExternalCountLight},
     VolumetricFrameInputCopy{kVolumetricShadowOffset, kVirtualShadowDescriptorOffset, VmExternalCountShadow},
-    VolumetricFrameInputCopy{kVolumetricShadowRootOffset, kVirtualShadowDescriptorOffset + 5, VmExternalCountShadowRoot},
     VolumetricFrameInputCopy{kVolumetricLocalShadowOffset, kLocalShadowDescriptorOffset, VmExternalCountLocalShadow}};
 constexpr std::uint32_t kArcherGeometryPage =
     static_cast<std::uint32_t>(kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount);
@@ -276,11 +282,10 @@ constexpr std::uint32_t kSurfaceHistoryRtvOffset = kTemporalRtvOffset + 2;
 constexpr std::uint32_t kVisibilityRtvOffset = kSurfaceHistoryRtvOffset + 1;
 constexpr std::uint32_t kMaterialSidecarRtvOffset = kVisibilityRtvOffset + 2;
 constexpr std::uint32_t kViewRtvOffset = kMaterialSidecarRtvOffset + 2;
-constexpr std::uint32_t kViewRtvCount = 6;
+constexpr std::uint32_t kViewRtvCount = 2;
 constexpr std::uint32_t kLightingAuxRtvOffset = kViewRtvOffset + kViewRtvCount;
 constexpr std::uint32_t kLightingAuxRtvCount = 2;
-constexpr std::uint32_t kOutputRtvOffset = kLightingAuxRtvOffset + kLightingAuxRtvCount;
-constexpr std::uint32_t kUiRtvOffset = kOutputRtvOffset + kFrameCount;
+constexpr std::uint32_t kUiRtvOffset = kLightingAuxRtvOffset + kLightingAuxRtvCount;
 constexpr std::uint32_t kRtvBankStride = kUiRtvOffset + 1;
 constexpr std::array<std::string_view, 25> kRenderPassNames{
     "Scene Buffer Upload", "GPU Particle Spawn/Update", "3-cascade Directional Shadow",
@@ -578,13 +583,20 @@ struct FrameConstants
     std::array<DirectX::XMUINT4, 16> previous_grass_bender_masks;
     DirectX::XMFLOAT4 particle_terrain;
     DirectX::XMFLOAT4X4 previous_instance_unjittered_view_projection;
+    DirectX::XMFLOAT4 ripple_grid;
+    std::array<DirectX::XMUINT4, 16> ripple_masks;
+    std::array<DirectX::XMFLOAT4, kWaterRippleCapacity> ripples;
+    DirectX::XMFLOAT4 contact_body;
+    DirectX::XMFLOAT4 contact_scale;
+    DirectX::XMFLOAT4 contact_step;
+    DirectX::XMINT4 contact_window;
 };
 
 constexpr std::uint32_t kDisabledVolumetricConstantsOffset = (sizeof(FrameConstants) + 255u) & ~255u;
 constexpr std::uint32_t kDisabledVolumetricConstantsSize = (sizeof(VolumetricConstants) + 255u) & ~255u;
 constexpr std::uint32_t kInstanceDataOffset =
     kDisabledVolumetricConstantsOffset + kDisabledVolumetricConstantsSize;
-static_assert(sizeof(FrameConstants) == 3552);
+static_assert(sizeof(FrameConstants) == 4400 && sizeof(FrameConstants) <= D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16);
 static_assert(offsetof(FrameConstants, screen_size) == 192);
 static_assert(offsetof(FrameConstants, lod_clock) == 1968);
 static_assert(offsetof(FrameConstants, output_size) == 2160);
@@ -761,7 +773,6 @@ constexpr std::array<Vertex, 36> kCubeVertices = {
 
 using namespace renderer_detail;
 
-struct StaticShadowBakeFrame;
 
 struct FinalGraphLayout
 {
@@ -797,12 +808,18 @@ struct DoubleOutputGraphLayout
     ResourceVersion first{}, second{};
 };
 
+struct SkinGraphLayout
+{
+    std::uint32_t pass_index{};
+    ResourceVersion vertices{}, bounds{}, contact_map{};
+};
+
 struct InitialGraphLayout
 {
     SingleOutputGraphLayout exposure;
     SingleOutputGraphLayout ui;
     std::uint32_t temporal_pass_index{};
-    std::array<ResourceVersion, 6> temporal{};
+    std::array<ResourceVersion, 2> temporal{};
 };
 
 struct VisibilityGraphLayout
@@ -856,11 +873,11 @@ struct FrameGraphLayout
     {
         std::uint32_t frame_slot{}, render_width{}, render_height{}, output_width{}, output_height{};
         std::uint32_t material_sidecar_planes{};
-        bool presented{}, visibility{}, enhanced{}, skinned{}, skin_pass{}, previous_skin{}, static_scene_present{};
-        bool exposure_initialization{}, ui_draw{}, temporal_initialization{}, offscreen_initialization{};
+        bool visibility{}, enhanced{}, skinned{}, previous_skin{}, static_scene_present{};
+        bool exposure_initialization{}, ui_draw{}, temporal_initialization{};
         bool static_scene_upload{}, static_refs_upload{}, dynamic_scene_upload{}, geometry_upload{};
         bool separate_previous_instance_scene{};
-        bool geometry_draw_upload{}, hero_contributors{}, hero_occupancy{}, hero_capture{};
+        bool geometry_draw_upload{}, has_water_contributors{}, has_slime_contributors{}, has_distortion{}, hero_capture{};
         bool composite_gradient_read{};
         bool dynamic_lod_initialized{}, static_lod_initialized{}, dynamic_lod_prefix{}, static_lod_prefix{};
         bool visibility_target_initialization{}, csm{}, authored_material{}, masked_material{};
@@ -894,7 +911,7 @@ struct FrameGraphLayout
     FinalGraphLayout final;
     FrameUploadGraphLayout upload;
     ParticleGraphLayout particle;
-    DoubleOutputGraphLayout skin;
+    SkinGraphLayout skin;
     VisibilityGraphLayout visibility;
     SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
     SingleOutputGraphLayout depth_pyramid, final_depth_pyramid;
@@ -1000,7 +1017,6 @@ struct D3D12Renderer::Impl
         AllocationResource subsurface_diffuse, environment_specular;
         AllocationResource post_a, post_b;
         std::array<AllocationResource, 2> temporal_history;
-        std::array<AllocationResource, 2> temporal_normal_history, temporal_material_history;
         AllocationResource display_linear, composite_hdr;
         std::array<AllocationResource, 2> hzb_history;
         HzbLayout hzb_layout{};
@@ -1014,7 +1030,6 @@ struct D3D12Renderer::Impl
         std::uint32_t vertex_stride{SkinVertexRanges::kVertexBytes};
         SkinVertexRanges vertex_ranges;
         bool skin_cache_valid{};
-        std::uint64_t package_id{};
     };
     static AllocationResource RetainViewAllocation(const AllocationResource &source)
     {
@@ -1044,15 +1059,14 @@ struct D3D12Renderer::Impl
         AllocationResource scene;
         std::vector<InstanceHistory> identities;
         ID3D12Device *device{};
-        std::uint64_t package_id{};
-        std::uint64_t uploaded_revision{}, surface_package_id{};
+        std::uint64_t uploaded_revision{};
         std::uint64_t clock_epoch{};
         RenderClockMode clock_mode{RenderClockMode::Scripted};
         std::chrono::nanoseconds simulation_time{};
         std::size_t capacity{}, slot_count{}, entity_surface_bytes{};
-        bool submitted{}, initialized{};
+        bool initialized{};
     };
-    // View targets/history persist across selections; submission slots own the waited banks.
+    // View targets/history; submission slots own the waited banks.
     // Scene/assets/canonical deformation remain common owners.
     struct OwnedView
     {
@@ -1080,25 +1094,11 @@ struct D3D12Renderer::Impl
         }
 
         ViewId view_id{kMainRenderViewId};
-        RenderViewRole role{RenderViewRole::Main};
         OptionTargets targets;
         AllocationResource shadow_atlas;
         ComPtr<ID3D12DescriptorHeap> depth_heap;
         UiResources ui;
         std::vector<ParticleSpawnCommand> particle_spawn_scratch;
-        std::array<ComPtr<ID3D12Resource>, kFrameCount> outputs;
-        std::array<AllocationResource, kFrameCount> offscreen_allocations;
-        std::array<CompletionSet, kFrameCount> output_completion{};
-        std::array<NativeResourceContract, kFrameCount> output_contracts{};
-        std::array<std::uint64_t, kFrameCount> output_contract_generations{};
-        std::array<ID3D12Device *, kFrameCount> output_contract_devices{};
-#if defined(HS_DEVELOPMENT_TOOLS)
-        AllocationResource hdr_capture_source;
-        ViewExtent hdr_capture_extent;
-        bool hdr_capture_valid{}, hdr_capture_pre_exposed{};
-        std::uint64_t hdr_capture_submission_id{}, hdr_capture_package_id{}, hdr_capture_snapshot_tick{};
-        std::string hdr_capture_source_name{"reconstructed_hdr_before_post"};
-#endif
         AllocationResource exposure_value, initial_exposure;
         std::array<std::shared_ptr<const UiDrawContent>, kFrameCount> ui_draw_content;
         AmbientOcclusionSystem ambient_occlusion;
@@ -1133,15 +1133,10 @@ struct D3D12Renderer::Impl
         ViewExtent timing_last_active;
         const ReconstructionProvider *timing_last_provider{};
         SkinCache skin_history;
-        ClusterViewRuntime cluster_view;
         std::shared_ptr<CanonicalSkinFrame> previous_skin_deformation;
         std::shared_ptr<SubmittedInstanceFrame> previous_instances;
         std::array<DirectX::XMFLOAT4, 32> previous_grass_benders{};
         DirectX::XMFLOAT4 previous_grass_state{};
-        std::array<DirectX::XMFLOAT4, 8> grass_wake_trail{};
-        std::uint32_t grass_wake_count{};
-        DirectX::XMFLOAT3 last_player_wake_pos{};
-        bool has_player_wake_pos{};
         std::shared_ptr<const StaticRenderScene> scene_lease;
         std::uint64_t view_session_id{};
         GpuLodStateBuffer dynamic_lod_states;
@@ -1156,9 +1151,8 @@ struct D3D12Renderer::Impl
         std::vector<VirtualShadowNativeRead> scratch_shadow_reads;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
-        // Clipmap center of the last near/far wind shadow classification (XZ).
-        DirectX::XMFLOAT2 wind_shadow_center{};
-        bool wind_shadow_center_valid{};
+        DirectX::XMFLOAT4 shadow_sway{};
+        std::vector<std::uint32_t> swaying_casters, scratch_sway_changes;
         std::uint64_t shadow_caster_preparation_epoch{};
         std::array<std::uint32_t, kGeometryPageCapacity> previous_geometry_page_versions{};
         std::uint32_t width{}, height{}, render_width{}, render_height{}, last_presented_index{};
@@ -1180,18 +1174,13 @@ struct D3D12Renderer::Impl
         Float3 temporal_previous_eye{};
         float temporal_previous_fov{};
         bool previous_submission_valid{};
-        std::uint64_t frame_number{}, configuration_revision{}, history_generation{1};
-        std::uint32_t native_viewport_id{};
+        std::uint64_t frame_number{}, history_generation{1};
         ViewExtent history_output_extent;
         bool ready{};
     };
-    [[nodiscard]] Result PrepareOwnedView(const RenderViewConfiguration &, std::unique_ptr<OwnedView> &, bool decal_work);
-    [[nodiscard]] Result PrepareToolViews(std::span<const RenderViewSample>);
     [[nodiscard]] Result PrepareDecalSurface(const RendererConfig &, ViewExtent, bool, DecalSurfaceCandidate &) const;
-    [[nodiscard]] Result ActivateView(ViewId);
     [[nodiscard]] Result ResetOwnedViewAfterCompletion(OwnedView &);
     [[nodiscard]] Result ResetOwnedViewsAfterCompletion();
-    void InvalidateCanonicalDeformationAfterCompletion() noexcept;
     [[nodiscard]] Result PrepareFramePayload(const RenderPackage &, PreparedVfxHeroVolumes &);
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] RendererDiagnosticsMemory DiagnosticsMemory() const;
@@ -1289,10 +1278,6 @@ struct D3D12Renderer::Impl
         std::uint32_t fallback_index{};
         std::uint32_t priority{};
         std::uint64_t generation{1};
-        std::uint64_t requests{};
-        std::uint64_t uploads{};
-        std::uint64_t publications{};
-        std::uint64_t reclaims{};
         bool upload_pending{};
         bool upload_submitted{};
         bool retiring{};
@@ -1321,7 +1306,6 @@ struct D3D12Renderer::Impl
             target_index = fallback_index = 0;
             priority = 0;
             generation = 1;
-            requests = uploads = publications = reclaims = 0;
             upload_pending = false;
             upload_submitted = false;
             retiring = false;
@@ -1329,7 +1313,7 @@ struct D3D12Renderer::Impl
     };
     [[nodiscard]] Result CreateDevice(RendererConfig &&configuration, OwnedView &view);
     [[nodiscard]] Result CreateRootSignature();
-    [[nodiscard]] Result CreateStaticShadowBakeGeometry();
+    [[nodiscard]] Result CreateWorldTransportBakeGeometry();
 #if defined(HS_OFFLINE_PROBE_BAKER)
     struct SceneProbeBakeTexture
     {
@@ -1363,8 +1347,7 @@ struct D3D12Renderer::Impl
         std::uint32_t target_width, std::uint32_t target_height, bool bloom,
         std::uint32_t output_width, std::uint32_t output_height);
     [[nodiscard]] Result PrepareViewTargets(OptionTargets &, std::uint32_t capacity_width,
-        std::uint32_t capacity_height, std::uint32_t output_width, std::uint32_t output_height,
-        bool native_resolve);
+        std::uint32_t capacity_height, std::uint32_t output_width, std::uint32_t output_height);
     [[nodiscard]] Result PrepareExposureResources(OwnedView &view);
     void WriteViewDescriptors(OwnedView &owner, std::uint32_t frame, std::uint32_t history_read) noexcept;
     void CommitOptionTargets(OwnedView &owner, OptionTargets &targets) noexcept;
@@ -1373,7 +1356,6 @@ struct D3D12Renderer::Impl
     void SwapOptionPools(OwnedView &owner, std::array<TransientResourcePool, kFrameCount> &pools) noexcept;
     void WriteOptionTargetDescriptors(OwnedView &owner, std::uint32_t frame) noexcept;
     [[nodiscard]] Result CreatePipeline(const RendererConfig &pipeline_config);
-    [[nodiscard]] Result SelectTextureFeedbackShaders(const RendererConfig &, RendererConfig &) const;
     void InitializeCanonicalDescriptors(ID3D12DescriptorHeap *) const noexcept;
     [[nodiscard]] Result CreateSharedDescriptorHeaps();
     void InitializeFrameSamplerDescriptors(std::uint32_t frame) noexcept;
@@ -1432,7 +1414,6 @@ struct D3D12Renderer::Impl
     [[nodiscard]] Result CreateClusterResources(std::uint32_t generation_tag);
     [[nodiscard]] Result CreateClusterViewResources(ClusterViewRuntime &);
     void ResetClusterViewResources(ClusterViewRuntime &) noexcept;
-    void ResetInactiveClusterViewResources() noexcept;
     [[nodiscard]] Result PrepareAmbientOcclusion(const OwnedView &, const RendererConfig &,
         ViewExtent capacity, AmbientOcclusionCandidate &, bool adaptive_compute = false) const;
     [[nodiscard]] Result PrepareAdaptiveShading(const OwnedView &, const RendererConfig &,
@@ -1598,11 +1579,9 @@ struct D3D12Renderer::Impl
                                           const D3D12_CLEAR_VALUE *clear = nullptr);
     void UpdateResidencyBudget(std::chrono::milliseconds interval = std::chrono::seconds(1));
     [[nodiscard]] Result TryRelieveStreamingPressure(std::uint64_t bytes,
-        std::uint32_t priority, bool need_cluster_slot = false,
-        bool for_hlod_admission = false);
+        std::uint32_t priority, bool need_cluster_slot = false);
     [[nodiscard]] Result TryRelieveStreamingPressure(std::uint64_t local_bytes,
-        std::uint64_t nonlocal_bytes, std::uint32_t priority, bool need_cluster_slot = false,
-        bool for_hlod_admission = false);
+        std::uint64_t nonlocal_bytes, std::uint32_t priority, bool need_cluster_slot = false);
     [[nodiscard]] Result PrepareEnvironmentStreaming();
     [[nodiscard]] Result PrepareHardwareTextureStreaming();
     [[nodiscard]] Result PrepareEnvironmentGeometryStreaming();
@@ -1652,7 +1631,6 @@ struct D3D12Renderer::Impl
     std::string resource_generation_id;
     std::shared_ptr<const void> resident_generation_lease;
     std::shared_ptr<const RendererDevelopmentCatalog> resident_development_catalog;
-    std::shared_ptr<StaticShadowBakeFrame> pending_static_shadow_bake;
     ComPtr<IDXGIFactory7> factory;
     ComPtr<IDXGIAdapter4> adapter;
     ComPtr<ID3D12Device> device;
@@ -1755,6 +1733,12 @@ struct D3D12Renderer::Impl
     AllocationResource vfx_curve_lut;
     Float3 previous_ribbon_eye{};
     VfxRibbonState ribbon_state;
+    std::vector<GpuParticleSpawnCommand> ground_ring_scratch;
+    // Word counts of contact_map.hlsli. The tail is rebuilt every frame from the player's skinned body.
+    static constexpr std::uint32_t kContactMapWords = 5'309'440, kContactBodyFirstWord = 5'242'880;
+    AllocationResource contact_map;
+    std::optional<std::chrono::nanoseconds> contact_time; // Empty until the map holds marks of this session.
+    Float2 contact_position{};
     AllocationResource particles;
     std::array<AllocationResource, 2> particle_alive;
     AllocationResource particle_dead;
@@ -1770,7 +1754,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12Device5> material_parameter_upload_device;
     bool material_parameter_upload_pending{};
     std::uint32_t material_parameter_slot_count{};
-    mutable std::shared_ptr<const VirtualShadowBakeData> baked_shadow_source;
     std::array<std::uint32_t, kResidentMaterialCount> material_parameter_bases{};
     std::array<std::uint32_t, kResidentMaterialCount> material_parameter_counts{};
     std::array<render_data::DecalMaterialPackageData, 2> decal_material_programs{};
@@ -1913,7 +1896,6 @@ struct D3D12Renderer::Impl
     ComPtr<IDXGIFactory2> streamline_factory_proxy;
     NativeInputPhase native_input_phase{NativeInputPhase::Idle};
     std::map<std::uint32_t, std::unique_ptr<OwnedView>> owned_views;
-    std::vector<std::unique_ptr<OwnedView>> unresolved_view_candidates;
     ViewId active_view_id{kMainRenderViewId};
     bool auto_fg_cadence_suppressed{};
     bool auto_fg_cadence_tracking{};
@@ -1925,8 +1907,6 @@ struct D3D12Renderer::Impl
     };
     std::array<AutoFgCadenceSample, kRendererDiagnosticsFrameCapacity> auto_fg_cadence_samples{};
     std::uint64_t auto_fg_cadence_sequence{}, auto_fg_cadence_completed_sequence{};
-    RenderViewRole active_view_role{RenderViewRole::Main};
-    std::uint32_t active_native_viewport_id{}, next_native_viewport_id{1};
     std::uint64_t view_configuration_revision{1}, rendered_submission_count{}, render_package_id{}, active_render_package_id{};
     RenderSceneSample render_scene_sample;
     struct PreparedScenePackage
@@ -1966,7 +1946,6 @@ struct D3D12Renderer::Impl
         std::vector<DistortionCandidate> distortion_candidates;
         std::vector<LightView> view_lights;
         std::vector<std::uint64_t> transient_light_ids;
-        std::vector<PersistentGpuSceneSlot> gpu_slots;
         std::optional<MonsterLodInstanceOrder> order;
         std::vector<const AnimationPoseRef *> poses_by_source;
         std::vector<std::uint32_t> original_source_ordinals;
@@ -1982,9 +1961,7 @@ struct D3D12Renderer::Impl
         EntitySurfaceFrame entity_surfaces;
         std::vector<std::pair<std::uint64_t,std::uint8_t>> vfx_replacements;
         std::vector<MonsterLodPreparedLocalLight> local_shadow_consumers;
-        std::shared_ptr<CanonicalSkinFrame> skin_deformation;
         bool monster_lod_consumers_valid{}, vsm_skin_consumer{};
-        bool ready{}, gpu_slots_ready{};
 
         void ReleaseBorrowed() noexcept
         {
@@ -1995,16 +1972,12 @@ struct D3D12Renderer::Impl
             distortion_candidates.clear();
             view_lights.clear();
             transient_light_ids.clear();
-            gpu_slots.clear();
             skin_cull_views.clear();
             skin_cull_views_prepared = skin_cull_views_valid = skin_cull_sun_valid = false;
             local_shadow_consumers.clear();
-            skin_deformation.reset();
             order.reset();
             monster_lod_consumers_valid = false;
             vsm_skin_consumer = false;
-            ready = false;
-            gpu_slots_ready = false;
         }
     } prepared_scene_package;
     struct PreparedArcherPalette
@@ -2079,10 +2052,13 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> fresnel_shell_pipeline;
     ComPtr<ID3D12PipelineState> particle_compute_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_pipeline;
+    ComPtr<ID3D12PipelineState> static_visibility_write_pipeline;
     ComPtr<ID3D12PipelineState> visibility_retest_pipeline;
     ComPtr<ID3D12PipelineState> depth_pyramid_reduce_pipeline;
     ComPtr<ID3D12PipelineState> skin_cache_pipeline;
     ComPtr<ID3D12PipelineState> skin_bounds_pipeline;
+    ComPtr<ID3D12PipelineState> contact_clear_pipeline, contact_project_pipeline;
+    ComPtr<ID3D12PipelineState> contact_soil_pipeline, contact_grass_pipeline;
     ComPtr<ID3D12PipelineState> ribbon_update_pipeline;
     ComPtr<ID3D12PipelineState> ribbon_args_pipeline;
     ComPtr<ID3D12PipelineState> ribbon_add_pipeline;
@@ -2101,6 +2077,8 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12CommandSignature> indexed_geometry_signature;
     std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_indexed_pipelines;
     std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_mesh_pipelines;
+    std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_level_indexed_pipelines;
+    std::unordered_map<ID3D12PipelineState *, ComPtr<ID3D12PipelineState>> virtual_shadow_level_mesh_pipelines;
     ComPtr<ID3D12CommandSignature> cluster_draw_signature, cluster_mesh_signature;
     ComPtr<ID3D12CommandSignature> mesh_geometry_signature;
     struct MeshPipelinePair
@@ -2111,6 +2089,17 @@ struct D3D12Renderer::Impl
     std::vector<MeshPipelinePair> mesh_pipeline_pairs;
     ComPtr<ID3D12CommandSignature> ribbon_draw_signature;
     ComPtr<ID3D12PipelineState> visibility_pipeline, surface_resolve_pipeline;
+    ComPtr<ID3D12PipelineState> opaque_visibility_pipeline, cluster_opaque_visibility_pipeline,
+        opaque_two_sided_visibility_pipeline, cluster_opaque_two_sided_visibility_pipeline,
+        cutout_visibility_pipeline, cluster_cutout_visibility_pipeline;
+    [[nodiscard]] ID3D12PipelineState *EnvironmentVisibilityPipeline(std::size_t geometry, bool cluster) const
+    {
+        if (EnvironmentGeometryCutout(geometry))
+            return cluster ? cluster_cutout_visibility_pipeline.Get() : cutout_visibility_pipeline.Get();
+        const auto material = render_data::EnvironmentGeometryMaterialOrdinal(geometry);
+        return cluster ? cluster_visibility_pipelines[material].Get()
+                       : environment_material_visibility_pipelines[material].Get();
+    }
     std::array<ComPtr<ID3D12PipelineState>, kAuthoredMaterialNames.size()> environment_material_visibility_pipelines;
     std::array<ComPtr<ID3D12PipelineState>, kAuthoredMaterialNames.size()> environment_material_resolve_pipelines;
     ComPtr<ID3D12PipelineState> raster_records_pipeline, visibility_clear_pipeline;

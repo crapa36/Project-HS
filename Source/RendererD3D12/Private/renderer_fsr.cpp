@@ -251,9 +251,7 @@ struct FsrSession::Impl
     // Create descriptors contain pointers that the API may retain until destroy.
     // Keep all linked descriptors (and pointees) in the session, never on stack.
     ffxCreateBackendDX12Desc backend{};
-    // Heap-owned descriptors keep retained pNext addresses stable for the
-    // entire lifetime of each native view context, including view switches.
-    struct UpscaleView
+    struct Upscaling
     {
         ffxContext upscale{};
         ViewExtent maximum_render{}, upscale_output{};
@@ -263,15 +261,7 @@ struct FsrSession::Impl
         ffxCreateContextDescUpscale upscale_desc{};
         ffxCreateContextDescUpscaleVersion upscale_version{};
         ffxOverrideVersion upscale_override{};
-    };
-    std::uint32_t selected_viewport{};
-    std::map<std::uint32_t, std::unique_ptr<UpscaleView>> upscale_views;
-    UpscaleView &Upscale()
-    {
-        auto &view = upscale_views[selected_viewport];
-        if (!view) view = std::make_unique<UpscaleView>();
-        return *view;
-    }
+    } upscaling;
     ffxCreateContextDescFrameGeneration generation_desc{};
     ffxCreateContextDescFrameGenerationVersion generation_version{};
     ffxOverrideVersion generation_override{};
@@ -533,20 +523,6 @@ Result FsrSession::QueryVariants(FsrEffect effect, std::vector<FsrVariant> &vari
 #endif
 }
 
-Result FsrSession::SelectReconstructionViewAfterCompletion(std::uint32_t viewport)
-{
-#if !HS_WITH_FSR
-    static_cast<void>(viewport);
-    return Result::Success();
-#else
-    if (!impl_) return Result::Success();
-    if (auto r = impl_->RequireOwner(); !r) return r;
-    std::lock_guard lock(impl_->api_mutex);
-    impl_->selected_viewport = viewport;
-    return Result::Success();
-#endif
-}
-
 Result FsrSession::ConfigureUpscaling(ViewExtent maximum_render, ViewExtent output, std::uint64_t variant_id)
 {
 #if !HS_WITH_FSR
@@ -556,41 +532,45 @@ Result FsrSession::ConfigureUpscaling(ViewExtent maximum_render, ViewExtent outp
     if (!impl_) return FsrFailure(ErrorCode::InvalidState, UninitializedReason);
     if (auto result = impl_->RequireOwner(); !result) return result;
     std::lock_guard lock(impl_->api_mutex);
-    if (impl_->Upscale().upscale) return FsrFailure(ErrorCode::InvalidState, "Release the completed FSR upscale context before reconfiguration.");
+    if (impl_->upscaling.upscale) return FsrFailure(ErrorCode::InvalidState, "Release the completed FSR upscale context before reconfiguration.");
     if (!ValidExtent(maximum_render) || !ValidExtent(output) || maximum_render.width > output.width || maximum_render.height > output.height)
         return FsrFailure(ErrorCode::InvalidArgument, "Invalid FSR maximum render/output extents.");
     if (auto result = impl_->Load(FsrEffect::SuperResolution); !result) return result;
     if (auto result = impl_->ValidateVariant(FsrEffect::SuperResolution, variant_id); !result) return result;
-    impl_->Upscale().upscale_desc = {};
-    impl_->Upscale().upscale_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-    impl_->Upscale().upscale_desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED |
-        FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION | FFX_UPSCALE_ENABLE_DEBUG_CHECKING;
-    impl_->Upscale().upscale_desc.maxRenderSize = {maximum_render.width, maximum_render.height};
-    impl_->Upscale().upscale_desc.maxUpscaleSize = {output.width, output.height};
-    impl_->Upscale().upscale_desc.fpMessage = FsrLog;
-    impl_->Upscale().upscale_version = {};
-    impl_->Upscale().upscale_version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
-    impl_->Upscale().upscale_version.version = FFX_UPSCALER_VERSION;
-    impl_->Upscale().upscale_override = {};
-    impl_->Upscale().upscale_override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
-    impl_->Upscale().upscale_override.versionId = variant_id;
-    impl_->Upscale().upscale_desc.header.pNext = &impl_->Upscale().upscale_version.header;
-    impl_->Upscale().upscale_version.header.pNext = variant_id ? &impl_->Upscale().upscale_override.header : &impl_->backend.header;
-    impl_->Upscale().upscale_override.header.pNext = &impl_->backend.header;
-    auto code = impl_->upscale_api.create(&impl_->Upscale().upscale, &impl_->Upscale().upscale_desc.header, nullptr);
+    impl_->upscaling.upscale_desc = {};
+    impl_->upscaling.upscale_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    impl_->upscaling.upscale_desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED |
+        FFX_UPSCALE_ENABLE_DYNAMIC_RESOLUTION
+#if defined(HS_DEVELOPMENT_TOOLS)
+        | FFX_UPSCALE_ENABLE_DEBUG_CHECKING
+#endif
+        ;
+    impl_->upscaling.upscale_desc.maxRenderSize = {maximum_render.width, maximum_render.height};
+    impl_->upscaling.upscale_desc.maxUpscaleSize = {output.width, output.height};
+    impl_->upscaling.upscale_desc.fpMessage = FsrLog;
+    impl_->upscaling.upscale_version = {};
+    impl_->upscaling.upscale_version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
+    impl_->upscaling.upscale_version.version = FFX_UPSCALER_VERSION;
+    impl_->upscaling.upscale_override = {};
+    impl_->upscaling.upscale_override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    impl_->upscaling.upscale_override.versionId = variant_id;
+    impl_->upscaling.upscale_desc.header.pNext = &impl_->upscaling.upscale_version.header;
+    impl_->upscaling.upscale_version.header.pNext = variant_id ? &impl_->upscaling.upscale_override.header : &impl_->backend.header;
+    impl_->upscaling.upscale_override.header.pNext = &impl_->backend.header;
+    auto code = impl_->upscale_api.create(&impl_->upscaling.upscale, &impl_->upscaling.upscale_desc.header, nullptr);
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::SuperResolution, "ffxCreateContext(Upscale)", code);
-    impl_->Upscale().maximum_render = maximum_render;
-    impl_->Upscale().upscale_output = output;
-    impl_->Upscale().upscale_id = variant_id;
-    impl_->Upscale().reset_upscale = true;
-    if (auto result = impl_->Selected(FsrEffect::SuperResolution, impl_->Upscale().upscale); !result) return result;
+    impl_->upscaling.maximum_render = maximum_render;
+    impl_->upscaling.upscale_output = output;
+    impl_->upscaling.upscale_id = variant_id;
+    impl_->upscaling.reset_upscale = true;
+    if (auto result = impl_->Selected(FsrEffect::SuperResolution, impl_->upscaling.upscale); !result) return result;
     ffxQueryDescUpscaleGetResourceRequirements requirements{};
     requirements.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GET_RESOURCE_REQUIREMENTS;
-    code = impl_->upscale_api.query(&impl_->Upscale().upscale, &requirements.header);
+    code = impl_->upscale_api.query(&impl_->upscaling.upscale, &requirements.header);
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::SuperResolution, "ffxQuery(UpscaleGetResourceRequirements)", code);
     const auto required = requirements.required_resources;
     const auto optional = requirements.optional_resources;
-    impl_->Upscale().requirements = {
+    impl_->upscaling.requirements = {
         (required & FFX_API_QUERY_RESOURCE_INPUT_EXPOSURE) != 0,
         (required & FFX_API_QUERY_RESOURCE_INPUT_REACTIVEMASK) != 0,
         (required & FFX_API_QUERY_RESOURCE_INPUT_TRANSPARENCYCOMPOSITION) != 0,
@@ -674,15 +654,15 @@ Result FsrSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *commands, c
     static_cast<void>(commands); static_cast<void>(frame);
     return FsrFailure(ErrorCode::InvalidState, CompiledOutReason);
 #else
-    if (!impl_ || !impl_->Upscale().upscale) return FsrFailure(ErrorCode::InvalidState, "FSR upscale context is not configured.");
+    if (!impl_ || !impl_->upscaling.upscale) return FsrFailure(ErrorCode::InvalidState, "FSR upscale context is not configured.");
     if (auto result = impl_->RequireOwner(); !result) return result;
     std::lock_guard lock(impl_->api_mutex);
     // This ABI has no input/output origin fields. Reject nonzero origins rather
     // than silently dispatching a different rectangle from the render graph.
     if (!commands || frame.active.x || frame.active.y || frame.output_rect.x || frame.output_rect.y ||
-        !frame.active.width || !frame.active.height || frame.active.width > impl_->Upscale().maximum_render.width ||
-        frame.active.height > impl_->Upscale().maximum_render.height || frame.output_rect.width != impl_->Upscale().upscale_output.width ||
-        frame.output_rect.height != impl_->Upscale().upscale_output.height || !CameraValid(frame.camera) ||
+        !frame.active.width || !frame.active.height || frame.active.width > impl_->upscaling.maximum_render.width ||
+        frame.active.height > impl_->upscaling.maximum_render.height || frame.output_rect.width != impl_->upscaling.upscale_output.width ||
+        frame.output_rect.height != impl_->upscaling.upscale_output.height || !CameraValid(frame.camera) ||
         !std::isfinite(frame.input_pre_exposure) || frame.input_pre_exposure <= 0)
         return FsrFailure(ErrorCode::InvalidArgument, "FSR requires zero-origin render/output rectangles, matching extents and valid inverted-depth camera/pre-exposure.");
     if (auto result = impl_->Texture(frame.color, frame.active, DXGI_FORMAT_R16G16B16A16_FLOAT, frame.color_state, false, "scene-linear Rec.709 color"); !result) return result;
@@ -691,7 +671,7 @@ Result FsrSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *commands, c
     if (auto result = impl_->Texture(frame.output, frame.output_rect, DXGI_FORMAT_R16G16B16A16_FLOAT, frame.output_state, true, "upscale output"); !result) return result;
     if (frame.output == frame.color || frame.output == frame.depth || frame.output == frame.motion)
         return FsrFailure(ErrorCode::InvalidArgument, "FSR upscale output must not alias its input textures.");
-    const auto &required = impl_->Upscale().requirements;
+    const auto &required = impl_->upscaling.requirements;
     if ((required.exposure && !frame.exposure) || (required.reactive && !frame.responsive) || (required.composition && !frame.composition))
         return FsrFailure(ErrorCode::InvalidArgument, "A resource required by the selected native FSR variant is absent.");
     if (frame.exposure)
@@ -723,15 +703,15 @@ Result FsrSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *commands, c
     dispatch.upscaleSize = {frame.output_rect.width, frame.output_rect.height};
     dispatch.frameTimeDelta = frame.camera.delta_seconds * 1000.0f;
     dispatch.preExposure = frame.input_pre_exposure;
-    dispatch.reset = impl_->Upscale().reset_upscale || frame.camera.reset_history;
+    dispatch.reset = impl_->upscaling.reset_upscale || frame.camera.reset_history;
     dispatch.cameraNear = frame.camera.near_plane;
     dispatch.cameraFar = frame.camera.far_plane;
     dispatch.cameraFovAngleVertical = frame.camera.vertical_fov_radians;
     dispatch.viewSpaceToMetersFactor = 1.0f;
     // HDR here means scene-linear float input; never select a gamma/PQ flag.
-    const auto code = impl_->upscale_api.dispatch(&impl_->Upscale().upscale, &dispatch.header);
+    const auto code = impl_->upscale_api.dispatch(&impl_->upscaling.upscale, &dispatch.header);
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::SuperResolution, "ffxDispatch(Upscale)", code);
-    impl_->Upscale().reset_upscale = false;
+    impl_->upscaling.reset_upscale = false;
     return Result::Success();
 #endif
 }
@@ -739,9 +719,7 @@ Result FsrSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *commands, c
 const FsrUpscaleRequirements &FsrSession::UpscaleRequirements() const noexcept
 {
 #if HS_WITH_FSR
-    if (!impl_) return EmptyRequirements;
-    const auto found = impl_->upscale_views.find(impl_->selected_viewport);
-    return found != impl_->upscale_views.end() ? found->second->requirements : EmptyRequirements;
+    return impl_ ? impl_->upscaling.requirements : EmptyRequirements;
 #else
     return EmptyRequirements;
 #endif
@@ -756,16 +734,16 @@ Result FsrSession::ReleaseReconstructionAfterCompletion(bool gpu_idle_acknowledg
     if (!impl_) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
     std::lock_guard lock(impl_->api_mutex);
-    if (impl_->Upscale().upscale && !gpu_idle_acknowledged)
+    if (impl_->upscaling.upscale && !gpu_idle_acknowledged)
         return FsrFailure(ErrorCode::InvalidState, "FSR SR destruction requires completed graph work and reset unsubmitted lists.");
-    if (impl_->Upscale().upscale)
+    if (impl_->upscaling.upscale)
     {
-        const auto code = impl_->upscale_api.destroy(&impl_->Upscale().upscale, nullptr);
+        const auto code = impl_->upscale_api.destroy(&impl_->upscaling.upscale, nullptr);
         if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::SuperResolution, "ffxDestroyContext(Upscale)", code);
-        impl_->Upscale().upscale = {};
+        impl_->upscaling.upscale = {};
     }
-    impl_->Upscale().requirements = {};
-    impl_->Upscale().maximum_render = impl_->Upscale().upscale_output = {};
+    impl_->upscaling.requirements = {};
+    impl_->upscaling.maximum_render = impl_->upscaling.upscale_output = {};
     impl_->selected[EffectIndex(FsrEffect::SuperResolution)].clear();
     return Result::Success();
 #endif
@@ -807,7 +785,11 @@ Result FsrSession::CreatePresentationFromDescription(ID3D12CommandQueue *queue, 
         return FsrFailure(ErrorCode::InvalidArgument, "The FSR SDK cannot represent this backbuffer format.");
     impl_->generation_desc = {};
     impl_->generation_desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
-    impl_->generation_desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING;
+    impl_->generation_desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED
+#if defined(HS_DEVELOPMENT_TOOLS)
+        | FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING
+#endif
+        ;
     if (color_space != DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)
         impl_->generation_desc.flags |= FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE;
     // Optical flow/interpolation runs on gameQueue. The SDK's own UI/present
@@ -1160,16 +1142,7 @@ Result FsrSession::ShutdownAfterCompletion(bool gpu_idle_acknowledged)
     if (!impl_) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (auto result = DestroyPresentationAfterCompletion(gpu_idle_acknowledged); !result) return result;
-    std::vector<std::uint32_t> viewports;
-    for (const auto &[viewport, _] : impl_->upscale_views) viewports.push_back(viewport);
-    for (const auto viewport : viewports)
-    {
-        impl_->selected_viewport = viewport;
-        if (auto result = ReleaseReconstructionAfterCompletion(gpu_idle_acknowledged); !result) return result;
-    }
-    impl_->selected_viewport = 0;
     if (auto result = ReleaseReconstructionAfterCompletion(gpu_idle_acknowledged); !result) return result;
-    impl_->upscale_views.clear();
     impl_->upscale_api.Unload();
     impl_->generation_api.Unload();
     impl_.reset();

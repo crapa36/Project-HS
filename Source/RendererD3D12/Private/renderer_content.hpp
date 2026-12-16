@@ -135,7 +135,7 @@ inline bool RendererTextureDependencyMatches(const RendererConfig &config, std::
     return dependencies.size() == 1 && dependencies[0].value == MakeAssetId(dependency).value;
 }
 
-inline const render_data::RendererBulkDescriptor *FindCanonicalRendererBulk(const RendererConfig &config, std::string_view id)
+inline const render_data::RendererBulkDescriptor *FindRendererBulk(const RendererConfig &config, std::string_view id)
 {
     const auto entries = config.packed_bulks;
     const auto asset = MakeAssetId(id).value;
@@ -144,31 +144,12 @@ inline const render_data::RendererBulkDescriptor *FindCanonicalRendererBulk(cons
     return found != entries.end() && found->asset_id.value == asset ? &*found : nullptr;
 }
 
-inline std::string EffectiveRendererProductId(const RendererConfig &config, std::string_view id)
+inline Result ResolveRendererAsset(const RendererConfig &config, std::string_view id, RendererAssetSource &output)
 {
-    if (config.selected_texture_feedback && id.starts_with("render/shader/") && id.ends_with(".dxil") &&
-        !id.ends_with("_feedback.dxil"))
-    {
-        auto feedback = std::string(id.substr(0, id.size() - 5)) + "_feedback.dxil";
-        if (config.packed_content ? FindCanonicalRendererBulk(config, feedback) != nullptr :
-            config.product_paths.contains(feedback)) return feedback;
-    }
-    return std::string(id);
-}
-
-inline const render_data::RendererBulkDescriptor *FindRendererBulk(const RendererConfig &config, std::string_view id)
-{
-    return FindCanonicalRendererBulk(config, EffectiveRendererProductId(config, id));
-}
-
-inline Result ResolveRendererAsset(const RendererConfig &config, std::string_view id, RendererAssetSource &output,
-    bool select_feedback = true)
-{
-    const auto logical = select_feedback ? EffectiveRendererProductId(config, id) : std::string(id);
     RendererAssetSource source;
     if (config.packed_content)
     {
-        const auto *bulk = FindCanonicalRendererBulk(config, logical);
+        const auto *bulk = FindRendererBulk(config, id);
         if (!bulk)
             return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Missing compiled renderer bulk: " + std::string(id));
         source = RendererAssetSource::Packed(config.packed_content, bulk->range);
@@ -176,11 +157,11 @@ inline Result ResolveRendererAsset(const RendererConfig &config, std::string_vie
     else
     {
         std::filesystem::path path;
-        if (auto result = config.ResolveProduct(logical, path); !result) return result;
+        if (auto result = config.ResolveProduct(id, path); !result) return result;
         std::optional<LooseRendererAsset::WholeFileProof> proof;
         if (config.development_catalog)
         {
-            if (const auto *found = FindCanonicalRendererBulk(config, logical);
+            if (const auto *found = FindRendererBulk(config, id);
                 found && found->range.byte_count)
                 proof = LooseRendererAsset::WholeFileProof{
                     found->range.byte_count, found->range.expected_digest};
@@ -237,36 +218,30 @@ inline Result ReadRendererMaterialProgram(const RendererConfig &config,
     {
         if (program.bulk_index >= config.packed_bulks.size())
             return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Invalid material program bulk index.");
-        const auto *bulk = &config.packed_bulks[program.bulk_index];
-        if (!program.asset_id.value || bulk->asset_id.value != program.asset_id.value ||
+        const auto &bulk = config.packed_bulks[program.bulk_index];
+        if (!program.asset_id.value || bulk.asset_id.value != program.asset_id.value ||
             MakeAssetId(program.product_id).value != program.asset_id.value ||
-            bulk->range.format != render_data::RenderBulkFormat::ShaderDxil)
+            bulk.range.format != render_data::RenderBulkFormat::ShaderDxil)
             return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Material program identity or format mismatch.");
-        // Match the existing optional feedback substitution, after admitting the base handle.
-        if (config.selected_texture_feedback)
-            bulk = FindRendererBulk(config, program.product_id);
-        if (!bulk || bulk->range.format != render_data::RenderBulkFormat::ShaderDxil)
-            return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Invalid selected material shader bulk.");
-        source = RendererAssetSource::Packed(config.packed_content, bulk->range);
+        source = RendererAssetSource::Packed(config.packed_content, bulk.range);
     }
     else if (auto result = ResolveRendererAsset(config, program.product_id, source); !result) return result;
     return source.Read(output);
 }
 
-inline std::string RendererProductDigest(const RendererConfig &config, std::string_view id, bool select_feedback = true)
+inline std::string RendererProductDigest(const RendererConfig &config, std::string_view id)
 {
-    const auto logical = select_feedback ? EffectiveRendererProductId(config, id) : std::string(id);
     if (config.packed_content)
     {
-        const auto *bulk = FindCanonicalRendererBulk(config, logical);
+        const auto *bulk = FindRendererBulk(config, id);
         const std::array<std::byte, 32> *expected = bulk ? &bulk->range.expected_digest : nullptr;
         if (!bulk)
         {
-            const auto asset = MakeAssetId(logical).value;
+            const auto asset = MakeAssetId(id).value;
             const auto entries = config.packed_source_revisions;
             const auto found = std::lower_bound(entries.begin(), entries.end(), asset,
                 [](const auto &entry, std::uint64_t value) { return entry.asset_id.value < value; });
-            if (found == entries.end() || found->asset_id.value != asset || found->product_id != logical) return {};
+            if (found == entries.end() || found->asset_id.value != asset || found->product_id != id) return {};
             expected = &found->digest;
         }
         constexpr char hex[] = "0123456789abcdef";
@@ -280,17 +255,17 @@ inline std::string RendererProductDigest(const RendererConfig &config, std::stri
         }
         return digest;
     }
-    const auto found = config.product_digests.find(logical);
+    const auto found = config.product_digests.find(std::string(id));
     return found == config.product_digests.end() ? std::string{} : found->second;
 }
 
 inline Result ResolveRendererGeometrySource(const RendererConfig &config, std::string_view id,
     RendererAssetSource &output)
 {
-    if (auto result = ResolveRendererAsset(config, id, output, false); !result) return result;
+    if (auto result = ResolveRendererAsset(config, id, output); !result) return result;
     if (output.IsPacked()) return Result::Success();
     return std::get<LooseRendererAsset>(output.storage).BindExpectedDigest(
-        RendererProductDigest(config, id, false));
+        RendererProductDigest(config, id));
 }
 
 } // namespace hs

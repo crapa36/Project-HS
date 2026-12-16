@@ -5,6 +5,15 @@
 #define HS_GEOMETRY_MATERIAL_SET_SHIFT 8u
 #define HS_MATERIAL_PROGRAM_WATER 0xfffffffeu
 #define HS_LIGHT_LIST_SRV_COUNT 2
+#define HS_CLUSTER_TRAVERSAL_WIDTH 1280u
+
+// Bits of FrameConstants LodClock.w.
+#define HS_FRAME_GRID_FLOOR_PROBE 1u
+#define HS_FRAME_GRID_AA_DISABLED 2u
+#define HS_FRAME_TRANSLUCENCY_GUIDES 4u
+#define HS_FRAME_VFX_REACTIVE 8u
+#define HS_FRAME_VFX_DISTORTION 16u
+#define HS_FRAME_WATER_BACKGROUND 32u
 
 #include "layered_translucency_abi.hlsli"
 
@@ -29,8 +38,9 @@ static const uint HsEnvironmentGeometryPageCount = HS_RENDER_ENVIRONMENT_GEOMETR
 
 uint HsEnvironmentMaterialOrdinal(uint geometry_ordinal)
 {
-    return geometry_ordinal < HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN
-        ? geometry_ordinal : geometry_ordinal == HS_RENDER_ENVIRONMENT_GEOMETRY_COUNT-2u ? 14u : HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL;
+    return geometry_ordinal < 10u ? geometry_ordinal
+        : geometry_ordinal < HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN ? 10u + (geometry_ordinal - 10u) % 4u
+        : geometry_ordinal == HS_RENDER_ENVIRONMENT_GEOMETRY_COUNT-2u ? 14u : HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL;
 }
 
 #endif // HS_RENDER_BINDING_NATIVE

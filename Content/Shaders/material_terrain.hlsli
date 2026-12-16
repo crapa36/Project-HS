@@ -7,6 +7,7 @@
 #endif
 #include "meadow_surface.hlsli"
 #include "terrain_histogram_abi.hlsli"
+#include "terrain_ground_abi.hlsli"
 
 #ifndef HS_MATERIAL_POM_STEPS
 #define HS_MATERIAL_POM_STEPS 24u
@@ -31,25 +32,16 @@ struct HsMaterialTerrainResult
     float roughness;
     float ao;
     float height;
-#ifdef HS_TERRAIN_PAGE_BAKE
     float residual_depth;
+    float water;
+#ifdef HS_TERRAIN_PAGE_BAKE
     float4 layer_weights;
 #endif
 };
 
-uint TerrainHash(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ (x >> 16); }
-float TerrainRandom(uint x) { return (TerrainHash(x) & 0xffffff) / 16777216.0; }
-uint TerrainCell(float2 p, uint seed) { return TerrainHash(asuint((int)p.x) ^ TerrainHash(asuint((int)p.y)) ^ seed); }
-float TerrainNoise(float2 p, uint seed)
-{
-    float2 i=floor(p), f=frac(p); float2 u=f*f*f*(f*(f*6-15)+10);
-    // TerrainCell hashes the row once per corner; both corners of a row share
-    // it, so hash each row once (same integer conversions, bit-identical).
-    const uint x0=asuint((int)i.x),x1=asuint((int)(i.x+1));
-    const uint y0=TerrainHash(asuint((int)i.y))^seed,y1=TerrainHash(asuint((int)(i.y+1)))^seed;
-    return lerp(lerp(TerrainRandom(TerrainHash(x0^y0)),TerrainRandom(TerrainHash(x1^y0)),u.x),
-      lerp(TerrainRandom(TerrainHash(x0^y1)),TerrainRandom(TerrainHash(x1^y1)),u.x),u.y)*2-1;
-}
+uint TerrainCell(float2 p, uint seed) { return SeededNoiseHash(asuint((int)p.x) ^ SeededNoiseHash(asuint((int)p.y)) ^ seed); }
+float TerrainNoise(float2 p, uint seed) { return SeededGradientNoise(p.x, p.y, seed); }
+float2 TerrainWarp(float2 world, uint seed) { return float2(TerrainWarpX(world.x, world.y, seed), TerrainWarpZ(world.x, world.y, seed)); }
 float2 TerrainRotate(float2 p,uint r) { return r==0?p:r==1?float2(-p.y,p.x):r==2?-p:float2(p.y,-p.x); }
 float3 TerrainDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float TerrainTileSize(uint layer) { return TerrainSourceMetersPerTile[layer]; }
@@ -134,8 +126,8 @@ struct TerrainCellBasis
 TerrainCellBasis TerrainPrepareCellBasis(float2 baseUv,uint seed)
 {
     TerrainCellBasis basis;
-    basis.rotation=TerrainHash(seed)&3;
-    const float2 offset=float2(TerrainRandom(seed+1),TerrainRandom(seed+2));
+    basis.rotation=SeededNoiseHash(seed)&3;
+    const float2 offset=float2(SeededNoiseRandom(seed+1),SeededNoiseRandom(seed+2));
     basis.start=TerrainRotate(baseUv,basis.rotation)+offset;
     return basis;
 }
@@ -291,7 +283,6 @@ HsMaterialTerrainResult TerrainLayer(
     TerrainCellSample cellZ=TerrainPrepareCell(basisZ,dx,dy,parallax);
     TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,pom_steps,pom_refinement,cellX,cellY,cellZ);
     HsMaterialTerrainResult x=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellX,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
-#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
     // Streaming consumes the whole-texture minimum. The three cells wrap the
     // same square layer with quarter-turned gradients, so X reports its LOD.
     gaussian_state.feedback_enabled=0;
@@ -299,17 +290,16 @@ HsMaterialTerrainResult TerrainLayer(
     normal_state.feedback_enabled=0;
     detail_state.feedback_enabled=0;
     height_state.feedback_enabled=0;
-#endif
     HsMaterialTerrainResult y=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellY,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
     HsMaterialTerrainResult z=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellZ,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
     // The final row holds decoded Gaussian means, distinct from RGB contributions.
     float3 mean=histogram.SampleLevel(linear_clamp,float3(
         (clamp(lod,0,HS_TERRAIN_HISTOGRAM_MIPS-1)+1.5)/HS_TERRAIN_HISTOGRAM_WIDTH,
         (HS_TERRAIN_HISTOGRAM_MEAN_ROW+.5)/HS_TERRAIN_HISTOGRAM_HEIGHT,layer),0).rgb;
-    float3 gaussian_value=mean+(x.base_color*w.x+y.base_color*w.y+z.base_color*w.z-mean)*rsqrt(dot(w,w));
-    x.base_color=DecodeTerrainHistogram(histogram,linear_clamp,gaussian_value,layer,lod);
-    float3 hw=w*exp2((float3(x.height,y.height,z.height)-0.5)*4.0);
+    float3 hw=w*w*w*exp2((float3(x.height,y.height,z.height)-0.5)*10.0);
     hw/=max(dot(hw,float3(1,1,1)),1e-5);
+    float3 gaussian_value=mean+(x.base_color*hw.x+y.base_color*hw.y+z.base_color*hw.z-mean)*rsqrt(dot(hw,hw));
+    x.base_color=DecodeTerrainHistogram(histogram,linear_clamp,gaussian_value,layer,lod);
     const float2 n_slope=(x.normal.xy/max(x.normal.z,1e-3))*hw.x+(y.normal.xy/max(y.normal.z,1e-3))*hw.y+(z.normal.xy/max(z.normal.z,1e-3))*hw.z;
     // EnvTerrain, the only consumer, re-derives the slope xy/z; returning the
     // z=1 slope form skips a normalize that the division would undo.
@@ -326,26 +316,47 @@ float TerrainMeadowBlend(float2 world)
 {
     return smoothstep(0.0,1.5,12.0-max(abs(world.x),abs(world.y)));
 }
+float2 TerrainCartRoad(float2 p)
+{
+    return float2(TerrainRoadRuts(p.x,p.y),1-smoothstep(.3,.6,abs(TerrainRoadAcross(p.x,p.y))));
+}
 
+// x: pressed wheel lines, y: road bed between the verges.
+float2 TerrainRoadBed(float2 p) { return float2(TerrainRoadRuts(p.x,p.y),TerrainRoadBedCoverage(p.x,p.y)); }
+// Churned mud depth in metres: pressed wheel lines between squeezed-up lips, broken by 7-28 cm clods,
+// and worn hollows from palm to several metres wide that pool into chains of puddles.
+float TerrainMudDepth(float2 p,float2 road)
+{
+    const float ruts=road.x;
+    const float2 warped=p+.7*float2(TerrainNoise(p/1.6,MeadowSurfaceSeed+5071),TerrainNoise(p/1.6,MeadowSurfaceSeed+5077));
+    const float hollows=.018*smoothstep(.10,.75,TerrainNoise(warped/1.4,MeadowSurfaceSeed+5081))+
+        .012*smoothstep(.20,.80,TerrainNoise(warped/.45,MeadowSurfaceSeed+5087));
+    const float trodden=lerp(.30,1,smoothstep(-.45,.45,TerrainNoise(warped/2.6,MeadowSurfaceSeed+5093)));
+    const float lumps=TerrainNoise(p/.28,MeadowSurfaceSeed+5039);
+    // Folded noise leaves the sharp crests of torn mud.
+    const float crests=1-2*abs(TerrainNoise(p/.13,MeadowSurfaceSeed+5051));
+    const float clods=.55*lumps-.30*crests+.22*TerrainNoise(p/.055,MeadowSurfaceSeed+5063);
+    const float rim=(ruts-.22)/.13,lip=exp(-rim*rim);
+    return .030*trodden*smoothstep(0,1,ruts)+hollows*road.y-.010*lip*lip+.024*clods*lerp(.45,1,smoothstep(0,.3,ruts));
+}
 // Fixed metre-scale environmental marks for terrain materials.
 // Wet grains darken and exposed clods retain the authored high-frequency detail.
 void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float meadow,float path,float grassCoverage,uint mesh,uint seed,float wetness,float dryness,float track)
 {
+    const float exposed=smoothstep(.30,.72,m.height);
+    const float wet_soil=saturate(wetness*lerp(1.35,.35,exposed));
+    if(wet_soil>0)
+    {
+        const float porosity=saturate(2.5*m.roughness-1.25);
+        const float soak=lerp(1,.2,porosity);
+        m.base_color*=lerp(1,.5+.5*soak,wet_soil);
+        m.roughness*=lerp(1,soak,.5*wet_soil);
+    }
+    m.roughness=lerp(m.roughness,max(m.roughness,.92),path*(1-wet_soil));
     if(meadow>0)
     {
-        // Low grains hold moisture after the tops of the clods dry.
-        const float exposed=smoothstep(.30,.72,m.height);
-        const float wet=saturate(wetness*lerp(1.35,.35,exposed))*meadow;
-        const float3 porous=m.base_color*m.base_color*0.85+m.base_color*0.10;
-        m.base_color=lerp(m.base_color,porous,wet*0.82);
-        m.base_color*=1-track*lerp(.27,.14,exposed);
+        m.base_color*=1-track*lerp(.14,.06,exposed);
         m.ao*=1-.08*track;
-        // The authored basin rim has wetness 0.6; its damp bank must respond
-        // before the surface lies under water. Raised grains retain dry breakup.
-        // Films sit in grain-scale cavities, breaking into glints instead of a band.
-        const float cavity=1.0-smoothstep(.36,.46,m.height);
-        const float film=smoothstep(.20,.75,wetness)*cavity*meadow;
-        m.roughness=lerp(m.roughness,min(m.roughness,.42),film);
         m.roughness=lerp(m.roughness,max(m.roughness,.88),dryness*.7*meadow);
         if(meadow>=1) return;
     }
@@ -358,48 +369,44 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     // One jittered low spot in only some 22 m path sections, kept clear of section seams.
     float section=floor((world.z+73.0)/22.0),sectionZ=world.z+73.0-section*22.0;
     uint key=TerrainCell(float2(0,section),seed+4093);
-    float2 basinCentre=float2((TerrainRandom(key+1)-0.5)*2.8,3.0+16.0*TerrainRandom(key+2));
-    float2 basinRadius=float2(0.35+0.65*TerrainRandom(key+3),0.65+1.8*TerrainRandom(key+4));
+    float2 basinCentre=float2((SeededNoiseRandom(key+1)-0.5)*2.8,3.0+16.0*SeededNoiseRandom(key+2));
+    float2 basinRadius=float2(0.35+0.65*SeededNoiseRandom(key+3),0.65+1.8*SeededNoiseRandom(key+4));
     float2 basinQ=(float2(across,sectionZ)-basinCentre)/basinRadius;
     float basin=dot(basinQ,basinQ)+fine*0.22+broad*0.12;
-    float lowSpot=TerrainRandom(key+5)>0.48?soil:0.0;
+    float lowSpot=SeededNoiseRandom(key+5)>0.48?soil:0.0;
     float wet=lowSpot*(1.0-smoothstep(0.25,1.0,basin));
     float dryRim=lowSpot*smoothstep(0.25,0.6,basin)*(1.0-smoothstep(0.8,1.3,basin));
 
     // Paired 12-28 cm ruts, 1.64 m apart; gaps and wandering edges break the continuous rails.
     float rutSection=floor((world.z+19.0)/14.0),rutZ=world.z+19.0-rutSection*14.0;
     uint rutKey=TerrainCell(float2(1,rutSection),seed+4127);
-    float rutStart=1.0+2.0*TerrainRandom(rutKey+1),rutEnd=rutStart+4.0+4.0*TerrainRandom(rutKey+2);
+    float rutStart=1.0+2.0*SeededNoiseRandom(rutKey+1),rutEnd=rutStart+4.0+4.0*SeededNoiseRandom(rutKey+2);
     float rutWindow=smoothstep(rutStart,rutStart+0.3,rutZ)*(1.0-smoothstep(rutEnd-0.4,rutEnd,rutZ));
     float rutOffset=abs(across)-0.82-fine*0.045;
     float ruts=(1.0-smoothstep(0.06,0.14,abs(rutOffset)))*rutWindow*soil;
-    ruts*=TerrainRandom(rutKey+3)>0.35?saturate(0.65+broad*0.5):0.0;
+    ruts*=SeededNoiseRandom(rutKey+3)>0.35?saturate(0.65+broad*0.5):0.0;
 
     // Short, occasional alternating shoe rows; per-step jitter avoids stamped identical pairs.
-    float footStart=3.0+9.0*TerrainRandom(key+7),footLength=2.2+1.7*TerrainRandom(key+8);
+    float footStart=3.0+9.0*SeededNoiseRandom(key+7),footLength=2.2+1.7*SeededNoiseRandom(key+8);
     float walkZ=sectionZ-footStart,stepIndex=floor(walkZ/0.62),stepZ=walkZ-stepIndex*0.62;
     uint footKey=TerrainCell(float2(stepIndex,section),seed+4153);
-    float footAcross=(TerrainRandom(key+9)-0.5)*0.8+((int(stepIndex)&1)==0?-0.12:0.12);
-    footAcross+=(TerrainRandom(footKey+1)-0.5)*0.07;
-    float2 shoe=float2((across-footAcross)/(0.055+0.012*TerrainRandom(footKey+2)),
-                      (stepZ-0.31)/(0.125+0.02*TerrainRandom(footKey+3)));
+    float footAcross=(SeededNoiseRandom(key+9)-0.5)*0.8+((int(stepIndex)&1)==0?-0.12:0.12);
+    footAcross+=(SeededNoiseRandom(footKey+1)-0.5)*0.07;
+    float2 shoe=float2((across-footAcross)/(0.055+0.012*SeededNoiseRandom(footKey+2)),
+                      (stepZ-0.31)/(0.125+0.02*SeededNoiseRandom(footKey+3)));
     float shoeWindow=smoothstep(0.0,0.2,walkZ)*(1.0-smoothstep(footLength-0.2,footLength,walkZ));
     float footprints=(1.0-smoothstep(0.65,1.0,dot(shoe,shoe)))*shoeWindow*soil;
-    footprints*=TerrainRandom(key+10)>0.72?1.0:0.0;
+    footprints*=SeededNoiseRandom(key+10)>0.72?1.0:0.0;
 
-    float edge=smoothstep(0.03,0.16,path)*(1.0-smoothstep(0.45,0.8,path));
-    float moss=edge*smoothstep(0.12,0.55,broad+fine*0.25)*(1.0-meadow);
     float pressed=max(ruts,footprints);
     const float drySurface=saturate(soil-max(max(wet,dryRim),pressed));
-    m.base_color*=lerp(1.0,float3(1.34,1.24,1.10),drySurface);
+    m.base_color*=lerp(1.0,float3(1.12,1.07,1.0),drySurface);
     m.base_color*=lerp(float3(1,1,1),float3(0.60,0.52,0.42),wet);
     m.base_color*=lerp(float3(1,1,1),float3(0.88,0.82,0.72),dryRim);
     m.base_color*=lerp(float3(1,1,1),float3(0.72,0.67,0.58),pressed);
-    m.base_color*=lerp(float3(1,1,1),float3(0.58,0.92,0.38),moss);
     m.roughness=lerp(m.roughness,0.45,wet);
     m.roughness=saturate(m.roughness+dryRim*0.08);
-    m.roughness=lerp(m.roughness,max(m.roughness,0.92),moss);
-    m.ao*=1.0-pressed*0.08-moss*0.05;
+    m.ao*=1.0-pressed*0.08;
     float2 slope=-clamp(basinQ,-1.0,1.0)*float2(0.025,0.018)*wet;
     slope.x-=sign(across)*sign(rutOffset)*ruts*0.025;
     slope-=clamp(shoe,-1.0,1.0)*float2(0.025,0.018)*footprints;
@@ -417,47 +424,49 @@ HsMaterialTerrainResult EnvTerrain(
     float2 authoredControls,float2 meadowLocal,float meadowWorldScale)
 {
     if(mesh==22u) seed=MeadowSurfaceSeed;
-    const float2 warp=float2(TerrainNoise(world.xz/7,seed+413),TerrainNoise(world.xz/7,seed+827));
-    const float meso=TerrainNoise(world.xz/.85,seed+571);
+    const float2 warp=TerrainWarp(world.xz,seed);
+    const float meso=TerrainMeso(world.x,world.z,seed);
     const float reliefCoverage=smoothstep(.002,.018,abs(authoredControls.y-.5));
     const float meadow=mesh==22u ? max(TerrainMeadowBlend(meadowLocal),
         max(saturate(authoredControls.x),reliefCoverage)) : 0;
     float wetness=0,wheelWear=0;
     const float2 roadLocal=mesh==22u ? meadowLocal : world.xz;
-    const float road=MeadowWornGroundCoverage(roadLocal,0);
-    const float shoulder=4*road*(1-road);
-    const float edge=meso*.52+warp.x*.19+warp.y*.12;
-    float path=smoothstep(.12,.88,road+edge*shoulder);
+    const float verge=TerrainVerge(world.x,world.z,seed);
+    const float edge=TerrainRoadEdge(warp.x,verge,meso);
+    const float worn=MeadowWornGroundCoverage(roadLocal,edge/meadowWorldScale);
+    const float shoulder=4*worn*(1-worn);
+    float path=TerrainPathCoverage(worn);
+    const float2 traffic=TerrainCartRoad(roadLocal)*worn;
     [branch] if(meadow>0)
     {
         wetness=saturate(authoredControls.x);
-        wheelWear=MeadowCartWear(meadowLocal);
+        wheelWear=TerrainRoadRuts(meadowLocal.x,meadowLocal.y);
         path=max(path,max(wheelWear,MeadowWalkWear(meadowLocal))*meadow);
     }
-    const float dryness=road*(1-saturate(wetness*1.4))*.775;
+    const float dryness=worn*(1-saturate(wetness*1.4))*.775;
     float4 w=float4(1,0,0,0);
     float cut=0;
     [branch] if(mesh!=20u)
     {
-        const float patch=TerrainNoise((world.xz+warp*2)/16,seed+9);
-        const float bare=.48*smoothstep(.35,.80,patch+meso*.045);
+        const float bare=TerrainBareCoverage(world.x,world.z,warp.x,warp.y,meso,seed);
         const float soilDry=saturate(.5+.5*TerrainNoise(world.xz/22,seed+31));
         const float stones=.25*smoothstep(.55,.85,TerrainNoise(world.xz/9,seed+71));
         w=float4(bare*(1-stones)*(1-soilDry),1-bare,bare*(1-stones)*soilDry,bare*stones);
-        const float dust=dryness*smoothstep(-.45,.65,meso*.75+warp.x*.25);
-        w=lerp(w,float4(1-dust,0,dust,0),path);
+        const float loose=dryness*(1-smoothstep(.2,.7,traffic.x))*smoothstep(-.7,.4,warp.y*.6+verge*.4);
+        w=lerp(w,float4(1-loose,0,loose,0),path);
+        w=lerp(w,float4(0,0,0,1),path*lerp(.55,1,smoothstep(-.45,.35,verge*.7+meso*.5)));
+        const float scatter=warp.x*.6+verge*.25+meso*.15;
+        float gravel=.7*smoothstep(.1,.6,scatter)*path*max(shoulder,.6*traffic.y);
         if(meadow>0)
         {
             // Existing mesh relief in metres. Expose packed earth in cuts and gravel on displaced banks.
             const float relief=authoredControls.y-.5;
             cut=meadow*smoothstep(.002,.035,-relief);
             w=lerp(w,float4(1,0,0,0),cut);
-            const float uncut=1-cut;
             const float deposited=smoothstep(.003,.021,relief);
-            const float clumps=smoothstep(-.31,.43,meso+.32*warp.x);
-            const float loose_gravel=max(lerp(.18,.62,clumps)*deposited,.75*clumps*path*uncut);
-            w=lerp(w,float4(0,0,0,1),meadow*loose_gravel*(1.0-.76*wetness));
+            gravel=max(gravel*(1-cut),meadow*lerp(.35,.80,smoothstep(-.25,.55,scatter))*deposited);
         }
+        w=lerp(w,float4(0,0,0,1),gravel*(1.0-.76*wetness));
     }
     float total=0,grassWeight=0;
     const float macro=TerrainNoise(world.xz/18,seed+173);
@@ -479,7 +488,6 @@ HsMaterialTerrainResult EnvTerrain(
     float3 cell_weights=0;
     float2 layer_dx=0,layer_dy=0;
     float prepared_tile=0,layer_lod=0;
-#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
     // Streaming consumes one whole-texture minimum across every slice, and each
     // layer's gradient is worldD/tile. The active layer with the largest tile
     // has the finest footprint, so only it reports; other layers repeat coarser
@@ -487,7 +495,6 @@ HsMaterialTerrainResult EnvTerrain(
     float feedback_tile=0;
     [unroll] for(uint candidate=0;candidate<4;++candidate)
         if(w[candidate]>0.005) feedback_tile=max(feedback_tile,TerrainTileSize(candidate));
-#endif
     [loop] for(uint layer=0;layer<4;++layer)
     {
         if(w[layer]<=0.005) continue;
@@ -506,50 +513,60 @@ HsMaterialTerrainResult EnvTerrain(
         }
         HsTextureGradState layer_gaussian=gaussian_state,layer_surface=surface_state,layer_normal=normal_state,
             layer_detail=detail_state,layer_height=height_state;
-#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
         if(tile<feedback_tile)
         {
             layer_gaussian.feedback_enabled=0;layer_surface.feedback_enabled=0;layer_normal.feedback_enabled=0;
             layer_detail.feedback_enabled=0;layer_height.feedback_enabled=0;
         }
-#endif
         HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,layer_gaussian,layer_surface,layer_normal,layer_detail,layer_height);
         const float h_phys=lerp(n.height,n.height*(TerrainHeightScale(layer)/TerrainPageDepthRange),0.35);
         float weight=w[layer]*exp2((h_phys-0.5)*(6.0+11.0*shoulder));
         n.roughness=saturate(n.roughness+macro*0.04);
         if(layer==1u)
         {
-            n.base_color=TerrainGrassPalette(n.base_color);
+            n.base_color=TerrainGrassPalette(n.base_color)*lerp(1,float3(.80,.74,.50),.75*shoulder);
             n.roughness=lerp(n.roughness,1.0,0.8);
             grassWeight=weight;
         }
-        else if(layer==2u) n.base_color*=float3(.97,.84,.60);
-        else if(layer==3u) n.base_color*=float3(.64,.57,.48);
-        else n.base_color*=float3(.64,.49,.34);
+        else if(layer==2u) n.base_color*=float3(.46,.385,.32)*lerp(.45,1.25,n.height);
+        else if(layer==3u) n.base_color*=float3(.37,.30,.245)*lerp(.35,1.3,n.height);
+        else n.base_color*=float3(.56,.455,.375)*lerp(.4,1.25,n.height);
         m.base_color+=n.base_color*weight;
         // TerrainLayer returns slope-form vectors (z=1).
         m.normal.xy+=n.normal.xy*weight;
         m.detail.xy+=n.detail.xy*weight;
         m.roughness+=n.roughness*weight;m.ao+=n.ao*weight;total+=weight;
         m.height+=n.height*weight;
-#ifdef HS_TERRAIN_PAGE_BAKE
         m.residual_depth+=(1-n.height)*TerrainHeightScale(layer)*weight;
+#ifdef HS_TERRAIN_PAGE_BAKE
         m.layer_weights[layer]=weight;
 #endif
     }
     const float inv_total=rcp(max(total,1e-5));
     m.base_color*=inv_total;m.roughness*=inv_total;m.ao*=inv_total;
     m.height*=inv_total;
-#ifdef HS_TERRAIN_PAGE_BAKE
     m.residual_depth*=inv_total;
+#ifdef HS_TERRAIN_PAGE_BAKE
     m.layer_weights*=inv_total;
 #endif
     const float grassCoverage=grassWeight*inv_total;
     m.base_color*=lerp(.88,.72,grassCoverage)*(1+macro*.08+meso*.04);
-    // Turf interiors read as undergrowth under the blades (ground matched to
-    // blade albedo); shoulders with partial grass weight keep exposed soil.
-    m.base_color=lerp(m.base_color,float3(0.080,0.127,0.016)*(1+meso*.15),0.30*smoothstep(0.55,0.95,grassCoverage));
-    m.normal=normalize(float3(m.normal.xy*inv_total,1.0));
+    m.ao*=lerp(1.0,0.74,smoothstep(0.35,0.90,grassCoverage));
+    m.base_color=lerp(m.base_color,float3(0.040,0.056,0.013)*(1+meso*.25),0.75*smoothstep(0.55,0.95,grassCoverage));
+    float2 slope=m.normal.xy*inv_total*(1+1.7*path);
+    [branch] if(mesh==22u && path>0)
+    {
+        const float2 road=TerrainRoadBed(roadLocal);
+        const float depth=TerrainMudDepth(roadLocal,road);
+        const float2 px=roadLocal+float2(.05,0),pz=roadLocal+float2(0,.05);
+        const float2 rise=float2(TerrainMudDepth(px,TerrainRoadBed(px)),TerrainMudDepth(pz,TerrainRoadBed(pz)))-depth;
+        // The mesh already carries the authored cuts.
+        const float press=path*(.7+.3*meso)*(1-.85*cut);
+        slope+=rise*(2.5*press/.05);
+        m.residual_depth=clamp(m.residual_depth+depth*press,0,TerrainPageDepthRange);
+        wetness=max(wetness,.8*path*smoothstep(-.50,.06,TerrainRoadMoisture(roadLocal.x,roadLocal.y,road.x,road.y,MeadowSurfaceSeed)));
+    }
+    m.normal=normalize(float3(slope,1.0));
     m.detail=normalize(float3(m.detail.xy*inv_total,1.0));
     const float track=max(cut,.18*smoothstep(.4,.9,wheelWear)*meadow);
     TerrainGroundTraces(m,world,meadow,path,grassCoverage,mesh,seed,wetness,dryness,track);
@@ -636,15 +653,11 @@ float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 
     return uv;
 }
 
-#if defined(HS_SAMPLER_FEEDBACK) && HS_SAMPLER_FEEDBACK
 HsTextureGradState TerrainSiblingCellState(HsTextureGradState state)
 {
     state.feedback_enabled=0;
     return state;
 }
-#else
-#define TerrainSiblingCellState(state) state
-#endif
 
 float3 TerrainPageDetailCell(Texture2DArray<float4> detail,SamplerState samp,
     uint detail_slot,HsTextureGradState detail_state,uint layer,TerrainCellSample cell,float weight)
@@ -661,7 +674,7 @@ float3 TerrainPageDetail(Texture2DArray<float4> detail,SamplerState environment_
 {
     if(weight<=0) return float3(0,0,1);
     const HsTextureGradState state=HsTexturePrepareGrad(detail_slot);
-    const float2 warp=float2(TerrainNoise(world/7,seed+413),TerrainNoise(world/7,seed+827));
+    const float2 warp=TerrainWarp(world,seed);
     float3 combined=0;
     TerrainCellBasis basisX=(TerrainCellBasis)0,basisY=(TerrainCellBasis)0,basisZ=(TerrainCellBasis)0;
     float2 layer_dx=0,layer_dy=0;
@@ -689,6 +702,58 @@ float3 TerrainPageDetail(Texture2DArray<float4> detail,SamplerState environment_
     return normalize(float3(combined.xy,1.0));
 }
 #undef TerrainSiblingCellState
+
+// The road water medium of layered_translucency.hlsl: extinction is absorption plus scattering,
+// albedo the diffuse reflectance of deep water with its g=.3 reduced single-scattering albedo.
+static const float3 TerrainSiltExtinction=float3(17,26.5,50);
+static const float3 TerrainSiltAlbedo=float3(.035,.018,.007);
+
+#ifndef HS_TERRAIN_FOOTPRINTS
+#define HS_TERRAIN_FOOTPRINTS(world) float3(0,0,0)
+#define HS_TERRAIN_RIPPLES(world) float2(0,0)
+#endif
+
+HsMaterialTerrainResult TerrainStandingWater(HsMaterialTerrainResult m,float wetness,float2 road,float2 world,float3 ground)
+{
+    float table=TerrainPageDepthRange*(1-.55*smoothstep(.15,.6,wetness));
+    const float2 bed=TerrainRoadBed(road);
+    const float open=1-smoothstep(.6,.75,wetness);
+    [branch] if(max(bed.x,bed.y)>0)
+    {
+        const float moisture=smoothstep(-.35,.45,TerrainRoadMoisture(road.x,road.y,bed.x,bed.y,MeadowSurfaceSeed));
+        table=min(table,lerp(.042,.010,moisture));
+        // Traffic works water into the bed, so it stays darker and slicker than the verges.
+        const float soaked=max(.75*bed.x,bed.y)*lerp(.60,1,moisture)*open;
+        m.base_color*=lerp(1,float3(.43,.46,.53),soaked);
+        m.roughness=lerp(m.roughness,min(m.roughness,.50),soaked);
+    }
+    // A boot leaves its shape in mud; standing water closes over it.
+    const float3 print=HS_TERRAIN_FOOTPRINTS(world)*(1-smoothstep(0,.004,m.residual_depth-table));
+    const float pressed=saturate(print.x/.018);
+    m.residual_depth=clamp(m.residual_depth+print.x,0,TerrainPageDepthRange);
+    m.normal=normalize(float3(m.normal.xy/max(m.normal.z,.2)+1.6*print.yz,1));
+    m.base_color*=1-.34*pressed;
+    m.ao*=1-.30*pressed;
+    const float depth=m.residual_depth-table;
+    const float flooded=saturate(depth/.003)*open;
+    // A film of a few millimetres follows the clods; deeper water lies flat and reflects as one sheet.
+    const float sheet=smoothstep(.001,.006,depth)*open;
+    m.water=flooded*lerp(.30,1,sheet);
+    // Capillary water darkens and smooths the mud just above the waterline.
+    const float damp=smoothstep(-.030,0,depth)*open;
+    m.base_color*=1-.42*damp;
+    m.roughness=lerp(m.roughness,min(m.roughness,.28),damp);
+    // Water lies level, so it cancels the slope of the rut that holds it.
+    m.normal=normalize(lerp(m.normal,normalize(float3(-ground.xz/max(ground.y,.2),1)),sheet));
+    m.detail=normalize(lerp(m.detail,float3(0,0,1),sheet));
+    [branch] if(m.water>0) m.normal=normalize(float3(m.normal.xy/m.normal.z+.80*m.water*HS_TERRAIN_RIPPLES(world),1));
+    // Silt extinction down to the bed and back (Beer-Lambert): the bed shows through the shallows
+    // and deep water turns to the colour of the suspended silt.
+    const float3 through=exp(-2*TerrainSiltExtinction*max(depth,0));
+    m.base_color=lerp(m.base_color,m.base_color*through+TerrainSiltAlbedo*(1-through),flooded);
+    m.ao=lerp(m.ao,1,flooded*(1-through.g));
+    return m;
+}
 
 HsMaterialTerrainResult HsMaterialTerrainPage(
     Texture2DArray<float4> gaussian,Texture2DArray<float4> surface,
@@ -770,10 +835,12 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         supported=color_mip.qualityMipPlusOne!=0 && base_mip.qualityMipPlusOne!=0 && (detail_weight<=0 || weight_mip.qualityMipPlusOne!=0) &&
             float(resident)<=wanted_mip && minor>=2.0*(extent.x/4096.0) && all(edge>=support);
     }
+    const float wetness=mesh==22u ? saturate(authored_controls.x) : 0;
+    const float2 road=mesh==22u ? meadowLocal : float2(-1e3,0);
     [branch] if(!supported)
-        return EnvTerrain(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,
+        return TerrainStandingWater(EnvTerrain(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,
             world,dx,dy,mesh,section.seed,direction,distance_to_eye,
-            gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale);
+            gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale),wetness,road,world.xz,interpolated_normal);
     const float2 start_uv=uv;
     uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y,pom_steps,pom_refinement);
     const float4 color=TerrainPageSample(environment_wrap,slice,uv,gx,gy,clamp_mips.x);
@@ -782,6 +849,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
     page.base_color=color.rgb;
     page.roughness=color.a;
     page.ao=base.b;
+    page.residual_depth=base.a*TerrainPageDepthRange;
     page.normal=normalize(TerrainDecode(base.rg));
     page.detail=float3(0,0,1);
     [branch] if(detail_weight>0)
@@ -793,7 +861,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         page.detail=TerrainPageDetail(detail,environment_wrap,detail_slot,mesh==22u?MeadowSurfaceSeed:section.seed,world.xz+world_offset,
             dx.xz,dy.xz,weights,detail_weight);
     }
-    return page;
+    return TerrainStandingWater(page,wetness,road,world.xz,interpolated_normal);
 }
 #endif
 #endif

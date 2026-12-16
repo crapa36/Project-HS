@@ -6,6 +6,7 @@
 #include <limits>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace hs::renderer_detail
 {
@@ -21,7 +22,40 @@ void AdvanceShadowCasterHistory(Caster &caster) noexcept
     caster.previous_present=caster.present;
     caster.previous_immutable_source=caster.immutable_source;
     caster.previous_skin=caster.skin;
-    caster.previous_wind=caster.wind;
+}
+
+struct ShadowSwayCaster
+{
+    float x{}, z{};
+    std::uint32_t index{};
+    bool grass{};
+};
+template <typename Sway>
+void PrepareShadowSway(const std::vector<ShadowSwayCaster> &casters, const Sway &previous, const Sway &current,
+    std::vector<std::uint32_t> &swaying, std::vector<std::uint32_t> &changed)
+{
+    constexpr float rounding = 1.0e-3f;
+    swaying.clear();
+    changed.clear();
+    const auto inside = [](const ShadowSwayCaster &caster, const Sway &sway, float margin) {
+        const float dx = caster.x - sway.x, dz = caster.z - sway.y;
+        const float radius = (caster.grass ? sway.w : sway.z) + margin;
+        return radius > 0.0f && dx * dx + dz * dz < radius * radius;
+    };
+    const auto visit_near = [&](const Sway &sway, auto &&visit) {
+        const float reach = (sway.z > sway.w ? sway.z : sway.w) + rounding;
+        for (auto caster = std::ranges::lower_bound(casters, sway.x - reach, {}, &ShadowSwayCaster::x);
+             caster != casters.end() && caster->x <= sway.x + reach; ++caster)
+            visit(*caster);
+    };
+    visit_near(current, [&](const ShadowSwayCaster &caster) {
+        if (!inside(caster, current, rounding)) return;
+        swaying.push_back(caster.index);
+        if (!inside(caster, previous, -rounding)) changed.push_back(caster.index);
+    });
+    visit_near(previous, [&](const ShadowSwayCaster &caster) {
+        if (inside(caster, previous, rounding) && !inside(caster, current, -rounding)) changed.push_back(caster.index);
+    });
 }
 
 [[nodiscard]] constexpr std::size_t ShadowCasterGroupSelector(std::uint32_t bucket,

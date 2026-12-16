@@ -214,26 +214,6 @@ Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &frame_input
     return Result::Success();
 }
 
-Result D3D12Renderer::Impl::ActivateView(ViewId id)
-{
-    const auto next = owned_views.find(id.value);
-    if (next == owned_views.end() || !next->second->ready)
-        return ViewFailure("View has no prepared GPU state.");
-    if (id == active_view_id) return Result::Success();
-    if (cluster_runtime && !next->second->cluster_view.descriptors)
-        if (auto prepared = CreateClusterViewResources(next->second->cluster_view); !prepared) return prepared;
-    // Per-view native reconstruction contexts retain their own history. Selecting
-    // one does not mutate another view's resources or submission-slot descriptors.
-    if (streamline_session)
-        if (auto selected = streamline_session->SelectReconstructionViewAfterCompletion(next->second->native_viewport_id); !selected) return selected;
-    if (fsr_session)
-        if (auto selected = fsr_session->SelectReconstructionViewAfterCompletion(next->second->native_viewport_id); !selected) return selected;
-    active_view_id = id;
-    active_view_role = next->second->role;
-    active_native_viewport_id = next->second->native_viewport_id;
-    return Result::Success();
-}
-
 RenderViewInput D3D12Renderer::MainViewInput(const CameraView &source) const
 {
     const auto &camera = source;

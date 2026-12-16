@@ -14,6 +14,7 @@ bool AdEligible(uint material)
     return AdMaterialPolicy[first].x==material&&AdMaterialPolicy[first].y==1u;
 }
 struct AdGuide{float depth;float3 normal;float4 base,material;uint2 key;bool valid;};
+groupshared AdGuide AdCenter;
 AdGuide AdLoad(int2 pixel)
 {
     AdGuide g=(AdGuide)0;
@@ -24,17 +25,27 @@ AdGuide AdLoad(int2 pixel)
     const float2 motion=AdMotion.Load(int3(pixel,0))*float2(AdExtent.xy);
     g.valid=hardware>0.0&&hardware<=1.0&&g.depth>0.0&&isfinite(g.depth)&&all(isfinite(g.normal))&&
         all(isfinite(g.base))&&all(isfinite(g.material))&&all(isfinite(motion))&&
-        g.key.x!=0u&&AdEligible(g.key.x)&&g.base.a>=0.999&&g.material.r>=0.45&&g.material.g<=0.05&&
+        g.key.x!=0u&&AdEligible(g.key.x)&&g.material.r>=0.45&&g.material.g<=0.05&&
         all(abs(motion)<=0.25);
     return g;
 }
 [numthreads(8,8,1)]
 void AdaptiveShadingClassifyCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID,uint lane:SV_GroupIndex)
 {
-    if(lane==0u)AdSensitive=AdPolicy.w!=0u?1u:0u;
+    const int2 origin=int2(group.xy*8u);
+    if(lane==0u)
+    {
+        AdSensitive=AdPolicy.w!=0u?1u:0u;
+        if(AdPolicy.w==0u)AdCenter=AdLoad(origin+4);
+    }
     GroupMemoryBarrierWithGroupSync();
-    const int2 origin=int2(group.xy*8u);const AdGuide center=AdLoad(origin+4);
-    bool sensitive=!center.valid;
+    if(AdPolicy.w!=0u||!AdCenter.valid)
+    {
+        if(lane==0u)AdDensityOutput[group.xy]=1u;
+        return;
+    }
+    const AdGuide center=AdCenter;
+    bool sensitive=false;
     // The100 pixels of the tile plus one-pixel halo are all visited. Active
     // bounds are checked before every guide load; partial/boundary tiles stay1x1.
     [unroll(2)]for(int y=int(thread.y)-1;y<=8;y+=8)
@@ -43,9 +54,10 @@ void AdaptiveShadingClassifyCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThrea
             const AdGuide g=AdLoad(origin+int2(x,y));
             sensitive=sensitive||!g.valid||any(g.key!=center.key)||
                 abs(g.depth-center.depth)>center.depth*0.005||dot(g.normal,center.normal)<0.995||
-                any(abs(g.base.rgb-center.base.rgb)>0.02)||any(abs(g.material-center.material)>0.025);
+                any(abs(g.base-center.base)>0.02)||any(abs(g.material-center.material)>0.025);
         }
-    if(sensitive)InterlockedOr(AdSensitive,1u);
+    const bool wave_sensitive=WaveActiveAnyTrue(sensitive);
+    if(wave_sensitive&&WaveIsFirstLane())InterlockedOr(AdSensitive,1u);
     GroupMemoryBarrierWithGroupSync();
     if(lane==0u)AdDensityOutput[group.xy]=AdSensitive!=0u?1u:2u;
 }

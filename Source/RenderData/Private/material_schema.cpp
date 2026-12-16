@@ -316,12 +316,12 @@ void ValidateMaterialParameters(std::span<const MaterialParameterDefinition> par
     for (const auto &parameter : parameters)
     {
         ValidateParameterDefinition(parameter);
-        if (parameter.id == "metallic" || parameter.id == "roughness_scale")
+        if (parameter.id == "metallic" || parameter.id == "roughness_scale" || parameter.id == "specular")
         {
             Require(parameter.type == MaterialParameterType::Float,
                     "reserved material parameter must be scalar float");
             const auto value = std::bit_cast<float>(parameter.default_words[0]);
-            const auto maximum = parameter.id == "metallic" ? 1.0f : 2.0f;
+            const auto maximum = parameter.id == "roughness_scale" ? 2.0f : 1.0f;
             Require(std::isfinite(value) && value >= 0.0f && value <= maximum,
                     "reserved material parameter default is out of range");
         }

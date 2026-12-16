@@ -16,10 +16,8 @@ SceneOutput LocalProbeCaptureSourceBaseVS(SceneInput input,uint instance_id : SV
     const uint generation=valid ? HsGpuSceneTables.Load(h1.x+source_slot*h2.z+20u) : 0u;
     context.instance=HsLoadGpuSceneInstance(source_slot);
     context.draw.InstanceIndex=source_slot; context.draw.InstanceGeneration=generation;
-    context.instance.Scale.w=1.0;
     SceneOutput output=EvaluateSceneVertex(input,context,vertex_id,false);
     output.MaterialId=0x10000000u+HsLocalProbeMaterialOrdinal(PassValue);
-    output.EnvironmentFade=1.0; output.EnvironmentFlags&=~0x20000u;
     output.HistoryConfidence=0.0; output.ShadowClipDistance=1.0;
     if(!valid || generation!=SkinCacheOptions.w)
         output.Position=float4(0,0,-1,1); // Invalid generation has no coverage.

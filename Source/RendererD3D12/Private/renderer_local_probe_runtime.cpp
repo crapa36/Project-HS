@@ -12,8 +12,6 @@
 #include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/scene_probe_revision.hpp>
 #include <hs/render_data/scene_probe_grid_bake.hpp>
-#include <hs/render_data/static_shadow.hpp>
-#include <hs/render_data/static_shadow_archive.hpp>
 #include <hs/render_data/texture_package.hpp>
 
 #include <bit>
@@ -39,17 +37,17 @@ struct LocalProbeRuntimeCaptureLayout
     bool capture{},shadow{},shadow_sampling{};
 };
 
-Result D3D12Renderer::Impl::CreateStaticShadowBakeGeometry()
+Result D3D12Renderer::Impl::CreateWorldTransportBakeGeometry()
 {
     auto &frame = frames[0];
     auto result = frame.allocator->Reset();
-    if (FAILED(result)) return HResultFailure("Reset static shadow geometry allocator", result);
+    if (FAILED(result)) return HResultFailure("Reset bake geometry allocator", result);
     result = command_list->Reset(frame.allocator.Get(), nullptr);
-    if (FAILED(result)) return HResultFailure("Reset static shadow geometry commands", result);
+    if (FAILED(result)) return HResultFailure("Reset bake geometry commands", result);
     std::vector<AllocationResource> uploads;
     if (auto created = CreateProceduralGeometry(command_list.Get(), uploads); !created) return created;
     result = command_list->Close();
-    if (FAILED(result)) return HResultFailure("Close static shadow geometry upload", result);
+    if (FAILED(result)) return HResultFailure("Close bake geometry upload", result);
     return SubmitResidentUtilityUpload(command_list.Get(), frame.allocator.Get(), uploads);
 }
 
@@ -65,7 +63,7 @@ constexpr std::string_view kEnvironment="render/lighting/default_probe.rpkg";
 constexpr UINT kFaceCount=6;
 constexpr UINT kConstantBankCount=kFaceCount+1, kShadowEdge=512;
 constexpr UINT kCaptureSkinDescriptorOffset=renderer_detail::kLayeredTranslucencyDescriptorOffset+kLayeredTranslucencyTableSize;
-constexpr UINT kCaptureDescriptorCount=kCaptureSkinDescriptorOffset+2;
+constexpr UINT kCaptureDescriptorCount=kCaptureSkinDescriptorOffset+3;
 constexpr UINT kConstantsStride=(sizeof(FrameConstants)+255u)&~255u;
 Result Failure(std::string message)
 { return Result::Failure(ErrorCode::InvalidState,"hs_renderer_local_probe_runtime",std::move(message)); }
@@ -183,7 +181,7 @@ std::uint32_t MaterialOrdinal(const RenderInstance &instance)
     case RenderMesh::TreeTrunk: Require(instance.environment_variant<3,"Invalid static trunk variant"); return instance.environment_variant;
     case RenderMesh::TreeCanopy: Require(instance.environment_variant<3,"Invalid static canopy variant"); return 3+instance.environment_variant;
     case RenderMesh::Rock: Require(instance.environment_variant<4,"Invalid static rock variant"); return 6+instance.environment_variant;
-    case RenderMesh::Grass: Require(instance.environment_variant<4,"Invalid static grass variant"); return 10+instance.environment_variant;
+    case RenderMesh::Grass: Require(instance.environment_variant<kGrassVariantCount,"Invalid static grass variant"); return 10+instance.environment_variant%kGrassMaterialCount;
     case RenderMesh::MeadowSurface: Require(instance.environment_variant<2,"Invalid meadow variant"); return instance.environment_variant==0 ? rd::kTerrainMaterialOrdinal : rd::kGroundDetailMaterialOrdinal;
     case RenderMesh::GroundDetail: Require(instance.environment_variant<kGroundDetailVariantCount,"Invalid static ground-detail variant"); return rd::kGroundDetailMaterialOrdinal;
     case RenderMesh::Ground: case RenderMesh::DirtPatch: return rd::kTerrainMaterialOrdinal;
@@ -263,14 +261,10 @@ struct StaticShadowView
     std::uint32_t light_generation{};
     bool enabled{};
 };
-struct StaticShadowBakeBounds
-{
-    DirectX::XMFLOAT3 minimum{}, maximum{};
-};
 template<class Page>
 StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderScene> &scene,
     std::span<const Page> pages,std::span<const LightView> lights,
-    UINT edge=kShadowEdge, StaticShadowBakeBounds *bake_bounds=nullptr)
+    UINT edge=kShadowEdge)
 {
     using namespace DirectX;
     StaticShadowView result;
@@ -292,7 +286,6 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
     XMFLOAT3 maximum{-minimum.x,-minimum.y,-minimum.z};
     for(const auto &instance:scene->instances)
     {
-        if(bake_bounds && !rd::IsStaticShadowCaster(instance)) continue;
         const auto &bounds=pages[PageOrdinal(instance)].bounds; ValidateBounds(bounds);
         Require(std::isfinite(instance.yaw) && std::isfinite(instance.scale.x) && std::isfinite(instance.scale.y) &&
             std::isfinite(instance.scale.z) && instance.scale.x>0 && instance.scale.y>0 && instance.scale.z>0 &&
@@ -336,7 +329,6 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
     Require(std::isfinite(minimum.x) && std::isfinite(minimum.y) && std::isfinite(minimum.z) &&
         std::isfinite(maximum.x) && std::isfinite(maximum.y) && std::isfinite(maximum.z) &&
         maximum.x>minimum.x && maximum.y>minimum.y && maximum.z>minimum.z,"Static shadow padded projection is not representable");
-    if(bake_bounds) *bake_bounds={minimum,maximum};
     const auto projection=XMMatrixOrthographicOffCenterLH(minimum.x,maximum.x,minimum.y,maximum.y,maximum.z,minimum.z);
     result.enabled=true; result.light_id=primary->stable_id; result.light_generation=primary->generation;
     result.view.scene=scene; result.view.edge=edge;
@@ -369,6 +361,7 @@ void FillFaceConstants(FrameConstants &c,const LocalProbeCaptureView &view,std::
     c.surface_view_origin={0,0,0,0}; c.surface_jitter_uv={0,0,0,0};
     c.temporal_options={view.irradiance_node?1.f:0.f,0,view.far_distance,view.near_distance};
     c.grass_bender_count={0,0,0,0}; c.previous_grass_state={};
+    c.contact_window={};
     c.vfx_decal_count={0,0,0,0};
     c.particle_options={0,0,0,0}; c.authored_particle_clock={0,0,0,0}; c.lod_clock={0,0,0,0};
     c.skin_cache_options={0,0,0,generation}; c.lighting_options={0,0,1,1};
@@ -629,7 +622,7 @@ void CopyCaptureDescriptors(ID3D12Device *device,D3D12_CPU_DESCRIPTOR_HANDLE des
     D3D12_CPU_DESCRIPTOR_HANDLE source)
 {
     device->CopyDescriptorsSimple(kCaptureDescriptorCount,destination,source,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    // Static capture owns no dynamic history or view skin input.
+    // Static capture owns no dynamic history, view skin or contact map input.
     const auto stride=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     destination.ptr+=SIZE_T(kCaptureSkinDescriptorOffset)*stride;
     D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
@@ -640,6 +633,8 @@ void CopyCaptureDescriptors(ID3D12Device *device,D3D12_CPU_DESCRIPTOR_HANDLE des
     device->CreateShaderResourceView(nullptr,&empty,destination);
     destination.ptr+=stride;
     empty.Buffer.NumElements=sizeof(GpuSceneSkinEntry)/sizeof(UINT);
+    device->CreateShaderResourceView(nullptr,&empty,destination);
+    destination.ptr+=stride;
     device->CreateShaderResourceView(nullptr,&empty,destination);
 }
 Result PrepareCapturePipelines(const std::shared_ptr<LocalProbeCaptureState> &capture,
@@ -729,7 +724,7 @@ Result PrepareCapturePipelines(const std::shared_ptr<LocalProbeCaptureState> &ca
                 auto depth=material; depth.RasterizerState.CullMode=Masked(i)?D3D12_CULL_MODE_NONE:D3D12_CULL_MODE_BACK; depth.PS={shadow_pixel.data(),shadow_pixel.size()}; depth.NumRenderTargets=0;
                 for(auto &format:depth.RTVFormats) format=DXGI_FORMAT_UNKNOWN;
                 // Virtual pages use zero constant bias; probes retain their directional bias.
-                depth.RasterizerState.DepthBias=depth_bias; depth.RasterizerState.SlopeScaledDepthBias=-1.5f;
+                depth.RasterizerState.DepthBias=depth_bias; depth.RasterizerState.SlopeScaledDepthBias=-HS_SHADOW_SLOPE_BIAS;
                 if(create_shadow)
                 {
                     const auto result=pipeline_cache->CreateGraphics(&depth,IID_PPV_ARGS(&capture->native->shadows[i]));
@@ -982,9 +977,9 @@ Result LocalProbeRuntime::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloc
         for(const auto &id:package.dependencies)
         {
             RendererAssetSource source;
-            auto digest=RendererProductDigest(config,id,false);
+            auto digest=RendererProductDigest(config,id);
             Require(config.packed_content ? !digest.empty() :
-                static_cast<bool>(ResolveRendererAsset(config,id,source,false)),"Local package dependency is absent: "+id);
+                static_cast<bool>(ResolveRendererAsset(config,id,source)),"Local package dependency is absent: "+id);
             dependency_digests.emplace(id,std::move(digest));
         }
         std::vector<rd::SceneProbeRevisionInput> source_inputs; source_inputs.reserve(package.dependencies.size());
@@ -1711,323 +1706,6 @@ Result D3D12Renderer::Impl::PrepareWorldTransportInstances(
     return Result::Success();
 }
 
-// Retained before submission so a failed fence/event cannot release GPU readers.
-struct StaticShadowBakeFrame
-{
-    std::shared_ptr<LocalProbeCaptureFrame> capture;
-    std::vector<AllocationResource> uploads, textures;
-    AllocationResource instances, readback;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-};
-
-Result D3D12Renderer::BakeStaticShadowPagesPrepared(
-    const std::shared_ptr<const StaticRenderScene> &scene, const LightView &light,
-    const std::function<Result(const rd::StaticShadowArchiveDescription &)> &begin,
-    const std::function<Result(std::uint32_t,std::int32_t,std::int32_t,std::span<const float>)> &page_sink)
-{
-    std::uint32_t edge=32*rd::kStaticShadowPageInner+2*rd::kStaticShadowPageGuard;
-    try
-    {
-        Require(!impl_->frame_submission_faulted, "Static shadow bake renderer submission state is faulted");
-        Require(scene->instances.size()<=kLocalProbeSourceCapacity,"Static shadow source count exceeds native capture ABI");
-        if(auto drained=impl_->WaitForGpu();!drained) return drained;
-        impl_->pending_static_shadow_bake.reset();
-        auto owner=std::make_shared<StaticShadowBakeFrame>();
-        auto frame=std::make_shared<LocalProbeCaptureFrame>(); owner->capture=frame;
-        frame->capture=std::make_shared<LocalProbeCaptureState>();
-        frame->capture->native=std::make_unique<LocalProbeNativeCapture>();
-        frame->capture->native->device=impl_->device; frame->capture->native->allocator=impl_->allocator;
-        frame->capture->native->root=impl_->root_signature; frame->scene=scene; frame->generation=1;
-        frame->stride=impl_->srv_stride; frame->samplers=impl_->sampler_heap;
-        frame->sampler_table=impl_->sampler_heap->GetGPUDescriptorHandleForHeapStart();
-        auto *device=impl_->device.Get();
-        Native(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&owner->allocator)),"Create bake allocator");
-        Native(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,owner->allocator.Get(),nullptr,IID_PPV_ARGS(&owner->list)),"Create bake commands");
-        auto *list=owner->list.Get();
-        const auto allocate=[&](AllocationResource &resource,D3D12_HEAP_TYPE heap,const D3D12_RESOURCE_DESC &description,
-            D3D12_RESOURCE_STATES state,const D3D12_CLEAR_VALUE *clear=nullptr) {
-            D3D12MA::ALLOCATION_DESC allocation{}; allocation.HeapType=heap;
-            Native(impl_->allocator->CreateResource(&allocation,&description,state,clear,&resource.allocation,
-                IID_PPV_ARGS(&resource.resource)),"Allocate static shadow bake resource");
-        };
-        const auto transition=[&](ID3D12Resource *resource,D3D12_RESOURCE_STATES before,D3D12_RESOURCE_STATES after) {
-            D3D12_RESOURCE_BARRIER barrier{}; barrier.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            barrier.Transition={resource,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,before,after}; list->ResourceBarrier(1,&barrier);
-        };
-        std::array<bool,rd::kAuthoredMaterialNames.size()> materials{};
-        decltype(materials) opacity_materials{};
-        bool procedural_two_sided=false;
-        for(const auto &source:scene->instances)
-        {
-            if(!rd::IsStaticShadowCaster(source)) continue;
-            const auto material=MaterialOrdinal(source);
-            auto canonical=source; canonical.asset_id={}; canonical.material_id={};
-            PopulateRenderInstanceIdentity(canonical);
-            Require((!source.asset_id.value || source.asset_id.value==canonical.asset_id.value) &&
-                (!source.material_id.value || source.material_id.value==canonical.material_id.value),
-                "Static shadow bake does not support noncanonical geometry or material overrides");
-            materials[material]=true;
-            // Match CaptureStaticShadowPS/HsSceneCovered's authored-opacity branch.
-            opacity_materials[material] = opacity_materials[material] ||
-                source.mesh==RenderMesh::TreeCanopy || source.mesh==RenderMesh::Grass;
-            if(!rd::IsEnvironmentMesh(source.mesh)) procedural_two_sided=true;
-        }
-        Require(std::any_of(materials.begin(),materials.end(),[](bool used) { return used; }),
-            "Static shadow bake scene contains no eligible static casters");
-        if(auto pipelines=PrepareCapturePipelines(frame->capture,impl_->config,&impl_->pipeline_cache,
-            false,materials,0,procedural_two_sided);!pipelines) return pipelines;
-        frame->pages.resize(rd::kEnvironmentMaterialNames.size()+1);
-        for(std::size_t ordinal=0;ordinal<frame->pages.size();++ordinal)
-        {
-            const GeometryPageGpu *page=ordinal==rd::kEnvironmentMaterialNames.size()?&impl_->procedural_geometry:
-                &impl_->environment_meshes[rd::EnvironmentShadowPage(static_cast<std::uint32_t>(ordinal))];
-            auto &capture=frame->pages[ordinal]; capture.bounds=page->metadata.bounds;
-            capture.vertices=page->storage.resource; capture.indices=page->storage.resource;
-            capture.vertex_allocation=page->storage.allocation; capture.index_allocation=page->storage.allocation;
-            capture.vertex_view=page->vertex_view; capture.index_view=page->index_view;
-            capture.index_count=page->index_count; capture.generation=page->generation; capture.page_slot=page->page_slot;
-            capture.complete=page->storage.resource && page->index_count;
-        }
-        StaticShadowBakeBounds bounds;
-        frame->shadow=MakeStaticShadowView(scene,
-            std::span<const LocalProbeCapturePage>(frame->pages),std::span(&light,1),edge,&bounds);
-        Require(frame->shadow.enabled,"Static shadow bake requires a valid shadow-requested directional light");
-        rd::StaticShadowArchiveDescription archive;
-        {
-            const auto &basis=frame->shadow.view.world_to_view;
-            archive.light_right={basis._11,basis._21,basis._31};
-            archive.light_up={basis._12,basis._22,basis._32};
-            archive.light_forward={basis._13,basis._23,basis._33};
-            archive.depth_minimum=bounds.minimum.z; archive.depth_maximum=bounds.maximum.z;
-            archive.layout_digest=rd::StaticShadowLayoutDigest(*scene);
-            // Runtime coverage_extents are cascade half-extents; registration divides
-            // their full width by each level's page count.
-            constexpr std::array<float,3> page_sizes{0.5625f,6.0f,20.0f};
-            for(std::size_t level=0;level<archive.levels.size();++level)
-                archive.levels[level].page_world_size=page_sizes[level];
-            auto &coarse=archive.levels.back();
-            const double side=coarse.page_world_size;
-            const double guard=side*rd::kStaticShadowPageGuard/rd::kStaticShadowPageInner;
-            const auto range=[&](float minimum,float maximum,std::int32_t &first,std::uint32_t &count) {
-                const double lo=std::floor((double(minimum)-guard)/side);
-                const double hi=std::floor((double(maximum)+guard)/side);
-                Require(std::isfinite(lo) && std::isfinite(hi) &&
-                    lo>=std::numeric_limits<std::int32_t>::min() && hi<=std::numeric_limits<std::int32_t>::max() &&
-                    hi>=lo && hi-lo+1<=std::numeric_limits<std::uint32_t>::max(),"Static shadow archive page bounds overflow");
-                first=static_cast<std::int32_t>(lo); count=static_cast<std::uint32_t>(hi-lo+1);
-            };
-            range(bounds.minimum.x,bounds.maximum.x,coarse.minimum_x,coarse.width);
-            range(bounds.minimum.y,bounds.maximum.y,coarse.minimum_y,coarse.height);
-            if(auto accepted=begin(archive);!accepted) return accepted;
-            edge=std::min(32u,std::max(coarse.width,coarse.height))*rd::kStaticShadowPageInner+2*rd::kStaticShadowPageGuard;
-        }
-        for(std::size_t index=0;index<scene->instances.size();++index)
-        {
-            const auto &source=scene->instances[index]; if(!rd::IsStaticShadowCaster(source)) continue;
-            const auto page=PageOrdinal(source); Require(frame->pages[page].complete,"Bake caster lacks complete source geometry");
-            frame->draws.push_back({static_cast<UINT>(index),MaterialOrdinal(source),{},page});
-        }
-        if (auto prepared=impl_->PrepareWorldTransportInstances(scene,owner->instances,frame->generation);!prepared)
-            return prepared;
-        D3D12_RANGE no_read{};
-        frame->static_instances=owner->instances.resource;
-        frame->static_allocation=owner->instances.allocation;
-        FillFaceConstants(frame->base,frame->shadow.view,1);
-        for(std::size_t group=0;group<frame->base.material_parameter_bases.size();++group)
-        {
-            std::array<UINT,4> bases{},masks{};
-            for(std::size_t lane=0;lane<4;++lane) if(const auto ordinal=group*4+lane;ordinal<materials.size())
-            { bases[lane]=impl_->material_parameter_bases[ordinal]; masks[lane]=impl_->material_surface_layouts[ordinal].varying_mask; }
-            frame->base.material_parameter_bases[group]={bases[0],bases[1],bases[2],bases[3]};
-            frame->base.material_varying_masks[group]={masks[0],masks[1],masks[2],masks[3]};
-        }
-        allocate(frame->constants,D3D12_HEAP_TYPE_UPLOAD,BufferDescription(kConstantsStride),D3D12_RESOURCE_STATE_GENERIC_READ);
-        Native(frame->constants.resource->Map(0,&no_read,reinterpret_cast<void **>(&frame->mapped)),"Map bake constants");
-        std::memset(frame->mapped,0,kConstantsStride); std::memcpy(frame->mapped,&frame->base,sizeof(frame->base));
-        D3D12_DESCRIPTOR_HEAP_DESC heap{}; heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        heap.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE; heap.NumDescriptors=kCaptureDescriptorCount;
-        Native(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&frame->descriptors)),"Create bake descriptors");
-        const auto descriptor=[&](UINT offset) { auto h=frame->descriptors->GetCPUDescriptorHandleForHeapStart(); h.ptr+=SIZE_T(offset)*frame->stride; return h; };
-        CopyCaptureDescriptors(device,descriptor(0),impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart());
-        // Authored opacity samples read this metadata even in a depth-only shader.
-        // These private textures contain the entire mip chain, so every binding
-        // has physical base=resident MinMip=0 and no runtime feedback target.
-        // Structured null reads return uint4(0), independently of the last live frame.
-        D3D12_SHADER_RESOURCE_VIEW_DESC mip_metadata{};
-        mip_metadata.Format=DXGI_FORMAT_UNKNOWN; mip_metadata.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
-        mip_metadata.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        mip_metadata.Buffer.NumElements=kTextureFeedbackBindingCount;
-        mip_metadata.Buffer.StructureByteStride=sizeof(UINT)*4;
-        device->CreateShaderResourceView(nullptr,&mip_metadata,descriptor(kTextureFeedbackDescriptorOffset));
-        std::map<std::string,ID3D12Resource *> uploaded_textures;
-        for(std::size_t material=0;material<materials.size();++material) if(materials[material])
-            for(UINT slot=0;slot<rd::kMaterialTextureSlots;++slot)
-            {
-                const auto &id=impl_->environment_material_bindings[material].product_ids[slot];
-                if(id.empty() || !opacity_materials[material])
-                {
-                    D3D12_SHADER_RESOURCE_VIEW_DESC unused{};
-                    unused.Format=DXGI_FORMAT_BC7_UNORM_SRGB;
-                    if(!id.empty())
-                    {
-                        const auto texture=FindRendererTexture(impl_->config,MakeAssetId(id));
-                        Require(texture && texture.value<impl_->config.packed_textures.size(),
-                            "Static shadow material texture lacks its admitted descriptor");
-                        unused.Format=static_cast<DXGI_FORMAT>(impl_->config.packed_textures[texture.value].description.format);
-                    }
-                    unused.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-                    unused.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                    unused.Texture2DArray.MipLevels=unused.Texture2DArray.ArraySize=1;
-                    device->CreateShaderResourceView(nullptr,&unused,descriptor(kMaterialTextureDescriptorOffset+
-                        static_cast<UINT>(material)*rd::kMaterialTextureSlots+slot));
-                    continue;
-                }
-                auto found=uploaded_textures.find(id);
-                ID3D12Resource *texture{};
-                if(found!=uploaded_textures.end()) texture=found->second;
-                else
-                {
-                    const auto bytes=ReadProduct(impl_->config,id); const auto package=ReadRendererTexturePackage(impl_->config,id,bytes);
-                    const auto &source=package.description;
-                    D3D12_RESOURCE_DESC description{}; description.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-                    description.Width=source.width; description.Height=source.height; description.DepthOrArraySize=static_cast<UINT16>(source.array_size);
-                    description.MipLevels=static_cast<UINT16>(source.mip_count); description.Format=static_cast<DXGI_FORMAT>(source.format); description.SampleDesc.Count=1;
-                    owner->textures.emplace_back(); allocate(owner->textures.back(),D3D12_HEAP_TYPE_DEFAULT,description,D3D12_RESOURCE_STATE_COPY_DEST);
-                    texture=owner->textures.back().resource.Get();
-                    const auto count=source.array_size*source.mip_count;
-                    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count); std::vector<UINT> rows(count); std::vector<UINT64> row_sizes(count);
-                    UINT64 size{}; device->GetCopyableFootprints(&description,0,count,0,footprints.data(),rows.data(),row_sizes.data(),&size);
-                    owner->uploads.emplace_back(); auto &upload=owner->uploads.back();
-                    allocate(upload,D3D12_HEAP_TYPE_UPLOAD,BufferDescription(size),D3D12_RESOURCE_STATE_GENERIC_READ);
-                    std::byte *pixels{}; Native(upload.resource->Map(0,&no_read,reinterpret_cast<void **>(&pixels)),"Map bake full texture");
-                    for(UINT subresource=0;subresource<count;++subresource)
-                    {
-                        const auto &input=package.subresources[subresource];
-                        Require(input.row_pitch==row_sizes[subresource] && UINT64(rows[subresource])*input.row_pitch==input.bytes.size(),"Bake texture footprint mismatch");
-                        for(UINT row=0;row<rows[subresource];++row)
-                            std::memcpy(pixels+footprints[subresource].Offset+SIZE_T(row)*footprints[subresource].Footprint.RowPitch,
-                                input.bytes.data()+SIZE_T(row)*input.row_pitch,static_cast<std::size_t>(row_sizes[subresource]));
-                        D3D12_TEXTURE_COPY_LOCATION destination{}; destination.pResource=texture;
-                        destination.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; destination.SubresourceIndex=subresource;
-                        D3D12_TEXTURE_COPY_LOCATION from{}; from.pResource=upload.resource.Get(); from.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                        from.PlacedFootprint=footprints[subresource]; list->CopyTextureRegion(&destination,0,0,0,&from,nullptr);
-                    }
-                    upload.resource->Unmap(0,nullptr);
-                    transition(texture,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-                    uploaded_textures.emplace(id,texture);
-                }
-                const auto description=texture->GetDesc(); D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-                srv.Format=description.Format; srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-                srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                srv.Texture2DArray.MipLevels=description.MipLevels; srv.Texture2DArray.ArraySize=description.DepthOrArraySize;
-                device->CreateShaderResourceView(texture,&srv,descriptor(kMaterialTextureDescriptorOffset+static_cast<UINT>(material)*rd::kMaterialTextureSlots+slot));
-                for(UINT legacy=0;legacy<impl_->environment_texture_ids.size();++legacy)
-                    if(impl_->environment_texture_ids[legacy]==id)
-                        device->CreateShaderResourceView(texture,&srv,descriptor(kPostTextureDescriptorCount+
-                            kCharacterDescriptorCount+kMonsterPbrDescriptorCount+legacy));
-            }
-        D3D12_RESOURCE_DESC depth{}; depth.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D; depth.Width=depth.Height=edge;
-        depth.DepthOrArraySize=depth.MipLevels=1; depth.Format=DXGI_FORMAT_R32_TYPELESS; depth.SampleDesc.Count=1;
-        depth.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; D3D12_CLEAR_VALUE clear{}; clear.Format=DXGI_FORMAT_D32_FLOAT;
-        allocate(frame->shadow_map,D3D12_HEAP_TYPE_DEFAULT,depth,D3D12_RESOURCE_STATE_DEPTH_WRITE,&clear);
-        D3D12_DESCRIPTOR_HEAP_DESC dsv{}; dsv.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV; dsv.NumDescriptors=1;
-        Native(device->CreateDescriptorHeap(&dsv,IID_PPV_ARGS(&frame->shadow_dsv)),"Create bake DSV");
-        D3D12_DEPTH_STENCIL_VIEW_DESC view{}; view.Format=DXGI_FORMAT_D32_FLOAT; view.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;
-        const auto target=frame->shadow_dsv->GetCPUDescriptorHandleForHeapStart();
-        device->CreateDepthStencilView(frame->shadow_map.resource.Get(),&view,target);
-        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{}; UINT64 readback_bytes{};
-        device->GetCopyableFootprints(&depth,0,1,0,&footprint,nullptr,nullptr,&readback_bytes);
-        allocate(owner->readback,D3D12_HEAP_TYPE_READBACK,BufferDescription(readback_bytes),D3D12_RESOURCE_STATE_COPY_DEST);
-        D3D12_TEXTURE_COPY_LOCATION destination{}; destination.pResource=owner->readback.resource.Get();
-        destination.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; destination.PlacedFootprint=footprint;
-        D3D12_TEXTURE_COPY_LOCATION from{}; from.pResource=frame->shadow_map.resource.Get(); from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        bool first_chunk=true;
-        const auto render_chunk=[&](const LocalProbeCaptureView &projection,auto &&consume) -> Result {
-            if(!first_chunk)
-            {
-                Native(owner->allocator->Reset(),"Reset static shadow chunk allocator");
-                Native(list->Reset(owner->allocator.Get(),nullptr),"Reset static shadow chunk commands");
-                transition(frame->shadow_map.resource.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_DEPTH_WRITE);
-            }
-            FillFaceConstants(frame->base,projection,1);
-            std::memcpy(frame->mapped,&frame->base,sizeof(frame->base));
-            frame->BindPrivate(list,0);
-            // The source-base shader bypasses dynamic instances/skin/geometry records.
-            for(UINT root:{1u,2u,11u,12u,14u,16u,17u,18u,20u,25u,27u,28u,31u,35u})
-                list->SetGraphicsRootShaderResourceView(root,0);
-            list->ClearDepthStencilView(target,D3D12_CLEAR_FLAG_DEPTH,0,0,0,nullptr);
-            list->OMSetRenderTargets(0,nullptr,FALSE,&target);
-            const D3D12_VIEWPORT viewport{0,0,float(projection.edge),float(projection.edge),0,1};
-            const D3D12_RECT scissor{0,0,LONG(projection.edge),LONG(projection.edge)};
-            list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor); frame->DrawInstances(list,true);
-            transition(frame->shadow_map.resource.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_COPY_SOURCE);
-            list->CopyTextureRegion(&destination,0,0,0,&from,nullptr); Native(list->Close(),"Close static shadow bake");
-            impl_->pending_static_shadow_bake=owner;
-            if(auto submitted=impl_->SubmitResidentUtilityUpload(list,owner->allocator.Get(),owner->uploads);!submitted) return submitted;
-            impl_->pending_static_shadow_bake.reset(); first_chunk=false;
-            D3D12_RANGE read{0,static_cast<SIZE_T>(readback_bytes)}; std::byte *pixels{};
-            Native(owner->readback.resource->Map(0,&read,reinterpret_cast<void **>(&pixels)),"Read static shadow depth");
-            try
-            {
-                const auto consumed=consume(pixels+footprint.Offset,footprint.Footprint.RowPitch);
-                owner->readback.resource->Unmap(0,&no_read);
-                return consumed;
-            }
-            catch(...) { owner->readback.resource->Unmap(0,&no_read); throw; }
-        };
-        using namespace DirectX;
-        const auto light_view=XMLoadFloat4x4(&frame->shadow.view.world_to_view);
-        const auto inverse_view=XMMatrixInverse(nullptr,light_view);
-        std::array<float,rd::kStaticShadowPageTexels> tile;
-        // Coarse coverage is offline; finer levels retain the existing runtime cache.
-        constexpr std::uint32_t level=2;
-        {
-            const auto &description=archive.levels[level];
-            for(std::uint64_t y=0;y<description.height;y+=32)
-                for(std::uint64_t x=0;x<description.width;x+=32)
-                {
-                    const auto columns=static_cast<UINT>(std::min<std::uint64_t>(32,description.width-x));
-                    const auto rows=static_cast<UINT>(std::min<std::uint64_t>(32,description.height-y));
-                    const auto span=std::max(columns,rows);
-                    const auto page_x=std::int64_t(description.minimum_x)+static_cast<std::int64_t>(x);
-                    const auto page_y=std::int64_t(description.minimum_y)+static_cast<std::int64_t>(y);
-                    const double side=description.page_world_size;
-                    const double guard=side*rd::kStaticShadowPageGuard/rd::kStaticShadowPageInner;
-                    const float left=static_cast<float>(page_x*side-guard),right=static_cast<float>((page_x+span)*side+guard);
-                    const float bottom=static_cast<float>(page_y*side-guard),top=static_cast<float>((page_y+span)*side+guard);
-                    Require(std::isfinite(left) && std::isfinite(right) && std::isfinite(bottom) && std::isfinite(top) &&
-                        right>left && top>bottom,"Static shadow chunk projection is not representable");
-                    auto projection=frame->shadow.view;
-                    projection.edge=span*rd::kStaticShadowPageInner+2*rd::kStaticShadowPageGuard;
-                    const auto matrix=XMMatrixOrthographicOffCenterLH(left,right,bottom,top,archive.depth_maximum,archive.depth_minimum);
-                    XMStoreFloat4x4(&projection.projection,matrix);
-                    XMStoreFloat4x4(&projection.view_projection,light_view*matrix);
-                    XMFLOAT3 position;
-                    XMStoreFloat3(&position,XMVector3TransformCoord(XMVectorSet(
-                        float((double(left)+right)*.5),float((double(bottom)+top)*.5),archive.depth_minimum,1),inverse_view));
-                    projection.position={position.x,position.y,position.z};
-                    if(auto rendered=render_chunk(projection,[&](const std::byte *pixels,UINT pitch) {
-                        for(UINT local_y=0;local_y<rows;++local_y)
-                            for(UINT local_x=0;local_x<columns;++local_x)
-                            {
-                                const auto source_y=(span-1-local_y)*rd::kStaticShadowPageInner;
-                                const auto source_x=local_x*rd::kStaticShadowPageInner;
-                                for(UINT row=0;row<rd::kStaticShadowPageTile;++row)
-                                    std::memcpy(tile.data()+std::size_t(row)*rd::kStaticShadowPageTile,
-                                        pixels+std::size_t(source_y+row)*pitch+std::size_t(source_x)*sizeof(float),
-                                        rd::kStaticShadowPageTile*sizeof(float));
-                                if(auto accepted=page_sink(level,static_cast<std::int32_t>(page_x+local_x),
-                                    static_cast<std::int32_t>(page_y+local_y),tile);!accepted) return accepted;
-                            }
-                        return Result::Success();
-                    });!rendered) return rendered;
-                }
-        }
-        return Result::Success();
-    }
-    catch(const std::exception &error) { return Failure(error.what()); }
-}
 Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
     const std::shared_ptr<const StaticRenderScene> &scene, const LightView &sun,
     std::vector<std::byte> &package_bytes, std::uint32_t maximum_cube_views_per_graph, SceneProbeBakePolicy policy)

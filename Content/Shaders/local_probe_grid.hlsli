@@ -60,8 +60,8 @@ uint HsLocalProbeSubcellMask(uint3 dims,uint3 cell,uint3 sub)
     const uint4 packed=asuint(HsLocalProbeData[metadata+index/16u]);
     return (packed[(index%16u)/4u]>>(8u*(index%4u)))&255u;
 }
-void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float3 normal,
-    bool need_back,out float3 front,out float3 back)
+void HsLocalProbeGridSubcellVisibility(HsProbeGridCell c,out float corner_vis[8],
+    out float3 norm_lo,out float3 norm_hi)
 {
     // Trilinearly filter per-corner subcell reachability across the 4x4x4 subcells
     // so blocked grid pockets blend smoothly instead of snapping on 3 m subcell edges.
@@ -72,15 +72,14 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
     const float3 gf=frac(g_coord);
 
     const int3 d0=int3(g0>>2u)-int3(c.cell),d1=int3(g1>>2u)-int3(c.cell);
-    const float3 norm_lo=(1.0-gf)*float3(d0<=0)+gf*float3(d1<=0);
-    const float3 norm_hi=(1.0-gf)*float3(d0>=0)+gf*float3(d1>=0);
+    norm_lo=(1.0-gf)*float3(d0<=0)+gf*float3(d1<=0);
+    norm_hi=(1.0-gf)*float3(d0>=0)+gf*float3(d1>=0);
     const int cell_stride_y=int(c.dims.x-1u),cell_stride_z=cell_stride_y*int(c.dims.y-1u);
     const int3 address0=d0*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g0.z&3u));
     const int3 address1=d1*int3(5,5*cell_stride_y,5*cell_stride_z)+int3(0,0,int(g1.z&3u));
     const int3 shift0=d0*int3(1,2,4),shift1=d1*int3(1,2,4);
     const uint3 keep0=select(d0<0,uint3(0x55u,0x33u,0x0fu),select(d0>0,uint3(0xaau,0xccu,0xf0u),0xffu));
     const uint3 keep1=select(d1<0,uint3(0x55u,0x33u,0x0fu),select(d1>0,uint3(0xaau,0xccu,0xf0u),0xffu));
-    float corner_vis[8];
     [unroll] for(uint i=0;i<8;++i) corner_vis[i]=0.0;
 
     [unroll] for(uint s=0;s<8;++s)
@@ -101,6 +100,44 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
         [unroll] for(uint corner=0;corner<8;++corner)
             corner_vis[corner]+=(mask>>corner)&1u?s_weight:0.0;
     }
+}
+float3 HsLocalProbeGridIsotropicIrradiance(HsProbeGridCell c)
+{
+    float corner_vis[8];
+    float3 norm_lo,norm_hi;
+    HsLocalProbeGridSubcellVisibility(c,corner_vis,norm_lo,norm_hi);
+    const float iso=HsLocalProbeIsotropicBasis();
+    float3 front_unmasked=0,front=0;
+    float total=0;
+    [unroll] for(uint corner=0;corner<8;++corner)
+    {
+        const uint3 bit=(corner>>uint3(0,1,2))&1u;
+        const float3 w=lerp(1-c.fraction,c.fraction,float3(bit));
+        const float trilinear_weight=w.x*w.y*w.z;
+        if(trilinear_weight==0) continue;
+
+        const float3 nw=lerp(norm_lo,norm_hi,float3(bit));
+        const float corner_norm=nw.x*nw.y*nw.z;
+        const float vis=corner_norm>0.0?(corner_vis[corner]/corner_norm):1.0;
+        const float weight=trilinear_weight*vis;
+        const uint3 node=c.cell+bit;
+        const uint first=7u*(node.x+c.dims.x*(node.y+c.dims.y*node.z));
+        const float3 front_value=HsLocalProbeData[first].xyz*iso;
+        front_unmasked+=trilinear_weight*front_value;
+        if(weight>0.0)
+        {
+            front+=weight*front_value;
+            total+=weight;
+        }
+    }
+    return max(total>1e-5 ? front/total : front_unmasked,0);
+}
+void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float3 normal,
+    bool need_back,out float3 front,out float3 back)
+{
+    float corner_vis[8];
+    float3 norm_lo,norm_hi;
+    HsLocalProbeGridSubcellVisibility(c,corner_vis,norm_lo,norm_hi);
 
     const bool has_normal=dot(normal,normal)>0.5;
     float3 front_unmasked=0,back_unmasked=0;

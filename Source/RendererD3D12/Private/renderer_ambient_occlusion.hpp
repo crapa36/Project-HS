@@ -59,7 +59,7 @@ struct AmbientOcclusionLayout
     ViewExtent render_capacity{},ao_capacity{};
     QueueHint queue{};
     std::array<ResourceVersion, 6> guides{};
-    std::array<TextureHandle, 7> textures{};
+    std::array<TextureHandle, 8> textures{};
     std::array<std::uint32_t, 5> passes{};
     ResourceVersion resolved, contact_output;
 };

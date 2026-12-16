@@ -189,6 +189,10 @@ Result EnvironmentClusterCatalog::PrepareGpu(std::uint32_t catalog_ordinal, std:
             id = group.child_count ? prepared.children[group.first_child - child_base] : group.next_subtree;
         }
         Require(visited == prepared.groups.size(), "GPU hierarchy traversal loses a subtree");
+        std::vector<std::uint32_t> level_width(prepared.max_ancestor_steps + 1);
+        for (const auto &group : prepared.groups) ++level_width[group.ancestor_steps];
+        Require(std::ranges::max(level_width) <= HS_CLUSTER_TRAVERSAL_WIDTH,
+            "cluster hierarchy level exceeds the GPU traversal width");
         for (auto &page : prepared.pages) page.generation = generation_tag;
         output = std::move(prepared);
         return Result::Success();

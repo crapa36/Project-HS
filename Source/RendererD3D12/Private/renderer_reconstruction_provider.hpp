@@ -22,7 +22,6 @@ class ReconstructionProvider
         ViewExtent output);
     // Shared SDK configuration changes happen only after the renderer drains
     // graph work. The old provider can be configured again to restore its state.
-    void SetViewportId(std::uint32_t viewport) noexcept { viewport_id_ = viewport; }
     [[nodiscard]] Result ConfigureAfterCompletion(ViewExtent render_capacity);
     [[nodiscard]] Result ResetAfterCompletion();
     [[nodiscard]] Result Execute(ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame);
@@ -43,7 +42,6 @@ class ReconstructionProvider
   private:
     enum class Kind { None, Xess, Dlss, Fsr, DirectSr };
     Kind kind_{Kind::None};
-    std::uint32_t viewport_id_{};
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     StreamlineSession *streamline_{};
     FsrSession *fsr_{};

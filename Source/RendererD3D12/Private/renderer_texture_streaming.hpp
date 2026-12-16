@@ -39,7 +39,7 @@ struct TextureStreamId
 { return budget_constrained && desired_mip > transaction_target_mip; }
 struct TextureStreamingCapabilities
 {
-    bool tiled_resources{}, sampler_feedback{}, packed_mip_arrays{}, unified_memory{};
+    bool tiled_resources{}, packed_mip_arrays{}, unified_memory{};
 };
 // Select whole authenticated subresources under a host-payload limit. A single
 // subresource is never split because its digest authenticates the full range.
@@ -187,7 +187,7 @@ struct TextureStreamRegistration
     bool opacity_sampling{true};
     NativeResourceContract fallback_contract{};
     bool srgb_view{};
-    bool sampler_feedback{true};
+    bool mip_feedback{true};
     TextureStreamFallback fallback_mode{TextureStreamFallback::NativeTexture};
 };
 struct TextureStreamView
@@ -200,7 +200,7 @@ struct TextureStreamView
     Access access{Access::Undefined};
     bool reserved{};
     bool opacity_sampling{true};
-    bool feedback_supported{};
+    bool mip_feedback{};
     QueueHint queue{QueueHint::Direct};
 };
 struct TextureStreamingGraphBinding
@@ -227,24 +227,11 @@ inline constexpr std::uint32_t kTextureFeedbackPixelPhaseCount = 16;
 // uint4 GPU ABI, indexed by the actual material texture binding slot.
 struct TextureMipMetadata
 {
-    std::uint32_t first_mip{}, resident_min_mip{}, mip_count{}, feedback_enabled{};
+    std::uint32_t first_mip{}, resident_min_mip{}, mip_count{};
+    std::uint32_t feedback_phase_anisotropy{}; // Bits 0-7: pixel phase + 1, or 0 when off. Bits 8-15: max anisotropy.
 };
 static_assert(sizeof(TextureMipMetadata) == 16);
 
-// These are the actual producer lifecycle counters. Descriptor revision is
-// intentionally separate from publication count because fallback coarsening
-// can revise a descriptor without publishing a streamed upload.
-struct TextureStreamingStatistics
-{
-    std::uint64_t requests{}, uploads{}, publications{}, reclaims{}, revision{};
-    std::uint8_t state{};
-};
-struct TextureStreamingProductStatus
-{
-    bool registered{}, pending{}, publication_complete{};
-    std::uint64_t requests{}, uploads{}, publications{}, reclaims{}, revision{};
-    std::uint32_t actual_resident_mip{}, effective_desired_mip{}, target_mip{};
-};
 class RendererTextureStreaming
 {
   public:
@@ -286,10 +273,6 @@ class RendererTextureStreaming
     void CancelReads(RendererAssetIo &, StreamingManager &) noexcept;
     void SwapState(RendererTextureStreaming &) noexcept;
     [[nodiscard]] std::uint64_t PhysicalBytes() const noexcept;
-    [[nodiscard]] TextureStreamingStatistics Statistics(const StreamingManager &,
-        const CompletionSet &) const noexcept;
-    [[nodiscard]] TextureStreamingProductStatus ProductStatus(std::string_view logical_id,
-        const StreamingManager &, const CompletionSet &) const noexcept;
   private:
     [[nodiscard]] Result ImportViewsImpl(RenderGraphBuilder &,
         std::vector<TextureStreamingGraphBinding> &, TextureStreamingLayout *, const TextureStreamingLayout *);

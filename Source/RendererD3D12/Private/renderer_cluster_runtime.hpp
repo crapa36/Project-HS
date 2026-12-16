@@ -58,8 +58,7 @@ struct ClusterPageStream
     std::function<Result(std::span<const std::byte>, render_data::GeometryData &)> decode;
     std::uint32_t physical_slot{UINT32_MAX}, version{};
     bool pinned{}, upload_pending{}, upload_submitted{}, retiring{};
-    // Optional scene HLOD groups retain every admitted page until the next
-    // completed GPU demand snapshot withdraws the complete group.
+    // Scene HLOD pages accept demand only while their complete group is admitted.
     bool hlod_admitted{};
     std::uint64_t last_demand_epoch{};
     std::uint64_t read_bytes{};
@@ -154,8 +153,6 @@ struct ClusterViewRuntime
     // offsets match descriptors so each waited frame/catalog/phase bank agrees.
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> clear_descriptors;
 };
-// The active view bank follows OwnedView exchange. Catalogs, physical page
-// ownership and streaming remain common to all views.
 struct ClusterRuntimeState : ClusterViewRuntime
 {
     AllocationResource groups, children, clusters, representation_pages, history_zero;
@@ -164,8 +161,6 @@ struct ClusterRuntimeState : ClusterViewRuntime
     std::array<ClusterCatalogRange, kClusterRuntimeCatalogs> catalogs;
     std::vector<ClusterPageStream> streams;
     std::vector<std::size_t> streaming_order;
-    // Geometry records are shared execution scratch, so their growth tickets
-    // stay with the shared owner rather than exchanging with view histories.
     std::array<ResidencyTicket, kClusterRuntimeFrames> geometry_records_residency;
     std::array<std::uint32_t, render_data::kGeometryPageCapacity> physical_owner{}, physical_versions{};
     std::uint32_t generation{}, first_physical_slot{};

@@ -179,14 +179,13 @@ Result ScreenReflectionsSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator
         candidate.targets_ = std::move(next);
         return Result::Success();
     }
-    if (auto result = CheckFormat(device, DXGI_FORMAT_R32G32B32A32_FLOAT, true); !result) return result;
     if (auto result = CheckFormat(device, DXGI_FORMAT_R32G32B32A32_UINT, true); !result) return result;
-    if (auto result = CheckFormat(device, DXGI_FORMAT_R16G16B16A16_FLOAT, false); !result) return result;
-    if (auto result = CreateTexture(allocator, next->trace_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->raw); !result) return result;
+    if (auto result = CheckFormat(device, DXGI_FORMAT_R16G16B16A16_FLOAT, true); !result) return result;
+    if (auto result = CreateTexture(allocator, next->trace_capacity, DXGI_FORMAT_R16G16B16A16_FLOAT, next->raw); !result) return result;
     if (auto result = CreateTexture(allocator, capacity, DXGI_FORMAT_R16G16B16A16_FLOAT, next->composed); !result) return result;
     for (std::uint32_t index = 0; index < 2; ++index)
     {
-        if (auto result = CreateTexture(allocator, next->trace_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->history[index]); !result) return result;
+        if (auto result = CreateTexture(allocator, next->trace_capacity, DXGI_FORMAT_R16G16B16A16_FLOAT, next->history[index]); !result) return result;
         if (auto result = CreateTexture(allocator, next->trace_capacity, DXGI_FORMAT_R32G32B32A32_UINT, next->validation_history[index]); !result) return result;
     }
     auto levelExtent = capacity;
@@ -449,23 +448,21 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             commands->SetComputeRootShaderResourceView(SsrRootMaterial, inputs.material_parameters.resource->GetGPUVirtualAddress());
             const SsrPassConstants pass{0, inputs.ambient_visibility_enabled ? 1u : 0u, inputs.sidecar_plane_count, 0};
             commands->SetComputeRoot32BitConstants(SsrRootPass, SsrPassCount, &pass, 0);
-            if (pipeline == 1)
+            commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
+            if (pipeline == 0)
             {
                 // The reflection pyramid is closest-depth MAX in reversed Z,
                 // rebuilt after the complete opaque surface, unlike culling HZB.
-                commands->SetPipelineState(storage_ptr->pipelines[0].Get());
                 for (std::uint32_t level = 0; level < storage_ptr->hierarchy_count; level += 3)
                 {
+                    if (level) context.UavBarrier(hierarchyHandle);
                     const auto scale = 1u << level;
-                    const ViewExtent levelActive{(inputs.render_active.width + scale - 1) / scale,
-                                                 (inputs.render_active.height + scale - 1) / scale};
+                    const ViewExtent levelActive{(extent.width + scale - 1) / scale, (extent.height + scale - 1) / scale};
                     commands->SetComputeRoot32BitConstant(SsrRootPass, level, SsrPassHierarchyLevel);
                     commands->Dispatch((levelActive.width + 7) / 8, (levelActive.height + 7) / 8, 1);
-                    context.UavBarrier(hierarchyHandle);
                 }
-                commands->SetComputeRoot32BitConstant(SsrRootPass, 0, SsrPassHierarchyLevel);
+                return;
             }
-            commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
             commands->Dispatch((extent.width + 7) / 8, (extent.height + 7) / 8, 1);
         };
     };
@@ -481,21 +478,36 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
         if (capture) capture->passes[index] = graph.PassCount();
         return graph.AddPass(id, name, QueueHint::Direct);
     };
-    auto traceBinding = pass_binding(0,70,"SSRTrace");
+    auto hierarchyBinding = pass_binding(0,69,"SSRHierarchy");
+    if (!hierarchyBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained hierarchy pass is missing.");
+    auto &hierarchyPass = *hierarchyBinding;
+    if (!retained)
+    {
+#define HS_SSR_READ(name) hierarchyPass.Read(guides[SsrSrv##name], Access::ComputeRead);
+#define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = hierarchyPass.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
+        HS_SSR_HIERARCHY_READS(HS_SSR_READ)
+        HS_SSR_HIERARCHY_WRITES(HS_SSR_WRITE)
+#undef HS_SSR_READ
+#undef HS_SSR_WRITE
+    }
+    hierarchyPass.SetExecute(execute(0, active));
+    auto traceBinding = pass_binding(1,70,"SSRTrace");
     if (!traceBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained trace pass is missing.");
     auto &trace = *traceBinding;
     if (!retained)
     {
 #define HS_SSR_READ(name) trace.Read(guides[SsrSrv##name], Access::ComputeRead);
+#define HS_SSR_UAV_READ(name) trace.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = trace.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readMaterial(trace); HS_SSR_TRACE_READS(HS_SSR_READ)
+        readMaterial(trace); HS_SSR_TRACE_READS(HS_SSR_READ,HS_SSR_UAV_READ)
         if (inputs.ambient_visibility_enabled) { HS_SSR_READ(Ambient) }
         HS_SSR_TRACE_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
+#undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
     }
     trace.SetExecute(execute(1, traceActive));
-    auto temporalBinding = pass_binding(1,71,"SSRTemporal");
+    auto temporalBinding = pass_binding(2,71,"SSRTemporal");
     if (!temporalBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained temporal pass is missing.");
     auto &temporal = *temporalBinding;
     if (!retained)
@@ -511,7 +523,7 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
 #undef HS_SSR_WRITE
     }
     temporal.SetExecute(execute(2, traceActive));
-    auto spatialBinding = pass_binding(2,72,"SSRSpatialCompose");
+    auto spatialBinding = pass_binding(3,72,"SSRSpatialCompose");
     if (!spatialBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained spatial pass is missing.");
     auto &spatial = *spatialBinding;
     if (retained) composed = retained->composed;

@@ -143,9 +143,9 @@ struct D3D12Renderer::Impl::UiTextRenderer final : IDWriteTextRenderer
         ui.quads.push_back(quad);
     }
 
-    void Shape(D2D1_RECT_F rect, UINT32 rgba, float radius = 0)
+    void Shape(D2D1_RECT_F rect, UINT32 argb, float radius = 0)
     {
-        Emit({Pixels(rect), clip, rgba, 0, 0, radius * scale},
+        Emit({Pixels(rect), clip, argb, 0, 0, radius * scale},
             ui.batches.empty() ? 0 : ui.batches.back().page);
     }
 
@@ -286,7 +286,7 @@ Result D3D12Renderer::Impl::PrepareUiDraw(OwnedView &owner, std::uint32_t frame_
             const auto &a = previous[index]; const auto &b = models[index];
             if (a.kind != b.kind || a.anchor_pixels.x != b.anchor_pixels.x || a.anchor_pixels.y != b.anchor_pixels.y ||
                 a.size_pixels.x != b.size_pixels.x || a.size_pixels.y != b.size_pixels.y ||
-                a.color_rgba != b.color_rgba || a.font_pixels != b.font_pixels || a.utf8_text != b.utf8_text ||
+                a.color_argb != b.color_argb || a.font_pixels != b.font_pixels || a.utf8_text != b.utf8_text ||
                 (a.kind != UiModel::Kind::Bar && a.value != b.value))
             { bars_only = false; break; }
             if (b.kind == UiModel::Kind::Bar)
@@ -330,15 +330,15 @@ Result D3D12Renderer::Impl::PrepareUiDraw(OwnedView &owner, std::uint32_t frame_
         draw.clip = viewport_clip;
         switch (model.kind)
         {
-        case UiModel::Kind::Panel: draw.Shape(rectangle, model.color_rgba); break;
-        case UiModel::Kind::Button: draw.Shape(rectangle, model.color_rgba, 11.0f); break;
+        case UiModel::Kind::Panel: draw.Shape(rectangle, model.color_argb, 9.0f); break;
+        case UiModel::Kind::Button: draw.Shape(rectangle, model.color_argb, 11.0f); break;
         case UiModel::Kind::Bar:
         {
-            draw.Shape(rectangle, 0xb8090605u);
+            draw.Shape(rectangle, 0xb8050609u, 7.0f);
             auto filled = rectangle;
             filled.right = filled.left + element_width * std::clamp(model.value, 0.0f, 1.0f);
             const auto fill_index = ui.quads.size();
-            draw.Shape(filled, model.color_rgba);
+            draw.Shape(filled, model.color_argb, 7.0f);
             if (ui.quads.size() != fill_index) ui.bar_fill_indices[model_index] = fill_index;
             break;
         }
@@ -368,7 +368,7 @@ Result D3D12Renderer::Impl::PrepareUiDraw(OwnedView &owner, std::uint32_t frame_
                 (element_width > 0 ? element_width - inset_x : kUiWidth - model.anchor_pixels.x),
             model.anchor_pixels.y +
                 (element_height > 0 ? element_height - inset_y : font_size * 1.6f)};
-        draw.color = model.kind == UiModel::Kind::Text ? model.color_rgba : 0xffffffffu;
+        draw.color = model.kind == UiModel::Kind::Text ? model.color_argb : 0xffffffffu;
         const auto text_width = std::max(text_rectangle.right - text_rectangle.left, 1.0f);
         const auto text_height = std::max(text_rectangle.bottom - text_rectangle.top, 1.0f);
         auto &cached_layout = owner.ui.text_layouts[model_index];

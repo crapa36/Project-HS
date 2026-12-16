@@ -53,10 +53,9 @@ void AdaptiveGtaoCS(uint3 group:SV_GroupID,uint groupIndex:SV_GroupIndex)
         if(g.valid&&!anchor)
         {
             const AoGuide a=AdGtaoGuides[AdGtaoIndex(local.xy&~1u)];
-            // Match the encoded normal and depth stored by the anchor.
             compatible=a.valid&&a.position.z>0.0&&all(a.material==g.material)&&
                 abs(a.position.z-g.position.z)<=g.position.z*0.005&&
-                dot(HsDecodeSurfaceNormal(HsEncodeSurfaceNormal(a.normal)),g.normal)>=0.995;
+                dot(a.normal,g.normal)>=0.995;
         }
         if(g.valid&&(anchor||!compatible))
         {
@@ -77,6 +76,6 @@ void AdaptiveGtaoCS(uint3 group:SV_GroupID,uint groupIndex:SV_GroupIndex)
         else resolved=AdGtaoRaw[AdGtaoIndex(local.xy&~1u)];
     }
     AoRawOutput[dispatch.xy]=g.valid
-        ? float4(resolved.x,g.position.z,AoPackOct(HsEncodeSurfaceNormal(g.normal)),AoPackOct(HsEncodeSurfaceNormal(resolved.yzw)))
-        : float4(1.0,0.0,0.0,0.0);
+        ? AoPackSample(resolved.x,g.position.z,g.normal,resolved.yzw)
+        : uint2(0u,0u);
 }

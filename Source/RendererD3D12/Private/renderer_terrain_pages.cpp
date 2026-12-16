@@ -166,7 +166,7 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
                 registration.fallback_mode=TextureStreamFallback::SourceMaterial;
                 registration.fallback_first_mip=4;
                 registration.opacity_sampling=false; registration.srgb_view=plane%3==0;
-                registration.sampler_feedback=false;
+                registration.mip_feedback=false;
                 registrations.push_back(std::move(registration));
             }
             bool admitted=false;

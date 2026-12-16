@@ -66,7 +66,7 @@ struct ScreenReflectionsLayout
     std::uint32_t sidecars{};
     std::array<ResourceVersion, SsrSrvCount> guides{};
     std::array<ResourceHandle, 7> resources{};
-    std::array<std::uint32_t, 3> passes{};
+    std::array<std::uint32_t, 4> passes{};
     ResourceVersion composed;
 };
 struct ScreenReflectionsTargets;

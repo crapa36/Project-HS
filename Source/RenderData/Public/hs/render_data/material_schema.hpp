@@ -77,11 +77,10 @@ void ValidateMaterialParameterLayout(
 [[nodiscard]] std::vector<MaterialParameterDefinition> ReadMaterialParameterPackage(
     std::span<const std::byte> bytes, AssetId expected_asset_id);
 
-// Geometry catalog order; the appended detail geometries share one authored material.
-inline constexpr std::array<std::string_view, kGroundDetailVariantCount + 16> kEnvironmentMaterialNames{
+inline constexpr std::array<std::string_view, kGroundDetailVariantCount + kGrassVariantCount + 12> kEnvironmentMaterialNames{
     "trunk_0", "trunk_1", "trunk_2", "leaf_0", "leaf_1", "leaf_2",
     "rock_0", "rock_1", "rock_2", "rock_3", "grass_0", "grass_1", "grass_2", "grass_3",
-    "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
+    "grass_4", "grass_5", "grass_6", "grass_7", "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
     "ground_leaves", "twig_cluster", "fence_short",
     "shrub_low", "stump_roots", "crate_intact", "crate_broken", "barrel_intact", "barrel_broken", "cart_broken", "fence_broken", "fence_splitrail", "sack_tied", "fallen_log", "rock_mossy", "waypost", "wicker_basket", "haystack", "spent_fire", "trailing_vine", "log_fresh", "log_rotten", "pine_field", "birch_field", "meadow_ground", "meadow_water"};
 inline constexpr std::array<std::string_view, 16> kAuthoredMaterialNames{
@@ -90,7 +89,7 @@ inline constexpr std::array<std::string_view, 16> kAuthoredMaterialNames{
 inline constexpr std::uint32_t kEnvironmentGeometryLodCount = 3;
 inline constexpr std::uint32_t kTerrainMaterialOrdinal = 14;
 inline constexpr std::uint32_t kGroundDetailMaterialOrdinal = 15;
-inline constexpr std::uint32_t kGroundDetailGeometryBegin = 14;
+inline constexpr std::uint32_t kGroundDetailGeometryBegin = 10 + kGrassVariantCount;
 inline constexpr std::uint32_t kMeadowGeometryBegin = kGroundDetailGeometryBegin + kGroundDetailVariantCount;
 inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
 [[nodiscard]] constexpr bool IsEnvironmentMesh(RenderMesh mesh) noexcept
@@ -102,7 +101,7 @@ inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
     case RenderMesh::TreeTrunk: return variant % 3u;
     case RenderMesh::TreeCanopy: return 3u + variant % 3u;
     case RenderMesh::Rock: return 6u + variant % 4u;
-    case RenderMesh::Grass: return 10u + variant % 4u;
+    case RenderMesh::Grass: return 10u + variant % kGrassVariantCount;
     case RenderMesh::GroundDetail: return kGroundDetailGeometryBegin + variant % kGroundDetailVariantCount;
     case RenderMesh::MeadowSurface: return kMeadowGeometryBegin + variant % 2u;
     default: return UINT32_MAX;
@@ -114,7 +113,7 @@ inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
         ordinal < 10u ? RenderMesh::Rock : ordinal < kGroundDetailGeometryBegin ? RenderMesh::Grass : ordinal < kMeadowGeometryBegin ? RenderMesh::GroundDetail : RenderMesh::MeadowSurface;
 }
 [[nodiscard]] constexpr std::uint32_t EnvironmentGeometryMaterialOrdinal(std::size_t ordinal) noexcept
-{ return ordinal < kGroundDetailGeometryBegin ? static_cast<std::uint32_t>(ordinal) : ordinal == kMeadowGeometryBegin ? kTerrainMaterialOrdinal : kGroundDetailMaterialOrdinal; }
+{ return ordinal < 10u ? static_cast<std::uint32_t>(ordinal) : ordinal < kGroundDetailGeometryBegin ? 10u + static_cast<std::uint32_t>(ordinal - 10u) % kGrassMaterialCount : ordinal == kMeadowGeometryBegin ? kTerrainMaterialOrdinal : kGroundDetailMaterialOrdinal; }
 
 // Separate namespace/ordinals; the environment/terrain ABI above remains fixed.
 inline constexpr std::array<std::string_view, 7> kCharacterMaterialNames{
@@ -212,6 +211,11 @@ enum class EnvironmentMaterialVariant
     OpaqueSingleSided,
     MaskedTwoSided,
 };
+
+[[nodiscard]] constexpr bool EnvironmentMaterialMaskedVisibility(std::string_view name) noexcept
+{
+    return name.starts_with("leaf_");
+}
 
 enum class MaterialProgramKind : std::uint16_t
 {

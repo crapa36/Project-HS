@@ -1,10 +1,27 @@
 #include "renderer_impl.hpp"
 #include "renderer_development_catalog.hpp"
+#include <hs/jobs/task_system.hpp>
 #include <DirectXPackedVector.h>
+#include <atomic>
 #include <bit>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
 
 namespace hs
 {
+namespace
+{
+D3D12_GRAPHICS_PIPELINE_STATE_DESC LevelShadowGraphics(D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics)
+{
+    graphics.DepthStencilState.DepthEnable = FALSE;
+    graphics.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    graphics.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    graphics.RasterizerState.SlopeScaledDepthBias = 0.0f;
+    return graphics;
+}
+}
 Result D3D12Renderer::Impl::PreparePresentationGuides(const RendererConfig &candidate, ViewExtent output,
     ViewExtent capacity, const DisplayState &display, SdkPresentationOwner presentation_owner,
     PresentationGuidesCandidate &guides) const
@@ -17,44 +34,6 @@ Result D3D12Renderer::Impl::PreparePresentationGuides(const RendererConfig &cand
             if (auto resolved = ResolveRendererAsset(candidate, logical, path); !resolved) return resolved;
             return ReadBinary(path, bytes);
         }, guides);
-}
-Result D3D12Renderer::Impl::SelectTextureFeedbackShaders(const RendererConfig &request,
-    RendererConfig &selected) const
-{
-    selected = request;
-    selected.selected_texture_feedback = false;
-    if (!texture_streaming_capabilities.sampler_feedback || !texture_streaming_capabilities.tiled_resources)
-        return Result::Success();
-    // Resolve both physical variants before enabling compiled-pack selection.
-    for (const std::string_view name : kAuthoredMaterialNames)
-    {
-        const bool masked = name.starts_with("leaf_") || name.starts_with("grass_");
-        for (const std::string_view family : {"scene", "resolve", "visibility", "shadow"})
-        {
-            if (!masked && (family == "visibility" || family == "shadow")) continue;
-            const auto baseline = "render/shader/" + std::string(name) + "_" + std::string(family) + ".dxil";
-            const auto feedback = "render/shader/" + std::string(name) + "_" + std::string(family) + "_feedback.dxil";
-            if (request.packed_content)
-            {
-                if (!FindCanonicalRendererBulk(selected, baseline) || !FindCanonicalRendererBulk(selected, feedback))
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                        "Selected feedback shader or its baseline has no compiled bulk: " + feedback);
-                continue;
-            }
-            RendererAssetSource path;
-            if (auto resolved = ResolveRendererAsset(selected, feedback, path); !resolved) return resolved;
-            if (path.IsPacked())
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Loose feedback shader resolved to a packed source: " + path.Describe(feedback));
-            const auto digest = request.product_digests.find(feedback);
-            if (digest == request.product_digests.end() || !selected.product_paths.contains(baseline) ||
-                !selected.product_digests.contains(baseline))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Selected feedback shader or its baseline has no immutable product identity: " + feedback);
-        }
-    }
-    selected.selected_texture_feedback = true;
-    return Result::Success();
 }
 Result D3D12Renderer::Impl::CreateRootSignature()
 {
@@ -217,9 +196,12 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         temporal_input_range, geometry_range, surface_range,
         visibility_srv_range, visibility_uav_range, material_parameter_range,
         view_range, character_binding_range, probe_range, light_range,
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kVirtualShadowDescriptorCount, 0, kVirtualShadowRegisterSpace,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VirtualShadowGraphicsSrvCount, 0, kVirtualShadowRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kVirtualShadowDescriptorOffset - kTemporalTextureDescriptorOffset},
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, kVirtualShadowRegisterSpace,
+            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+            kVirtualShadowDescriptorOffset + kVirtualShadowDynamicUavSlot - kTemporalTextureDescriptorOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLocalProbeSrvCount, 0, kLocalProbeRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kLocalProbeDescriptorOffset - kTemporalTextureDescriptorOffset},
@@ -244,7 +226,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 32,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kTextureFeedbackDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kTextureFeedbackBindingCount, 0, 32,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 32,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kTextureFeedbackDescriptorOffset - kTemporalTextureDescriptorOffset + 1},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 32,
@@ -270,15 +252,19 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     const D3D12_DESCRIPTOR_RANGE1 hero_transparency_ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_TRANSLUCENCY_CBV_REGISTER, kLayeredTranslucencyRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE, 0},
-        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLayeredTranslucencySrvCount, HS_TRANSLUCENCY_SRV_FRONT_DEPTH, kLayeredTranslucencyRegisterSpace,
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kLayeredTranslucencySrvCount, HS_TRANSLUCENCY_SRV_MLAB_NODES, kLayeredTranslucencyRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kLayeredTranslucencyUavCount, HS_TRANSLUCENCY_UAV_MLAB_COUNT, kLayeredTranslucencyRegisterSpace,
+            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1 + kLayeredTranslucencySrvCount},
     };
     const D3D12_DESCRIPTOR_RANGE1 view_skin_ranges[]{
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 3,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 0},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 30, 3,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1}};
-    // Table 19 shares the previous-scene and view-skin bindings within the 64-DWORD limit.
+            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 31, 3,
+            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 2}};
+    // Table 19 shares the previous-scene, view-skin and contact-map bindings within the 64-DWORD limit.
     std::array<D3D12_ROOT_PARAMETER1, 37> parameters{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[0].DescriptorTable = {1, &sampler_range};
@@ -297,9 +283,9 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     parameters[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[5].DescriptorTable = {1, &texture_range};
-    parameters[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[6].Constants = {1, 0, 2};
+    parameters[6].Constants = {1, 0, 3};
     parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     for (std::uint32_t index = 0; index < 4; ++index)
     {
@@ -391,8 +377,8 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     parameters[35].Descriptor = {29, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     parameters[35].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[36].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[36].DescriptorTable = {2, hero_transparency_ranges};
-    parameters[36].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[36].DescriptorTable = {3, hero_transparency_ranges};
+    parameters[36].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     std::array<D3D12_STATIC_SAMPLER_DESC, 3> samplers{};
     samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -411,7 +397,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
-    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     samplers[2] = samplers[0];
     samplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -450,7 +436,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     return Result::Success();
 }
 
-Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
+Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config)
 {
     pipeline_cache.ClearShaderOwners();
     struct ShaderOwnerScope
@@ -458,8 +444,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         RendererPipelineCache &cache;
         ~ShaderOwnerScope() { cache.ClearShaderOwners(); }
     } shader_owner_scope{pipeline_cache};
-    RendererConfig pipeline_config;
-    if (auto selected = SelectTextureFeedbackShaders(request, pipeline_config); !selected) return selected;
     RendererAssetSource abi_source;
     if (auto resolved = ResolveRendererAsset(pipeline_config, render_data::SurfaceLayout::abi_product, abi_source);
         !resolved) return resolved;
@@ -475,6 +459,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     mesh_pipeline_pairs.clear();
     virtual_shadow_indexed_pipelines.clear();
     virtual_shadow_mesh_pipelines.clear();
+    virtual_shadow_level_indexed_pipelines.clear();
+    virtual_shadow_level_mesh_pipelines.clear();
     if (auto root = CreateRootSignature(); !root) return root;
     HRESULT result{S_OK};
 
@@ -513,6 +499,10 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         return register_shader_owner(program->product_id, bytes, true);
     };
     std::vector<std::byte> scene_vertex, visibility_vertex;
+    std::vector<std::byte> visibility_raster_vertex, cluster_visibility_raster_vertex;
+    std::vector<std::byte> visibility_raster_mesh, opaque_visibility_pixel;
+    std::vector<std::byte> masked_visibility_vertex, cluster_masked_visibility_vertex;
+    std::vector<std::byte> masked_visibility_mesh, cutout_visibility_pixel;
     std::vector<std::byte> cluster_vertex, cluster_shadow_vertex;
     std::vector<std::byte> scene_mesh;
     std::vector<std::byte> shadow_mesh;
@@ -545,10 +535,12 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     std::vector<std::byte> fresnel_shell_pixel;
     std::vector<std::byte> particle_compute;
     std::vector<std::byte> static_visibility_compute;
+    std::vector<std::byte> static_visibility_write_compute;
     std::vector<std::byte> visibility_retest_compute;
     std::vector<std::byte> depth_pyramid_reduce_compute;
     std::vector<std::byte> skin_cache_compute;
     std::vector<std::byte> skin_bounds_compute;
+    std::vector<std::byte> contact_clear, contact_project, contact_soil, contact_grass;
     std::vector<std::byte> raster_records_compute;
     std::vector<std::byte> visibility_clear_compute;
     std::vector<std::byte> visibility_count_compute;
@@ -595,11 +587,16 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
              std::pair{"fresnel_shell_vs.dxil", &fresnel_shell_vertex},
              std::pair{"fresnel_shell_ps.dxil", &fresnel_shell_pixel},
              std::pair{"particle_cs.dxil", &particle_compute},
-             std::pair{"static_visibility_sparse_v2_cs.dxil", &static_visibility_compute},
+             std::pair{"static_visibility_count_cs.dxil", &static_visibility_compute},
+             std::pair{"static_visibility_write_cs.dxil", &static_visibility_write_compute},
              std::pair{"visibility_retest_sparse_v2_cs.dxil", &visibility_retest_compute},
              std::pair{"depth_pyramid_reduce_cs.dxil", &depth_pyramid_reduce_compute},
              std::pair{"skin_cache_cs.dxil", &skin_cache_compute},
              std::pair{"skin_bounds_cs.dxil", &skin_bounds_compute},
+             std::pair{"contact_clear_cs.dxil", &contact_clear},
+             std::pair{"contact_project_cs.dxil", &contact_project},
+             std::pair{"contact_soil_cs.dxil", &contact_soil},
+             std::pair{"contact_grass_cs.dxil", &contact_grass},
              std::pair{"fullscreen_vs.dxil", &full_screen_vertex},
              std::pair{"temporal_ps.dxil", &temporal_pixel},
              std::pair{"composite_ps.dxil", &composite_pixel},
@@ -668,9 +665,11 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         if (config.surface_frontend == SurfaceFrontend::VisibilityBuffer)
         {
             for (auto [logical_id, bytes] : {
-                     std::pair{base + "_visibility.dxil", &material_visibility_pixels[i]},
+                     std::pair{render_data::EnvironmentMaterialMaskedVisibility(kAuthoredMaterialNames[i])
+                         ? base + "_visibility.dxil" : std::string{}, &material_visibility_pixels[i]},
                      std::pair{base + "_resolve.dxil", &material_resolve_compute[i]}})
             {
+                if (logical_id.empty()) continue;
                 RendererAssetSource shader_path;
                 if (auto resolved = ResolveRendererAsset(pipeline_config, logical_id, shader_path); !resolved)
                     return resolved;
@@ -689,6 +688,12 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         for (auto [name, bytes] : {
                  std::pair{"scene_current_vs.dxil", &visibility_vertex},
                  std::pair{"visibility_ps.dxil", &visibility_pixel},
+                 std::pair{"visibility_raster_vs.dxil", &visibility_raster_vertex},
+                 std::pair{"cluster_visibility_raster_vs.dxil", &cluster_visibility_raster_vertex},
+                 std::pair{"opaque_visibility_ps.dxil", &opaque_visibility_pixel},
+                 std::pair{"masked_visibility_vs.dxil", &masked_visibility_vertex},
+                 std::pair{"cluster_masked_visibility_vs.dxil", &cluster_masked_visibility_vertex},
+                 std::pair{"cutout_visibility_ps.dxil", &cutout_visibility_pixel},
                  std::pair{"surface_resolve_cs.dxil", &surface_resolve_compute},
                  std::pair{"raster_records_cs.dxil", &raster_records_compute},
                  std::pair{"visibility_clear_cs.dxil", &visibility_clear_compute},
@@ -709,50 +714,122 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
             return read;
         if (auto read = read_shader("shadow_ms.dxil", shadow_mesh); !read)
             return read;
+        if (config.surface_frontend == SurfaceFrontend::VisibilityBuffer)
+        {
+            if (auto read = read_shader("visibility_raster_ms.dxil", visibility_raster_mesh); !read)
+                return read;
+            if (auto read = read_shader("masked_visibility_ms.dxil", masked_visibility_mesh); !read)
+                return read;
+        }
         result = device.As(&mesh_device);
         if (FAILED(result)) return HResultFailure("Query mesh pipeline device", result);
     }
-    const auto create_shadow_graphics = [&](const D3D12_GRAPHICS_PIPELINE_STATE_DESC *graphics,
-                                            REFIID iid, void **output) -> HRESULT {
-        const auto created = pipeline_cache.CreateGraphics(graphics, iid, output);
-        if (FAILED(created)) return created;
-        auto virtual_graphics = *graphics;
-        virtual_graphics.RasterizerState.DepthClipEnable = TRUE;
-        virtual_graphics.RasterizerState.DepthBias = 0;
+    struct PendingShadowEntry
+    {
+        ComPtr<ID3D12PipelineState> *indexed_target{};
         ComPtr<ID3D12PipelineState> virtual_pipeline;
-        const auto virtual_created = pipeline_cache.CreateGraphics(
-            &virtual_graphics, IID_PPV_ARGS(&virtual_pipeline));
-        if (FAILED(virtual_created)) return virtual_created;
-        virtual_shadow_indexed_pipelines.insert_or_assign(
-            static_cast<ID3D12PipelineState *>(*output), std::move(virtual_pipeline));
-        return created;
+        ComPtr<ID3D12PipelineState> level_pipeline;
     };
-    const auto create_mesh_pair = [&](const D3D12_GRAPHICS_PIPELINE_STATE_DESC &graphics,
-                                     ID3D12PipelineState *indexed,
-                                     const std::vector<std::byte> &shader) -> Result {
-        if (!mesh_shader_enabled) return Result::Success();
-        MeshPipelinePair pair;
-        pair.indexed = indexed;
-        const auto created = pipeline_cache.CreateMesh(mesh_device.Get(), graphics,
-            {shader.data(), shader.size()}, pair.mesh.ReleaseAndGetAddressOf());
-        if (FAILED(created)) return HResultFailure("Create mesh frontend PSO", created);
-        if (virtual_shadow_indexed_pipelines.contains(indexed))
-        {
+    struct PendingMeshEntry
+    {
+        ComPtr<ID3D12PipelineState> *indexed_target{};
+        std::size_t shadow_entry{SIZE_MAX};
+        ComPtr<ID3D12PipelineState> mesh;
+        ComPtr<ID3D12PipelineState> virtual_mesh;
+        ComPtr<ID3D12PipelineState> level_mesh;
+    };
+    std::deque<PendingShadowEntry> pending_shadows;
+    std::deque<PendingMeshEntry> pending_meshes;
+    std::vector<std::pair<ComPtr<ID3D12PipelineState> *, const ComPtr<ID3D12PipelineState> *>> pso_aliases;
+    std::vector<std::function<Result()>> pso_jobs;
+    std::vector<std::function<Result()>> heavy_gbv_jobs;
+    std::atomic<bool> post_pso_failed{false};
+    auto &heavy_queue = config.gpu_validation ? heavy_gbv_jobs : pso_jobs;
+
+    const auto enqueue_graphics = [&](std::vector<std::function<Result()>> &queue,
+                                      D3D12_GRAPHICS_PIPELINE_STATE_DESC desc,
+                                      ComPtr<ID3D12PipelineState> &target,
+                                      std::string label,
+                                      bool is_post = false) {
+        queue.push_back([&, desc, target_ptr = std::addressof(target), label = std::move(label), is_post]() mutable -> Result {
+            const auto hr = pipeline_cache.CreateGraphics(&desc, __uuidof(ID3D12PipelineState),
+                reinterpret_cast<void **>(target_ptr->ReleaseAndGetAddressOf()));
+            if (FAILED(hr))
+            {
+                if (is_post) post_pso_failed.store(true, std::memory_order_relaxed);
+                return HResultFailure(label, hr);
+            }
+            return Result::Success();
+        });
+    };
+    const auto enqueue_compute = [&](std::vector<std::function<Result()>> &queue,
+                                     D3D12_COMPUTE_PIPELINE_STATE_DESC desc,
+                                     ComPtr<ID3D12PipelineState> &target,
+                                     std::string label) {
+        queue.push_back([&, desc, target_ptr = std::addressof(target), label = std::move(label)]() mutable -> Result {
+            const auto hr = pipeline_cache.CreateCompute(&desc, __uuidof(ID3D12PipelineState),
+                reinterpret_cast<void **>(target_ptr->ReleaseAndGetAddressOf()));
+            if (FAILED(hr)) return HResultFailure(label, hr);
+            return Result::Success();
+        });
+    };
+    const auto enqueue_shadow_graphics = [&](D3D12_GRAPHICS_PIPELINE_STATE_DESC graphics,
+                                             ComPtr<ID3D12PipelineState> &target,
+                                             std::string label) -> std::size_t {
+        const auto entry_index = pending_shadows.size();
+        pending_shadows.push_back(PendingShadowEntry{std::addressof(target), {}, {}});
+        auto *entry = &pending_shadows.back();
+        pso_jobs.push_back([&, graphics, entry, target_ptr = std::addressof(target), label = std::move(label)]() mutable -> Result {
+            const auto created = pipeline_cache.CreateGraphics(&graphics, __uuidof(ID3D12PipelineState),
+                reinterpret_cast<void **>(target_ptr->ReleaseAndGetAddressOf()));
+            if (FAILED(created)) return HResultFailure(label, created);
             auto virtual_graphics = graphics;
             virtual_graphics.RasterizerState.DepthClipEnable = TRUE;
             virtual_graphics.RasterizerState.DepthBias = 0;
-            ComPtr<ID3D12PipelineState> virtual_pipeline;
-            const auto virtual_created = pipeline_cache.CreateMesh(mesh_device.Get(), virtual_graphics,
-                {shader.data(), shader.size()}, virtual_pipeline.ReleaseAndGetAddressOf());
-            if (FAILED(virtual_created))
-                return HResultFailure("Create virtual shadow mesh frontend PSO", virtual_created);
-            virtual_shadow_mesh_pipelines.insert_or_assign(indexed, std::move(virtual_pipeline));
-        }
-        mesh_pipeline_pairs.push_back(std::move(pair));
-        return Result::Success();
+            const auto virtual_created = pipeline_cache.CreateGraphics(
+                &virtual_graphics, __uuidof(ID3D12PipelineState),
+                reinterpret_cast<void **>(entry->virtual_pipeline.ReleaseAndGetAddressOf()));
+            if (FAILED(virtual_created)) return HResultFailure(label + " (virtual)", virtual_created);
+            const auto level_graphics = LevelShadowGraphics(virtual_graphics);
+            const auto level_created = pipeline_cache.CreateGraphics(
+                &level_graphics, __uuidof(ID3D12PipelineState),
+                reinterpret_cast<void **>(entry->level_pipeline.ReleaseAndGetAddressOf()));
+            if (FAILED(level_created)) return HResultFailure(label + " (level)", level_created);
+            return Result::Success();
+        });
+        return entry_index;
+    };
+    const auto enqueue_mesh_pair = [&](const D3D12_GRAPHICS_PIPELINE_STATE_DESC &graphics,
+                                       ComPtr<ID3D12PipelineState> &indexed,
+                                       const std::vector<std::byte> &shader,
+                                       std::size_t shadow_entry = SIZE_MAX) {
+        if (!mesh_shader_enabled) return;
+        pending_meshes.push_back(PendingMeshEntry{std::addressof(indexed), shadow_entry, {}, {}, {}});
+        auto *entry = &pending_meshes.back();
+        pso_jobs.push_back([&, graphics, entry, shader_ptr = std::addressof(shader), shadow_entry]() mutable -> Result {
+            const auto created = pipeline_cache.CreateMesh(mesh_device.Get(), graphics,
+                {shader_ptr->data(), shader_ptr->size()}, entry->mesh.ReleaseAndGetAddressOf());
+            if (FAILED(created)) return HResultFailure("Create mesh frontend PSO", created);
+            if (shadow_entry != SIZE_MAX)
+            {
+                auto virtual_graphics = graphics;
+                virtual_graphics.RasterizerState.DepthClipEnable = TRUE;
+                virtual_graphics.RasterizerState.DepthBias = 0;
+                const auto virtual_created = pipeline_cache.CreateMesh(mesh_device.Get(), virtual_graphics,
+                    {shader_ptr->data(), shader_ptr->size()}, entry->virtual_mesh.ReleaseAndGetAddressOf());
+                if (FAILED(virtual_created))
+                    return HResultFailure("Create virtual shadow mesh frontend PSO", virtual_created);
+                const auto level_graphics = LevelShadowGraphics(virtual_graphics);
+                const auto level_created = pipeline_cache.CreateMesh(mesh_device.Get(), level_graphics,
+                    {shader_ptr->data(), shader_ptr->size()}, entry->level_mesh.ReleaseAndGetAddressOf());
+                if (FAILED(level_created))
+                    return HResultFailure("Create virtual shadow level mesh frontend PSO", level_created);
+            }
+            return Result::Success();
+        });
     };
 
-    constexpr D3D12_INPUT_ELEMENT_DESC input_layout[] = {
+    static constexpr D3D12_INPUT_ELEMENT_DESC input_layout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
          0},
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12,
@@ -802,14 +879,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     if (config.surface_frontend == SurfaceFrontend::CompactDeferred)
     {
         scene.PS = {scene_pixel.data(), scene_pixel.size()};
-        result = pipeline_cache.CreateGraphics(&scene, IID_PPV_ARGS(&scene_pipeline));
-        if (FAILED(result))
-        {
-            return HResultFailure("Create scene PSO", result);
-        }
-        if (auto created = create_mesh_pair(scene, scene_pipeline.Get(), scene_mesh); !created)
-            return created;
-
+        enqueue_graphics(pso_jobs, scene, scene_pipeline, "Create scene PSO");
+        enqueue_mesh_pair(scene, scene_pipeline, scene_mesh);
     }
 
     auto shadow_state = scene;
@@ -823,24 +894,21 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     shadow_state.RasterizerState.DepthBias = -800;
     // Casters beyond the directional near plane can still shadow receivers inside it.
     shadow_state.RasterizerState.DepthClipEnable = FALSE;
-    shadow_state.RasterizerState.SlopeScaledDepthBias = -1.5f;
-    result = create_shadow_graphics(&shadow_state, IID_PPV_ARGS(&shadow_pipeline));
-    if (FAILED(result))
+    shadow_state.RasterizerState.SlopeScaledDepthBias = -HS_SHADOW_SLOPE_BIAS;
     {
-        return HResultFailure("Create shadow PSO", result);
+        const auto s_idx = enqueue_shadow_graphics(shadow_state, shadow_pipeline, "Create shadow PSO");
+        enqueue_mesh_pair(shadow_state, shadow_pipeline, shadow_mesh, s_idx);
     }
-    if (auto created = create_mesh_pair(shadow_state, shadow_pipeline.Get(), shadow_mesh); !created)
-        return created;
 
     auto environment_shadow = shadow_state;
     environment_shadow.PS = {environment_opaque_shadow_pixel.data(),
                              environment_opaque_shadow_pixel.size()};
     environment_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
-    result = create_shadow_graphics(
-        &environment_shadow, IID_PPV_ARGS(&environment_opaque_shadow_pipeline));
-    if (FAILED(result)) return HResultFailure("Create opaque environment shadow PSO", result);
-    if (auto created = create_mesh_pair(environment_shadow,
-            environment_opaque_shadow_pipeline.Get(), shadow_mesh); !created) return created;
+    {
+        const auto s_idx = enqueue_shadow_graphics(environment_shadow, environment_opaque_shadow_pipeline,
+            "Create opaque environment shadow PSO");
+        enqueue_mesh_pair(environment_shadow, environment_opaque_shadow_pipeline, shadow_mesh, s_idx);
+    }
     for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
     {
         const std::string_view name = kAuthoredMaterialNames[i];
@@ -848,53 +916,53 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
         {
             // Cluster/HLOD mesh draws select by material; opaque materials
             // share the existing depth-only PSO and its mesh frontend pair.
-            environment_material_shadow_pipelines[i] = environment_opaque_shadow_pipeline;
+            pso_aliases.push_back({std::addressof(environment_material_shadow_pipelines[i]),
+                std::addressof(environment_opaque_shadow_pipeline)});
             continue;
         }
         auto material_shadow = environment_shadow;
         const bool rock = name.starts_with("rock_");
+        const bool grass = name.starts_with("grass_");
         material_shadow.RasterizerState.CullMode = rock ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_NONE;
-        material_shadow.PS = rock
+        if (grass) material_shadow.RasterizerState.SlopeScaledDepthBias = 0.0f;
+        material_shadow.PS = (rock || grass)
             ? D3D12_SHADER_BYTECODE{environment_opaque_shadow_pixel.data(), environment_opaque_shadow_pixel.size()}
             : D3D12_SHADER_BYTECODE{material_shadow_pixels[i].data(), material_shadow_pixels[i].size()};
-        result = create_shadow_graphics(
-            &material_shadow, IID_PPV_ARGS(&environment_material_shadow_pipelines[i]));
-        if (FAILED(result))
-            return HResultFailure("Create " + std::string(name) + " shadow PSO", result);
-        if (auto created = create_mesh_pair(material_shadow,
-                environment_material_shadow_pipelines[i].Get(), shadow_mesh); !created)
-            return created;
+        const auto s_idx = enqueue_shadow_graphics(material_shadow, environment_material_shadow_pipelines[i],
+            "Create " + std::string(name) + " shadow PSO");
+        enqueue_mesh_pair(material_shadow, environment_material_shadow_pipelines[i], shadow_mesh, s_idx);
     }
     for (std::size_t i = 0; i < cluster_shadow_pipelines.size(); ++i)
     {
         const std::string_view name = kAuthoredMaterialNames[i];
-        const bool masked = name.starts_with("leaf_") || name.starts_with("grass_");
+        const bool leaf = name.starts_with("leaf_");
+        const bool grass = name.starts_with("grass_");
         auto cluster_shadow = environment_shadow;
         cluster_shadow.VS = {cluster_shadow_vertex.data(), cluster_shadow_vertex.size()};
         cluster_shadow.InputLayout = {};
-        cluster_shadow.RasterizerState.CullMode = masked ? D3D12_CULL_MODE_NONE :
+        cluster_shadow.RasterizerState.CullMode = (leaf || grass) ? D3D12_CULL_MODE_NONE :
             name.starts_with("rock_") ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK;
-        const auto &pixel = masked ? material_shadow_pixels[i] : environment_opaque_shadow_pixel;
+        if (grass) cluster_shadow.RasterizerState.SlopeScaledDepthBias = 0.0f;
+        const auto &pixel = leaf ? material_shadow_pixels[i] : environment_opaque_shadow_pixel;
         cluster_shadow.PS = {pixel.data(), pixel.size()};
-        result = create_shadow_graphics(&cluster_shadow, IID_PPV_ARGS(&cluster_shadow_pipelines[i]));
-        if (FAILED(result)) return HResultFailure("Create cluster shadow PSO", result);
+        enqueue_shadow_graphics(cluster_shadow, cluster_shadow_pipelines[i], "Create cluster shadow PSO");
     }
     auto hero_shadow = environment_shadow;
     // CharacterShadowPS retains two-sided translucent shadow coverage.
     hero_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     hero_shadow.PS = {hero_shadow_pixel.data(), hero_shadow_pixel.size()};
-    result = create_shadow_graphics(&hero_shadow, IID_PPV_ARGS(&hero_shadow_pipeline));
-    if (FAILED(result)) return HResultFailure("Create hero shadow PSO", result);
-    if (auto created = create_mesh_pair(hero_shadow, hero_shadow_pipeline.Get(), shadow_mesh); !created) return created;
+    {
+        const auto s_idx = enqueue_shadow_graphics(hero_shadow, hero_shadow_pipeline, "Create hero shadow PSO");
+        enqueue_mesh_pair(hero_shadow, hero_shadow_pipeline, shadow_mesh, s_idx);
+    }
     if (config.surface_frontend == SurfaceFrontend::CompactDeferred)
     {
         auto hero_scene = scene;
         // CharacterScenePS discards backfaces; cull them before pixel shading.
         hero_scene.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
         hero_scene.PS = {hero_scene_pixel.data(), hero_scene_pixel.size()};
-        result = pipeline_cache.CreateGraphics(&hero_scene, IID_PPV_ARGS(&hero_scene_pipeline));
-        if (FAILED(result)) return HResultFailure("Create hero surface PSO", result);
-        if (auto created = create_mesh_pair(hero_scene, hero_scene_pipeline.Get(), scene_mesh); !created) return created;
+        enqueue_graphics(pso_jobs, hero_scene, hero_scene_pipeline, "Create hero surface PSO");
+        enqueue_mesh_pair(hero_scene, hero_scene_pipeline, scene_mesh);
         for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
         {
             const std::string_view name = kAuthoredMaterialNames[i];
@@ -903,19 +971,14 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
             material_scene.RasterizerState.CullMode = masked
                 ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
             material_scene.PS = {material_scene_pixels[i].data(), material_scene_pixels[i].size()};
-            result = pipeline_cache.CreateGraphics(
-                &material_scene, IID_PPV_ARGS(&environment_material_scene_pipelines[i]));
-            if (FAILED(result))
-                return HResultFailure("Create " + std::string(name) + " scene PSO", result);
-            if (auto created = create_mesh_pair(material_scene,
-                    environment_material_scene_pipelines[i].Get(), scene_mesh); !created)
-                return created;
+            enqueue_graphics(pso_jobs, material_scene, environment_material_scene_pipelines[i],
+                "Create " + std::string(name) + " scene PSO");
+            enqueue_mesh_pair(material_scene, environment_material_scene_pipelines[i], scene_mesh);
             if (i < cluster_scene_pipelines.size())
             {
                 material_scene.VS = {cluster_vertex.data(), cluster_vertex.size()};
                 material_scene.InputLayout = {};
-                result = pipeline_cache.CreateGraphics(&material_scene, IID_PPV_ARGS(&cluster_scene_pipelines[i]));
-                if (FAILED(result)) return HResultFailure("Create cluster surface PSO", result);
+                enqueue_graphics(pso_jobs, material_scene, cluster_scene_pipelines[i], "Create cluster surface PSO");
             }
         }
     }
@@ -936,42 +999,78 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
             D3D12_COLOR_WRITE_ENABLE_ALL;
         visibility.BlendState.RenderTarget[1].RenderTargetWriteMask =
             D3D12_COLOR_WRITE_ENABLE_ALL;
-        result = pipeline_cache.CreateGraphics(
-            &visibility, IID_PPV_ARGS(&visibility_pipeline));
-        if (FAILED(result)) return HResultFailure("Create visibility PSO", result);
-        if (auto created = create_mesh_pair(visibility, visibility_pipeline.Get(), scene_mesh);
-            !created)
-            return created;
+        enqueue_graphics(pso_jobs, visibility, visibility_pipeline, "Create visibility PSO");
+        enqueue_mesh_pair(visibility, visibility_pipeline, scene_mesh);
         auto hero_visibility = visibility;
-        hero_visibility.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        hero_visibility.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
         hero_visibility.PS = {hero_visibility_pixel.data(), hero_visibility_pixel.size()};
-        result = pipeline_cache.CreateGraphics(&hero_visibility, IID_PPV_ARGS(&hero_visibility_pipeline));
-        if (FAILED(result)) return HResultFailure("Create hero visibility PSO", result);
-        if (auto created = create_mesh_pair(hero_visibility, hero_visibility_pipeline.Get(), scene_mesh); !created) return created;
+        enqueue_graphics(pso_jobs, hero_visibility, hero_visibility_pipeline, "Create hero visibility PSO");
+        enqueue_mesh_pair(hero_visibility, hero_visibility_pipeline, scene_mesh);
+
+        auto opaque_visibility = visibility;
+        opaque_visibility.VS = {visibility_raster_vertex.data(), visibility_raster_vertex.size()};
+        opaque_visibility.PS = {opaque_visibility_pixel.data(), opaque_visibility_pixel.size()};
+        enqueue_graphics(pso_jobs, opaque_visibility, opaque_visibility_pipeline, "Create opaque visibility PSO");
+        enqueue_mesh_pair(opaque_visibility, opaque_visibility_pipeline, visibility_raster_mesh);
+        opaque_visibility.VS = {cluster_visibility_raster_vertex.data(), cluster_visibility_raster_vertex.size()};
+        opaque_visibility.InputLayout = {};
+        enqueue_graphics(pso_jobs, opaque_visibility, cluster_opaque_visibility_pipeline,
+            "Create cluster opaque visibility PSO");
+        opaque_visibility.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        enqueue_graphics(pso_jobs, opaque_visibility, cluster_opaque_two_sided_visibility_pipeline,
+            "Create cluster two-sided opaque visibility PSO");
+        opaque_visibility.VS = {visibility_raster_vertex.data(), visibility_raster_vertex.size()};
+        opaque_visibility.InputLayout = visibility.InputLayout;
+        enqueue_graphics(pso_jobs, opaque_visibility, opaque_two_sided_visibility_pipeline,
+            "Create two-sided opaque visibility PSO");
+        enqueue_mesh_pair(opaque_visibility, opaque_two_sided_visibility_pipeline, visibility_raster_mesh);
+        auto masked_visibility = visibility;
+        masked_visibility.VS = {masked_visibility_vertex.data(), masked_visibility_vertex.size()};
+        masked_visibility.PS = {cutout_visibility_pixel.data(), cutout_visibility_pixel.size()};
+        enqueue_graphics(pso_jobs, masked_visibility, cutout_visibility_pipeline, "Create cutout visibility PSO");
+        enqueue_mesh_pair(masked_visibility, cutout_visibility_pipeline, masked_visibility_mesh);
+        auto cluster_masked_visibility = masked_visibility;
+        cluster_masked_visibility.VS = {cluster_masked_visibility_vertex.data(), cluster_masked_visibility_vertex.size()};
+        cluster_masked_visibility.InputLayout = {};
+        enqueue_graphics(pso_jobs, cluster_masked_visibility, cluster_cutout_visibility_pipeline,
+            "Create cluster cutout visibility PSO");
+        masked_visibility.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        cluster_masked_visibility.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
 
         for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
         {
             const std::string_view name = kAuthoredMaterialNames[i];
-            const bool masked = name.starts_with("leaf_") || name.starts_with("grass_");
-            auto material_visibility = visibility;
-            material_visibility.RasterizerState.CullMode = masked
-                ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
+            if (name.starts_with("grass_"))
+            {
+                pso_aliases.push_back({std::addressof(environment_material_visibility_pipelines[i]),
+                    std::addressof(opaque_two_sided_visibility_pipeline)});
+                if (i < cluster_visibility_pipelines.size())
+                    pso_aliases.push_back({std::addressof(cluster_visibility_pipelines[i]),
+                        std::addressof(cluster_opaque_two_sided_visibility_pipeline)});
+                continue;
+            }
+            if (!render_data::EnvironmentMaterialMaskedVisibility(name))
+            {
+                const bool cutout = name.starts_with("trunk_");
+                pso_aliases.push_back({std::addressof(environment_material_visibility_pipelines[i]),
+                    cutout ? std::addressof(cutout_visibility_pipeline) : std::addressof(opaque_visibility_pipeline)});
+                if (i < cluster_visibility_pipelines.size())
+                    pso_aliases.push_back({std::addressof(cluster_visibility_pipelines[i]),
+                        cutout ? std::addressof(cluster_cutout_visibility_pipeline) : std::addressof(cluster_opaque_visibility_pipeline)});
+                continue;
+            }
+            auto material_visibility = masked_visibility;
             material_visibility.PS = {material_visibility_pixels[i].data(),
                                       material_visibility_pixels[i].size()};
-            result = pipeline_cache.CreateGraphics(
-                &material_visibility,
-                IID_PPV_ARGS(&environment_material_visibility_pipelines[i]));
-            if (FAILED(result))
-                return HResultFailure("Create " + std::string(name) + " visibility PSO", result);
-            if (auto created = create_mesh_pair(material_visibility,
-                    environment_material_visibility_pipelines[i].Get(), scene_mesh); !created)
-                return created;
+            enqueue_graphics(pso_jobs, material_visibility, environment_material_visibility_pipelines[i],
+                "Create " + std::string(name) + " visibility PSO");
+            enqueue_mesh_pair(material_visibility, environment_material_visibility_pipelines[i], masked_visibility_mesh);
             if (i < cluster_visibility_pipelines.size())
             {
-                material_visibility.VS = {cluster_vertex.data(), cluster_vertex.size()};
+                material_visibility.VS = cluster_masked_visibility.VS;
                 material_visibility.InputLayout = {};
-                result = pipeline_cache.CreateGraphics(&material_visibility, IID_PPV_ARGS(&cluster_visibility_pipelines[i]));
-                if (FAILED(result)) return HResultFailure("Create cluster visibility PSO", result);
+                enqueue_graphics(pso_jobs, material_visibility, cluster_visibility_pipelines[i],
+                    "Create cluster visibility PSO");
             }
         }
     }
@@ -1003,36 +1102,21 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     particle.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
     std::fill(std::begin(particle.RTVFormats) + 2, std::end(particle.RTVFormats),
               DXGI_FORMAT_UNKNOWN);
-    result = pipeline_cache.CreateGraphics(&particle, IID_PPV_ARGS(&particle_pipeline));
-    if (FAILED(result))
-    {
-        return HResultFailure("Create particle PSO", result);
-    }
+    enqueue_graphics(pso_jobs, particle, particle_pipeline, "Create particle PSO");
 
     auto particle_mesh = particle;
     particle_mesh.PS = {particle_mesh_pixel.data(), particle_mesh_pixel.size()};
-    result = pipeline_cache.CreateGraphics(&particle_mesh, IID_PPV_ARGS(&particle_mesh_pipeline));
-    if (FAILED(result)) return HResultFailure("Create particle mesh PSO", result);
+    enqueue_graphics(pso_jobs, particle_mesh, particle_mesh_pipeline, "Create particle mesh PSO");
 
     auto ground_ring = particle;
     ground_ring.VS = {ground_ring_vertex.data(), ground_ring_vertex.size()};
     ground_ring.PS = {particle_ground_pixel.data(), particle_ground_pixel.size()};
-    result = pipeline_cache.CreateGraphics(&ground_ring,
-                                                 IID_PPV_ARGS(&ground_ring_pipeline));
-    if (FAILED(result))
-    {
-        return HResultFailure("Create ground ring PSO", result);
-    }
+    enqueue_graphics(pso_jobs, ground_ring, ground_ring_pipeline, "Create ground ring PSO");
 
     auto owner_mesh = particle;
     owner_mesh.VS = {owner_mesh_vertex.data(), owner_mesh_vertex.size()};
     owner_mesh.PS = {owner_mesh_pixel.data(), owner_mesh_pixel.size()};
-    result = pipeline_cache.CreateGraphics(&owner_mesh,
-                                                 IID_PPV_ARGS(&owner_mesh_pipeline));
-    if (FAILED(result))
-    {
-        return HResultFailure("Create owner mesh PSO", result);
-    }
+    enqueue_graphics(pso_jobs, owner_mesh, owner_mesh_pipeline, "Create owner mesh PSO");
 
     auto vfx_sprite_oit = particle;
     vfx_sprite_oit.VS = {vfx_flash_vertex.data(), vfx_flash_vertex.size()};
@@ -1040,8 +1124,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     vfx_sprite_oit.DepthStencilState.DepthEnable = FALSE;
     vfx_sprite_oit.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     // Transparent pass binds the shared DSV; soft depth uses the G-buffer position.
-    result = pipeline_cache.CreateGraphics(&vfx_sprite_oit, IID_PPV_ARGS(&vfx_sprite_oit_pipeline));
-    if (FAILED(result)) return HResultFailure("Create VFX sprite OIT PSO", result);
+    enqueue_graphics(pso_jobs, vfx_sprite_oit, vfx_sprite_oit_pipeline, "Create VFX sprite OIT PSO");
 
     auto vfx_flash = scene;
     vfx_flash.VS = {vfx_flash_vertex.data(), vfx_flash_vertex.size()};
@@ -1062,153 +1145,66 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     std::fill(std::begin(vfx_flash.RTVFormats), std::end(vfx_flash.RTVFormats),
               DXGI_FORMAT_UNKNOWN);
     vfx_flash.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    result = pipeline_cache.CreateGraphics(&vfx_flash,
-                                                 IID_PPV_ARGS(&vfx_flash_pipeline));
-    if (FAILED(result)) return HResultFailure("Create VFX flash PSO", result);
+    enqueue_graphics(pso_jobs, vfx_flash, vfx_flash_pipeline, "Create VFX flash PSO");
 
     auto ground_add = vfx_flash;
     ground_add.VS = {ground_ring_vertex.data(), ground_ring_vertex.size()};
     ground_add.PS = {ground_add_pixel.data(), ground_add_pixel.size()};
     ground_add.DepthStencilState.DepthEnable = TRUE;
     ground_add.DSVFormat = kDepthFormat;
-    result = pipeline_cache.CreateGraphics(&ground_add,
-                                                 IID_PPV_ARGS(&ground_add_pipeline));
-    if (FAILED(result)) return HResultFailure("Create additive ground PSO", result);
+    enqueue_graphics(pso_jobs, ground_add, ground_add_pipeline, "Create additive ground PSO");
 
     auto distortion = vfx_flash;
     distortion.VS = {vfx_distortion_vertex.data(), vfx_distortion_vertex.size()};
     distortion.PS = {vfx_distortion_pixel.data(), vfx_distortion_pixel.size()};
-    result = pipeline_cache.CreateGraphics(&distortion, IID_PPV_ARGS(&vfx_distortion_pipeline));
-    if (FAILED(result)) return HResultFailure("Create VFX distortion PSO", result);
+    enqueue_graphics(pso_jobs, distortion, vfx_distortion_pipeline, "Create VFX distortion PSO");
 
     auto slime = particle;
     slime.VS = scene.VS;
     slime.PS = {slime_pixel.data(), slime_pixel.size()};
     slime.InputLayout = scene.InputLayout;
     slime.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
-    result = pipeline_cache.CreateGraphics(&slime, IID_PPV_ARGS(&slime_pipeline));
-    if (FAILED(result)) return HResultFailure("Create slime PSO", result);
-    if (auto created = create_mesh_pair(slime, slime_pipeline.Get(), scene_mesh); !created)
-        return created;
+    enqueue_graphics(pso_jobs, slime, slime_pipeline, "Create slime PSO");
+    enqueue_mesh_pair(slime, slime_pipeline, scene_mesh);
     slime.PS = {hero_translucent_pixel.data(), hero_translucent_pixel.size()};
     slime.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    result = pipeline_cache.CreateGraphics(&slime, IID_PPV_ARGS(&hero_translucent_pipeline));
-    if (FAILED(result)) return HResultFailure("Create hero OIT PSO", result);
-    if (auto created = create_mesh_pair(slime, hero_translucent_pipeline.Get(), scene_mesh); !created) return created;
+    enqueue_graphics(pso_jobs, slime, hero_translucent_pipeline, "Create hero OIT PSO");
+    enqueue_mesh_pair(slime, hero_translucent_pipeline, scene_mesh);
 
     auto fresnel_shell = slime;
     fresnel_shell.VS = {fresnel_shell_vertex.data(), fresnel_shell_vertex.size()};
     fresnel_shell.PS = {fresnel_shell_pixel.data(), fresnel_shell_pixel.size()};
-    result = pipeline_cache.CreateGraphics(&fresnel_shell,
-                                                 IID_PPV_ARGS(&fresnel_shell_pipeline));
-    if (FAILED(result)) return HResultFailure("Create Fresnel shell PSO", result);
+    enqueue_graphics(pso_jobs, fresnel_shell, fresnel_shell_pipeline, "Create Fresnel shell PSO");
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
     compute.pRootSignature = root_signature.Get();
     compute.CS = {particle_compute.data(), particle_compute.size()};
-    result =
-        pipeline_cache.CreateCompute(&compute, IID_PPV_ARGS(&particle_compute_pipeline));
-    if (FAILED(result))
-    {
-        return HResultFailure("Create particle compute PSO", result);
-    }
+    enqueue_compute(pso_jobs, compute, particle_compute_pipeline, "Create particle compute PSO");
     compute.CS = {static_visibility_compute.data(), static_visibility_compute.size()};
-    result = pipeline_cache.CreateCompute(
-        &compute, IID_PPV_ARGS(&static_visibility_pipeline));
-    if (FAILED(result)) return HResultFailure("Create static visibility PSO", result);
+    enqueue_compute(pso_jobs, compute, static_visibility_pipeline, "Create static visibility PSO");
+    compute.CS = {static_visibility_write_compute.data(), static_visibility_write_compute.size()};
+    enqueue_compute(pso_jobs, compute, static_visibility_write_pipeline, "Create static visibility write PSO");
     compute.CS = {visibility_retest_compute.data(), visibility_retest_compute.size()};
-    result = pipeline_cache.CreateCompute(
-        &compute, IID_PPV_ARGS(&visibility_retest_pipeline));
-    if (FAILED(result)) return HResultFailure("Create visibility retest PSO", result);
+    enqueue_compute(pso_jobs, compute, visibility_retest_pipeline, "Create visibility retest PSO");
     compute.CS = {depth_pyramid_reduce_compute.data(), depth_pyramid_reduce_compute.size()};
-    result = pipeline_cache.CreateCompute(
-        &compute, IID_PPV_ARGS(&depth_pyramid_reduce_pipeline));
-    if (FAILED(result)) return HResultFailure("Create depth pyramid reduce PSO", result);
+    enqueue_compute(pso_jobs, compute, depth_pyramid_reduce_pipeline, "Create depth pyramid reduce PSO");
     compute.CS = {skin_cache_compute.data(), skin_cache_compute.size()};
-    result = pipeline_cache.CreateCompute(&compute, IID_PPV_ARGS(&skin_cache_pipeline));
-    if (FAILED(result)) return HResultFailure("Create skin cache PSO", result);
+    enqueue_compute(pso_jobs, compute, skin_cache_pipeline, "Create skin cache PSO");
     compute.CS = {skin_bounds_compute.data(), skin_bounds_compute.size()};
-    result = pipeline_cache.CreateCompute(&compute, IID_PPV_ARGS(&skin_bounds_pipeline));
-    if (FAILED(result)) return HResultFailure("Create skin bounds PSO", result);
-    if (config.surface_frontend == SurfaceFrontend::VisibilityBuffer)
-    {
-        const auto create_visibility_compute =
-            [&](std::span<const std::byte> shader,
-                ComPtr<ID3D12PipelineState> &pipeline,
-                std::string_view label) -> Result {
-                compute.CS = {shader.data(), shader.size()};
-                const auto create_result = pipeline_cache.CreateCompute(
-                    &compute, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf()));
-                return SUCCEEDED(create_result) ? Result::Success()
-                                                : HResultFailure(
-                                                    "Create " + std::string(label) + " PSO",
-                                                    create_result);
-            };
-        if (auto created = create_visibility_compute(surface_resolve_compute,
-                surface_resolve_pipeline, "surface resolve"); !created)
-            return created;
-        if (auto created = create_visibility_compute(character_resolve_compute,
-                character_resolve_pipeline, "character surface resolve"); !created) return created;
-        for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
-        {
-            if (auto created = create_visibility_compute(material_resolve_compute[i],
-                    environment_material_resolve_pipelines[i],
-                    std::string(kAuthoredMaterialNames[i]) + " resolve"); !created)
-                return created;
-        }
-        if (auto created = create_visibility_compute(raster_records_compute,
-                raster_records_pipeline, "raster records"); !created)
-            return created;
-        if (auto created = create_visibility_compute(visibility_clear_compute,
-                visibility_clear_pipeline, "visibility clear"); !created)
-            return created;
-        if (auto created = create_visibility_compute(visibility_count_compute,
-                visibility_count_pipeline, "visibility count"); !created)
-            return created;
-        if (auto created = create_visibility_compute(visibility_prefix_compute,
-                visibility_prefix_pipeline, "visibility prefix"); !created)
-            return created;
-        if (auto created = create_visibility_compute(visibility_scatter_compute,
-                visibility_scatter_pipeline, "visibility scatter"); !created)
-            return created;
-    }
-    compute.CS = {ribbon_update.data(), ribbon_update.size()};
-    result = pipeline_cache.CreateCompute(&compute, IID_PPV_ARGS(&ribbon_update_pipeline));
-    if (FAILED(result)) return HResultFailure("Create ribbon update PSO", result);
-    compute.CS = {ribbon_args.data(), ribbon_args.size()};
-    result = pipeline_cache.CreateCompute(&compute, IID_PPV_ARGS(&ribbon_args_pipeline));
-    if (FAILED(result)) return HResultFailure("Create ribbon args PSO", result);
+    enqueue_compute(pso_jobs, compute, skin_bounds_pipeline, "Create skin bounds PSO");
+    compute.CS = {contact_clear.data(), contact_clear.size()};
+    enqueue_compute(pso_jobs, compute, contact_clear_pipeline, "Create contact clear PSO");
+    compute.CS = {contact_project.data(), contact_project.size()};
+    enqueue_compute(pso_jobs, compute, contact_project_pipeline, "Create contact project PSO");
+    compute.CS = {contact_soil.data(), contact_soil.size()};
+    enqueue_compute(pso_jobs, compute, contact_soil_pipeline, "Create contact soil PSO");
+    compute.CS = {contact_grass.data(), contact_grass.size()};
+    enqueue_compute(pso_jobs, compute, contact_grass_pipeline, "Create contact grass PSO");
 
-    auto ribbon_add = particle;
-    ribbon_add.VS = {ribbon_vs.data(), ribbon_vs.size()};
-    ribbon_add.PS = {ribbon_add_ps.data(), ribbon_add_ps.size()};
-    ribbon_add.InputLayout = {};
-    ribbon_add.BlendState.IndependentBlendEnable = FALSE;
-    ribbon_add.NumRenderTargets = 1;
-    ribbon_add.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    std::fill(std::begin(ribbon_add.RTVFormats) + 1, std::end(ribbon_add.RTVFormats),
-              DXGI_FORMAT_UNKNOWN);
-    ribbon_add.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-    result = pipeline_cache.CreateGraphics(&ribbon_add,
-                                                  IID_PPV_ARGS(&ribbon_add_pipeline));
-    if (FAILED(result)) return HResultFailure("Create ribbon add PSO", result);
-    auto ribbon_oit = ribbon_add;
-    ribbon_oit.PS = {ribbon_oit_ps.data(), ribbon_oit_ps.size()};
-    ribbon_oit.BlendState.IndependentBlendEnable = TRUE;
-    ribbon_oit.NumRenderTargets = 2;
-    ribbon_oit.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    ribbon_oit.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
-    ribbon_oit.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
-    ribbon_oit.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    ribbon_oit.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    ribbon_oit.BlendState.RenderTarget[1].SrcBlend = D3D12_BLEND_ZERO;
-    ribbon_oit.BlendState.RenderTarget[1].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
-    result = pipeline_cache.CreateGraphics(&ribbon_oit,
-                                                  IID_PPV_ARGS(&ribbon_oit_pipeline));
-    if (FAILED(result)) return HResultFailure("Create ribbon OIT PSO", result);
+    const auto &main_view = *owned_views.at(kMainRenderViewId.value);
+    const UINT active_deferred_mask =
+        static_cast<UINT>(main_view.targets.subsurface_diffuse.resource != nullptr) |
+        (static_cast<UINT>(main_view.targets.environment_specular.resource != nullptr) << 1u);
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC post{};
     post.pRootSignature = root_signature.Get();
@@ -1223,68 +1219,111 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     post.NumRenderTargets = 1;
     post.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
     post.SampleDesc = {1, 0};
-    auto create_post_pipeline = [&](std::span<const std::byte> pixel_shader,
-                                    ID3D12PipelineState **pipeline) -> Result {
-        post.PS = {pixel_shader.data(), pixel_shader.size()};
-        const auto create_result = pipeline_cache.CreateGraphics(
-            &post, IID_PPV_ARGS(pipeline));
-        if (FAILED(create_result)) (void)CountValidationErrors();
-        return SUCCEEDED(create_result) ? Result::Success()
-                                        : HResultFailure("Create post-process PSO", create_result);
-    };
+
     post.NumRenderTargets = 3;
+    post.PS = {deferred_pixel.data(), deferred_pixel.size()};
+    {
+        auto active_deferred = post;
+        for (UINT slot = 0; slot < 2; ++slot)
+            active_deferred.RTVFormats[slot + 1] = active_deferred_mask & (1u << slot)
+                ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_UNKNOWN;
+        enqueue_graphics(heavy_queue, active_deferred, deferred_pipeline[active_deferred_mask],
+            "Create post-process PSO", true);
+    }
+
+    if (config.surface_frontend == SurfaceFrontend::VisibilityBuffer)
+    {
+        const auto enqueue_visibility_compute =
+            [&](std::vector<std::function<Result()>> &queue,
+                std::span<const std::byte> shader,
+                ComPtr<ID3D12PipelineState> &pipeline,
+                std::string label) {
+                compute.CS = {shader.data(), shader.size()};
+                enqueue_compute(queue, compute, pipeline, "Create " + std::move(label) + " PSO");
+            };
+        enqueue_visibility_compute(heavy_queue, surface_resolve_compute,
+            surface_resolve_pipeline, "surface resolve");
+        enqueue_visibility_compute(heavy_queue, character_resolve_compute,
+            character_resolve_pipeline, "character surface resolve");
+        for (std::size_t i = 0; i < kAuthoredMaterialNames.size(); ++i)
+        {
+            enqueue_visibility_compute(heavy_queue, material_resolve_compute[i],
+                environment_material_resolve_pipelines[i],
+                std::string(kAuthoredMaterialNames[i]) + " resolve");
+        }
+        enqueue_visibility_compute(pso_jobs, raster_records_compute,
+            raster_records_pipeline, "raster records");
+        enqueue_visibility_compute(pso_jobs, visibility_clear_compute,
+            visibility_clear_pipeline, "visibility clear");
+        enqueue_visibility_compute(pso_jobs, visibility_count_compute,
+            visibility_count_pipeline, "visibility count");
+        enqueue_visibility_compute(pso_jobs, visibility_prefix_compute,
+            visibility_prefix_pipeline, "visibility prefix");
+        enqueue_visibility_compute(pso_jobs, visibility_scatter_compute,
+            visibility_scatter_pipeline, "visibility scatter");
+    }
+    compute.CS = {ribbon_update.data(), ribbon_update.size()};
+    enqueue_compute(pso_jobs, compute, ribbon_update_pipeline, "Create ribbon update PSO");
+    compute.CS = {ribbon_args.data(), ribbon_args.size()};
+    enqueue_compute(pso_jobs, compute, ribbon_args_pipeline, "Create ribbon args PSO");
+
+    auto ribbon_add = particle;
+    ribbon_add.VS = {ribbon_vs.data(), ribbon_vs.size()};
+    ribbon_add.PS = {ribbon_add_ps.data(), ribbon_add_ps.size()};
+    ribbon_add.InputLayout = {};
+    ribbon_add.BlendState.IndependentBlendEnable = FALSE;
+    ribbon_add.NumRenderTargets = 1;
+    ribbon_add.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    std::fill(std::begin(ribbon_add.RTVFormats) + 1, std::end(ribbon_add.RTVFormats),
+              DXGI_FORMAT_UNKNOWN);
+    ribbon_add.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    ribbon_add.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+    ribbon_add.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
+    ribbon_add.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+    enqueue_graphics(pso_jobs, ribbon_add, ribbon_add_pipeline, "Create ribbon add PSO");
+    auto ribbon_oit = ribbon_add;
+    ribbon_oit.PS = {ribbon_oit_ps.data(), ribbon_oit_ps.size()};
+    ribbon_oit.BlendState.IndependentBlendEnable = TRUE;
+    ribbon_oit.NumRenderTargets = 2;
+    ribbon_oit.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    ribbon_oit.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
+    ribbon_oit.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
+    ribbon_oit.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
+    ribbon_oit.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
+    ribbon_oit.BlendState.RenderTarget[1].SrcBlend = D3D12_BLEND_ZERO;
+    ribbon_oit.BlendState.RenderTarget[1].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+    enqueue_graphics(pso_jobs, ribbon_oit, ribbon_oit_pipeline, "Create ribbon OIT PSO");
+
     for (const UINT mask : {0u, 1u, 2u, 3u})
     {
+        if (mask == active_deferred_mask) continue;
         for (UINT slot = 0; slot < 2; ++slot)
             post.RTVFormats[slot + 1] = mask & (1u << slot)
                 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_UNKNOWN;
-        if (auto created = create_post_pipeline(deferred_pixel,
-                deferred_pipeline[mask].ReleaseAndGetAddressOf()); !created) return created;
+        enqueue_graphics(pso_jobs, post, deferred_pipeline[mask], "Create post-process PSO", true);
     }
     post.NumRenderTargets = 1;
     std::fill(std::begin(post.RTVFormats) + 1, std::end(post.RTVFormats), DXGI_FORMAT_UNKNOWN);
     for (auto [shader, pipeline] :
          std::array{
-             std::pair{std::span<const std::byte>(composite_pixel),
-                       composite_pipeline.ReleaseAndGetAddressOf()},
-             std::pair{std::span<const std::byte>(bloom_extract_pixel),
-                       bloom_extract_pipeline.ReleaseAndGetAddressOf()},
-             std::pair{std::span<const std::byte>(bloom_downsample_pixel),
-                       bloom_downsample_pipeline.ReleaseAndGetAddressOf()},
-             std::pair{std::span<const std::byte>(bloom_upsample_pixel),
-                       bloom_upsample_pipeline.ReleaseAndGetAddressOf()},
-             std::pair{std::span<const std::byte>(bloom_pixel),
-                       bloom_pipeline.ReleaseAndGetAddressOf()},
-             std::pair{std::span<const std::byte>(tone_map_pixel),
-                       tone_map_pipeline.ReleaseAndGetAddressOf()},
+             std::pair{std::span<const std::byte>(composite_pixel), std::addressof(composite_pipeline)},
+             std::pair{std::span<const std::byte>(bloom_extract_pixel), std::addressof(bloom_extract_pipeline)},
+             std::pair{std::span<const std::byte>(bloom_downsample_pixel), std::addressof(bloom_downsample_pipeline)},
+             std::pair{std::span<const std::byte>(bloom_upsample_pixel), std::addressof(bloom_upsample_pipeline)},
+             std::pair{std::span<const std::byte>(bloom_pixel), std::addressof(bloom_pipeline)},
+             std::pair{std::span<const std::byte>(tone_map_pixel), std::addressof(tone_map_pipeline)},
+             std::pair{std::span<const std::byte>(temporal_pixel), std::addressof(temporal_pipeline)},
          })
     {
-        if (auto pipeline_result = create_post_pipeline(shader, pipeline); !pipeline_result)
-        {
-            return pipeline_result;
-        }
+        post.PS = {shader.data(), shader.size()};
+        enqueue_graphics(pso_jobs, post, *pipeline, "Create post-process PSO", true);
     }
 
-    post.NumRenderTargets = 3;
-    post.RTVFormats[1] = DXGI_FORMAT_R16G16_SNORM;
-    post.RTVFormats[2] = DXGI_FORMAT_R32G32_UINT;
-    if (auto created = create_post_pipeline(temporal_pixel, temporal_pipeline.ReleaseAndGetAddressOf()); !created)
-        return created;
-    post.NumRenderTargets = 1;
-    post.RTVFormats[1] = post.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
-    if (auto pipeline_result =
-            create_post_pipeline(fxaa_pixel, fxaa_pipeline.ReleaseAndGetAddressOf());
-        !pipeline_result)
-    {
-        return pipeline_result;
-    }
-    post.RTVFormats[0] = owned_views.at(kMainRenderViewId.value)->display_state.format;
-    if (auto pipeline_result =
-            create_post_pipeline(ui_pixel, ui_pipeline.ReleaseAndGetAddressOf());
-        !pipeline_result)
-    {
-        return pipeline_result;
-    }
+    post.PS = {fxaa_pixel.data(), fxaa_pixel.size()};
+    enqueue_graphics(pso_jobs, post, fxaa_pipeline, "Create post-process PSO", true);
+    post.RTVFormats[0] = main_view.display_state.format;
+    post.PS = {ui_pixel.data(), ui_pixel.size()};
+    enqueue_graphics(pso_jobs, post, ui_pipeline, "Create post-process PSO", true);
 
     D3D12_ROOT_SIGNATURE_DESC ui_root{static_cast<UINT>(std::size(kUiDrawParameters)), kUiDrawParameters};
     ComPtr<ID3DBlob> ui_signature, ui_diagnostics;
@@ -1304,8 +1343,133 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &request)
     ui_blend.SrcBlend = ui_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
     ui_blend.DestBlend = ui_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     ui_blend.BlendOp = ui_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    if (auto created = create_post_pipeline(ui_draw_ps, ui_draw_pipeline.ReleaseAndGetAddressOf()); !created)
-        return created;
+    post.PS = {ui_draw_ps.data(), ui_draw_ps.size()};
+    enqueue_graphics(pso_jobs, post, ui_draw_pipeline, "Create post-process PSO", true);
+
+    const auto run_pso_jobs = [&](std::vector<std::function<Result()>> &jobs) -> Result {
+        if (jobs.empty()) return Result::Success();
+        auto *tasks = config.task_system;
+        if (jobs.size() > 1 && tasks)
+        {
+            std::vector<Result> results(jobs.size(), Result::Success());
+            auto group = tasks->CreateTaskGroup();
+            std::size_t submitted{};
+            bool dispatch_rejected{};
+            std::exception_ptr dispatch_exception;
+            for (; submitted < jobs.size(); ++submitted)
+            {
+                try
+                {
+                    const auto index = submitted;
+                    if (!group.Submit([&, index](std::stop_token) { results[index] = jobs[index](); }))
+                    {
+                        dispatch_rejected = true;
+                        break;
+                    }
+                }
+                catch (...) { dispatch_exception = std::current_exception(); break; }
+            }
+            Result joined = Result::Success();
+            if (submitted)
+            {
+                try { joined = group.Wait(); }
+                catch (const std::exception &error)
+                {
+                    joined = Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
+                        std::string("Join PSO creation tasks: ") + error.what());
+                }
+                catch (...)
+                {
+                    joined = Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
+                        "Join PSO creation tasks failed with an unknown exception.");
+                }
+            }
+            jobs.clear();
+            for (std::size_t i = 0; i < submitted; ++i)
+                if (!results[i]) return results[i];
+            if (dispatch_rejected)
+                return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
+                    "Submit PSO creation task rejected.");
+            if (dispatch_exception)
+            {
+                try { std::rethrow_exception(dispatch_exception); }
+                catch (const std::exception &error)
+                {
+                    return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
+                        std::string("Submit PSO creation task: ") + error.what());
+                }
+                catch (...)
+                {
+                    return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
+                        "Submit PSO creation task failed with an unknown exception.");
+                }
+            }
+            return joined;
+        }
+        for (auto &job : jobs)
+            if (auto job_result = job(); !job_result) { jobs.clear(); return job_result; }
+        jobs.clear();
+        return Result::Success();
+    };
+
+    if (auto batch_a = run_pso_jobs(pso_jobs); !batch_a)
+    {
+        if (post_pso_failed) (void)CountValidationErrors();
+        return batch_a;
+    }
+    if (!heavy_gbv_jobs.empty())
+    {
+#if defined(HS_DEVELOPMENT_TOOLS)
+        struct GbvFrontLoadScope
+        {
+            ComPtr<ID3D12DebugDevice1> debug_device;
+            D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS saved{};
+            bool active{};
+            GbvFrontLoadScope(ID3D12Device *dev, bool enable)
+            {
+                if (!enable || !dev || FAILED(dev->QueryInterface(IID_PPV_ARGS(&debug_device)))) return;
+                if (FAILED(debug_device->GetDebugParameter(
+                        D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &saved, sizeof(saved))))
+                    return;
+                auto updated = saved;
+                updated.PipelineStateCreateFlags |=
+                    D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_FRONT_LOAD_CREATE_GUARDED_VALIDATION_SHADERS;
+                active = SUCCEEDED(debug_device->SetDebugParameter(
+                    D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &updated, sizeof(updated)));
+            }
+            ~GbvFrontLoadScope()
+            {
+                if (active && debug_device)
+                    (void)debug_device->SetDebugParameter(
+                        D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &saved, sizeof(saved));
+            }
+        } front_load_scope(device.Get(), config.gpu_validation && config.task_system != nullptr);
+#endif
+        if (auto batch_b = run_pso_jobs(heavy_gbv_jobs); !batch_b)
+        {
+            if (post_pso_failed) (void)CountValidationErrors();
+            return batch_b;
+        }
+    }
+
+    for (const auto &[dst, src] : pso_aliases)
+        *dst = *src;
+    for (auto &entry : pending_shadows)
+    {
+        auto *indexed_ptr = entry.indexed_target->Get();
+        virtual_shadow_indexed_pipelines.insert_or_assign(indexed_ptr, std::move(entry.virtual_pipeline));
+        virtual_shadow_level_indexed_pipelines.insert_or_assign(indexed_ptr, std::move(entry.level_pipeline));
+    }
+    for (auto &entry : pending_meshes)
+    {
+        auto *indexed_ptr = entry.indexed_target->Get();
+        if (entry.shadow_entry != SIZE_MAX)
+        {
+            virtual_shadow_mesh_pipelines.insert_or_assign(indexed_ptr, std::move(entry.virtual_mesh));
+            virtual_shadow_level_mesh_pipelines.insert_or_assign(indexed_ptr, std::move(entry.level_mesh));
+        }
+        mesh_pipeline_pairs.push_back(MeshPipelinePair{indexed_ptr, std::move(entry.mesh)});
+    }
 
     D3D12_COMMAND_SIGNATURE_DESC signature{};
     std::array<D3D12_INDIRECT_ARGUMENT_DESC, 2> geometry_arguments{};

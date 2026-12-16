@@ -52,7 +52,7 @@ void ValidateQualityProfiles(const QualityProfiles &table)
         Require(Ratio(p.ssr_axis_ratio) && p.ssr_samples >= 1 && p.ssr_samples <= 8 &&
             p.ssr_max_steps >= 1 && p.ssr_max_steps <= 128 && p.ssr_refine_steps >= 1 && p.ssr_refine_steps <= 8);
         Require(p.froxel_stride >= 4 && p.froxel_stride <= 32 && p.froxel_slices >= 8 && p.froxel_slices <= 128 &&
-            p.hero_refraction_layers <= 4 &&
+            p.hero_refraction_layers <= 8 &&
             p.pom_max_steps >= 1 && p.pom_max_steps <= 64 && p.pom_refinement_steps >= 1 && p.pom_refinement_steps <= 8);
         Require(p.local_shadow_max_lights >= 1 && p.local_shadow_max_lights <= 64 &&
             p.local_shadow_resolution >= 64 && p.local_shadow_resolution <= 1024 &&

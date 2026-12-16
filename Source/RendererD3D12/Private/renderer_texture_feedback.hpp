@@ -4,39 +4,22 @@
 #include "../../../Content/Shaders/terrain_page_abi.hlsli"
 #include <hs/render_data/material_schema.hpp>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <span>
 
 namespace hs
 {
 inline constexpr std::uint32_t kTextureFeedbackBindingCount = static_cast<std::uint32_t>(render_data::kAuthoredMaterialNames.size() * render_data::kMaterialTextureSlots);
-inline constexpr std::uint32_t kTextureFeedbackDescriptorCount = 1 + kTextureFeedbackBindingCount;
+inline constexpr std::uint32_t kTextureFeedbackDescriptorCount = 2;
 namespace texture_feedback_detail
 {
 inline constexpr std::uint32_t kNoMipDemand = ~std::uint32_t{};
 [[nodiscard]] std::array<std::uint32_t, 2> DecodeTerrainMipRequests(std::uint32_t word) noexcept;
-// Scans one logical row only; row-pitch padding is excluded by the caller.
-[[nodiscard]] std::uint32_t MinimumRequestedMip(std::span<const std::byte> row,
-                                                std::uint32_t mip_count) noexcept;
 }
-struct TextureFeedbackGraphBinding
-{
-    ResourceVersion feedback;
-    bool opacity_sampling{true};
-};
 struct TextureFeedbackLayout
 {
-    struct Owner
-    {
-        TextureStreamId texture;
-        TextureHandle imported{};
-        std::uint32_t width{}, height{}, slices{}, mip_count{};
-        bool opacity_sampling{};
-    };
-    BufferHandle terrain_requests{};
+    BufferHandle requests{};
     ResourceVersion metadata_version{};
-    std::vector<Owner> owners;
     std::uint32_t clear_pass_index{}, decode_pass_index{};
 };
 class RendererTextureFeedback
@@ -47,24 +30,21 @@ class RendererTextureFeedback
     RendererTextureFeedback &operator=(RendererTextureFeedback &&) noexcept = default;
     RendererTextureFeedback(const RendererTextureFeedback &) = delete;
     RendererTextureFeedback &operator=(const RendererTextureFeedback &) = delete;
-    [[nodiscard]] Result Initialize(ID3D12Device *, D3D12MA::Allocator *, bool hardware,
-                                    std::uint32_t frame_count);
-    // The caller has waited this complete frame bank. Metadata and physical
-    // feedback pairs cannot change while any queue still reads that bank.
+    [[nodiscard]] Result Initialize(ID3D12Device *, D3D12MA::Allocator *, std::uint32_t frame_count);
     [[nodiscard]] Result PrepareFrame(std::uint32_t, const CompletionSet &completed,
         std::span<const TextureStreamId> material_slots, std::span<const TextureStreamId> terrain_planes, const RendererTextureStreaming &,
-        ResidencyManager &);
-    [[nodiscard]] Result WriteDescriptors(std::uint32_t, ID3D12DescriptorHeap *, ID3D12DescriptorHeap *,
+        ResidencyManager &, std::uint32_t max_anisotropy);
+    [[nodiscard]] Result WriteDescriptors(std::uint32_t, ID3D12DescriptorHeap *,
         D3D12_CPU_DESCRIPTOR_HANDLE first, D3D12_GPU_DESCRIPTOR_HANDLE gpu_first,
-        D3D12_CPU_DESCRIPTOR_HANDLE terrain_cpu, D3D12_GPU_DESCRIPTOR_HANDLE terrain_gpu, UINT stride);
+        D3D12_CPU_DESCRIPTOR_HANDLE terrain_cpu, UINT stride);
     [[nodiscard]] Result ImportMetadata(RenderGraphBuilder &, std::uint32_t frame,
         TextureFeedbackLayout &, bool restore, ResourceVersion &) const;
     [[nodiscard]] Result AddClearPass(RenderGraphBuilder &, std::uint32_t frame,
-        TextureFeedbackLayout &, bool restore, std::vector<TextureFeedbackGraphBinding> &);
-    static void DeclareSampling(PassBuilder &, std::vector<TextureFeedbackGraphBinding> &,
-        bool opacity_only = false);
+        TextureFeedbackLayout &, bool restore, ResourceVersion &requests);
+    static void DeclareSampling(PassBuilder &pass, ResourceVersion &requests)
+    { if (requests.resource) requests = pass.ReadWrite(requests, Access::UnorderedWrite); }
     [[nodiscard]] Result AddDecodePass(RenderGraphBuilder &, std::uint32_t frame,
-        TextureFeedbackLayout &, bool restore, std::span<const TextureFeedbackGraphBinding>);
+        TextureFeedbackLayout &, bool restore, ResourceVersion requests);
     [[nodiscard]] bool MatchesLayout(std::uint32_t frame, const TextureFeedbackLayout &) const noexcept;
     void MarkSubmitted(std::uint32_t frame, const CompletionSet &) noexcept;
     [[nodiscard]] Result Consume(std::uint32_t frame, const CompletionSet &completed,
@@ -76,19 +56,14 @@ class RendererTextureFeedback
         std::span<const TextureStreamId> &planes) const;
 #endif
   private:
-    struct FeedbackOwner;
     struct FeedbackFrame;
-    void SampleAllocatorStats(ResidencyManager &);
-    ResidencyTicket RegisterNativeAllocation(ResidencyManager &, std::uint64_t,
-                                            bool pinned, D3D12_HEAP_TYPE);
-    Result Allocate(AllocationResource &, const D3D12_RESOURCE_DESC &, D3D12_HEAP_TYPE, D3D12_RESOURCE_STATES);
-    Result MakeOwner(FeedbackOwner &, const TextureStreamView &, ResidencyManager &);
-    static void ReleaseAccounting(const FeedbackFrame &, ResidencyManager &) noexcept;
+    Result Allocate(AllocationResource &, const D3D12_RESOURCE_DESC &, D3D12_HEAP_TYPE,
+        D3D12_RESOURCE_STATES, ResidencyManager &, bool pinned, ResidencyTicket &);
+    Result CreateFrame(FeedbackFrame &, ResidencyManager &);
 
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
-    Microsoft::WRL::ComPtr<ID3D12Device8> device8_;
     D3D12MA::Allocator *allocator_{};
-    bool hardware_{}, unified_memory_{};
+    bool unified_memory_{};
     std::uint32_t pixel_phase_{};
     std::vector<std::shared_ptr<FeedbackFrame>> frames_;
 };

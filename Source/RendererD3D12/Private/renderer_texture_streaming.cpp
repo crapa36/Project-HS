@@ -110,7 +110,6 @@ struct SoftwareUploadFootprint
 };
 struct RetiredTexture
 {
-    TextureStreamId owner;
     AllocationResource texture;
     ResidencyTicket ticket;
     CompletionSet completion;
@@ -148,9 +147,9 @@ struct TextureOwner
     std::uint32_t minimum_host_target_mip{};
     bool metadata_ticket_committed{};
     bool host_target_cache_valid{};
-    std::uint64_t revision{1}, requests{}, uploads{}, publications{}, reclaims{};
+    std::uint64_t revision{1};
     std::uint64_t demand_frame{}, observed_mip_frame{}, publication_frame{};
-    std::uint32_t first_mip{}, resident_mip{}, tail_mip{}, desired_mip{}, observed_mip{}, priority{};
+    std::uint32_t first_mip{}, resident_mip{}, tail_mip{}, desired_mip{}, wanted_mip{}, observed_mip{}, priority{};
     std::uint32_t request_target_mip{};
     std::uint32_t transaction_target_mip{};
     bool request_reserved{};
@@ -163,7 +162,6 @@ struct TextureOwner
     Access active_access{Access::Undefined};
     QueueHint active_queue{QueueHint::Direct};
     bool reserved_published{}, demand_valid{};
-    bool feedback_supported{};
     bool preferred{};
 
     [[nodiscard]] bool IsStreamed() const noexcept
@@ -255,18 +253,17 @@ bool BuildSoftwareUploadWindowPlan(ID3D12Device *device, const TextureOwner &tex
     return true;
 }
 // Call only with no pending copy, or after its completion has been observed.
-bool ReleaseSoftwareUploadWindow(TextureOwner &texture, ResidencyManager &residency) noexcept
+void ReleaseSoftwareUploadWindow(TextureOwner &texture, ResidencyManager &residency) noexcept
 {
     if (texture.pending && texture.pending->software_upload_window)
         texture.pending->upload.resource.Reset();
     const auto ticket = texture.software_upload_window_ticket;
     texture.software_upload_window_ticket = {};
     texture.software_upload_window.Reset();
-    const bool released = ticket && residency.ReleaseNow(ticket);
+    if (ticket) static_cast<void>(residency.ReleaseNow(ticket));
     texture.transaction_upload_footprints.clear();
     texture.transaction_upload_plan.clear();
     texture.software_upload_window_width = texture.software_upload_window_bytes = 0;
-    return released;
 }
 bool MetadataReservationBytes(const TextureOwner &texture, std::uint64_t &bytes) noexcept
 {
@@ -520,7 +517,7 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
             !existing.generation_lease.owner_before(registration.generation_lease) &&
             !registration.generation_lease.owner_before(existing.generation_lease) &&
             existing.fallback_graph_access == registration.fallback_graph_access &&
-            existing.sampler_feedback == registration.sampler_feedback &&
+            existing.mip_feedback == registration.mip_feedback &&
             existing.fallback_mode == registration.fallback_mode &&
             existing.pinned == registration.pinned && existing.srgb_view == registration.srgb_view &&
             existing.opacity_sampling == registration.opacity_sampling;
@@ -557,7 +554,7 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
     else if (registration.pinned || registration.fallback || registration.fallback_allocation_bytes ||
         registration.fallback_residency || registration.fallback_contract.backing != NativeBackingKind::Unknown ||
         registration.fallback_contract.native_resource || registration.fallback_graph_access != Access::Undefined ||
-        registration.opacity_sampling || registration.sampler_feedback)
+        registration.opacity_sampling || registration.mip_feedback)
         return Failure("Invalid selected source-material fallback.");
     if (registration.srgb_view &&
         registration.description.format != static_cast<std::uint32_t>(DXGI_FORMAT_BC7_UNORM) &&
@@ -619,16 +616,12 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
     bool tiled_format = typed_supported && native_supported &&
         (format.Support2 & D3D12_FORMAT_SUPPORT2_TILED) != 0 &&
         (native_format.Support2 & D3D12_FORMAT_SUPPORT2_TILED) != 0;
-    texture.feedback_supported = texture.registration.sampler_feedback && impl_->capabilities.sampler_feedback && typed_supported &&
-        (format.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0;
     if (texture.registration.srgb_view)
     {
         D3D12_FEATURE_DATA_FORMAT_SUPPORT srgb{format.Format == DXGI_FORMAT_BC7_UNORM
             ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
         const bool supported = SUCCEEDED(impl_->device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &srgb, sizeof(srgb)));
         tiled_format = tiled_format && supported && (srgb.Support2 & D3D12_FORMAT_SUPPORT2_TILED) != 0;
-        texture.feedback_supported = texture.feedback_supported && supported &&
-            (srgb.Support1 & D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE) != 0;
     }
     // Full-chain authored arrays contain packed tails. D3D12 prohibits that
     // reserved layout before tier4; select their software owner before allocation.
@@ -670,7 +663,6 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
             texture.reserved.Reset();
             texture.tilings.clear();
             texture.packed = {};
-            texture.feedback_supported = false;
         }
         else if (texture.packed.NumPackedMips) texture.tail_mip = std::min(texture.tail_mip,
             static_cast<std::uint32_t>(texture.packed.NumStandardMips));
@@ -1291,16 +1283,12 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
     for (auto iterator = impl_->retired.begin(); iterator != impl_->retired.end();)
         if (iterator->completion.IsSatisfiedBy(completed))
         {
-            if (residency.ReleaseNow(iterator->ticket) && iterator->owner &&
-                iterator->owner.value <= impl_->textures.size())
-                ++impl_->textures[iterator->owner.value - 1].reclaims;
+            static_cast<void>(residency.ReleaseNow(iterator->ticket));
             iterator = impl_->retired.erase(iterator);
         }
         else ++iterator;
-    for (std::size_t owner_index = 0; owner_index < impl_->textures.size(); ++owner_index)
+    for (auto &texture : impl_->textures)
     {
-        auto &texture = impl_->textures[owner_index];
-        const auto owner = TextureStreamId{static_cast<std::uint32_t>(owner_index + 1u)};
         const auto batch = texture.pending;
         if (!batch || !batch->submitted || !batch->completion.IsSatisfiedBy(completed)) continue;
         // A retained graph callback may still own the batch after its GPU work.
@@ -1326,12 +1314,12 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                 texture.software_transaction = false; texture.transaction_subresources.clear();
                 texture.transaction_next = 0;
-                if (residency.ReleaseNow(candidate_ticket)) ++texture.reclaims;
-                if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                static_cast<void>(residency.ReleaseNow(candidate_ticket));
+                ReleaseSoftwareUploadWindow(texture, residency);
             }
             if (texture.decode_ticket) static_cast<void>(residency.ReleaseNow(texture.decode_ticket));
             texture.decode_ticket = {}; texture.metadata_ticket_committed = false;
-            if (residency.ReleaseNow(batch->upload_ticket)) ++texture.reclaims;
+            static_cast<void>(residency.ReleaseNow(batch->upload_ticket));
             texture.pending.reset(); texture.request = {};
             texture.request_ranges.clear(); texture.request_subresources.clear();
             texture.prepared_package = {};
@@ -1340,13 +1328,12 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         }
         if (batch->reserved)
         {
-            ++texture.publications;
             const bool already_published = texture.reserved_published;
             if (!batch->unmaps.empty())
                 std::erase_if(texture.backing, [&](const MipBacking &backing)
                 {
                     if (backing.mip >= batch->target_mip) return false;
-                    if (residency.ReleaseNow(backing.ticket)) ++texture.reclaims;
+                    static_cast<void>(residency.ReleaseNow(backing.ticket));
                     return true;
                 });
             for (auto &backing : batch->maps) texture.backing.push_back(std::move(backing));
@@ -1366,7 +1353,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 return Failure("Completed software texture chunk could not retire its request.");
             texture.software_candidate = std::move(batch->candidate_owner);
             texture.transaction_next = batch->transaction_chunk_end;
-            if (residency.ReleaseNow(batch->upload_ticket)) ++texture.reclaims;
+            static_cast<void>(residency.ReleaseNow(batch->upload_ticket));
             if (texture.decode_ticket) static_cast<void>(residency.ReleaseNow(texture.decode_ticket));
             texture.decode_ticket = {}; texture.metadata_ticket_committed = false;
             texture.pending.reset(); texture.request = {};
@@ -1379,15 +1366,14 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         {
             if (!texture.software_transaction || !batch->candidate_owner.resource)
                 return Failure("Completed software texture upload lost its fixed candidate transaction.");
-            ++texture.publications;
             if (texture.software.resource)
-                impl_->retired.push_back({owner, std::move(texture.software), texture.software_ticket, texture.last_use});
+                impl_->retired.push_back({std::move(texture.software), texture.software_ticket, texture.last_use});
             texture.software = std::move(batch->candidate_owner);
             texture.software_ticket = texture.software_candidate_ticket;
             texture.software_candidate_ticket = {};
             texture.software_transaction = false;
             texture.transaction_subresources.clear(); texture.transaction_next = 0;
-            if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+            ReleaseSoftwareUploadWindow(texture, residency);
             texture.first_mip = batch->target_mip;
             texture.active_access = Access::Common;
             texture.active_queue = QueueHint::Copy;
@@ -1399,7 +1385,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         texture.resident_mip = batch->target_mip; texture.publication = batch->completion;
         texture.publication_frame = frame;
         ++texture.revision;
-        if (residency.ReleaseNow(batch->upload_ticket)) ++texture.reclaims;
+        static_cast<void>(residency.ReleaseNow(batch->upload_ticket));
         if (texture.decode_ticket) static_cast<void>(residency.ReleaseNow(texture.decode_ticket));
         texture.decode_ticket = {}; texture.metadata_ticket_committed = false;
         static_cast<void>(streaming.Retire(batch->request, batch->completion));
@@ -1423,18 +1409,17 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         const auto recent = [&](std::uint64_t observed_frame) {
             return observed_frame <= frame && frame - observed_frame <= impl_->frame_count + kTextureFeedbackPixelPhaseCount;
         };
-        if (texture.demand_valid && recent(texture.demand_frame)) texture.desired_mip = texture.observed_mip;
-        else
-        {
-            // Retain demand/publication through one actual feedback-bank cycle.
-            // This supplies hysteresis and a minimum residency period without
-            // treating missing delayed feedback as a fresh coarse request.
-            texture.priority = texture.preferred ? 1u : 0u;
-            texture.desired_mip = (texture.reserved_published || texture.software.resource) &&
-                (texture.preferred || recent(texture.publication_frame))
-                ? texture.resident_mip : texture.tail_mip;
-        }
-        texture.desired_mip = std::min(texture.tail_mip, std::max(texture.desired_mip, impl_->finest_mip));
+        const bool demanded = texture.demand_valid && recent(texture.demand_frame);
+        if (!demanded) texture.priority = texture.preferred ? 1u : 0u;
+        // Finer resident mips stay cached past a coarser or missing demand until
+        // the budget planner needs their memory, so demand oscillation never
+        // repeats the same read and upload.
+        const bool cached = (texture.reserved_published || texture.software.resource) &&
+            (texture.preferred || recent(texture.publication_frame));
+        texture.wanted_mip = std::min(texture.tail_mip,
+            std::max(demanded ? texture.observed_mip : texture.tail_mip, impl_->finest_mip));
+        texture.desired_mip = cached ? std::min(texture.wanted_mip, std::max(texture.resident_mip, impl_->finest_mip))
+                                     : texture.wanted_mip;
         if (!texture.reserved && !texture.registration.descriptor.subresources.empty() &&
             host_budget_snapshot.host_budget_valid && host_budget_snapshot.host_fresh)
         {
@@ -1446,6 +1431,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 texture.tail_mip, texture.minimum_host_target_mip, fallback_mip,
                 texture.resident_mip, texture.software.resource.Get() != nullptr);
         }
+        texture.wanted_mip = std::max(texture.wanted_mip, texture.desired_mip);
         const auto cost = impl_->Cost(texture, texture.desired_mip);
         if (cost == UINT64_MAX || !TextureAccumulateBudgetBytes(planned, texture.registration.fallback_allocation_bytes) ||
             !TextureAccumulateBudgetBytes(planned, cost))
@@ -1480,19 +1466,21 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 candidates.emplace_back(texture.priority, index);
         }
         std::ranges::sort(candidates);
-        for (const auto &candidate : candidates)
-        {
-            const auto index = candidate.second;
-            auto &victim = impl_->textures[index];
-            while (planned > budget && victim.desired_mip < victim.tail_mip)
+        // Cached mips go before any wanted detail.
+        for (const bool cached_only : {true, false})
+            for (const auto &candidate : candidates)
             {
-                if (!TextureCoarsenOneMip(victim.desired_mip, victim.tail_mip,
-                        victim.mip_costs, planned))
-                    return Failure("Native texture mip costs are not monotonic or overflowed.");
-                victim.budget_coarsened = true;
+                if (planned <= budget) break;
+                auto &victim = impl_->textures[candidate.second];
+                const auto floor = cached_only ? victim.wanted_mip : victim.tail_mip;
+                while (planned > budget && victim.desired_mip < floor)
+                {
+                    if (!TextureCoarsenOneMip(victim.desired_mip, victim.tail_mip,
+                            victim.mip_costs, planned))
+                        return Failure("Native texture mip costs are not monotonic or overflowed.");
+                    victim.budget_coarsened = true;
+                }
             }
-            if (planned <= budget) break;
-        }
         if (planned > budget)
             return Failure("Texture budget cannot contain the actual pinned selected texture tails.");
     }
@@ -1507,7 +1495,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
             texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
         }
-        if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+        ReleaseSoftwareUploadWindow(texture, residency);
         texture.software_transaction = false;
         texture.transaction_subresources.clear(); texture.transaction_next = 0;
         texture.transaction_target_mip = 0;
@@ -1515,10 +1503,8 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
     };
     // Resolve no-payload shrink/fallback transitions globally before admitting
     // any new texture payload reads in this pump.
-    for (std::size_t owner_index = 0; owner_index < impl_->textures.size(); ++owner_index)
+    for (auto &texture : impl_->textures)
     {
-        auto &texture = impl_->textures[owner_index];
-        const auto owner = TextureStreamId{static_cast<std::uint32_t>(owner_index + 1u)};
         if (texture.registration.pinned || texture.pending) continue;
         const bool fallback_target = texture.desired_mip == texture.registration.fallback_first_mip;
         const bool coarsening = texture.desired_mip > texture.resident_mip;
@@ -1535,7 +1521,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             if (texture.revision == UINT64_MAX) return Failure("Texture descriptor revision exhausted.");
             impl_->retired.reserve(impl_->retired.size() + 1u);
             auto retirement = texture.last_use; retirement.Merge(texture.publication);
-            impl_->retired.push_back({owner, std::move(texture.software), texture.software_ticket, retirement});
+            impl_->retired.push_back({std::move(texture.software), texture.software_ticket, retirement});
             texture.software_ticket = {}; texture.last_use = {}; texture.publication = {};
             texture.first_mip = texture.resident_mip = texture.registration.fallback_first_mip;
             texture.active_access = texture.fallback_access;
@@ -1554,7 +1540,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                     texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                 }
-                if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                ReleaseSoftwareUploadWindow(texture, residency);
                 texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
             }
         }
@@ -1565,12 +1551,16 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             const auto request = streaming.Request(texture.registration.logical_id,
                 "texture-package", texture.registration.generation, texture.priority);
             if (!request) return Failure("Could not register selected texture shrink.");
-            texture.request = request; ++texture.requests;
+            texture.request = request;
             texture.prepared_package = {};
             texture.prepared_package.description = texture.registration.description;
             if (auto result = impl_->Prepare(texture, texture.request_target_mip, residency, streaming); !result) return result;
         }
     }
+    // Pace reads and upload preparation by one quantum per pump. One 4K BC7 mip
+    // fits it; a larger indivisible transfer may always go first.
+    constexpr std::uint64_t transfer_quantum = 16ull * 1024 * 1024;
+    std::uint64_t prepared_upload_bytes{};
     // Advance every already-admitted request and retry retained Prepared owners
     // before allowing any new payload I/O to consume host budget.
     for (auto &texture : impl_->textures)
@@ -1594,7 +1584,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                     texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                 }
-                if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                ReleaseSoftwareUploadWindow(texture, residency);
                 texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
                 continue;
             }
@@ -1615,7 +1605,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                     texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                 }
-                if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                ReleaseSoftwareUploadWindow(texture, residency);
                 texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
                 texture.request = {}; texture.request_ranges.clear(); texture.request_subresources.clear();
                 texture.prepared_package = {}; texture.bytes.Reset();
@@ -1632,7 +1622,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                 texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
             }
-            if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+            ReleaseSoftwareUploadWindow(texture, residency);
             texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
             texture.prepared_package = {}; texture.bytes.Reset();
             continue;
@@ -1671,16 +1661,17 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                 texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
             }
-            if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+            ReleaseSoftwareUploadWindow(texture, residency);
             texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
             continue;
         }
+        if (prepared_upload_bytes && prepared_upload_bytes + texture.bytes.size() > transfer_quantum)
+            continue;
+        prepared_upload_bytes += texture.bytes.size();
         if (auto result = impl_->Prepare(texture, texture.request_target_mip, residency, streaming); !result) return result;
     }
     // Pace optional reads at ingress, before host allocation and later copy preparation.
-    // One 4K BC7 mip fits the quantum; a larger indivisible read can always go first.
-    constexpr std::uint64_t read_quantum = 16ull * 1024 * 1024;
-    std::uint64_t remaining_read_bytes = read_quantum;
+    std::uint64_t remaining_read_bytes = transfer_quantum;
     auto owner_index = impl_->next_read_owner;
     for (std::size_t visited = 0; visited < impl_->textures.size(); ++visited)
     {
@@ -1712,7 +1703,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         const bool active = texture.reserved_published || texture.software.resource;
         if (!texture.software_transaction && !texture.request && active && texture.resident_mip == texture.desired_mip) continue;
         if (!texture.software_transaction && !texture.request && !active &&
-            (!texture.reserved || !texture.feedback_supported) &&
+            (!texture.reserved || !texture.registration.mip_feedback) &&
             texture.first_mip == texture.desired_mip) continue;
         if (!texture.request)
         {
@@ -1732,7 +1723,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                         static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                         texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                     }
-                    if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                    ReleaseSoftwareUploadWindow(texture, residency);
                 }
             }
             else
@@ -1746,7 +1737,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 texture.registration.generation, texture.priority);
             if (!request) return Failure("Could not register selected texture mip demand.");
             texture.request = request;
-            ++texture.requests;
             texture.request_ranges.clear(); texture.request_subresources.clear();
             if (!texture.registration.descriptor.subresources.empty() && !copy_resident_mips)
             {
@@ -1876,7 +1866,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 continue;
             }
             if (!residency.CanStage(host_peak)) continue;
-            if (remaining_read_bytes != read_quantum && size > remaining_read_bytes)
+            if (remaining_read_bytes != transfer_quantum && size > remaining_read_bytes)
             {
                 impl_->next_read_owner = owner_index - 1;
                 remaining_read_bytes = 0;
@@ -1920,7 +1910,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     static_cast<void>(residency.ReleaseNow(texture.software_candidate_ticket));
                     texture.software_candidate_ticket = {}; texture.software_candidate.Reset();
                 }
-                if (ReleaseSoftwareUploadWindow(texture, residency)) ++texture.reclaims;
+                ReleaseSoftwareUploadWindow(texture, residency);
                 texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
                 texture.request = {};
                 texture.prepared_package = {}; texture.bytes.Reset();
@@ -1939,7 +1929,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 return false;
             const auto target = texture.preferred ? texture.resident_mip : texture.tail_mip;
             if (texture.desired_mip != target || texture.resident_mip != target ||
-                (!texture.IsStreamed() && ((texture.reserved && texture.feedback_supported) || texture.first_mip != target))) return false;
+                (!texture.IsStreamed() && ((texture.reserved && texture.registration.mip_feedback) || texture.first_mip != target))) return false;
             return texture.preferred || !texture.demand_valid || texture.demand_frame > frame ||
                 frame - texture.demand_frame > impl_->frame_count + kTextureFeedbackPixelPhaseCount;
         });
@@ -1968,14 +1958,14 @@ TextureStreamView RendererTextureStreaming::View(TextureStreamId id) const noexc
     auto completion = texture.last_use; completion.Merge(texture.publication);
     return {resource, texture.registration.description, texture.first_mip, resident_mip,
         texture.revision, completion, texture.active_access, texture.reserved_published,
-        texture.registration.opacity_sampling, texture.feedback_supported, texture.active_queue};
+        texture.registration.opacity_sampling, texture.registration.mip_feedback, texture.active_queue};
 }
 bool RendererTextureStreaming::NeedsCpuDemand(TextureStreamId id) const noexcept
 {
     if (!id || id.value > impl_->textures.size()) return false;
     const auto &texture = impl_->textures[id.value - 1];
     return !texture.registration.pinned &&
-        (!texture.reserved_published || !texture.feedback_supported);
+        (!texture.reserved_published || !texture.registration.mip_feedback);
 }
 bool RendererTextureStreaming::HasPendingUploads() const noexcept
 {
@@ -2223,8 +2213,7 @@ void RendererTextureStreaming::MarkSubmitted(const CompletionSet &completion, St
             texture.active_access = Access::Common;
             texture.active_queue = QueueHint::Copy;
         }
-        if (streaming.SubmitUpload(batch->request, texture.registration.generation, completion))
-            ++texture.uploads;
+        static_cast<void>(streaming.SubmitUpload(batch->request, texture.registration.generation, completion));
     }
 }
 void RendererTextureStreaming::MarkUse(TextureStreamId id, const CompletionSet &completion) noexcept
@@ -2275,60 +2264,5 @@ std::uint64_t RendererTextureStreaming::Impl::PhysicalBytes(bool include_uploads
     }
     for (const auto &entry : retired) if (entry.texture.allocation) bytes += entry.texture.allocation->GetSize();
     return bytes;
-}
-TextureStreamingStatistics RendererTextureStreaming::Statistics(const StreamingManager &streaming,
-    const CompletionSet &) const noexcept
-{
-    TextureStreamingStatistics result;
-    if (!impl_->textures.empty())
-    {
-        result.revision = 1;
-        result.state = static_cast<std::uint8_t>(StreamingPageState::Resident);
-    }
-    bool has_request{};
-    bool has_publication{};
-    for (const auto &texture : impl_->textures)
-    {
-        result.requests += texture.requests;
-        result.uploads += texture.uploads;
-        result.publications += texture.publications;
-        result.reclaims += texture.reclaims;
-        result.revision = std::max(result.revision, texture.revision);
-        has_publication = has_publication || texture.publications != 0;
-        if (!texture.request) continue;
-        has_request = true;
-        const auto *page = streaming.Find(texture.request);
-        const auto state = page ? static_cast<std::uint8_t>(page->state)
-                                : static_cast<std::uint8_t>(StreamingPageState::Cancelled);
-        if (state == static_cast<std::uint8_t>(StreamingPageState::Cancelled) || state < result.state)
-            result.state = state;
-    }
-    if (!has_request) result.state = has_publication
-        ? static_cast<std::uint8_t>(StreamingPageState::Resident)
-        : static_cast<std::uint8_t>(StreamingPageState::Cancelled);
-    return result;
-}
-TextureStreamingProductStatus RendererTextureStreaming::ProductStatus(std::string_view logical_id,
-    const StreamingManager &, const CompletionSet &completed) const noexcept
-{
-    for (const auto &texture : impl_->textures)
-    {
-        if (texture.registration.logical_id != logical_id) continue;
-        TextureStreamingProductStatus result;
-        result.registered = true;
-        result.pending = !!texture.request || !!texture.pending;
-        result.requests = texture.requests;
-        result.uploads = texture.uploads;
-        result.publications = texture.publications;
-        result.reclaims = texture.reclaims;
-        result.revision = texture.revision;
-        result.actual_resident_mip = texture.resident_mip;
-        result.effective_desired_mip = texture.desired_mip;
-        result.target_mip = texture.pending ? texture.pending->target_mip : texture.desired_mip;
-        result.publication_complete = texture.IsStreamed() && texture.publications != 0 && !result.pending &&
-            texture.publication.IsSatisfiedBy(completed);
-        return result;
-    }
-    return {};
 }
 } // namespace hs

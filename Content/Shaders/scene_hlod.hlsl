@@ -183,7 +183,7 @@ uint Eligible(uint id, HlodGroup group)
             for (uint p = group.FirstProxy; p < group.FirstProxy + group.ProxyCount; ++p)
             {
                 uint ignored;
-                const float priority = min(3.402823466e+38f, max(1.0, group.Sphere.w * Views[view].ErrorPolicy.x));
+                const float priority = max(saturate(error / max(Views[view].ErrorPolicy.y, 1.0e-6)), 1.0e-6);
                 InterlockedMax(PageDemand[Proxies[p].LogicalPage], asuint(priority), ignored);
             }
         }

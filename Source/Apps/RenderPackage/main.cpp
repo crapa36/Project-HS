@@ -500,7 +500,7 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
         const auto geometry_ordinal = static_cast<std::size_t>(geometry_name - rd::kEnvironmentMaterialNames.begin());
         const auto material_name = rd::kAuthoredMaterialNames[rd::EnvironmentGeometryMaterialOrdinal(geometry_ordinal)];
         const auto material_product = rd::MaterialProduct(material_name);
-        if (material_product.ends_with("/material.rpkg"))
+        if (material_name == action_name)
         {
             ap::UpstreamProduct ignored;
             const auto material_contents = result.ReadProductBytes(material_product, ignored);
@@ -576,7 +576,7 @@ void Produce(std::string_view name, const fs::path &source_root,
     ap::ActionSpec spec;
     spec.action_id = "render." + std::string(name);
     spec.recipe_id = "project-hs.render.environment";
-    spec.recipe_version = 17;
+    spec.recipe_version = 18;
     spec.namespace_path = "render/" + std::string(name);
     UpstreamProducts upstream_products(build_root);
     std::vector<UpstreamSource> upstream_sources;
@@ -602,7 +602,7 @@ void Produce(std::string_view name, const fs::path &source_root,
     const std::string parameter_id = "render/material/" + std::string(material_name) +
                                      "/parameters.rpkg";
     const auto material_product = rd::MaterialProduct(material_name);
-    if (!material_product.ends_with("/material.rpkg"))
+    if (material_name != name)
     {
         const auto material_namespace = "render/" + std::string(material_name);
         auto material_dependency = upstream_products.Identity(material_namespace, material_product);
@@ -766,7 +766,7 @@ void Produce(std::string_view name, const fs::path &source_root,
             hierarchy_product.dependencies = std::move(hierarchy_dependencies);
             products.push_back(std::move(hierarchy_product));
         }
-        if (material_product.ends_with("/material.rpkg"))
+        if (material_name == name)
         {
             const auto shader_prefix = "render/shader/" + std::string(material_name);
             const auto scene_id = shader_prefix + "_scene.dxil";
@@ -811,6 +811,9 @@ void Produce(std::string_view name, const fs::path &source_root,
             material_product_entry.dependencies = material_dependencies;
             products.push_back(std::move(material_product_entry));
         }
+        // Grass LODs drop whole blades and widen survivors (SpeedTree-style); coverage
+        // stays, so only the surviving blades' shape bounds the visible error.
+        const bool thinned_lods=name.starts_with("grass_");
         float previous_error=0;
         for (const auto &input : packages)
         {
@@ -821,7 +824,7 @@ void Produce(std::string_view name, const fs::path &source_root,
             const auto dep=[&](const std::string&id){const auto found=std::ranges::find(input.dependencies,id);Require(found!=input.dependencies.end(),"missing geometry dependency");return static_cast<std::uint16_t>(found-input.dependencies.begin());};
             gm.page_dependency_index=dep(input.page_id);
             if(input.lod<2){gm.fallback_dependency_index=dep("render/"+std::string(name)+"_lod"+std::to_string(input.lod+1)+".rpkg");gm.terminal_fallback_dependency_index=dep("render/"+std::string(name)+"_lod2.rpkg");}
-            if(input.lod){const auto material_mapping=MaterialPartitionMapping(packages.front().vertices,input.vertices);const auto error=hs::geometry_content::MeasureGeometryError(packages.front().vertices,input.vertices,material_mapping,4096,hierarchy_options.error_checks);gm.geometric_error=std::max(previous_error,std::nextafter(static_cast<float>(error.upper),std::numeric_limits<float>::infinity()));previous_error=gm.geometric_error;}
+            if(input.lod){const auto material_mapping=MaterialPartitionMapping(packages.front().vertices,input.vertices);const auto error=hs::geometry_content::MeasureGeometryError(packages.front().vertices,input.vertices,material_mapping,4096,hierarchy_options.error_checks,thinned_lods?hs::geometry_content::GeometryErrorSides::CoarseToFine:hs::geometry_content::GeometryErrorSides::Both);gm.geometric_error=std::max(previous_error,std::nextafter(static_cast<float>(error.upper),std::numeric_limits<float>::infinity()));previous_error=gm.geometric_error;}
             const auto geometry_metadata=rd::EncodeGeometryMetadata(gm,input.dependencies,input.logical_id);
             const std::vector<std::string>page_dependencies{input.mesh_id};
             const auto page=rd::BuildGeometryPage(hs::MakeAssetId(input.page_id),page_dependencies,geometry);

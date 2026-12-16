@@ -29,14 +29,13 @@ std::uint64_t DecodedBytes(const render_data::GeometryData &data)
 }
 
 Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t bytes,
-    std::uint32_t priority, bool need_cluster_slot, bool for_hlod_admission)
+    std::uint32_t priority, bool need_cluster_slot)
 {
-    return TryRelieveStreamingPressure(bytes, 0, priority, need_cluster_slot, for_hlod_admission);
+    return TryRelieveStreamingPressure(bytes, 0, priority, need_cluster_slot);
 }
 
 Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_bytes,
-    std::uint64_t nonlocal_bytes, std::uint32_t priority, bool need_cluster_slot,
-    bool for_hlod_admission)
+    std::uint64_t nonlocal_bytes, std::uint32_t priority, bool need_cluster_slot)
 {
     if (adapter_unified_memory)
     {
@@ -67,10 +66,11 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
     if (cluster_runtime)
         for (auto &stream : cluster_runtime->streams)
         {
-            if (stream.pinned || stream.hlod_admitted || stream.retiring || stream.upload_pending || stream.upload_submitted ||
+            const auto demanded = stream.last_demand_epoch >= cluster_runtime->epoch;
+            if (stream.pinned || stream.retiring || stream.upload_pending || stream.upload_submitted ||
                 !stream.page || !cluster_runtime->cpu.pages[stream.logical_slot].resident ||
-                (!for_hlod_admission && stream.last_demand_epoch >= cluster_runtime->epoch && stream.priority >= priority)) continue;
-            consider(stream.priority, stream.last_demand_epoch, 0u, stream.logical_slot);
+                (demanded && stream.priority >= priority)) continue;
+            consider(demanded ? stream.priority : 0u, stream.last_demand_epoch, 0u, stream.logical_slot);
         }
     if (!need_cluster_slot)
     {
@@ -135,7 +135,7 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
         {
             static_cast<void>(residency.ReleaseNow(stream.candidate.residency));
             stream.candidate.Reset(); stream.request = {}; stream.retiring = false;
-            stream.retirement = {}; ++stream.reclaims;
+            stream.retirement = {};
             destroyed = true;
         }
     }
@@ -288,54 +288,47 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
     const auto completed = graph_queue_executor.Completed();
     // Demand and capacity are the only GPU readbacks; draw/ref visibility stays
     // GPU owned. A pending readback retains its generation and native buffers.
-    const auto consume = [&](ClusterViewRuntime &bank) -> Result {
-        for (auto &frame : bank.frames)
-            for (auto &cut : frame.cuts)
+    for (auto &frame : runtime.frames)
+        for (auto &cut : frame.cuts)
+        {
+            if (!cut.readback_pending || !cut.readback_completion.IsSatisfiedBy(completed)) continue;
+            if (cut.generation != runtime.generation)
+                return StreamFailure("Completed cluster readback belongs to a stale generation tag.");
+            const auto demand_bytes = runtime.cpu.pages.size() * sizeof(std::uint32_t);
+            const auto total_bytes = demand_bytes + sizeof(GpuClusterCutStatus);
+            void *mapped{};
+            const D3D12_RANGE read{0, total_bytes};
+            const auto hr = cut.readback.resource->Map(0, &read, &mapped);
+            if (FAILED(hr)) return HResultFailure("Map cluster demand/status readback", hr);
+            auto *resource = cut.readback.resource.Get();
+            const auto unmap = [resource](void *) {
+                const D3D12_RANGE no_write{};
+                resource->Unmap(0, &no_write);
+            };
+            const std::unique_ptr<void, decltype(unmap)> mapping(mapped, unmap);
+            std::memcpy(&cut.last_status, static_cast<const std::byte *>(mapped) + demand_bytes, sizeof(cut.last_status));
+            cut.readback_pending = false;
+            const auto &status = cut.last_status;
+            if (status.reserved || status.candidate_count != cut.candidate_count ||
+                status.content_generation != runtime.generation || status.catalog_index >= kClusterRuntimeCatalogs ||
+                &cut != &frame.cuts[status.catalog_index] ||
+                (static_cast<std::uint64_t>(status.frame_id_high) << 32u | status.frame_id_low) != cut.actual_frame_id ||
+                (status.failure_flags & ~kClusterCutFailureCapacity))
+                return StreamFailure("GPU cluster cut reported a catalog/residency/error-domain invariant failure.");
+            if (status.required_records_high || status.required_commands_high ||
+                status.required_records_low > UINT32_MAX / 96u)
+                return StreamFailure("GPU required cluster capacity exceeds the native command ABI.");
+            cut.required_capacity = std::max(cut.required_capacity, status.required_records_low);
+            if (status.failure_flags && status.committed_records)
+                return StreamFailure("GPU cluster cut reported a partial capacity transaction.");
+            for (std::uint32_t logical = 0; logical < runtime.cpu.pages.size(); ++logical)
             {
-                if (!cut.readback_pending || !cut.readback_completion.IsSatisfiedBy(completed)) continue;
-                if (cut.generation != runtime.generation)
-                    return StreamFailure("Completed cluster readback belongs to a stale generation tag.");
-                const auto demand_bytes = runtime.cpu.pages.size() * sizeof(std::uint32_t);
-                const auto total_bytes = demand_bytes + sizeof(GpuClusterCutStatus);
-                void *mapped{};
-                const D3D12_RANGE read{0, total_bytes};
-                const auto hr = cut.readback.resource->Map(0, &read, &mapped);
-                if (FAILED(hr)) return HResultFailure("Map cluster demand/status readback", hr);
-                auto *resource = cut.readback.resource.Get();
-                const auto unmap = [resource](void *) {
-                    const D3D12_RANGE no_write{};
-                    resource->Unmap(0, &no_write);
-                };
-                const std::unique_ptr<void, decltype(unmap)> mapping(mapped, unmap);
-                std::memcpy(&cut.last_status, static_cast<const std::byte *>(mapped) + demand_bytes, sizeof(cut.last_status));
-                cut.readback_pending = false;
-                const auto &status = cut.last_status;
-                if (status.reserved || status.candidate_count != cut.candidate_count ||
-                    status.content_generation != runtime.generation || status.catalog_index >= kClusterRuntimeCatalogs ||
-                    &cut != &frame.cuts[status.catalog_index] ||
-                    (static_cast<std::uint64_t>(status.frame_id_high) << 32u | status.frame_id_low) != cut.actual_frame_id ||
-                    (status.failure_flags & ~kClusterCutFailureCapacity))
-                    return StreamFailure("GPU cluster cut reported a catalog/residency/error-domain invariant failure.");
-                if (status.required_records_high || status.required_commands_high ||
-                    status.required_records_low > UINT32_MAX / 96u)
-                    return StreamFailure("GPU required cluster capacity exceeds the native command ABI.");
-                cut.required_capacity = std::max(cut.required_capacity, status.required_records_low);
-                if (status.failure_flags && status.committed_records)
-                    return StreamFailure("GPU cluster cut reported a partial capacity transaction.");
-                for (std::uint32_t logical = 0; logical < runtime.cpu.pages.size(); ++logical)
-                {
-                    std::uint32_t demand{};
-                    std::memcpy(&demand, static_cast<const std::byte *>(mapped) + std::size_t(logical) * sizeof(demand), sizeof(demand));
-                    if (demand)
-                        if (auto result = DemandClusterPage(logical, runtime.generation, demand); !result) return result;
-                }
+                std::uint32_t demand{};
+                std::memcpy(&demand, static_cast<const std::byte *>(mapped) + std::size_t(logical) * sizeof(demand), sizeof(demand));
+                if (demand)
+                    if (auto result = DemandClusterPage(logical, runtime.generation, demand); !result) return result;
             }
-        return Result::Success();
-    };
-    if (auto result = consume(runtime); !result) return result;
-    for (auto &[id, view] : owned_views)
-        if (id != active_view_id.value)
-            if (auto result = consume(view->cluster_view); !result) return result;
+        }
     for (auto &stream : runtime.streams)
     {
         if (stream.retiring && stream.retirement.IsSatisfiedBy(completed))
@@ -388,7 +381,6 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
     }
     std::sort(order.begin(), order.end(), [&](auto a, auto b) {
         const auto &left = runtime.streams[a]; const auto &right = runtime.streams[b];
-        if (left.hlod_admitted != right.hlod_admitted) return left.hlod_admitted;
         if (left.last_demand_epoch != right.last_demand_epoch) return left.last_demand_epoch > right.last_demand_epoch;
         return left.priority == right.priority ? a < b : left.priority > right.priority;
     });
@@ -484,23 +476,11 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
         }
         if (request->state != StreamingPageState::Decoded) continue;
         if (stream.last_demand_epoch < runtime.epoch) continue;
-        std::uint32_t physical = UINT32_MAX;
-        std::uint32_t free_slots{};
-        for (std::uint32_t slot = runtime.first_physical_slot; slot < kGeometryPageCapacity; ++slot)
-            if (runtime.physical_owner[slot] == UINT32_MAX)
-            {
-                ++free_slots;
-                if (physical == UINT32_MAX) physical = slot;
-            }
-        // A resident, retiring or queued upload already owns its physical slot.
-        // Reserve only the still-unassigned admitted pages, so none of those
-        // states is counted a second time or consumes an extra pool slot.
-        const auto reserved = static_cast<std::uint32_t>(std::count_if(runtime.streams.begin(), runtime.streams.end(),
-            [](const auto &page) { return page.hlod_admitted && page.physical_slot == UINT32_MAX; }));
-        if (!stream.hlod_admitted && free_slots <= reserved) continue;
-        if (physical == UINT32_MAX)
+        auto physical = runtime.first_physical_slot;
+        while (physical < kGeometryPageCapacity && runtime.physical_owner[physical] != UINT32_MAX) ++physical;
+        if (physical == kGeometryPageCapacity)
         {
-            if (auto result = TryRelieveStreamingPressure(0u, stream.priority, true, stream.hlod_admitted); !result) return result;
+            if (auto result = TryRelieveStreamingPressure(0u, stream.priority, true); !result) return result;
             continue;
         }
         const auto sizes = stream.UploadSizes();
@@ -516,8 +496,7 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
         ScopedGpuAdmission admission(residency, resident_bytes, staging_bytes);
         if (!admission)
         {
-            if (auto result = TryRelieveStreamingPressure(resident_bytes, staging_bytes, stream.priority,
-                    false, stream.hlod_admitted); !result) return result;
+            if (auto result = TryRelieveStreamingPressure(resident_bytes, staging_bytes, stream.priority); !result) return result;
             continue; // Full decoded payload stays accounted until admission.
         }
         if (auto result = PrepareClusterPageUpload(stream.logical_slot, physical); !result) return result;

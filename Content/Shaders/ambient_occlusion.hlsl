@@ -6,14 +6,33 @@
 
 static const float AoPi = 3.14159265358979323846;
 
-uint AoHash(uint v)
+uint AoHilbertIndex(uint posX, uint posY)
 {
-    v ^= v >> 16; v *= 0x7feb352du; v ^= v >> 15;
-    v *= 0x846ca68bu; return v ^ (v >> 16);
+    uint index = 0u;
+    [unroll] for (uint curLevel = 32u; curLevel > 0u; curLevel >>= 1u)
+    {
+        const uint regionX = (posX & curLevel) != 0u ? 1u : 0u;
+        const uint regionY = (posY & curLevel) != 0u ? 1u : 0u;
+        index += curLevel * curLevel * ((3u * regionX) ^ regionY);
+        if (regionY == 0u)
+        {
+            if (regionX == 1u)
+            {
+                posX = 63u - posX;
+                posY = 63u - posY;
+            }
+            const uint temp = posX;
+            posX = posY;
+            posY = temp;
+        }
+    }
+    return index;
 }
-float AoRandom(uint2 pixel, uint salt)
+float2 AoSpatioTemporalNoise(uint2 pixel, uint frameIndex)
 {
-    return (AoHash(pixel.x ^ AoHash(pixel.y + salt)) & 0x00ffffffu) / 16777216.0;
+    uint index = AoHilbertIndex(pixel.x & 63u, pixel.y & 63u);
+    index += 288u * (frameIndex & 63u);
+    return frac(0.5 + float(index) * float2(0.75487766624669276, 0.56984029099805326));
 }
 int2 AoClampPixel(int2 p, float2 size) { return clamp(p, int2(0, 0), int2(size) - 1); }
 float3 AoViewPosition(int2 pixel, float depth)
@@ -50,21 +69,26 @@ AoGuide AoLoadGuide(int2 pixel)
     }
     return g;
 }
-bool AoLoadHorizonPosition(int2 pixel, out float3 position)
+bool AoLoadHorizonPositionMip(int2 fullPixel, uint mip, float rcpViewDepthY, out float3 position)
 {
     if (AoParameters.w > 1.5)
     {
-        const uint packedInverseW = AoPreparedInverseW.Load(int3(pixel, 0));
-        if (packedInverseW == 0u) { position = 0.0; return false; }
-        const float inverseW = asfloat(packedInverseW);
-        const float2 uv = (float2(pixel) + 0.5) * AoRenderSize.zw;
+        const int2 mipLimit = max(int2(1, 1), int2(AoRenderSize.xy) >> mip);
+        const int2 mipPixel = clamp(fullPixel >> mip, int2(0, 0), mipLimit - 1);
+        const float viewZ = AoWorkingDepth.Load(int3(mipPixel, mip));
+        if (viewZ <= 0.0) { position = 0.0; return false; }
+        const float2 samplePx = mip == 0u
+            ? (float2(mipPixel) + 0.5)
+            : clamp((float2(mipPixel) + 0.5) * exp2(float(mip)), 0.5, AoRenderSize.xy - 0.5);
+        const float2 uv = samplePx * AoRenderSize.zw;
         const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        const float inverseW = viewZ * rcpViewDepthY;
         position.x = mad(ndc.x, AoViewXY.x, AoViewXY.z) * inverseW;
         position.y = mad(ndc.y, AoViewXY.y, AoViewXY.w) * inverseW;
-        position.z = AoViewDepth.y * inverseW;
-        // The full-resolution producer validated this exact position before publishing inverse-W.
+        position.z = viewZ;
         return true;
     }
+    const int2 pixel = clamp(fullPixel, int2(0, 0), int2(AoRenderSize.xy) - 1);
     float depth = AoDepth.Load(int3(pixel, 0));
     uint material = AoMetadata.Load(int3(pixel, 0));
     position = 0.0;
@@ -73,32 +97,103 @@ bool AoLoadHorizonPosition(int2 pixel, out float3 position)
     return all(isfinite(position)) && position.z > 0.0;
 }
 
-[numthreads(8, 8, 1)]
-void AoPrepareInverseWCS(uint3 dispatch : SV_DispatchThreadID)
+float AoViewZ(float depth)
 {
-    if (any(dispatch.xy >= uint2(AoSize.xy))) return;
-    const int2 pixel = int2(dispatch.xy);
-    const float depth = AoDepth.Load(int3(pixel, 0));
-    const uint material = AoMetadata.Load(int3(pixel, 0));
-    if (depth <= 0.0 || (material & HsSurfaceMetadataMaterialMask) == 0u)
+    return mad(depth, AoViewDepth.x, AoViewDepth.y) * rcp(mad(depth, AoViewDepth.z, AoViewDepth.w));
+}
+
+float AoLoadMip0ViewZ(uint2 pixel, uint2 activeSize)
+{
+    if (any(pixel >= activeSize)) return 0.0;
+    const int2 p = int2(pixel);
+    const float depth = AoDepth.Load(int3(p, 0));
+    const uint material = AoMetadata.Load(int3(p, 0));
+    if (depth <= 0.0 || (material & HsSurfaceMetadataMaterialMask) == 0u) return 0.0;
+    const float viewZ = AoViewZ(depth);
+    return isfinite(viewZ) && viewZ > 0.0 ? viewZ : 0.0;
+}
+
+groupshared float AoDepthTile[8][8];
+
+float AoDepthMipFilter(float d0, float d1, float d2, float d3)
+{
+    float maxD = 0.0;
+    if (d0 > 0.0) maxD = max(maxD, d0);
+    if (d1 > 0.0) maxD = max(maxD, d1);
+    if (d2 > 0.0) maxD = max(maxD, d2);
+    if (d3 > 0.0) maxD = max(maxD, d3);
+    if (maxD <= 0.0) return 0.0;
+    const float invRange = rcp(max(AoParameters.x, 0.25));
+    const float w0 = d0 > 0.0 ? clamp(1.0 - (maxD - d0) * invRange, 0.05, 1.0) : 0.0;
+    const float w1 = d1 > 0.0 ? clamp(1.0 - (maxD - d1) * invRange, 0.05, 1.0) : 0.0;
+    const float w2 = d2 > 0.0 ? clamp(1.0 - (maxD - d2) * invRange, 0.05, 1.0) : 0.0;
+    const float w3 = d3 > 0.0 ? clamp(1.0 - (maxD - d3) * invRange, 0.05, 1.0) : 0.0;
+    const float wSum = w0 + w1 + w2 + w3;
+    return wSum > 0.0 ? (d0 * w0 + d1 * w1 + d2 * w2 + d3 * w3) / wSum : 0.0;
+}
+
+[numthreads(8, 8, 1)]
+void GTAOPrefilterDepthsCS(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
+{
+    const uint2 active0 = uint2(AoRenderSize.xy);
+    const uint2 base0 = group.xy * 16u + thread.xy * 2u;
+    const float d00 = AoLoadMip0ViewZ(base0 + uint2(0u, 0u), active0);
+    const float d10 = AoLoadMip0ViewZ(base0 + uint2(1u, 0u), active0);
+    const float d01 = AoLoadMip0ViewZ(base0 + uint2(0u, 1u), active0);
+    const float d11 = AoLoadMip0ViewZ(base0 + uint2(1u, 1u), active0);
+    if (base0.x < active0.x && base0.y < active0.y) AoWorkingDepthMip0[base0] = d00;
+    if (base0.x + 1u < active0.x && base0.y < active0.y) AoWorkingDepthMip0[base0 + uint2(1u, 0u)] = d10;
+    if (base0.x < active0.x && base0.y + 1u < active0.y) AoWorkingDepthMip0[base0 + uint2(0u, 1u)] = d01;
+    if (base0.x + 1u < active0.x && base0.y + 1u < active0.y) AoWorkingDepthMip0[base0 + uint2(1u, 1u)] = d11;
+
+    const float dm1 = AoDepthMipFilter(d00, d10, d01, d11);
+    const uint2 active1 = max(uint2(1u, 1u), active0 >> 1u);
+    const uint2 dst1 = group.xy * 8u + thread.xy;
+    if (all(dst1 < active1)) AoWorkingDepthMip1[dst1] = dm1;
+    AoDepthTile[thread.y][thread.x] = dm1;
+    GroupMemoryBarrierWithGroupSync();
+
+    float dm2 = 0.0;
+    if (all(thread.xy < 4u))
     {
-        AoMetadataOutput[pixel] = 0u;
-        return;
+        const uint2 lt = thread.xy * 2u;
+        dm2 = AoDepthMipFilter(AoDepthTile[lt.y][lt.x], AoDepthTile[lt.y][lt.x + 1u],
+            AoDepthTile[lt.y + 1u][lt.x], AoDepthTile[lt.y + 1u][lt.x + 1u]);
     }
-    const float2 uv = (float2(pixel) + 0.5) * AoRenderSize.zw;
-    const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float viewX = mad(ndc.x, AoViewXY.x, AoViewXY.z);
-    const float viewY = mad(ndc.y, AoViewXY.y, AoViewXY.w);
-    const float viewNumeratorZ = mad(depth, AoViewDepth.x, AoViewDepth.y);
-    const float viewW = mad(depth, AoViewDepth.z, AoViewDepth.w);
-    const float inverseW = rcp(viewW);
-    const float3 position = float3(viewX, viewY, viewNumeratorZ) * inverseW;
-    if (!all(isfinite(position)) || position.z <= 0.0 || !isfinite(inverseW) || inverseW <= 0.0)
+    GroupMemoryBarrierWithGroupSync();
+    if (all(thread.xy < 4u))
     {
-        AoMetadataOutput[pixel] = 0u;
-        return;
+        const uint2 active2 = max(uint2(1u, 1u), active0 >> 2u);
+        const uint2 dst2 = group.xy * 4u + thread.xy;
+        if (all(dst2 < active2)) AoWorkingDepthMip2[dst2] = dm2;
+        AoDepthTile[thread.y][thread.x] = dm2;
     }
-    AoMetadataOutput[pixel] = asuint(inverseW);
+    GroupMemoryBarrierWithGroupSync();
+
+    float dm3 = 0.0;
+    if (all(thread.xy < 2u))
+    {
+        const uint2 lt = thread.xy * 2u;
+        dm3 = AoDepthMipFilter(AoDepthTile[lt.y][lt.x], AoDepthTile[lt.y][lt.x + 1u],
+            AoDepthTile[lt.y + 1u][lt.x], AoDepthTile[lt.y + 1u][lt.x + 1u]);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (all(thread.xy < 2u))
+    {
+        const uint2 active3 = max(uint2(1u, 1u), active0 >> 3u);
+        const uint2 dst3 = group.xy * 2u + thread.xy;
+        if (all(dst3 < active3)) AoWorkingDepthMip3[dst3] = dm3;
+        AoDepthTile[thread.y][thread.x] = dm3;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    if (all(thread.xy == 0u))
+    {
+        const float dm4 = AoDepthMipFilter(AoDepthTile[0][0], AoDepthTile[0][1],
+            AoDepthTile[1][0], AoDepthTile[1][1]);
+        const uint2 active4 = max(uint2(1u, 1u), active0 >> 4u);
+        if (all(group.xy < active4)) AoWorkingDepthMip4[group.xy] = dm4;
+    }
 }
 AoGuide AoGuideForSample(uint2 aoPixel)
 {
@@ -133,23 +228,36 @@ float AoFastAcos(float x)
     const float r = mad(mad(mad(-0.0187293, ax, 0.0742610), ax, -0.2121144), ax, 1.5707288) * sqrt(1.0 - ax);
     return x >= 0.0 ? r : AoPi - r;
 }
-float AoPackOct(float2 oct)
+uint AoPackOct16(float2 oct)
 {
-    const uint2 q = uint2(round(saturate(oct * 0.5 + 0.5) * 2047.0));
-    return float(q.x + q.y * 2048u);
+    const uint2 q = uint2(round(saturate(oct * 0.5 + 0.5) * 255.0));
+    return q.x | (q.y << 8u);
 }
-float2 AoUnpackOct(float packed)
+float2 AoUnpackOct16(uint packed)
 {
-    const uint v = uint(max(round(packed), 0.0));
-    const uint2 q = uint2(v & 2047u, (v >> 11u) & 2047u);
-    return float2(q) * (2.0 / 2047.0) - 1.0;
+    return float2(packed & 255u, (packed >> 8u) & 255u) * (2.0 / 255.0) - 1.0;
+}
+uint2 AoPackSample(float vis, float viewZ, float3 normal, float3 bentNormal)
+{
+    const uint z16 = viewZ > 0.0 ? f32tof16(min(viewZ, 65504.0)) : 0u;
+    const uint v16 = uint(round(saturate(vis) * 65535.0));
+    const uint n16 = AoPackOct16(HsEncodeSurfaceNormal(normal));
+    const uint b16 = AoPackOct16(HsEncodeSurfaceNormal(bentNormal));
+    return uint2(z16 | (v16 << 16u), n16 | (b16 << 16u));
+}
+void AoUnpackSample(uint2 packed, out float vis, out float viewZ, out float3 normal, out float3 bentNormal)
+{
+    viewZ = f16tof32(packed.x & 0xffffu);
+    vis = float(packed.x >> 16u) * (1.0 / 65535.0);
+    normal = HsDecodeSurfaceNormal(AoUnpackOct16(packed.y & 0xffffu));
+    bentNormal = HsDecodeSurfaceNormal(AoUnpackOct16(packed.y >> 16u));
 }
 float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
 {
     bentWorld = g.normal;
     float radius = max(AoParameters.x, 1e-4);
     float radiusSquared = radius * radius;
-    float falloffStart = radius * saturate(AoParameters.z);
+    float falloffStart = radius * (saturate(AoParameters.z) * 0.55);
     float falloffRange = max(radius - falloffStart, 1e-4);
     // 1 - saturate((d - start) / range) as one mad per sample.
     const float falloffMul = -rcp(falloffRange);
@@ -158,14 +266,18 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
     float3 normal = normalize(mul(float4(g.normal, 0.0), AoWorldToView).xyz);
     float2 radiusPixels = abs(float2(AoProjection[0][0], AoProjection[1][1])) *
                           AoRenderSize.xy * (0.5 * radius / g.position.z);
+    const float maxRadiusPx = max(radiusPixels.x, radiusPixels.y);
+    if (maxRadiusPx > 128.0) radiusPixels *= 128.0 / maxRadiusPx;
     uint slices = max(AoSampleCounts.x, 1u), steps = max(AoSampleCounts.y, 1u);
-    float rotation = AoRandom(pixel, AoFrameInfo.y * 0x9e3779b9u) * AoPi;
-    float phase = AoRandom(pixel, AoFrameInfo.y * 13u + 0xa511e9b3u);
+    const float2 noise = AoSpatioTemporalNoise(pixel, AoFrameInfo.y);
+    float rotation = noise.x * AoPi;
+    float phase = noise.y;
     float visibility = 0.0;
     float3 bentAccum = 0.0;
     const float invSteps = rcp(float(steps));
     const float sliceAngle = AoPi / float(slices);
     const float2 inverseProjection = rcp(max(abs(float2(AoProjection[0][0], AoProjection[1][1])), 1e-6));
+    const float rcpViewDepthY = rcp(max(AoViewDepth.y, 1e-6));
     // Slice directions advance by a fixed rotation instead of a sin/cos pair per slice.
     const float2 sliceRotation = float2(cos(sliceAngle), sin(sliceAngle));
     const float firstPhi = rotation + 0.5 * sliceAngle;
@@ -201,6 +313,9 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
             float stepPhase = frac(phase + float(slice + step * steps) * 0.6180339887498948);
             float s = (float(step) + stepPhase) * invSteps;
             float2 offset = pixelRadius * lerp(minOffset, 1.0, s * s);
+            const uint mip = AoParameters.w > 1.5
+                ? min(uint(max(floor(log2(max(max(abs(offset.x), abs(offset.y)), 1.0)) - 2.5), 0.0)), 4u)
+                : 0u;
             [unroll] for (uint side = 0; side < 2; ++side)
             {
                 int2 samplePixel = int2(round(float2(g.pixel) + offset * (side == 0 ? -1.0 : 1.0)));
@@ -209,13 +324,13 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
                 if (all(samplePixel == lastPixel[side])) continue;
                 lastPixel[side] = samplePixel;
                 float3 otherPosition;
-                if (!AoLoadHorizonPosition(samplePixel, otherPosition)) continue;
+                if (!AoLoadHorizonPositionMip(samplePixel, mip, rcpViewDepthY, otherPosition)) continue;
                 float3 delta = otherPosition - g.position;
                 float distanceSquared = dot(delta, delta);
                 if (distanceSquared < 1e-8 || distanceSquared >= radiusSquared) continue;
                 float inverseDistance = rsqrt(distanceSquared);
-                float distance = distanceSquared * inverseDistance;
-                float weight = saturate(mad(distance, falloffMul, falloffAdd));
+                float falloffDist = length(float3(delta.xy, delta.z * 1.25));
+                float weight = saturate(mad(falloffDist, falloffMul, falloffAdd));
                 float cosHorizon = lerp(lowHorizon[side], dot(delta, view) * inverseDistance, weight);
                 horizon[side] = max(horizon[side], cosHorizon);
             }
@@ -250,25 +365,51 @@ void GTAOHorizonCS(uint3 dispatch : SV_DispatchThreadID)
     float3 bentWorld = g.normal;
     float visibility = g.valid ? AoHorizonVisibility(g, dispatch.xy, bentWorld) : 1.0;
     AoRawOutput[dispatch.xy] = g.valid
-        ? float4(visibility, g.position.z, AoPackOct(HsEncodeSurfaceNormal(g.normal)), AoPackOct(HsEncodeSurfaceNormal(bentWorld)))
-        : float4(1.0, 0.0, 0.0, 0.0);
+        ? AoPackSample(visibility, g.position.z, g.normal, bentWorld)
+        : uint2(0u, 0u);
 }
 
-bool AoHistoryCompatible(float4 history, uint material, float expectedDepth, AoGuide g)
+groupshared float AoTempVis[100];
+groupshared float AoTempZ[100];
+groupshared float3 AoTempNorm[100];
+groupshared float3 AoTempBent[64];
+
+bool AoHistoryCompatible(float histZ, float3 histNormal, uint material, float expectedDepth, AoGuide g)
 {
-    return history.y > 0.0 && expectedDepth > 0.0 && material == g.material &&
-        abs(history.y - expectedDepth) <= max(0.01, expectedDepth * AoFilterParameters.x) &&
-        dot(HsDecodeSurfaceNormal(AoUnpackOct(history.z)), g.normal) >= AoFilterParameters.y;
+    return histZ > 0.0 && expectedDepth > 0.0 && material == g.material &&
+        abs(histZ - expectedDepth) <= max(0.01, expectedDepth * AoFilterParameters.x) &&
+        dot(histNormal, g.normal) >= AoFilterParameters.y;
 }
 [numthreads(8, 8, 1)]
-void GTAOTemporalCS(uint3 dispatch : SV_DispatchThreadID)
+void GTAOTemporalCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
+    const uint lane = thread.y * 8u + thread.x;
+    const int2 tileOrigin = int2(group.xy * 8u) - 1;
+    const int2 maxAoPixel = max(int2(AoSize.xy) - 1, int2(0, 0));
+    for (uint i = lane; i < 100u; i += 64u)
+    {
+        const uint tx = i % 10u;
+        const uint ty = i / 10u;
+        const int2 samplePixel = clamp(tileOrigin + int2(tx, ty), int2(0, 0), maxAoPixel);
+        float vis, z;
+        float3 n, bn;
+        AoUnpackSample(AoRaw.Load(int3(samplePixel, 0)), vis, z, n, bn);
+        AoTempVis[i] = vis;
+        AoTempZ[i] = z;
+        AoTempNorm[i] = n;
+        if (tx >= 1u && tx <= 8u && ty >= 1u && ty <= 8u)
+            AoTempBent[(ty - 1u) * 8u + (tx - 1u)] = bn;
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(dispatch.xy >= uint2(AoSize.xy))) return;
+
     int2 pixel = int2(dispatch.xy);
-    float4 current = AoRaw.Load(int3(pixel, 0));
+    const uint centerIdx = (thread.y + 1u) * 10u + (thread.x + 1u);
+    const float currentVis = AoTempVis[centerIdx];
+    const float currentZ = AoTempZ[centerIdx];
     AoGuide g = AoGuideForSample(dispatch.xy);
-    float result = current.x;
-    float3 bentResult = g.valid ? HsDecodeSurfaceNormal(AoUnpackOct(current.w)) : float3(0.0, 1.0, 0.0);
+    float result = currentVis;
+    float3 bentResult = g.valid ? AoTempBent[lane] : float3(0.0, 1.0, 0.0);
     float2 surfaceHistory = AoSurfaceHistory.Load(int3(g.pixel, 0));
     float2 motion = AoMotion.Load(int3(g.pixel, 0));
     float2 currentUv = (float2(g.pixel) + 0.5) * AoRenderSize.zw - AoJitterUv.xy;
@@ -287,43 +428,87 @@ void GTAOTemporalCS(uint3 dispatch : SV_DispatchThreadID)
         {
             int2 p = first + int2(x, y);
             if (any(p < 0) || any(p >= int2(AoHistorySize.xy))) continue;
-            float4 history = AoPrevious.Load(int3(p, 0));
+            float histVis, histZ;
+            float3 histNormal, histBent;
+            AoUnpackSample(AoPrevious.Load(int3(p, 0)), histVis, histZ, histNormal, histBent);
             uint material = AoPreviousMetadata.Load(int3(p, 0));
-            if (!AoHistoryCompatible(history, material, expectedDepth, g)) continue;
+            if (!AoHistoryCompatible(histZ, histNormal, material, expectedDepth, g)) continue;
             float weight = (x == 0 ? 1.0 - fraction.x : fraction.x) *
                            (y == 0 ? 1.0 - fraction.y : fraction.y);
-            sum += history.x * weight;
-            bentSum += HsDecodeSurfaceNormal(AoUnpackOct(history.w)) * weight;
+            sum += histVis * weight;
+            bentSum += histBent * weight;
             weightSum += weight;
         }
         if (weightSum > 1e-5)
         {
-            float lo = current.x, hi = current.x;
+            float lo = currentVis, hi = currentVis;
             [unroll] for (int y = -1; y <= 1; ++y)
             [unroll] for (int x = -1; x <= 1; ++x)
             {
                 // The centre is current itself, which already seeds lo/hi.
                 if (x == 0 && y == 0) continue;
-                float4 neighbour = AoRaw.Load(int3(AoClampPixel(pixel + int2(x, y), AoSize.xy), 0));
-                if (neighbour.y <= 0.0 || abs(neighbour.y - current.y) > max(0.01, current.y * AoFilterParameters.x) ||
-                    dot(HsDecodeSurfaceNormal(AoUnpackOct(neighbour.z)), g.normal) < AoFilterParameters.y) continue;
-                lo = min(lo, neighbour.x); hi = max(hi, neighbour.x);
+                const uint nIdx = uint(int(thread.y) + 1 + y) * 10u + uint(int(thread.x) + 1 + x);
+                const float nZ = AoTempZ[nIdx];
+                if (nZ <= 0.0 || abs(nZ - currentZ) > max(0.01, currentZ * AoFilterParameters.x) ||
+                    dot(AoTempNorm[nIdx], g.normal) < AoFilterParameters.y) continue;
+                const float nVis = AoTempVis[nIdx];
+                lo = min(lo, nVis); hi = max(hi, nVis);
             }
             float history = clamp(sum / weightSum, lo, hi);
             const float blend = saturate(AoFilterParameters.z * surfaceHistory.y * weightSum);
-            result = lerp(current.x, history, blend);
+            result = lerp(currentVis, history, blend);
             if (dot(bentSum, bentSum) > 1e-10)
                 bentResult = normalize(lerp(bentResult, normalize(bentSum), blend * 0.85));
         }
     }
-    AoHistoryOutput[pixel] = float4(result, current.yz, AoPackOct(HsEncodeSurfaceNormal(bentResult)));
+    AoHistoryOutput[pixel] = g.valid
+        ? AoPackSample(result, currentZ, g.normal, bentResult)
+        : uint2(0u, 0u);
     AoMetadataOutput[pixel] = g.valid ? g.material : 0u;
 }
 
+groupshared float AoBiVis[144];
+groupshared float AoBiZ[144];
+groupshared float3 AoBiNorm[144];
+groupshared float3 AoBiBent[144];
+
 [numthreads(8, 8, 1)]
-void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
+void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
+    const int radius = int(AoSampleCounts.w);
+    const int2 aoSizeI = int2(AoSize.xy);
+    const bool useTileCache = (AoRenderSize.x == AoSize.x) && (AoRenderSize.y == AoSize.y) && (radius <= 2);
+    const int tileSide = 8 + 2 * radius;
+    const int2 tileOrigin = int2(floor(((float2(group.xy * 8u) + 0.5) * AoRenderSize.zw - AoJitterUv.xy) * AoSize.xy)) - radius;
+    if (useTileCache)
+    {
+        const uint lane = thread.y * 8u + thread.x;
+        const uint tileCount = uint(tileSide * tileSide);
+        for (uint i = lane; i < tileCount; i += 64u)
+        {
+            const int2 sp = tileOrigin + int2(i % uint(tileSide), i / uint(tileSide));
+            if (any(sp < 0) || any(sp >= aoSizeI))
+            {
+                AoBiZ[i] = 0.0;
+                AoBiVis[i] = 1.0;
+                AoBiNorm[i] = float3(0.0, 1.0, 0.0);
+                AoBiBent[i] = float3(0.0, 1.0, 0.0);
+            }
+            else
+            {
+                float vis, z;
+                float3 n, bn;
+                AoUnpackSample(AoTemporal.Load(int3(sp, 0)), vis, z, n, bn);
+                AoBiVis[i] = vis;
+                AoBiZ[i] = z;
+                AoBiNorm[i] = n;
+                AoBiBent[i] = bn;
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(dispatch.xy >= uint2(AoRenderSize.xy))) return;
+
     AoGuide g = AoLoadGuide(int2(dispatch.xy));
     float visibility = 1.0;
     float3 bentWorld = g.normal;
@@ -331,27 +516,52 @@ void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
     {
         float2 samplePixel = ((float2(dispatch.xy) + 0.5) * AoRenderSize.zw - AoJitterUv.xy) * AoSize.xy - 0.5;
         int2 center = int2(floor(samplePixel + 0.5));
-        int radius = int(AoSampleCounts.w);
+        const bool tileCoversAll = useTileCache &&
+            all(center - radius >= tileOrigin) && all(center + radius < tileOrigin + tileSide);
         float sum = 0.0, weightSum = 0.0;
         float3 bentSum = 0.0;
         const float depthWeightScale = -rcp(max(0.01, g.position.z * AoFilterParameters.w));
-        [loop] for (int y = -radius; y <= radius; ++y)
-        [loop] for (int x = -radius; x <= radius; ++x)
+        if (tileCoversAll)
         {
-            int2 p = center + int2(x, y);
-            if (any(p < 0) || any(p >= int2(AoSize.xy))) continue;
-            float4 sample = AoTemporal.Load(int3(p, 0));
-            if (sample.y <= 0.0) continue;
-            float2 delta = float2(p) - samplePixel;
-            float spatialDepth = exp2(mad(-0.75, dot(delta, delta), abs(sample.y - g.position.z) * depthWeightScale));
-            // pow(x, 16) by repeated squaring instead of exp2/log2.
-            float normalCos = saturate(dot(HsDecodeSurfaceNormal(AoUnpackOct(sample.z)), g.normal));
-            normalCos *= normalCos; normalCos *= normalCos; normalCos *= normalCos;
-            float normalWeight = normalCos * normalCos;
-            float weight = spatialDepth * normalWeight;
-            sum += sample.x * weight;
-            bentSum += HsDecodeSurfaceNormal(AoUnpackOct(sample.w)) * weight;
-            weightSum += weight;
+            [loop] for (int y = -radius; y <= radius; ++y)
+            [loop] for (int x = -radius; x <= radius; ++x)
+            {
+                const int2 p = center + int2(x, y);
+                const uint idx = uint((p.y - tileOrigin.y) * tileSide + (p.x - tileOrigin.x));
+                const float sampleZ = AoBiZ[idx];
+                if (sampleZ <= 0.0) continue;
+                const float2 delta = float2(p) - samplePixel;
+                const float spatialDepth = exp2(mad(-0.75, dot(delta, delta), abs(sampleZ - g.position.z) * depthWeightScale));
+                float normalCos = saturate(dot(AoBiNorm[idx], g.normal));
+                normalCos *= normalCos; normalCos *= normalCos; normalCos *= normalCos;
+                const float normalWeight = normalCos * normalCos;
+                const float weight = spatialDepth * normalWeight;
+                sum += AoBiVis[idx] * weight;
+                bentSum += AoBiBent[idx] * weight;
+                weightSum += weight;
+            }
+        }
+        else
+        {
+            [loop] for (int y = -radius; y <= radius; ++y)
+            [loop] for (int x = -radius; x <= radius; ++x)
+            {
+                const int2 p = center + int2(x, y);
+                if (any(p < 0) || any(p >= aoSizeI)) continue;
+                float sampleVis, sampleZ;
+                float3 sampleNorm, sampleBent;
+                AoUnpackSample(AoTemporal.Load(int3(p, 0)), sampleVis, sampleZ, sampleNorm, sampleBent);
+                if (sampleZ <= 0.0) continue;
+                const float2 delta = float2(p) - samplePixel;
+                const float spatialDepth = exp2(mad(-0.75, dot(delta, delta), abs(sampleZ - g.position.z) * depthWeightScale));
+                float normalCos = saturate(dot(sampleNorm, g.normal));
+                normalCos *= normalCos; normalCos *= normalCos; normalCos *= normalCos;
+                const float normalWeight = normalCos * normalCos;
+                const float weight = spatialDepth * normalWeight;
+                sum += sampleVis * weight;
+                bentSum += sampleBent * weight;
+                weightSum += weight;
+            }
         }
         if (weightSum > 1e-5)
         {
@@ -362,35 +572,31 @@ void GTAOBilateralCS(uint3 dispatch : SV_DispatchThreadID)
     AoResolvedOutput[dispatch.xy] = float4(visibility, g.valid ? HsEncodeSurfaceNormal(bentWorld) * 0.5 + 0.5 : float2(0.5, 0.5), g.valid ? 1.0 : 0.0);
 }
 
-float AoViewZ(float depth)
-{
-    return mad(depth, AoViewDepth.x, AoViewDepth.y) * rcp(mad(depth, AoViewDepth.z, AoViewDepth.w));
-}
+groupshared float AoContactVis[64];
+groupshared float AoContactZ[64];
 
 [numthreads(8, 8, 1)]
-void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID)
+void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID)
 {
-    if (any(dispatch.xy >= uint2(AoRenderSize.xy))) return;
-    AoGuide g = AoLoadGuide(int2(dispatch.xy));
+    const bool in_bounds = all(dispatch.xy < uint2(AoRenderSize.xy));
+    AoGuide g = (AoGuide)0;
+    if (in_bounds) g = AoLoadGuide(int2(dispatch.xy));
     float visibility = 1.0;
-    if (g.valid && dot(AoTowardLight.xyz, AoTowardLight.xyz) > 1e-8)
+    bool receiver_is_grass = false;
+    if (in_bounds && g.valid && dot(AoTowardLight.xyz, AoTowardLight.xyz) > 1e-8)
     {
         const float3 light = normalize(mul(float4(AoTowardLight.xyz, 0.0), AoWorldToView).xyz);
         const float3 normal = normalize(mul(float4(g.normal, 0.0), AoWorldToView).xyz);
         const float3 view_dir = normalize(-g.position);
         const uint g_flags = HsUnpackSurfaceMetadata(g.material).y;
-        const bool receiver_is_grass = (g_flags & HsSurfaceFoliageGrass) != 0u;
-        if (!receiver_is_grass && dot(normal, light) <= -0.05)
+        receiver_is_grass = (g_flags & HsSurfaceFoliageGrass) != 0u;
+        if (receiver_is_grass || dot(normal, light) > -0.05)
         {
-            AoContactOutput[dispatch.xy] = 1.0;
-            return;
-        }
+            float max_dist = AoContactParameters.x;
+            if (light.z < -1e-4)
+                max_dist = min(max_dist, max((g.position.z - max(0.1, g.position.z * 0.1)) / (-light.z), 0.0));
 
-        float max_dist = AoContactParameters.x;
-        if (light.z < -1e-4)
-            max_dist = min(max_dist, max((g.position.z - max(0.1, g.position.z * 0.1)) / (-light.z), 0.0));
-
-        if (max_dist > 1e-4)
+            if (max_dist > 1e-4)
         {
             const float3 end = g.position + light * max_dist;
             const float4 clip0 = mul(float4(g.position, 1.0), AoProjection);
@@ -413,7 +619,8 @@ void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID)
                     const float2 abs_delta = abs(delta);
                     const float2 t_delta = float2(abs_delta.x > 1e-5 ? rcp(abs_delta.x) : 1e30,
                                                   abs_delta.y > 1e-5 ? rcp(abs_delta.y) : 1e30);
-                    float2 t_max = lerp(0.25, 0.85, AoRandom(dispatch.xy, AoFrameInfo.y * 19u + 7u)) * t_delta;
+                    const float start_jitter = 0.15 + 0.85 * AoSpatioTemporalNoise(dispatch.xy, AoFrameInfo.y).x;
+                    float2 t_max = start_jitter * t_delta;
                     const uint max_steps = clamp(max(AoSampleCounts.z, 1u) * 3u, 16u, 64u);
                     const float ndotv = max(abs(dot(normal, view_dir)), 0.35);
 
@@ -435,34 +642,56 @@ void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID)
                         const float s_next = min(min(t_max.x, t_max.y), 1.0);
                         if (s >= 1.0 || any(cur < 0) || any(cur >= render_size_i)) break;
 
-                        const float other_depth = AoDepth.Load(int3(cur, 0));
-                        if (other_depth <= 0.0) continue;
+                        float other_z = 0.0;
+                        if (AoParameters.w > 1.5)
+                        {
+                            other_z = AoWorkingDepth.Load(int3(cur, 0));
+                            if (other_z <= 0.0) continue;
+                        }
+                        else
+                        {
+                            const float other_depth = AoDepth.Load(int3(cur, 0));
+                            if (other_depth <= 0.0) continue;
+                            other_z = AoViewZ(other_depth);
+                        }
 
                         const float s_mid = 0.5 * (s + s_next);
                         const float inv_w = lerp(inv_w0, inv_w1, s_mid);
                         const float rcp_inv_w = rcp(inv_w);
                         const float sample_z = lerp(z_over_w0, z_over_w1, s_mid) * rcp_inv_w;
                         const float ray_dist = max_dist * (s_mid * inv_w1 * rcp_inv_w);
-                        const float other_z = AoViewZ(other_depth);
                         const float gap = sample_z - other_z;
 
-                        const float depth_bias = receiver_is_grass
+                        const float solid_bias = receiver_is_grass
                             ? max(0.004, sample_z * 0.0018)
                             : max(0.003, sample_z * 0.0012 / ndotv);
-                        const float thickness = max(AoContactParameters.y, sample_z * 0.012);
-                        if (gap > depth_bias && gap < thickness)
+                        const float solid_thickness = max(AoContactParameters.y, sample_z * 0.012);
+                        const float grass_bias = receiver_is_grass
+                            ? solid_bias
+                            : max(0.002, sample_z * 0.0005);
+                        const float grass_thickness = min(solid_thickness,
+                            clamp(0.035 + ray_dist * 0.22 + sample_z * 0.0015, 0.040, 0.085));
+                        const float min_bias = min(solid_bias, grass_bias);
+                        if (gap > min_bias && gap < solid_thickness)
                         {
                             const uint other_meta = AoMetadata.Load(int3(cur, 0));
                             if ((other_meta & HsSurfaceMetadataMaterialMask) == 0u) continue;
                             const bool occluder_is_grass =
                                 (HsUnpackSurfaceMetadata(other_meta).y & HsSurfaceFoliageGrass) != 0u;
-                            const float near_ramp = smoothstep(depth_bias, depth_bias + max(0.004, sample_z * 0.0015), gap);
-                            const float far_ramp = 1.0 - smoothstep(thickness * 0.45, thickness, gap);
+                            const float occ_bias = occluder_is_grass ? grass_bias : solid_bias;
+                            const float occ_thickness = occluder_is_grass ? grass_thickness : solid_thickness;
+                            if (gap <= occ_bias || gap >= occ_thickness) continue;
+                            const float near_width = occluder_is_grass
+                                ? max(0.004, sample_z * 0.0008)
+                                : max(0.004, sample_z * 0.0015);
+                            const float near_ramp = smoothstep(occ_bias, occ_bias + near_width, gap);
+                            const float far_ramp = 1.0 - smoothstep(occ_thickness * (occluder_is_grass ? 0.35 : 0.40), occ_thickness, gap);
                             const float dist_fade = (1.0 - smoothstep(max_dist * 0.65, max_dist, ray_dist)) *
                                                     (1.0 - smoothstep(float(max_steps) * 0.65, float(max_steps), float(step)));
-                            const float strength = receiver_is_grass && occluder_is_grass
-                                ? 0.35
-                                : (occluder_is_grass ? lerp(0.75, 0.30, smoothstep(0.04, 0.40, ray_dist)) : 1.0);
+                            const float grass_fade = 1.0 - smoothstep(0.02, 0.07, ray_dist);
+                            const float strength = occluder_is_grass
+                                ? (receiver_is_grass ? 0.0 : 0.65 * grass_fade)
+                                : 1.0;
                             visibility = min(visibility, 1.0 - near_ramp * far_ramp * dist_fade * strength);
                             if (visibility <= 0.01) break;
                         }
@@ -470,6 +699,45 @@ void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID)
                 }
             }
         }
+        }
+    }
+    const uint lane = thread.y * 8u + thread.x;
+    const float center_z = (in_bounds && g.valid && !receiver_is_grass) ? g.position.z : 0.0;
+    AoContactVis[lane] = visibility;
+    AoContactZ[lane] = center_z;
+    GroupMemoryBarrierWithGroupSync();
+    if (!in_bounds) return;
+
+    if (center_z > 0.0)
+    {
+        const float z_thresh = max(0.02, center_z * 0.015);
+        float sum = visibility * 0.40;
+        float wsum = 0.40;
+        if (thread.x > 0u)
+        {
+            const uint n = lane - 1u;
+            const float nz = AoContactZ[n];
+            if (nz > 0.0 && abs(nz - center_z) <= z_thresh) { sum += AoContactVis[n] * 0.15; wsum += 0.15; }
+        }
+        if (thread.x < 7u)
+        {
+            const uint n = lane + 1u;
+            const float nz = AoContactZ[n];
+            if (nz > 0.0 && abs(nz - center_z) <= z_thresh) { sum += AoContactVis[n] * 0.15; wsum += 0.15; }
+        }
+        if (thread.y > 0u)
+        {
+            const uint n = lane - 8u;
+            const float nz = AoContactZ[n];
+            if (nz > 0.0 && abs(nz - center_z) <= z_thresh) { sum += AoContactVis[n] * 0.15; wsum += 0.15; }
+        }
+        if (thread.y < 7u)
+        {
+            const uint n = lane + 8u;
+            const float nz = AoContactZ[n];
+            if (nz > 0.0 && abs(nz - center_z) <= z_thresh) { sum += AoContactVis[n] * 0.15; wsum += 0.15; }
+        }
+        visibility = sum / wsum;
     }
     AoContactOutput[dispatch.xy] = visibility;
 }

@@ -58,10 +58,9 @@ Result ShaderBuffer(D3D12MA::Allocator *allocator, UINT64 bytes, bool upload, Al
     out.graph_access = upload ? Access::CopySource : Access::Common;
     return Result::Success();
 }
-UINT PipelineIndex(LayeredTranslucencyPhase phase, UINT layer)
+UINT PipelineIndex(LayeredTranslucencyPhase phase, UINT)
 {
-    if (phase == LayeredTranslucencyPhase::Composite) return layer == 0 ? 2u : 3u;
-    return phase == LayeredTranslucencyPhase::Tail ? 1u : 0u;
+    return phase == LayeredTranslucencyPhase::Water ? 0u : 1u;
 }
 } // namespace
 
@@ -187,14 +186,13 @@ Result TranslucencyDiagnosticsCapture::Initialize(ID3D12Device *device, D3D12MA:
     return Result::Success();
 }
 void TranslucencyDiagnosticsCapture::Pipeline(std::uint32_t index, const D3D12_GRAPHICS_PIPELINE_STATE_DESC &desc,
-    std::span<const std::byte> vertex, std::span<const std::byte> pixel, std::string_view product)
+    std::span<const std::byte> vertex, std::span<const std::byte> pixel, std::string_view vertex_product, std::string_view product)
 {
     auto &out = impl_->pipelines.at(index);
-    out.vertex_product = index == 3 || index == 5 ? "render/shader/scene_vs.dxil"
-                                                : "render/shader/scene_current_vs.dxil";
+    out.vertex_product = vertex_product;
     out.pixel_product = product;
     out.vertex_sha256 = Sha256(vertex); out.pixel_sha256 = Sha256(pixel);
-    out.source_requested_flags = "VS RenderRuntimeShader: -nologo -WX -O3 -Ges vs_6_0; PS RenderMaterialShader: -nologo -WX -O3 -Ges ps_6_0 HS_GENERATED_CHARACTER_MATERIAL=1 HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS=1; product/source flags, not binary attestation";
+    out.source_requested_flags = "VS: -nologo -WX -O3 -Ges vs_6_0; PS RenderMaterialShader: -nologo -WX -O3 -Ges ps_6_0 HS_GENERATED_CHARACTER_MATERIAL=1 HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS=1; product/source flags, not binary attestation";
     out.cull_mode = desc.RasterizerState.CullMode; out.fill_mode = desc.RasterizerState.FillMode;
     out.front_counter_clockwise = desc.RasterizerState.FrontCounterClockwise != FALSE;
     out.depth_clip_enabled = desc.RasterizerState.DepthClipEnable != FALSE;
@@ -641,7 +639,7 @@ TranslucencyDiagnosticsCapture::~TranslucencyDiagnosticsCapture() = default;
 Result TranslucencyDiagnosticsCapture::Initialize(ID3D12Device *, D3D12MA::Allocator *, std::uint32_t, ViewExtent, TranslucencyDiagnosticsMode)
 { return Result::Success(); }
 void TranslucencyDiagnosticsCapture::Pipeline(std::uint32_t, const D3D12_GRAPHICS_PIPELINE_STATE_DESC &,
-    std::span<const std::byte>, std::span<const std::byte>, std::string_view) {}
+    std::span<const std::byte>, std::span<const std::byte>, std::string_view, std::string_view) {}
 Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &, TranslucencyDiagnosticsRetainedLayout *)
 { return Result::Success(); }
 void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &, PassBuilder &, std::uint32_t, std::uint32_t,

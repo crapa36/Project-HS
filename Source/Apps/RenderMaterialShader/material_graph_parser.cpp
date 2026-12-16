@@ -243,6 +243,7 @@ std::vector<rd::MaterialParameterDefinition> ParseParameterDeclarations(const Js
     {
         required_float("metallic", 0.0f, 1.0f);
         required_float("roughness_scale", 0.0f, 2.0f);
+        required_float("specular", 0.0f, 1.0f);
     }
     return result;
 }
@@ -502,12 +503,13 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
             else if (definition.at("field") == "normal") item.node.terrain_field = rd::TerrainField::Normal;
             else if (definition.at("field") == "detail") item.node.terrain_field = rd::TerrainField::Detail;
             else if (definition.at("field") == "roughness") item.node.terrain_field = rd::TerrainField::Roughness;
-            else { Require(definition.at("field") == "ao", "unsupported terrain result field");
-                item.node.terrain_field = rd::TerrainField::Ao; }
+            else if (definition.at("field") == "ao") item.node.terrain_field = rd::TerrainField::Ao;
+            else { Require(definition.at("field") == "water", "unsupported terrain result field");
+                item.node.terrain_field = rd::TerrainField::Water; }
             item.inputs[0] = ParseEdge(definition.at("input")); break;
         case rd::MaterialOp::MetallicRoughnessClosure:
             ExactKeys(definition, {"id", "op", "type", "base_color", "normal", "roughness",
-                                   "metallic", "ao", "opacity"});
+                                   "metallic", "ao", "opacity", "specular"});
             Require(item.node.type == rd::MaterialType::SurfaceClosure,
                     "metallic roughness closure requires a typed context graph");
             item.inputs[0] = ParseEdge(definition.at("base_color"));
@@ -516,6 +518,7 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
             item.inputs[3] = ParseEdge(definition.at("metallic"));
             item.inputs[4] = ParseEdge(definition.at("ao"));
             item.inputs[5] = ParseEdge(definition.at("opacity"));
+            item.inputs[6] = ParseEdge(definition.at("specular"));
             break;
         case rd::MaterialOp::CoatClosure:
             ExactKeys(definition, {"id", "op", "type", "base", "weight", "roughness"});

@@ -1,6 +1,6 @@
 #define HS_TERRAIN_PAGE_BAKE
 
-struct HsTextureGradState { float clamp_mip; };
+struct HsTextureGradState { float clamp_mip; bool feedback_enabled; };
 HsTextureGradState HsTexturePrepareGrad(uint binding) { return (HsTextureGradState)0; }
 float4 HsTextureSampleGradPrepared(Texture2DArray<float4> tex,uint slot,SamplerState samp,
     float3 uv,float2 dx,float2 dy,HsTextureGradState state) { return tex.SampleGrad(samp,uv,dx,dy); }

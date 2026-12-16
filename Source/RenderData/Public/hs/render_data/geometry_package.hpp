@@ -13,8 +13,8 @@ namespace hs::render_data
 {
 inline constexpr std::uint32_t kGeometryAbi = 2;
 inline constexpr std::uint32_t kLegacyGeometryAbi = 1;
-// Shared CPU/shader descriptor capacity; residency byte budgets remain independent.
-inline constexpr std::uint32_t kGeometryPageCapacity = 256;
+// Fixed geometry page pool shared by CPU and shaders; streamed pages compete for its slots by priority.
+inline constexpr std::uint32_t kGeometryPageCapacity = 1024;
 inline constexpr std::uint32_t kGeometryBuffersPerPage = 4;
 inline constexpr std::uint32_t kGeometryDescriptorCount = 1 + kGeometryPageCapacity * kGeometryBuffersPerPage;
 inline constexpr std::uint32_t kGeometryErrorMethodAbi = 1;

@@ -277,19 +277,45 @@ bool Refinement(ClusterGroup group, ClusterCandidate candidate, InstanceData ins
     }
     return complete;
 }
-[numthreads(64, 1, 1)]
-void CountCuts(uint3 dispatch : SV_DispatchThreadID)
+static const uint TraversalWidth = HS_CLUSTER_TRAVERSAL_WIDTH;
+groupshared uint traversal_nodes[2][TraversalWidth];
+groupshared uint traversal_scan[64];
+groupshared uint traversal_roots, traversal_cluster_count, traversal_failure, prior_cut_failure;
+
+uint GroupCandidate(uint3 group_id)
 {
-    const uint candidate_index = LinearThread(dispatch);
+    return group_id.y * 65535u + group_id.x;
+}
+
+uint GroupScan(uint thread, uint value, out uint total)
+{
+    traversal_scan[thread] = value;
+    GroupMemoryBarrierWithGroupSync();
+    uint prefix = 0u;
+    total = 0u;
+    for (uint lane = 0u; lane < 64u; ++lane)
+    {
+        const uint v = traversal_scan[lane];
+        prefix += lane < thread ? v : 0u;
+        total += v;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    return prefix;
+}
+
+[numthreads(64, 1, 1)]
+void CountCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    const uint candidate_index = GroupCandidate(group_id);
     if (candidate_index >= CandidateCount) return;
-    CutCounts[candidate_index] = uint2(0u, 0u);
+    if (thread == 0u) CutCounts[candidate_index] = uint2(0u, 0u);
     ClusterCandidate candidate = Candidates[candidate_index];
     InstanceData instance;
     if (!CandidateValid(candidate, instance)) return;
     candidate.ViewMask &= ActiveViewMask & HsHlodLeafViewMask(candidate.InstanceIndex, candidate.InstanceGeneration);
     if (candidate.ViewMask == 0u)
     {
-        CutCounts[CandidateCount + candidate_index] = uint2(0u, 0u);
+        if (thread == 0u) CutCounts[CandidateCount + candidate_index] = uint2(0u, 0u);
         return;
     }
     const float scale = max(abs(instance.Scale.x), max(abs(instance.Scale.y), abs(instance.Scale.z)));
@@ -297,30 +323,78 @@ void CountCuts(uint3 dispatch : SV_DispatchThreadID)
     sincos(instance.Yaw, sine_yaw, cosine_yaw);
     const uint cache_stride = OutputCapacity / CandidateCount;
     const uint cache_base = CandidateCount * 2u + candidate_index * cache_stride;
-    uint selected_groups = 0u;
-    uint count = 0u;
-    uint node = candidate.FirstRoot;
-    for (uint visited = 0u; node != Invalid && visited < candidate.GroupCount; ++visited)
+    if (thread == 0u)
     {
-        const uint id = node;
-        ClusterGroup group;
-        if (!GroupValid(id, candidate, group)) return;
-        uint mask; float priority;
-        const bool refined = Refinement(group, candidate, instance, scale, sine_yaw, cosine_yaw, mask, priority);
-        node = refined ? Children[group.FirstChild] : group.NextSubtree;
-        if (mask == 0u) continue;
-        if (refined) continue;
-        if (!DemandRepresentation(group, priority)) { Fault(FailureMissingPage); continue; }
-        if ((group.Flags & ReferencePose) != 0u && group.ChildCount != 0u)
-        {
-            Fault(FailureErrorDomain); continue;
-        }
-        if (group.ClusterCount > Invalid - count) { Fault(FailureCapacity); return; }
-        if (selected_groups >= cache_stride) { Fault(FailureCapacity); return; }
-        CutCounts[cache_base + selected_groups++] = uint2(id, mask);
-        count += group.ClusterCount;
+        uint roots = 0u;
+        uint node = candidate.FirstRoot;
+        for (; node != Invalid && roots < TraversalWidth; node = Groups[node].NextSubtree)
+            traversal_nodes[0][roots++] = node;
+        traversal_roots = roots;
+        traversal_cluster_count = 0u;
+        traversal_failure = node == Invalid ? 0u : FailureCapacity;
     }
-    if (node != Invalid) { Fault(FailureAncestorRange); return; }
+    GroupMemoryBarrierWithGroupSync();
+    uint frontier = traversal_roots;
+    uint current = 0u;
+    uint selected_groups = 0u;
+    for (uint level = 0u; level < MaxAncestorSteps && frontier != 0u; ++level)
+    {
+        uint next = 0u;
+        for (uint chunk = 0u; chunk < frontier; chunk += 64u)
+        {
+            const uint index = chunk + thread;
+            ClusterGroup group = (ClusterGroup)0;
+            uint id = Invalid, mask = 0u, children = 0u;
+            bool select = false;
+            if (index < frontier)
+            {
+                id = traversal_nodes[current][index];
+                if (!GroupValid(id, candidate, group))
+                    InterlockedOr(traversal_failure, FailureAncestorRange);
+                else
+                {
+                    float priority;
+                    const bool refined = Refinement(group, candidate, instance, scale, sine_yaw, cosine_yaw, mask, priority);
+                    if (mask != 0u)
+                    {
+                        if (refined) children = group.ChildCount;
+                        else if (!DemandRepresentation(group, priority)) Fault(FailureMissingPage);
+                        else if ((group.Flags & ReferencePose) != 0u && group.ChildCount != 0u) Fault(FailureErrorDomain);
+                        else select = true;
+                    }
+                }
+            }
+            uint total;
+            const uint offsets = GroupScan(thread, children | (select ? 0x10000u : 0u), total);
+            if (select)
+            {
+                const uint slot = selected_groups + (offsets >> 16u);
+                if (slot >= cache_stride) InterlockedOr(traversal_failure, FailureCapacity);
+                else
+                {
+                    CutCounts[cache_base + slot] = uint2(id, mask);
+                    InterlockedAdd(traversal_cluster_count, group.ClusterCount);
+                }
+            }
+            if (children != 0u)
+            {
+                const uint slot = next + (offsets & 0xffffu);
+                if (slot + children > TraversalWidth) InterlockedOr(traversal_failure, FailureCapacity);
+                else
+                    for (uint child = 0u; child < children; ++child)
+                        traversal_nodes[current ^ 1u][slot + child] = Children[group.FirstChild + child];
+            }
+            next += total & 0xffffu;
+            selected_groups += total >> 16u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        frontier = min(next, TraversalWidth);
+        current ^= 1u;
+    }
+    const uint failure = traversal_failure | (frontier != 0u ? FailureAncestorRange : 0u);
+    if (thread != 0u) return;
+    if (failure != 0u) { Fault(failure); return; }
+    const uint count = traversal_cluster_count;
     // Publish directory only after the immutable traversal completes.
     CutCounts[CandidateCount + candidate_index] = uint2(count, selected_groups);
     CutCounts[candidate_index] = uint2(count, 0u);
@@ -381,6 +455,7 @@ void PrefixCuts(uint3 dispatch : SV_DispatchThreadID, uint3 group_id : SV_GroupI
         {
             [unroll] for (uint view = 0u; view < 4u; ++view)
             {
+                if ((ActiveViewMask & (1u << view)) == 0u) continue;
                 if (GeometryFrontendFlags == 0u)
                 {
                     IndexedCommands.Store4((view * OutputCapacity + thread_index) * 24u, uint4(0u, 0u, 0u, 0u));
@@ -434,8 +509,9 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
     const uint local_cluster = cluster_id - CatalogClusterBase;
     ClusterInstanceRef reference;
     reference.InstanceIndex = candidate.InstanceIndex;
-    reference.MeshFlags = (candidate.MeshFlags & ~0x100000u) |
-        (SameSelectedHistory(candidate_history_valid, history_word_base, local_cluster, cluster, page) ? 0u : 0x100000u);
+    reference.MeshFlags = (candidate.MeshFlags & ~0x900000u) |
+        (candidate_history_valid ? 0u : 0x100000u) |
+        (SameSelectedHistory(candidate_history_valid, history_word_base, local_cluster, cluster, page) ? 0u : 0x800000u);
     reference.LodThreshold = 1.0; reference.InstanceGeneration = candidate.InstanceGeneration;
     CutRefs[visible_ref] = reference;
     SelectedBounds[selection] = sphere;
@@ -464,6 +540,7 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
     }
     [unroll] for (uint view = 0u; view < 4u; ++view)
     {
+        if ((ActiveViewMask & (1u << view)) == 0u) continue;
         const bool active = (mask & (1u << view)) != 0u;
         const uint pass = (record_id << 2u) | view;
         if (GeometryFrontendFlags == 0u)
@@ -483,10 +560,17 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
 }
 
 [numthreads(64, 1, 1)]
-void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
+void EmitCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
 {
-    const uint candidate_index = LinearThread(dispatch);
-    if (candidate_index >= CandidateCount || CutStatus.Load(16u) != 0u) return;
+    const uint candidate_index = GroupCandidate(group_id);
+    if (candidate_index >= CandidateCount) return;
+    if (thread == 0u)
+    {
+        prior_cut_failure = CutStatus.Load(16u);
+        traversal_failure = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (prior_cut_failure != 0u) return;
     const uint2 expected = CutCounts[candidate_index];
     // Count validated the immutable cut; an empty cut has no records or history to emit.
     if (all(expected == uint2(0u, 0u))) return;
@@ -512,7 +596,7 @@ void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
     { Fault(FailureCatalog); return; }
     const uint history_word_base = candidate.InstanceIndex * HistoryWordsPerInstance;
     const bool candidate_history_valid = CandidateHistoryValid(candidate);
-    if (expected.x > 0u)
+    if (expected.x > 0u && thread == 0u)
     {
         uint ignored;
         InterlockedExchange(HistoryGenerations[candidate.InstanceIndex], candidate.InstanceGeneration, ignored);
@@ -521,37 +605,52 @@ void EmitCuts(uint3 dispatch : SV_DispatchThreadID)
     uint pending_history_mask = 0u;
     uint count = 0u;
     uint3 cascade_suffix = uint3(0u, 0u, 0u);
-    for (uint selected_index = 0u; selected_index < selected.y; ++selected_index)
+    for (uint chunk = 0u; chunk < selected.y; chunk += 64u)
     {
-        const uint2 selection = CutCounts[cache_base + selected_index];
-        const uint id = selection.x;
-        const uint mask = selection.y;
-        // Count already admitted this immutable selected group.
-        const ClusterGroup group = Groups[id];
-        if (mask == 0u || (mask & ~candidate.ViewMask) != 0u || group.ClusterCount > expected.x - count)
-        { Fault(FailureCatalog); return; }
-        const float4 sphere = WorldSphere(group, candidate, instance, scale, sine_yaw, cosine_yaw);
-        for (uint cluster_offset = 0u; cluster_offset < group.ClusterCount; ++cluster_offset)
+        const uint selected_index = chunk + thread;
+        uint2 selection = uint2(0u, 0u);
+        ClusterGroup group = (ClusterGroup)0;
+        if (selected_index < selected.y)
         {
-            const uint cluster_id = group.FirstCluster + cluster_offset;
-            const ClusterRecord cluster = Clusters[cluster_id];
-            EmitCluster(base.x + count, cluster_id, id, group, cluster, candidate, sphere, mask,
-                candidate_history_valid, history_word_base, pending_history_word, pending_history_mask);
-            ++count;
+            selection = CutCounts[cache_base + selected_index];
+            group = Groups[selection.x];
         }
-        const uint end = base.x + count;
-        if ((mask & 2u) != 0u) cascade_suffix.x = max(cascade_suffix.x, end);
-        if ((mask & 4u) != 0u) cascade_suffix.y = max(cascade_suffix.y, end);
-        if ((mask & 8u) != 0u) cascade_suffix.z = max(cascade_suffix.z, end);
+        uint total;
+        const uint first = count + GroupScan(thread, group.ClusterCount, total);
+        if (selected_index < selected.y)
+        {
+            const uint id = selection.x;
+            const uint mask = selection.y;
+            if (mask == 0u || (mask & ~candidate.ViewMask) != 0u || first + group.ClusterCount > expected.x)
+                InterlockedOr(traversal_failure, FailureCatalog);
+            else
+            {
+                const float4 sphere = WorldSphere(group, candidate, instance, scale, sine_yaw, cosine_yaw);
+                for (uint cluster_offset = 0u; cluster_offset < group.ClusterCount; ++cluster_offset)
+                {
+                    const uint cluster_id = group.FirstCluster + cluster_offset;
+                    const ClusterRecord cluster = Clusters[cluster_id];
+                    EmitCluster(base.x + first + cluster_offset, cluster_id, id, group, cluster, candidate, sphere, mask,
+                        candidate_history_valid, history_word_base, pending_history_word, pending_history_mask);
+                }
+                const uint end = base.x + first + group.ClusterCount;
+                if ((mask & 2u) != 0u) cascade_suffix.x = max(cascade_suffix.x, end);
+                if ((mask & 4u) != 0u) cascade_suffix.y = max(cascade_suffix.y, end);
+                if ((mask & 8u) != 0u) cascade_suffix.z = max(cascade_suffix.z, end);
+            }
+        }
+        count += total;
     }
     if (pending_history_mask != 0u)
     {
         uint ignored;
         InterlockedOr(HistoryBits[pending_history_word], pending_history_mask, ignored);
     }
-    if (expected.y != 0u || count != expected.x)
+    GroupMemoryBarrierWithGroupSync();
+    if (traversal_failure != 0u || count != expected.x)
     {
-        Fault(FailureCatalog); return;
+        if (thread == 0u) Fault(FailureCatalog);
+        return;
     }
     // Scratch only: a concurrent Emit fault may still invalidate all commands.
     // Publish indirect counts later, after the complete transaction is immutable.
@@ -651,7 +750,7 @@ void CullClusters(uint3 dispatch : SV_DispatchThreadID)
         if (draw.x != 0u && draw.y != 0u)
         {
             const ClusterInstanceRef reference = CutRefs[ClusterRefBase + selection];
-            if ((reference.MeshFlags & 0x100000u) == 0u && OcclusionPhase == 0u &&
+            if ((reference.MeshFlags & 0x800000u) == 0u && OcclusionPhase == 0u &&
                 SphereOccluded(SelectedBounds[selection], OcclusionPreviousViewProjection))
             {
                 PreviousRejected[selection] = 1u;

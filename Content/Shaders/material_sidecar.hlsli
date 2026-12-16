@@ -150,7 +150,7 @@ void HsPackMaterialSidecars(HsSurfaceClosure surface, uint mask,
     }
     if ((mask & 8u) != 0u)
     {
-        HsSidecarStoreWord(offsets0.w, HsSidecarPackTint(surface.transmission_color), plane0, plane1);
+        HsSidecarStoreWord(offsets0.w, HsSidecarPackTint(surface.transmission_color / HsThinTransmissionTintMax), plane0, plane1);
         HsSidecarStoreWord(offsets0.w + 1u, HsSidecarPackHalf2(float2(saturate(surface.transmission_weight), 0.0)), plane0, plane1);
     }
     if ((mask & 16u) != 0u)
@@ -161,18 +161,10 @@ void HsPackMaterialSidecars(HsSurfaceClosure surface, uint mask,
     }
 }
 
-// Wet ground (GBuffer material.a) tightens roughness and, when soaked, adds a thin
-// water-film coat. Deferred lighting and SSR share this so reflections match shading.
-// The film stays a soft sheen: a mirror coat under shallow water read as white strips.
-void HsApplyWetSurface(inout HsSurfaceClosure closure, float wetness)
+void HsApplyLiquidFilm(inout HsSurfaceClosure closure, float film)
 {
-    closure.roughness = lerp(closure.roughness, min(closure.roughness, 0.15), wetness * 0.75);
-    const float coat_ramp = saturate((wetness - 0.65) / 0.35);
-    if (coat_ramp > 0.0)
-    {
-        closure.coat_weight = max(closure.coat_weight, coat_ramp * 0.35);
-        closure.coat_roughness = min(closure.coat_roughness, lerp(0.20, 0.10, coat_ramp));
-    }
+    closure.coat_roughness = closure.coat_weight > 0.0 ? min(closure.coat_roughness, 0.08) : 0.08;
+    closure.coat_weight = max(closure.coat_weight, film);
 }
 
 HsSurfaceClosure HsApplyMaterialSidecars(HsSurfaceClosure base, uint mask,
@@ -198,7 +190,7 @@ HsSurfaceClosure HsApplyMaterialSidecars(HsSurfaceClosure base, uint mask,
     }
     if ((mask & 8u) != 0u)
     {
-        base.transmission_color = HsSidecarUnpackTint(HsSidecarLoadWord(offsets0.w, plane0, plane1));
+        base.transmission_color = HsSidecarUnpackTint(HsSidecarLoadWord(offsets0.w, plane0, plane1)) * HsThinTransmissionTintMax;
         base.transmission_weight = HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.w + 1u, plane0, plane1)).x;
     }
     if ((mask & 16u) != 0u)

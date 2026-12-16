@@ -231,12 +231,12 @@ struct VolumetricStorage
 };
 namespace
 {
-std::array<ResourceVersion,19> InputVersions(const VolumetricInputs &in)
+std::array<ResourceVersion,17> InputVersions(const VolumetricInputs &in)
 {
     return {in.depth.version,in.hdr.version,
         in.lights.lights,in.lights.grid,
-        in.shadows.metadata,in.shadows.page_table,in.shadows.dynamic_bank,in.shadows.root_static,
-        in.shadows.root_dynamic,in.local_shadows.metadata,in.local_shadows.records,
+        in.shadows.metadata,in.shadows.page_table,in.shadows.dynamic_bank,
+        in.local_shadows.metadata,in.local_shadows.records,
         in.local_shadows.static_bank,in.local_shadows.dynamic_bank,
         in.compact_shadow.atlas.version,
         in.hero_blue_noise.version,in.hero_gradient.version,in.hero_noise_volume.version,
@@ -384,8 +384,6 @@ bool VolumetricSystem::MatchesShape(const VolumetricShapeInput &in,
         layout.shadows!=in.shadows||
         layout.local_shadows!=in.local_shadows||
         layout.compact_shadow!=in.compact_shadow||
-        layout.root_static!=in.root_static||
-        layout.root_dynamic!=in.root_dynamic||
         layout.probe_ready!=probe_ready||
         layout.history!=HistoryEligible(*s,in,probe_ready))return false;
     return true;
@@ -409,8 +407,7 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         in.reset_history,in.frame_index,in.revisions,&in.previous_camera,
         in.hero_blue_noise.resource,in.hero_gradient.resource,in.hero_noise_volume.resource,
         in.shadows.resources[0]!=nullptr,in.local_shadows.resources[0]!=nullptr,
-        bool(in.compact_shadow.identity.w),in.shadows.resources[5]!=nullptr,
-        in.shadows.resources[6]!=nullptr};
+        bool(in.compact_shadow.identity.w)};
     assert(!retained||(MatchesShape(shape,*retained,in.probe_ready)&&InputVersions(in)==retained->input_versions));
     if(!Extent(in.render_active)||in.render_active.width>s->render_capacity.width||in.render_active.height>s->render_capacity.height||
        in.frame_slot>=s->slots.size()||!s->slots[in.frame_slot].completion.IsSatisfiedBy(in.completed)||!in.bind_shaders||
@@ -437,16 +434,11 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     const ShadowRead shadowReads[]{
         {in.shadows.metadata,in.shadows.resources[0],Access::AllShaderRead},
         {in.shadows.page_table,in.shadows.resources[1],Access::AllShaderRead},
-        {in.shadows.dynamic_bank,in.shadows.resources[3],Access::AllShaderRead},
-        {in.shadows.root_static,in.shadows.resources[5],Access::ComputeRead},
-        {in.shadows.root_dynamic,in.shadows.resources[6],Access::ComputeRead}};
+        {in.shadows.dynamic_bank,in.shadows.resources[3],Access::AllShaderRead}};
     const bool shadows=in.shadows.resources[0]!=nullptr;
-    for(const auto &read:std::span(shadowReads).first<3>())
+    for(const auto &read:shadowReads)
         if(shadows?!ResourceRead(graph,read.version,read.resource):(read.resource||read.version.resource))
             return Fail(ErrorCode::InvalidArgument,"Volumetric directional shadow needs metadata, page table and sampled depth together.");
-    for(const auto &read:std::span(shadowReads).last<2>())
-        if(read.resource?!ResourceRead(graph,read.version,read.resource):bool(read.version.resource))
-            return Fail(ErrorCode::InvalidArgument,"Volumetric fixed-root resource/version mismatch.");
     const ResourceVersion localShadowVersions[]{in.local_shadows.metadata,in.local_shadows.records,
         in.local_shadows.static_bank,in.local_shadows.dynamic_bank};
     const bool localShadows=in.local_shadows.resources[0]!=nullptr;
@@ -475,8 +467,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         layout->history=next.history;layout->hero=!in.hero_volumes.empty();
         layout->shadows=shadows;layout->local_shadows=localShadows;
         layout->compact_shadow=bool(in.compact_shadow.identity.w);
-        layout->root_static=in.shadows.resources[5]!=nullptr;
-        layout->root_dynamic=in.shadows.resources[6]!=nullptr;
         layout->probe_ready=in.probe_ready;
     }
     for(auto *resource:s->Resources())if(resource->resource)

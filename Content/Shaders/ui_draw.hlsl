@@ -20,7 +20,7 @@ UiVertex UiDrawVS(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
     result.position = float4(p / outputExtent * float2(2, -2) + float2(-1, 1), 0, 1);
     result.bounds = quad.bounds;
     result.clipRect = quad.clipRect;
-    result.color = ((quad.color >> uint4(0, 8, 16, 24)) & 255) / 255.0;
+    result.color = ((quad.color >> uint4(16, 8, 0, 24)) & 255) / 255.0;
     result.glyph = uint2(quad.glyphOffset, quad.glyphStride);
     result.radius = quad.radius;
     return result;

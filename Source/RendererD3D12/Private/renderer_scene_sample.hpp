@@ -80,7 +80,7 @@ inline RenderPoseSampleKey MakeRenderPoseSampleKey(const RenderInstance &instanc
         std::bit_cast<std::uint32_t>(p.upper_body_weight)}};
 }
 
-// One immutable display sample is shared by all views in the rendered package.
+// One immutable display sample is shared by the whole rendered package.
 class RenderSceneSample
 {
   public:

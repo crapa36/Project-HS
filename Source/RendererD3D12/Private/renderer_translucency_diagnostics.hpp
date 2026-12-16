@@ -15,7 +15,8 @@ class TranslucencyDiagnosticsCapture
     ~TranslucencyDiagnosticsCapture();
     [[nodiscard]] Result Initialize(ID3D12Device *, D3D12MA::Allocator *, std::uint32_t slots, ViewExtent capacity, TranslucencyDiagnosticsMode);
     void Pipeline(std::uint32_t, const D3D12_GRAPHICS_PIPELINE_STATE_DESC &,
-        std::span<const std::byte> vertex, std::span<const std::byte> pixel, std::string_view pixel_product);
+        std::span<const std::byte> vertex, std::span<const std::byte> pixel,
+        std::string_view vertex_product, std::string_view pixel_product);
     [[nodiscard]] Result Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
         TranslucencyDiagnosticsRetainedLayout *layout = nullptr);
     void DeclarePhase(RenderGraphBuilder &, PassBuilder &, std::uint32_t slot,

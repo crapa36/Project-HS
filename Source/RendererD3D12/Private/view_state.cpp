@@ -91,7 +91,7 @@ DynamicResolutionSample QualifySourceTiming(
 {
     DynamicResolutionSample sample;
     sample.metric_kind = DynamicResolutionMetricKind::SourceOutputReady;
-    sample.completed = current.completed && current.main_view;
+    sample.completed = current.completed;
     sample.generated = current.generated;
     sample.view_id = current.view_id;
     sample.source_frame_id = current.source_frame_id;
@@ -112,7 +112,7 @@ DynamicResolutionSample QualifySourceTiming(
     if (sample.span_valid) sample.output_dependency_span_ms = current.closure_span_ms;
 
     if (!sample.completed || sample.generated || !sample.calibration_valid || !previous ||
-        !previous->completed || !previous->main_view || previous->generated ||
+        !previous->completed || previous->generated ||
         !previous->ready_valid || !previous->clock_anchors_valid ||
         !QualifiedGpuClockInterval(previous->clock, previous->ready_tick, previous->ready_tick) ||
         previous->view_id != current.view_id ||

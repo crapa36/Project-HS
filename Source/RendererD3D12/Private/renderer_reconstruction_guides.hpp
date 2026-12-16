@@ -105,11 +105,6 @@ class ReconstructionGuidesSystem
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
-#if defined(HS_DEVELOPMENT_TOOLS)
-    // Retains the current output-resolution pre-exposed HDR allocation and its
-    // graph completion/state lease for post-submit capture publication.
-    [[nodiscard]] AllocationResource RetainPreExposedOutput() const;
-#endif
     // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const ReconstructionGuidesInputs &,

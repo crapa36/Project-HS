@@ -1,23 +1,31 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 namespace hs::render_data
 {
-inline std::uint32_t SeededNoiseHash(std::uint32_t value) noexcept
+namespace terrain_ground
 {
-    value ^= value >> 16;
-    value *= 0x7feb352du;
-    value ^= value >> 15;
-    value *= 0x846ca68bu;
-    return value ^ (value >> 16);
-}
-
-inline float SeededNoiseRandom(std::uint32_t value) noexcept
+using uint = std::uint32_t;
+using std::abs;
+using std::clamp;
+using std::floor;
+using std::max;
+using std::sin;
+using std::sqrt;
+inline float lerp(float a, float b, float t) noexcept { return a + (b - a) * t; }
+inline float smoothstep(float low, float high, float value) noexcept
 {
-    return static_cast<float>(SeededNoiseHash(value) & 0xffffffu) / 16777216.0f;
+    const float t = std::clamp((value - low) / (high - low), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
 }
+#include "../../../../../Content/Shaders/terrain_ground_abi.hlsli"
+} // namespace terrain_ground
+using terrain_ground::SeededGradientNoise;
+using terrain_ground::SeededNoiseHash;
+using terrain_ground::SeededNoiseRandom;
 
 inline float SeededNoiseValue(float x, float y, std::uint32_t seed) noexcept
 {

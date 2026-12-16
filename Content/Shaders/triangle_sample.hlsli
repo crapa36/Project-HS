@@ -85,4 +85,24 @@ HsTriangleSample HsSampleTriangle(float4 clip0, float4 clip1, float4 clip2,
     return result;
 }
 
+float3 HsInterpolate3(float3 a, float3 b, float3 c, float3 barycentric)
+{
+    return a * barycentric.x + b * barycentric.y + c * barycentric.z;
+}
+
+float2 HsInterpolate2(float2 a, float2 b, float2 c, float3 barycentric)
+{
+    return a * barycentric.x + b * barycentric.y + c * barycentric.z;
+}
+
+float3 HsGradient3(float3 a, float3 b, float3 c, float3 derivative)
+{
+    return a * derivative.x + b * derivative.y + c * derivative.z;
+}
+
+float2 HsGradient2(float2 a, float2 b, float2 c, float3 derivative)
+{
+    return a * derivative.x + b * derivative.y + c * derivative.z;
+}
+
 #endif

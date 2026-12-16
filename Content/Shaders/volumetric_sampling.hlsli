@@ -138,7 +138,7 @@ HsVolumetricTransport VmAerialAlongRay(VmRay ray,float depth)
     const float cos_sun=dot(ray_dir,normalize(VmAerialSun.xyz));
     const float mie=VmPhaseFunction(cos_sun,VmAerialSun.w);
     const float rayleigh=VmRayleighPhase(cos_sun);
-    const float3 in_scatter=VmSkyAmbient.xyz*float3(0.76,0.92,1.18)*(0.55+4.5*rayleigh)
+    const float3 in_scatter=VmSkyAmbient.xyz*float3(0.78,0.94,1.12)*(0.28+2.4*rayleigh)
         +VmSkyAmbient.xyz*float3(1.15,1.02,0.82)*(mie*VmAerialParams.w*0.55);
     result.radiance=max(in_scatter,0.0)*VmOneMinusExp(tau);
     return result;

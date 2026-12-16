@@ -85,7 +85,7 @@ struct SourceTimingEndpoint
     std::uint64_t source_frame_id{}, source_frame_sequence{};
     std::uint64_t metric_generation{}, quality_generation{}, provider_generation{};
     ViewExtent render_active;
-    bool completed{}, main_view{}, generated{};
+    bool completed{}, generated{};
     std::uint64_t ready_tick{}, ready_frequency{}, ready_qpc{}, qpc_frequency{};
     bool ready_valid{}, clock_anchors_valid{};
     GpuClockCalibrationEvidence clock;

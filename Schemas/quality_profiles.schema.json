@@ -160,7 +160,7 @@
             "hero_refraction_layers": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4
+              "maximum": 8
             },
             "pom_max_steps": {
               "type": "integer",
@@ -370,7 +370,7 @@
             "hero_refraction_layers": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4
+              "maximum": 8
             },
             "pom_max_steps": {
               "type": "integer",
@@ -580,7 +580,7 @@
             "hero_refraction_layers": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4
+              "maximum": 8
             },
             "pom_max_steps": {
               "type": "integer",
@@ -790,7 +790,7 @@
             "hero_refraction_layers": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 4
+              "maximum": 8
             },
             "pom_max_steps": {
               "type": "integer",

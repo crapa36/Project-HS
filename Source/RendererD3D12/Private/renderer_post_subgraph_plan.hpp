@@ -27,8 +27,6 @@ struct PostSubgraphInputs
     ResourceVersion surface_history;
     ResourceVersion temporal_history;
     ResourceVersion ui;
-    ResourceVersion temporal_normal_history;
-    ResourceVersion temporal_material_history;
     ResourceVersion exposure;
     ResourceVersion external_temporal;
     std::array<ResourceVersion, 7> transparent_guides{};
@@ -48,8 +46,6 @@ struct PostSubgraphTargets
     ResourceVersion post_a;
     ResourceVersion post_b;
     ResourceVersion back_buffer;
-    ResourceVersion temporal_normal;
-    ResourceVersion temporal_material;
     ResourceVersion display_linear;
 };
 
@@ -62,8 +58,6 @@ struct PostSubgraphOutputs
     ResourceVersion post_a;
     ResourceVersion post_b;
     ResourceVersion back_buffer;
-    ResourceVersion temporal_normal;
-    ResourceVersion temporal_material;
     ResourceVersion display_linear;
 };
 
@@ -93,7 +87,7 @@ struct PostSubgraphPlan
 struct PostSubgraphLayout
 {
     struct Pass { std::uint32_t declaration_index{}, id{}; };
-    std::array<ResourceVersion, 33> inputs{};
+    std::array<ResourceVersion, 29> inputs{};
     std::array<Pass, 9> passes{};
     PostSubgraphOutputs outputs{};
     std::uint32_t pass_count{};

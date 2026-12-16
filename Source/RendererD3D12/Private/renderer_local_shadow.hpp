@@ -30,8 +30,7 @@ inline bool LocalShadowDynamicCasterChanged(const VirtualShadowCaster &c, bool c
     const bool current=c.present&&!current_static, previous=c.previous_present&&!previous_static;
     if(!current&&!previous)return false;
     return (current&&(c.skin||c.wind))||
-        LocalShadowCasterChanged(c,current_static,previous_static)||c.skin!=c.previous_skin||
-        c.wind!=c.previous_wind;
+        LocalShadowCasterChanged(c,current_static,previous_static)||c.skin!=c.previous_skin;
 }
 
 struct LocalShadowProfile
@@ -126,6 +125,7 @@ struct LocalShadowInputs
     // an empty owner disables reuse.
     std::shared_ptr<const void> stable_caster_owner;
     std::uint64_t stable_caster_revision{};
+    std::uint32_t stable_draw_group_count{}; // Stable casters reference only this draw_groups prefix.
     std::span<const VirtualShadowDrawGroup> draw_groups;
     // A masked/unknown material may animate without changing caster revisions.
     std::vector<std::uint8_t> temporal_opacity_groups;

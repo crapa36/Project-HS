@@ -52,9 +52,6 @@ void RibbonUpdateCS(uint3 id : SV_DispatchThreadID)
     bool reset = (source.Identity.w & 2u) != 0u;
     if ((source.Identity.w & 4u) != 0u)
     {
-        if (!reset)
-            for (uint byte_offset=0; byte_offset<RibbonHistoryStride; byte_offset+=16)
-                RibbonPreviousHistoryWrite.Store4(base+byte_offset,RibbonHistoryWrite.Load4(base+byte_offset));
         for (uint byte_offset=0; byte_offset<RibbonHistoryStride; byte_offset+=16)
             RibbonHistoryWrite.Store4(base+byte_offset,0);
         if ((source.Identity.w & 1u) == 0u) return;
@@ -72,9 +69,6 @@ void RibbonUpdateCS(uint3 id : SV_DispatchThreadID)
         }
         RibbonHistoryWrite.Store4(base,uint4(segments,segments+1,tick,source.Identity.z));
         RibbonHistoryWrite.Store4(base+16,asuint(source.RenderedHead));
-        if (reset)
-            for (uint byte_offset=0; byte_offset<RibbonHistoryStride; byte_offset+=16)
-                RibbonPreviousHistoryWrite.Store4(base+byte_offset,RibbonHistoryWrite.Load4(base+byte_offset));
         return;
     }
     if (reset)
@@ -87,8 +81,6 @@ void RibbonUpdateCS(uint3 id : SV_DispatchThreadID)
         RibbonHistoryWrite.Store4(base,uint4(1,2,tick,source.Identity.z));
         RibbonHistoryWrite.Store4(base+16,asuint(source.RenderedHead));
     }
-    for (uint b=0; b<RibbonHistoryStride; b+=16)
-        RibbonPreviousHistoryWrite.Store4(base+b,RibbonHistoryWrite.Load4(base+b));
     if (reset || (source.Identity.w & 1u)==0u) return;
     uint4 header=RibbonHistoryWrite.Load4(base);
     if (header.z != tick)

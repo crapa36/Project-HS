@@ -8,13 +8,12 @@
 #define HS_VM_GRADIENT_SPACE 3
 // External owners retain their own shader declarations; these are this pass's table ranges.
 #define HS_VM_EXTERNAL_RANGES(X) \
- X(ProbeSh,9,1,2,23,25) \
- X(ProbeRecords,10,1,4,23,26) \
+ X(ProbeSh,8,1,2,23,25) \
+ X(ProbeRecords,9,1,4,23,26) \
  X(Gradient,4,1,HS_VM_GRADIENT_REGISTER,HS_VM_GRADIENT_SPACE,27) \
  X(Light,5,2,0,19,28) \
  X(Shadow,6,4,0,21,30) \
- X(ShadowRoot,7,2,5,21,34) \
- X(LocalShadow,8,4,0,27,36)
+ X(LocalShadow,7,4,0,27,34)
 #define HS_VM_EXTERNAL_LIGHTING_READS(X) X(Lights) X(Probes) X(Shadows) X(LocalShadows) X(CompactShadow)
 #define HS_VM_EXTERNAL_HERO_READS(X) X(Gradient)
 

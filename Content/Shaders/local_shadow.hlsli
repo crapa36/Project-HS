@@ -14,7 +14,7 @@ struct HsLocalShadowRecord
 struct HsLocalShadowDrawRecord
 {
     uint geometry_record,source_ref,instance_index,instance_generation;
-    uint page_entry,layer,draw_group,reserved;
+    uint page_entry,layer,draw_group,view;
 };
 #define HS_LOCAL_SHADOW_DECLARE(name,slot,type,shader) type shader : register(HS_LOCAL_SHADOW_JOIN(t,slot),HS_LOCAL_SHADOW_JOIN(space,HS_LOCAL_SHADOW_SPACE));
 HS_LOCAL_SHADOW_SRVS(HS_LOCAL_SHADOW_DECLARE)
@@ -49,9 +49,9 @@ HsLocalShadowDrawRecord HsLocalShadowLoadDraw(uint pass)
 float4 HsLocalShadowProject(float3 world,uint pass,out float4 clip_distance)
 {
     const HsLocalShadowDrawRecord draw=HsLocalShadowLoadDraw(pass);
-    const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.reserved);
+    const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.view);
     const float4 bank=asfloat(HsLocalShadowMetadata.Load4(HS_LOCAL_SHADOW_METADATA_BANK));
-    const float4 h=mul(float4(world,1.0),HsLocalShadowFaceMatrix(draw.page_entry,draw.reserved));
+    const float4 h=mul(float4(world,1.0),HsLocalShadowFaceMatrix(draw.page_entry,draw.view));
     const float enlarged=1.0+2.0*tile.w/tile.z;
     clip_distance=float4(h.xy+enlarged*h.w,enlarged*h.w-h.xy);
     // Retain homogeneous Z/W (perspective depth) while embedding the face in
@@ -63,7 +63,7 @@ void HsLocalShadowRasterClip(float2 pixel,uint pass)
 {
     if(!HsLocalShadowIsDraw(pass))return;
     const HsLocalShadowDrawRecord draw=HsLocalShadowLoadDraw(pass);
-    const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.reserved);
+    const float4 tile=HsLocalShadowFaceTile(draw.page_entry,draw.view);
     clip(float4(pixel-tile.xy,tile.xy+tile.z+2.0*tile.w-pixel));
 }
 uint HsLocalShadowCubeFace(float3 direction)

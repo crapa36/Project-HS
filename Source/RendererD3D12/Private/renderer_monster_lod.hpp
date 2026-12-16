@@ -219,8 +219,6 @@ template<class OutputExtentForView>
     if (inputs.vsm_active && !inputs.vsm_windows.empty())
     {
         prepared.shadow_windows.insert(prepared.shadow_windows.end(),inputs.vsm_windows.begin(),inputs.vsm_windows.end());
-        // The fixed root may cover receivers outside all moving clipmap windows.
-        add_texels(true,{inputs.vsm_world_texels[2],inputs.vsm_world_texels[2],inputs.vsm_world_texels[2]});
     }
     else add_texels(inputs.vsm_active,inputs.vsm_world_texels);
     if (!projection.valid) return prepared;

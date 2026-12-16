@@ -71,14 +71,14 @@ Result CheckUavFormat(ID3D12Device *device, DXGI_FORMAT format)
     return Result::Success();
 }
 Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, DXGI_FORMAT format,
-                     AllocationResource &texture)
+                     AllocationResource &texture, std::uint16_t mipLevels = 1)
 {
     D3D12MA::ALLOCATION_DESC allocation{};
     allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC description{};
     description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     description.Width = extent.width; description.Height = extent.height;
-    description.DepthOrArraySize = 1; description.MipLevels = 1;
+    description.DepthOrArraySize = 1; description.MipLevels = mipLevels;
     description.Format = format; description.SampleDesc.Count = 1;
     description.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
     const auto result = allocator->CreateResource(&allocation, &description, D3D12_RESOURCE_STATE_COMMON,
@@ -97,12 +97,13 @@ struct AmbientOcclusionTargets
     std::array<ComPtr<ID3D12PipelineState>, 6> pipelines;
     ComPtr<ID3D12DescriptorHeap> descriptors;
     ComPtr<ID3D12DescriptorHeap> export_descriptors;
-    AllocationResource constants, raw, resolved, contact;
+    AllocationResource constants, raw, resolved, contact, working_depth;
     std::array<AllocationResource, 2> history, metadata_history;
     std::byte *mapped{};
     ViewExtent render_capacity, ao_capacity, previous_active;
     GraphicsQuality quality{};
     render_data::QualityProfile profile;
+    std::uint16_t working_depth_mips{1};
     bool ao_enabled{}, contact_enabled{}, history_valid{}, usable{true};
     bool adaptive_compute{},adaptive_applied{};
     std::uint32_t descriptor_count{kDescriptorCount};
@@ -127,18 +128,19 @@ struct AmbientOcclusionTargets
         handle.ptr += static_cast<UINT64>(slot*descriptor_count + offset) * descriptor_stride;
         return handle;
     }
-    void Srv(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
+    void Srv(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format, UINT mipLevels = 1)
     {
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Format = format; view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        view.Texture2D.MipLevels = 1;
+        view.Texture2D.MipLevels = resource ? mipLevels : 1u;
         device->CreateShaderResourceView(resource, &view, Cpu(slot, offset));
     }
-    void Uav(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format)
+    void Uav(std::uint32_t slot, std::uint32_t offset, ID3D12Resource *resource, DXGI_FORMAT format, UINT mipSlice = 0)
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
         view.Format = format; view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        view.Texture2D.MipSlice = resource ? mipSlice : 0u;
         device->CreateUnorderedAccessView(resource, nullptr, &view, Cpu(slot, kSrvCount + offset));
     }
 };
@@ -197,13 +199,19 @@ Result AmbientOcclusionSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator 
     if (aoEnabled)
     {
         if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R8G8B8A8_UNORM); !supported) return supported;
-        if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32G32B32A32_FLOAT); !supported) return supported;
+        if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32G32_UINT); !supported) return supported;
         if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32_UINT); !supported) return supported;
-        if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->raw); !created) return created;
+        if (auto supported = CheckUavFormat(device, DXGI_FORMAT_R32_FLOAT); !supported) return supported;
+        std::uint16_t maxMips = 1;
+        for (auto w = capacity.width, h = capacity.height; maxMips < 5 && w > 1 && h > 1; w >>= 1, h >>= 1)
+            ++maxMips;
+        next->working_depth_mips = maxMips;
+        if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32_UINT, next->raw); !created) return created;
         if (auto created = CreateTexture(allocator, capacity, DXGI_FORMAT_R8G8B8A8_UNORM, next->resolved); !created) return created;
+        if (auto created = CreateTexture(allocator, capacity, DXGI_FORMAT_R32_FLOAT, next->working_depth, maxMips); !created) return created;
         for (std::uint32_t index = 0; index < 2; ++index)
         {
-            if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32B32A32_FLOAT, next->history[index]); !created) return created;
+            if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32G32_UINT, next->history[index]); !created) return created;
             if (auto created = CreateTexture(allocator, next->ao_capacity, DXGI_FORMAT_R32_UINT, next->metadata_history[index]); !created) return created;
         }
     }
@@ -287,6 +295,7 @@ Result AmbientOcclusionSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator 
         if (allocation.allocation) next->bytes += allocation.allocation->GetSize();
     };
     includeBytes(next->constants); includeBytes(next->raw); includeBytes(next->resolved); includeBytes(next->contact);
+    includeBytes(next->working_depth);
     for (const auto &allocation : next->history) includeBytes(allocation);
     for (const auto &allocation : next->metadata_history) includeBytes(allocation);
     candidate.targets_ = std::move(next);
@@ -325,9 +334,7 @@ bool AmbientOcclusionSystem::MatchesShape(const AmbientOcclusionLayout &layout,
 {
     const auto &s = impl_->targets;
     if (!MatchesShape(layout, reset_history, queue)) return false;
-    const auto aoActive = s->ao_enabled ? AoExtent(active, s->profile) : ViewExtent{};
     const bool prepared = s->ao_enabled && ValidExtent(active) &&
-        aoActive.width == active.width && aoActive.height == active.height &&
         SupportsPreparedInverseW(view_depth);
     return layout.prepared_inverse_w == prepared;
 }
@@ -379,10 +386,9 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         inputs.motion.version, inputs.surface_history.version, inputs.adaptive_density.version};
     if (capture) capture->guides = guides;
     const auto aoActive = AoExtent(active, storage->profile);
-    const bool preparedInverseW = storage->ao_enabled && aoActive.width == active.width &&
-        aoActive.height == active.height && SupportsPreparedInverseW(constants.view_depth);
-    constants.gtao_parameters.w = preparedInverseW ? 2.0f : 1.0f;
-    if (capture) capture->prepared_inverse_w = preparedInverseW;
+    const bool preparedDepth = storage->ao_enabled && SupportsPreparedInverseW(constants.view_depth);
+    constants.gtao_parameters.w = preparedDepth ? 2.0f : 1.0f;
+    if (capture) capture->prepared_inverse_w = preparedDepth;
     const auto writeIndex = 1u - storage->read_index;
     constants.render_size = SizeConstants(active); constants.ao_size = SizeConstants(aoActive);
     constants.history_size = SizeConstants(historyValid ? storage->previous_active : aoActive);
@@ -391,10 +397,10 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
     constants.frame_info = {historyValid ? 1u : 0u, static_cast<std::uint32_t>(inputs.frame_index),
                             storage->ao_enabled ? 1u : 0u, storage->contact_enabled ? 1u : 0u};
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
-#define HS_AO_WRITE_SRV(name, slot, type, shader, resource, format) storage->Srv(inputs.frame_slot, AoSrv##name, resource, format);
+#define HS_AO_WRITE_SRV(name, slot, type, shader, resource, format) storage->Srv(inputs.frame_slot, AoSrv##name, resource, format, (AoSrv##name == AoSrvWorkingDepth ? storage->working_depth_mips : 1u));
     HS_AO_SRVS(HS_AO_WRITE_SRV)
 #undef HS_AO_WRITE_SRV
-#define HS_AO_WRITE_UAV(name, slot, type, shader, resource, format) storage->Uav(inputs.frame_slot, AoUav##name, resource, format);
+#define HS_AO_WRITE_UAV(name, slot, type, shader, resource, format, mip) storage->Uav(inputs.frame_slot, AoUav##name, resource, format, (mip > 0 && storage->working_depth_mips > 0) ? std::min<UINT>(mip, storage->working_depth_mips - 1u) : 0u);
     HS_AO_UAVS(HS_AO_WRITE_UAV)
 #undef HS_AO_WRITE_UAV
 #define HS_AO_WRITE_ADAPTIVE(name, slot, space, type, shader, resource, format) storage->Srv(inputs.frame_slot, kDescriptorCount, resource, format);
@@ -448,6 +454,7 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         if (capture) capture->passes[index] = graph.PassCount();
         return graph.AddPass(id, name, queue);
     };
+    ResourceVersion workingDepth;
     if (storage->ao_enabled)
     {
         auto raw = import(storage->raw, "AO.Raw");
@@ -456,13 +463,14 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         auto history = import(storage->history[writeIndex], "AO.CurrentHistory");
         auto metadata = import(storage->metadata_history[writeIndex], "AO.CurrentMetadata");
         auto resolved = import(storage->resolved, "AO.Resolved");
+        if (preparedDepth) workingDepth = import(storage->working_depth, "AO.WorkingDepth");
         if (!binding_result) return binding_result;
         if (!bound) return AoFailure(ErrorCode::InvalidState, "AO retained texture binding failed.");
-        const std::size_t passOffset = preparedInverseW ? 1u : 0u;
-        if (preparedInverseW)
+        const std::size_t passOffset = preparedDepth ? 1u : 0u;
+        if (preparedDepth)
         {
-            auto prepareBinding = pass_binding(0, 0x414f0001u, "GTAOPrepareInverseW", inputs.queue);
-            if (!prepareBinding) return AoFailure(ErrorCode::InvalidState, "AO inverse-W preparation pass is missing.");
+            auto prepareBinding = pass_binding(0, 0x414f0001u, "GTAOPrefilterDepths", inputs.queue);
+            if (!prepareBinding) return AoFailure(ErrorCode::InvalidState, "AO depth prefilter pass is missing.");
             auto &prepare = *prepareBinding;
             if (!retained)
             {
@@ -473,7 +481,7 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
 #undef HS_AO_READ
 #undef HS_AO_WRITE
             }
-            prepare.SetExecute(execute(5, active));
+            prepare.SetExecute(execute(5, {(active.width + 1u) / 2u, (active.height + 1u) / 2u}));
         }
         auto horizonBinding = pass_binding(passOffset, 45, storage->adaptive_compute?"AdaptiveGTAO":"GTAOHorizon", inputs.queue);
         if (!horizonBinding) return AoFailure(ErrorCode::InvalidState, "AO horizon pass is missing.");
@@ -481,7 +489,7 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         if (!retained) readGuides(horizon);
 #define HS_AO_READ(name) horizon.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = horizon.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-        if (preparedInverseW && !retained) { HS_AO_HORIZON_PREPARED(HS_AO_READ) }
+        if (preparedDepth && !retained) { HS_AO_HORIZON_PREPARED(HS_AO_READ) }
         if(storage->adaptive_compute)
         {
             if (!retained) { HS_AO_HORIZON_ADAPTIVE(HS_AO_READ) HS_AO_HORIZON_WRITES(HS_AO_WRITE) }
@@ -532,14 +540,18 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         auto contact = import(storage->contact, "AO.ContactVisibility");
         if (!binding_result) return binding_result;
         if (!bound) return AoFailure(ErrorCode::InvalidState, "AO retained contact binding failed.");
-        auto contactBinding = pass_binding(storage->ao_enabled && preparedInverseW ? 4u : 3u,
+        auto contactBinding = pass_binding(storage->ao_enabled && preparedDepth ? 4u : 3u,
             48,"ContactShadows",QueueHint::Direct);
         if (!contactBinding) return AoFailure(ErrorCode::InvalidState, "AO retained contact pass is missing.");
         auto &pass = *contactBinding;
         if (retained) contact = retained->contact_output;
         else {
+#define HS_AO_READ(name) pass.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = pass.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-            readGuides(pass); HS_AO_CONTACT_WRITES(HS_AO_WRITE)
+            readGuides(pass);
+            if (preparedDepth) { HS_AO_CONTACT_PREPARED(HS_AO_READ) }
+            HS_AO_CONTACT_WRITES(HS_AO_WRITE)
+#undef HS_AO_READ
 #undef HS_AO_WRITE
         }
         if (capture) capture->contact_output = contact;

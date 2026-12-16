@@ -2,7 +2,7 @@
 
 #include "render_graph.hpp"
 #include "view_state.hpp"
-#include "renderer_shadow_guarantee.hpp"
+#include "renderer_shadow_demand.hpp"
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <DirectXMath.h>
 #include <d3d12.h>
@@ -20,15 +20,15 @@ namespace hs
 {
 class RendererPipelineCache;
 struct RendererConfig;
-struct VirtualShadowBakeData;
 struct AllocationResource;
-inline constexpr std::uint32_t kVirtualShadowInner = 128, kVirtualShadowGuard = 2;
-inline constexpr std::uint32_t kVirtualShadowTile = 132, kVirtualShadowLevels = 3;
+inline constexpr std::uint32_t kVirtualShadowInner = 128;
+inline constexpr std::uint32_t kVirtualShadowTile = 132;
 struct VirtualShadowViewFacts
 {
     DirectX::XMFLOAT4 right{}, up{}, forward{};
     std::array<DirectX::XMFLOAT4, kVirtualShadowLevels> clipmaps{};
     std::array<DirectX::XMINT4, kVirtualShadowLevels> windows{};
+    DirectX::XMFLOAT4 selection{};
 };
 struct CascadedShadowViewFacts
 {
@@ -67,12 +67,12 @@ inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f,
     return valid;
 }
 [[nodiscard]] inline bool PrepareVirtualShadowViewFacts(DirectX::XMFLOAT3 direction,
-    DirectX::XMFLOAT3 center, const std::array<float,3> &extents,
-    const std::array<std::uint32_t,3> &sides, VirtualShadowViewFacts &facts) noexcept
+    DirectX::XMFLOAT3 center, const std::array<float,kVirtualShadowLevels> &extents,
+    std::uint32_t side, VirtualShadowViewFacts &facts) noexcept
 {
     const auto vector = DirectX::XMVectorSet(direction.x,direction.y,direction.z,0);
     const float length = DirectX::XMVectorGetX(DirectX::XMVector3Length(vector));
-    if (!std::isfinite(length) || length <= 0.0f) return false;
+    if (!std::isfinite(length) || length <= 0.0f || side <= 2) return false;
     const auto forward = DirectX::XMVector3Normalize(vector);
     const auto seed = std::abs(DirectX::XMVectorGetY(forward)) > 0.95f
         ? DirectX::XMVectorSet(0,0,1,0) : DirectX::XMVectorSet(0,1,0,0);
@@ -83,8 +83,8 @@ inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f,
     std::uint32_t table_base{};
     for (std::uint32_t level=0;level<kVirtualShadowLevels;++level)
     {
-        const float extent=extents[level]; const auto side=sides[level];
-        if (!side || !std::isfinite(extent) || extent<=0 || (level && extent<=extents[level-1])) return false;
+        const float extent=extents[level];
+        if (!std::isfinite(extent) || extent<=0 || (level && extent<=extents[level-1])) return false;
         const float page=extent*2.0f/float(side);
         if (!std::isfinite(page) || page<=0 || page/float(kVirtualShadowInner)<=0) return false;
         const double x=std::floor(double(center.x*facts.right.x+center.y*facts.right.y+center.z*facts.right.z)/page);
@@ -96,6 +96,9 @@ inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f,
             std::int32_t(side),std::int32_t(table_base)};
         table_base+=side*side;
     }
+    facts.selection={center.x*facts.right.x+center.y*facts.right.y+center.z*facts.right.z,
+        center.x*facts.up.x+center.y*facts.up.y+center.z*facts.up.z,
+        1.0f/(float(side/2-1)*facts.clipmaps[0].x),0};
     return true;
 }
 inline constexpr std::uint32_t kVirtualShadowPassBit = 0x80000000u;
@@ -104,25 +107,19 @@ struct VirtualShadowCacheStatus
 {
     std::uint64_t requested_bytes{}, admitted_bytes{};
     std::uint32_t physical_pages{};
-    bool baked_active{};
-    std::uint32_t baked_pages{};
-    std::uint64_t baked_staging_bytes{};
     bool cpu_plan_prepared{};
-    VirtualShadowGuarantee guarantee;
 };
 enum class VirtualShadowFrontend : std::uint32_t { Indexed, Mesh };
 struct VirtualShadowProfile
 {
     bool enabled{};
-    std::shared_ptr<const VirtualShadowBakeData> baked;
     std::uint64_t cache_budget_bytes{}; // Authored capacity for both native guarded depth banks.
     std::uint64_t gpu_budget_bytes{}; // Entire service, including all frame buffers.
     std::uint32_t physical_pages{}, max_casters{}, max_receivers{};
     std::uint32_t filter_samples{};
     std::uint32_t command_capacity{}, frame_slots{3};
-    std::array<std::uint32_t,3> virtual_sides{32,8,8}; // Pages per clipmap side.
+    std::uint32_t virtual_side{};
     ViewExtent render_capacity;
-    float fixed_root_depth_span{}; // Fixed world-light Z interval, derived from configured shadow distance.
 };
 // Each group has exactly one native geometry/material/scene binding and frontend.
 // Caller chooses its PSO and native IA/skin/material bindings using binding_key.
@@ -143,19 +140,10 @@ struct VirtualShadowCaster
     std::uint32_t source_ref{}, geometry_record{}, draw_group{};
     bool present{true}, previous_present{};
     bool immutable_source{}, previous_immutable_source{};
-    // wind: sways and draws dynamic this frame. wind_capable: wind ground cover
-    // (grass, ground detail), which may sit in the static layer at rest when far.
-    bool skin{}, wind{}, wind_capable{}, baked_source{};
-    bool previous_skin{}, previous_wind{};
+    bool skin{}, wind{}, grass{};
+    bool previous_skin{};
     std::uint32_t packed_half_extents{}; // Three UNORM10 world half extents relative to the current radius.
 };
-// Wind ground cover (grass, ground detail) blades are sub-texel at the coarsest
-// clipmap level and the fixed root, so it casts into the two fine paged levels
-// only, static or dynamic. GPU flag 128 mirrors this predicate.
-[[nodiscard]] constexpr bool VirtualShadowFineLevelsOnly(const VirtualShadowCaster &caster) noexcept
-{
-    return caster.wind_capable;
-}
 // The immutable source prefix is retained between frames; only the dynamic suffix
 // is rebuilt. Iteration preserves one logical caster sequence without copying it.
 struct ShadowCasterRange
@@ -182,7 +170,7 @@ struct VirtualShadowReceiver
     // World AABB. minimum.w is reserved and must be 0.
     // maximum.w: 0 world-query enclosure; 1 camera-only GPU feedback envelope
     // whose CPU coverage proof is the independent actual-draw surface range.
-    // The GPU ignores this discriminator. Keep the 32-byte GPU payload.
+    // Only maximum.w 1 pages take dynamic casters. Keep the 32-byte GPU payload.
     DirectX::XMFLOAT4 minimum{}, maximum{};
 };
 struct alignas(16) GpuShadowPageEntry
@@ -194,14 +182,16 @@ struct alignas(16) GpuShadowPageEntry
 struct alignas(16) GpuShadowDrawRecord
 {
     std::uint32_t geometry_record{}, source_ref{}, instance_index{}, instance_generation{};
-    std::uint32_t page_entry{}, layer{}, draw_group{}, reserved{};
+    std::uint32_t page_entry{}, layer{}, draw_group{}, view{};
 };
 static_assert(sizeof(GpuShadowPageEntry)==32);
 static_assert(sizeof(GpuShadowDrawRecord)==32);
 #define HS_VSM_NATIVE
 #include "../../../Content/Shaders/virtual_shadow_abi.hlsli"
 #undef HS_VSM_NATIVE
-inline constexpr std::uint32_t kVirtualShadowDescriptorCount = VirtualShadowGraphicsSrvCount;
+static_assert(kVirtualShadowLevels==HS_VSM_LEVELS);
+inline constexpr std::uint32_t kVirtualShadowDynamicUavSlot = VirtualShadowGraphicsSrvCount;
+inline constexpr std::uint32_t kVirtualShadowDescriptorCount = VirtualShadowGraphicsSrvCount + 1;
 
 struct VirtualShadowNativeRead { ResourceVersion version; Access access{Access::ShaderRead}; };
 struct VirtualShadowDrawBatch
@@ -209,30 +199,24 @@ struct VirtualShadowDrawBatch
     VirtualShadowDrawGroup group;
     std::uint32_t group_index{}, maximum_commands{};
     std::uint64_t argument_offset{}, count_offset{};
+    bool level_draw{};
 };
 struct VirtualShadowOutputs
 {
-    ResourceVersion metadata, page_table, static_bank, dynamic_bank, draw_records, root_static, root_dynamic;
-    std::array<ID3D12Resource *,7> resources{};
-    std::array<D3D12_CPU_DESCRIPTOR_HANDLE,7> srvs{};
-    std::array<D3D12_CPU_DESCRIPTOR_HANDLE,3> depth_views{};
-    ViewExtent root_extent;
+    ResourceVersion metadata, page_table, static_bank, dynamic_bank, draw_records;
+    std::array<ID3D12Resource *,5> resources{};
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE,kVirtualShadowDescriptorCount> srvs{};
+    D3D12_CPU_DESCRIPTOR_HANDLE static_depth_view{};
     ID3D12Resource *indexed_arguments{}, *mesh_arguments{}, *counts_resource{};
 };
 struct VirtualShadowInputs
 {
-    bool baked_static{};
-    // Camera is always required; each actual world-query feature adds its own
-    // required bit. Closed bits mean a complete inventory, including verified
-    // empty domains. Private captures retain their own CSM and depth-only bounds.
-    std::uint32_t required_receiver_domains{},closed_receiver_domains{};
-    DirectX::XMFLOAT4X4 receiver_view_projection{}; // Exact current scene-to-raster matrix, row-major.
-    ShadowSurfaceReceiverRange surface_receivers; // CPU-only, independent of caster eligibility.
+    ShadowSurfaceReceiverRange surface_receivers;
     ViewId view_id;
     LightView light; // Currently selected requested Directional; lookup checks its stable identity.
-    DirectX::XMFLOAT3 clipmap_center{}, view_origin{};
+    DirectX::XMFLOAT3 view_origin{};
     DirectX::XMFLOAT4X4 inverse_view_projection{}; // Camera-relative, row-major.
-    std::array<float,3> coverage_extents{};
+    std::array<float,kVirtualShadowLevels> coverage_extents{};
     float depth_span{}; // Stable epoch span covering off-camera casters; not camera near/far.
     ViewExtent render_active;
     std::uint32_t frame_slot{};
@@ -241,6 +225,9 @@ struct VirtualShadowInputs
     ResourceVersion depth;
     ShadowCasterRange casters; // All world candidates; complete resident LOD/proxy.
     std::uint64_t stable_caster_revision{}; // Nonzero, monotonically changed after submission settles.
+    std::uint32_t stable_draw_group_count{}; // Stable casters reference only this draw_groups prefix.
+    DirectX::XMFLOAT4 sway{};
+    std::span<const std::uint32_t> swaying, sway_changed;
     std::span<const VirtualShadowReceiver> receivers; // Visible transparent bounds + volume ranges.
     std::span<const VirtualShadowDrawGroup> draw_groups;
     std::span<const VirtualShadowNativeRead> native_reads; // Canonical geometry/instances/SkinCache/material.
@@ -251,51 +238,38 @@ struct VirtualShadowInputs
     std::function<Result(RenderPassContext &, const VirtualShadowOutputs &,
         std::span<const VirtualShadowDrawBatch>)> draw;
     std::function<void(PassBuilder &)> declare_material_sampling;
-    // CPU-only index into receivers for the camera-frustum enclosing World AABB.
-    // UINT32_MAX means no such receiver; this field is not uploaded to the GPU.
-    std::uint32_t frustum_receiver_index=UINT32_MAX;
-    // CPU-only copies of the main camera's three orthographic CSM matrices.
-    // These are used only to prove where legacy CSM could affect a receiver.
-    std::array<ShadowViewProjection,3> main_csm_view_projection{};
-    bool main_csm_view_projection_valid{};
-    // Borrowed for this CPU preparation only; the fixed-root proof never calls it.
-    std::function<bool(std::array<ShadowViewProjection,3> &)> prepare_main_csm;
 };
 struct VirtualShadowTargets;
 struct VirtualShadowFramePlan
 {
     VirtualShadowConstants constants;
-    VirtualShadowGuarantee guarantee;
   private:
     std::shared_ptr<VirtualShadowTargets> targets;
     ShadowCasterRange casters;
+    std::span<const std::uint32_t> sway_changed;
     std::span<const VirtualShadowReceiver> receivers;
     std::span<const VirtualShadowDrawGroup> groups;
     LightView light;
     ViewId view_id;
-    DirectX::XMFLOAT3 clipmap_center{};
-    std::array<float,3> coverage_extents{};
+    std::array<float,kVirtualShadowLevels> coverage_extents{};
     float depth_span{};
     std::uint64_t rendered_frame_id{}, stable_caster_revision{};
     std::uint32_t frame_slot{};
-    std::uint32_t required_receiver_domains{},closed_receiver_domains{};
-    DirectX::XMFLOAT4X4 receiver_view_projection{};
     ShadowSurfaceReceiverRange surface_receivers;
     std::vector<ShadowCommandSegment> command_segments;
-    bool baked_static{}, fixed_root{}, prepared{};
+    bool prepared{};
     friend class VirtualShadowSystem;
 };
 struct VirtualShadowLayout
 {
     struct Pass { std::uint32_t declaration_index{}, id{}; };
     std::uint64_t target_generation{};
-    std::array<ResourceHandle,17> imports{};
-    std::array<Pass,16> passes{};
+    std::array<ResourceHandle,14> imports{};
+    std::array<Pass,11> passes{};
     std::uint32_t pass_count{};
     ResourceVersion depth{};
     std::vector<VirtualShadowNativeRead> native_reads;
-    bool fixed_root{}, baked_present{}, seed_upload{}, root_static_present{};
-    bool root_static_upload{}, root_dynamic_present{}, reset{}, material_sampling{};
+    bool reset{}, material_sampling{};
 };
 class VirtualShadowCandidate
 {
@@ -316,10 +290,6 @@ class VirtualShadowSystem
     VirtualShadowSystem &operator=(const VirtualShadowSystem &)=delete;
     [[nodiscard]] Result Prepare(ID3D12Device *,D3D12MA::Allocator *,const VirtualShadowProfile &,
         const ShaderReader &,VirtualShadowCandidate &,RendererPipelineCache *cache=nullptr) const;
-    [[nodiscard]] static Result LoadBake(const RendererConfig &, VirtualShadowProfile &,
-        std::shared_ptr<const VirtualShadowBakeData> &shared_source);
-    [[nodiscard]] bool MatchesBake(const std::shared_ptr<const StaticRenderScene> &, const LightView &,
-        const std::array<float,3> &coverage_extents);
     [[nodiscard]] Result Commit(VirtualShadowCandidate &&,const CompletionSet &completed);
     // Per-frame CPU diagnostics only; committed native cache state is untouched.
     void BeginFramePolicy() noexcept;
@@ -336,8 +306,8 @@ class VirtualShadowSystem
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] VirtualShadowCacheStatus CacheStatus() const noexcept;
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-    [[nodiscard]] std::array<std::uint32_t,3> ActiveVirtualSides() const noexcept;
-    [[nodiscard]] std::array<const AllocationResource *, 5> DiagnosticResources() const noexcept;
+    [[nodiscard]] std::uint32_t ActiveVirtualSide() const noexcept;
+    [[nodiscard]] std::array<const AllocationResource *, 7> DiagnosticResources() const noexcept;
     // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] bool MatchesLayout(const VirtualShadowInputs &,

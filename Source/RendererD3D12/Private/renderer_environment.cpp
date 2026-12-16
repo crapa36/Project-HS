@@ -103,7 +103,7 @@ Result D3D12Renderer::Impl::TerrainPageSourceIdentity(std::array<std::byte,32> &
     };
     add("project-hs.terrain-surface.source.v6");
     const auto digest=[&](std::string_view id)->Result {
-        const auto value=RendererProductDigest(config,id,false);
+        const auto value=RendererProductDigest(config,id);
         if(value.empty()) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Missing terrain source digest: "+std::string(id));
         add(id); add(value); return Result::Success();
     };
@@ -243,10 +243,10 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
         {"terrain_normal", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
         {"terrain_detail", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
         {"terrain_height", DXGI_FORMAT_BC4_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"rock_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,12},
-        {"rock_surface", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"rock_normal", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"rock_detail", DXGI_FORMAT_BC5_UNORM,4,12},
+        {"rock_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,13,4096,4096},
+        {"rock_surface", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
+        {"rock_normal", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
+        {"rock_detail", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
         {"bark_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,12},
         {"bark_surface", DXGI_FORMAT_BC5_UNORM,4,12},
         {"bark_normal", DXGI_FORMAT_BC5_UNORM,4,12},

@@ -2,20 +2,14 @@
 #include <hs/render_data/render_snapshot_storage.hpp>
 #include <hs/render_data/render_package.hpp>
 #include <hs/core/process_info.hpp>
-#include <hs/game_rules/simulation_rules_io.hpp>
-#include <hs/game_rules/simulation_rules.hpp>
 #include <hs/presentation/environment_layout.hpp>
-#include <hs/render_data/surface_layout.hpp>
 #include <hs/render_data/renderer_catalog.hpp>
 #include <hs/render_data/terrain_source_constants.hpp>
 #include <hs/renderer/renderer.hpp>
 #include <hs/runtime/shipping_content.hpp>
-#include "view_fixture.hpp"
-#include "../Common/world_transport_scene.hpp"
 #include <hs/jobs/task_system.hpp>
 #include <nlohmann/json.hpp>
 #include <Windows.h>
-#include <d3d12.h>
 
 #include <algorithm>
 #include <array>
@@ -126,15 +120,6 @@ std::shared_ptr<const hs::StaticRenderScene> Scene(std::string_view generation)
     return hs::FreezeStaticRenderScene(std::move(scene));
 }
 
-hs::AssetId SelectedArcherAsset(const hs::RendererConfig &config)
-{
-    const auto asset = hs::MakeAssetId("render/character/archer.rpkg");
-    if (std::ranges::find(config.packed_characters, asset.value,
-            [](const auto &row) { return row.asset_id.value; }) == config.packed_characters.end())
-        throw std::runtime_error("shipping renderer catalog lacks the Archer character");
-    return asset;
-}
-
 std::shared_ptr<const hs::StaticRenderScene> HzbScene(std::string_view generation)
 {
     auto scene = std::make_unique<hs::StaticRenderSceneStorage>();
@@ -167,8 +152,7 @@ void ValidateVisibilityCommandCapture(const std::filesystem::path &path,
         throw std::runtime_error("visibility range flag masks are invalid");
     const auto buckets = metadata.at("bucket_count").get<std::size_t>();
     const auto views = metadata.at("active_views").get<std::size_t>();
-    const auto expected_views = dynamic_instances.empty() ? 4u : 1u;
-    if (views != expected_views || metadata.at("command_stride") != 24 ||
+    if (views != 1u || metadata.at("command_stride") != 24 ||
         metadata.at("range_stride") != 32 || metadata.at("range_count_per_set") != buckets + 1)
         throw std::runtime_error("visibility command capture layout mismatch");
     const auto read = [&](const char *key, std::size_t words) {
@@ -331,12 +315,7 @@ int main(int argc, char **argv)
         std::uint32_t frames = 60;
 
         bool persistent_scene_probe{};
-
-        bool residency_streaming_probe{};
-
         bool require_multi_queue{};
-
-        bool owned_view_probe{};
 
         for (int index = 1; index < argc; ++index)
         {
@@ -367,8 +346,6 @@ int main(int argc, char **argv)
             else if (arg == "--surface=visibility") config.surface_frontend = hs::SurfaceFrontend::VisibilityBuffer;
             else if (arg == "--persistent-scene-probe") persistent_scene_probe = true;
             else if (arg == "--require-multi-queue") require_multi_queue = true;
-            else if (arg == "--residency-streaming-probe") residency_streaming_probe = true;
-            else if (arg == "--owned-view-probe") owned_view_probe = true;
             else if (arg.starts_with("--resolution=")) {
                 const auto value = arg.substr(13);
                 const auto separator = value.find('x');
@@ -379,27 +356,19 @@ int main(int argc, char **argv)
             }
             else throw std::runtime_error("unknown argument: " + std::string(arg));
         }
-        config.capture_timing_stream = owned_view_probe;
         receipt["geometry_frontend_requested"] = config.geometry_frontend == hs::GeometryFrontend::Indexed
             ? "indexed" : config.geometry_frontend == hs::GeometryFrontend::MeshShader ? "mesh" : "auto";
         receipt["surface_frontend"] = config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer
             ? "visibility" : "compact";
 
-
-        if (owned_view_probe && frames != 3)
-            throw std::runtime_error("--owned-view-probe requires exactly 3 frame packages");
         if (persistent_scene_probe && frames < 9)
             throw std::runtime_error("--persistent-scene-probe requires at least 9 frames");
         if (persistent_scene_probe && config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frames < 11)
             throw std::runtime_error("Visibility --persistent-scene-probe requires at least 11 frames for live Cluster Retest");
 
-        if (static_cast<unsigned>(persistent_scene_probe) + static_cast<unsigned>(residency_streaming_probe) +
-                static_cast<unsigned>(owned_view_probe) > 1)
-            throw std::runtime_error("render-only probes are mutually exclusive");
-
-        if (persistent_scene_probe || residency_streaming_probe)
+        if (persistent_scene_probe)
         {
-            // These probes compare scene/material/skin publications. Temporal
+            // This probe compares scene/material/skin publications. Temporal
             // reconstruction and unrelated high-quality effects add costly driver
             // instrumentation without exercising those publication contracts.
             config.vfx_quality = hs::VfxQuality::Low;
@@ -409,20 +378,8 @@ int main(int argc, char **argv)
             config.reflection_mode = hs::GraphicsReflectionMode::Off;
             config.volumetric_quality = hs::GraphicsOptionalQuality::Off;
         }
-        if (residency_streaming_probe)
-        {
-            config.gi_mode = hs::GraphicsGiMode::Off;
-            config.bloom = false;
-        }
-
-        if (owned_view_probe)
-        {
-            config.vfx_quality = hs::VfxQuality::High;
-            config.volumetric_quality = hs::GraphicsOptionalQuality::Medium;
-        }
-        receipt["fixture"] = owned_view_probe ? "owned-view-history-v1" : persistent_scene_probe
-            ? "persistent-gpu-scene-v2" : residency_streaming_probe ? "residency-streaming-v3"
-            : "static-environment-moving-player-v1";
+        receipt["fixture"] = persistent_scene_probe
+            ? "persistent-gpu-scene-v2" : "static-environment-moving-player-v1";
 
         const bool export_diagnostics = !artifacts.empty();
         if (export_diagnostics)
@@ -430,7 +387,7 @@ int main(int argc, char **argv)
             std::filesystem::create_directories(artifacts);
             config.artifact_directory = artifacts;
         }
-        else if (owned_view_probe || persistent_scene_probe)
+        else if (persistent_scene_probe)
         {
             const auto scratch = std::filesystem::temp_directory_path() /
                 std::format("ProjectHS-render-{}-{}", GetCurrentProcessId(), GetTickCount64());
@@ -473,35 +430,6 @@ int main(int argc, char **argv)
         receipt["packed_renderer_volumes"] = std::ranges::count(config.packed_textures,
             hs::render_data::TextureDimension::Texture3D, &hs::render_data::TextureDescriptor::dimension);
         receipt["packed_image_bytes"] = owner->Size();
-        const auto owned_view_archer_asset = owned_view_probe ? SelectedArcherAsset(config) : hs::AssetId{};
-        std::shared_ptr<const hs::StaticRenderScene> world_scene;
-        if (owned_view_probe)
-        {
-            failure_code = "HS_RENDER_WORLD_TRANSPORT_SCENE_INVALID";
-            const auto has_bulk = [&](std::string_view logical_id) {
-                const auto asset = hs::MakeAssetId(logical_id);
-                return std::ranges::find(config.packed_bulks, asset.value,
-                    [](const auto &row) { return row.asset_id.value; }) != config.packed_bulks.end();
-            };
-            if (!has_bulk(config.scene_hlod_product_id) || !has_bulk("render/lighting/local_probes.spkg"))
-                throw std::runtime_error("shipping renderer catalog lacks required owned-view scene products");
-            std::vector<std::byte> simulation_table_bytes;
-            Require(hs::shipping::ReadRange(*owner,
-                image.tables[static_cast<std::size_t>(hs::shipping::ShippingTable::Simulation)], simulation_table_bytes));
-            auto rules = std::make_unique<hs::SimulationRules>();
-            Require(hs::DecodeSimulationRules(simulation_table_bytes, *rules));
-            if (rules->arena_obstacle_count > rules->arena_obstacles.size())
-                throw std::runtime_error("simulation rules contain an invalid obstacle count");
-            world_scene = hs::app::WorldTransportScene(rules->arena_half_extent, rules->arena_boundary,
-                std::span(rules->arena_obstacles).first(rules->arena_obstacle_count),
-                config.content_generation_id, 0);
-            receipt["owned_view_scene"] = {
-                {"layout_abi", world_scene->layout_abi},
-                {"eligible_static_member_count", world_scene->eligible_static_members.size()},
-                {"static_instance_count", world_scene->instances.size()},
-                {"immutable_scene_frames", frames},
-            };
-        }
         TestWindow window;
         failure_code = "HS_RENDER_WINDOW_FAILED";
         { window.Create(config.width, config.height); }
@@ -533,16 +461,6 @@ int main(int argc, char **argv)
         }
         config.font_bytes = {};
         std::vector<std::byte>().swap(startup_font);
-        if (residency_streaming_probe)
-        {
-            failure_code = "HS_RENDER_RESIDENCY_STREAMING_FAILED";
-            const auto initial_residency = renderer.ResidencyStats();
-            if (initial_residency.geometry_streaming_requests != 0 ||
-                initial_residency.geometry_streaming_uploads != 0 ||
-                initial_residency.geometry_streaming_publications != 0)
-                throw std::runtime_error("Geometry streamed before any scene demand.");
-            receipt["geometry_initial_requests"] = initial_residency.geometry_streaming_requests;
-        }
         const auto scene = Scene(config.content_generation_id);
         const auto hzb_scene = HzbScene(config.content_generation_id);
         hs::RenderInstance first;
@@ -599,7 +517,7 @@ int main(int argc, char **argv)
         hs::RenderSnapshotPair pair;
         const auto fixture_sun = hs::EnvironmentSun();
         pair.current.lights = std::span(&fixture_sun, 1);
-        pair.current.static_scene = owned_view_probe ? world_scene : scene;
+        pair.current.static_scene = scene;
         pair.current.header.session_id = 1;
         pair.current.camera.target = {0, 1, 0};
         pair.current.camera.yaw_degrees = 0;
@@ -631,350 +549,157 @@ int main(int argc, char **argv)
             .outer_cone_radians = 0.65f,
             .shadow_flags = hs::kLightShadowRequested};
 
-        hs::RendererToolFrameResult frame_result;
+        hs::RendererFrameResult frame_result;
         failure_code = "HS_RENDER_FRAME_FAILED";
         hs::RendererQueueStats queue_totals;
-        constexpr std::array residency_texture_qualities{
-            hs::GraphicsQuality::Ultra, hs::GraphicsQuality::Low, hs::GraphicsQuality::Ultra};
-        std::array<std::uint64_t, residency_texture_qualities.size()> residency_quality_generations{};
-        std::array<std::uint32_t, residency_texture_qualities.size()> residency_quality_frames{};
-        std::array<std::uint32_t, residency_texture_qualities.size()> residency_quality_mips{};
-        std::array<std::uint64_t, residency_texture_qualities.size()> residency_quality_publication_baselines{};
-        std::array<bool, residency_texture_qualities.size()> residency_quality_applied{};
-        std::array<bool, residency_texture_qualities.size()> residency_quality_settled{};
-        std::size_t residency_quality_phase{};
-        Json residency_quality_samples = Json::array();
-        std::uint32_t rendered_frame_count{};
-        const auto residency_streaming_complete = [&] {
-            if (!residency_streaming_probe ||
-                residency_quality_phase != residency_texture_qualities.size() ||
-                std::ranges::any_of(residency_quality_settled, [](bool settled) { return !settled; }))
-                return false;
-            const auto stats = renderer.ResidencyStats();
-            const auto texture = renderer.GetTextureStreamingStatus(
-                "render/texture/environment_terrain_gaussian.rpkg");
-            return stats.budget_valid && stats.local_budget_bytes != 0 &&
-                stats.tracked_live_bytes != 0 && stats.tracked_reclaimed_bytes != 0 &&
-                stats.streaming_publications != 0 &&
-                stats.streaming_uploads >= stats.streaming_publications &&
-                stats.streaming_requests >= stats.streaming_uploads &&
-                texture.registered && texture.publications != 0 && !texture.pending &&
-                texture.publication_complete &&
-                texture.actual_resident_mip == texture.effective_desired_mip &&
-                texture.actual_resident_mip == texture.target_mip && texture.reclaims != 0 &&
-                stats.geometry_streaming_requests != 0 &&
-                stats.geometry_streaming_uploads == stats.geometry_streaming_requests &&
-                stats.geometry_streaming_publications == stats.geometry_streaming_requests &&
-                stats.geometry_streaming_reclaims >= stats.geometry_streaming_requests;
-        };
-        ([&] {
-            if (owned_view_probe)
-            {
-                pair.current.instances = current;
-                pair.current.header.tick = 1;
-                hs::render_test::OwnedViewProbeEvidence evidence;
-                Require(hs::render_test::RunOwnedViewProbe(renderer, pair, artifacts, export_diagnostics,
-                    owned_view_archer_asset, evidence));
-                frame_result = evidence.final_frame;
-                if (export_diagnostics) receipt["owned_view_probe"] = hs::render_test::OwnedViewProbeReceipt(evidence);
-                receipt["queue_execution_scope"] = "last_owned_view_submission";
-                queue_totals = renderer.LastQueueStats();
-                return;
-            }
-            const auto request_residency_texture_phase = [&](std::size_t phase, std::uint32_t request_frame) {
-                auto status = renderer.GetGraphicsSettingsStatus();
-                status.requested.texture_quality = residency_texture_qualities[phase];
-                status.requested.shadow_quality = residency_texture_qualities[phase];
-                residency_quality_generations[phase] = status.generation + 1u;
-                residency_quality_frames[phase] = request_frame;
-                const auto texture = renderer.GetTextureStreamingStatus(
-                    "render/texture/environment_terrain_gaussian.rpkg");
-                residency_quality_publication_baselines[phase] = texture.publications;
-                Require(renderer.RequestGraphicsSettings({residency_quality_generations[phase],
-                    hs::GraphicsSettingsRequestCause::User, status.requested}));
-            };
-            if (residency_streaming_probe) request_residency_texture_phase(0, 0);
-            for (std::uint32_t frame = 1; frame <= frames; ++frame)
-            {
-
-                MSG message;
-                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
-                {
-                    if (message.message == WM_QUIT) throw std::runtime_error("window closed");
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                }
-                pair.previous = pair.current;
-                pair.previous.instances = previous;
-
-                pair.has_previous = frame > 1;
-                if (persistent_scene_probe)
-                {
-                    if (frame == 3) current[0].position.x = 1.0f;
-                    else if (frame == 4) current.resize(1);
-                    else if (frame == 5) current.push_back(replacement);
-                    else if (frame == 6) std::ranges::reverse(current);
-                    else if (frame == 7)
-                    {
-                        current = {occluder};
-                        pair.current.static_scene = hzb_scene;
-                    }
-                    else if (frame == 8) current[0].position.x = 30.0f;
-                    // Scene publication at frame7 resets Cluster membership. Let
-                    // selection/page history settle before a second HZB reveal.
-                    else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 10)
-                        current[0].position = occluder.position;
-                    else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 11)
-                        current[0].position.x = 30.0f;
-                    else if (frames >= 24 && frame >= 15)
-                    {
-                        const bool dynamic_filled = frame >= 18 && frame <= 20;
-                        const bool static_filled = !dynamic_filled;
-                        pair.current.static_scene = static_filled ? visibility_filled_scene : visibility_empty_scene;
-                        current = dynamic_filled ? std::vector<hs::RenderInstance>{second} : std::vector<hs::RenderInstance>{};
-                        world_lights[0] = hs::LightView{};
-                        world_lights[0].stable_id = 1;
-                        world_lights[0].direction = hs::kEnvironmentSunDirection;
-                        world_lights[0].quantity = 50000.0f;
-                        world_lights[0].color = {1, 1, 1};
-                        world_lights[0].shadow_flags = dynamic_filled ? 0 : hs::kLightShadowRequested;
-                        pair.current.lights = std::span(world_lights).first(dynamic_filled ? 1u : world_lights.size());
-                    }
-                }
-                else {
-                    current[0].position.x = static_cast<float>(frame % 60) / 60.f;
-                }
-
-                pair.current.header.tick = frame;
-                pair.current.header.simulation_time = persistent_scene_probe
-                    ? std::chrono::nanoseconds::zero()
-                    : std::chrono::nanoseconds(
-                        static_cast<std::int64_t>(frame) * 1000000000ll / 60);
-
-                pair.current.instances = current;
-                std::vector<hs::RenderInstance> preview_instances;
-                std::vector<hs::AnimationPoseRef> preview_poses;
-
-                auto preview_camera = pair.current.camera;
-
-                if (residency_streaming_probe)
-                {
-                    // Keep the terrain close enough to request fine mips even at the minimum test resolution.
-                    preview_camera.target = {0, 0, 0};
-                    preview_camera.pitch_degrees = 60;
-                    preview_camera.distance = 0.8f;
-                }
-                auto main_view = renderer.MainViewInput(preview_camera);
-
-                std::vector<hs::VfxFlashSpawnInput> oit_flashes;
-                hs::VfxFlashAppearance flash_appearance{};
-
-                auto preview_pair = pair;
-
-                const hs::RenderPackage render_input{
-                    .snapshots = preview_pair,
-                    .vfx = {.flashes = oit_flashes,
-                        .world_batch = {pair.current.header.session_id, pair.current.header.tick, frame}},
-                    .devtools = {.delta_seconds = persistent_scene_probe
-                        ? std::optional<float>{0.0f} : std::nullopt, .wait_for_streaming = false},
-                    .display_sample = hs::RenderDisplaySample{std::chrono::steady_clock::now(), 1.0f}};
-                const auto main_samples = hs::render_test::ViewSamples(std::span(&main_view, 1));
-
-                Require(renderer.RenderViews(render_input, main_samples, frame_result));
-                rendered_frame_count = frame;
-
-                if (residency_streaming_probe && residency_quality_phase < residency_texture_qualities.size())
-                {
-                    const auto settings = renderer.GetGraphicsSettingsStatus();
-                    const auto texture = renderer.GetTextureStreamingStatus(
-                        "render/texture/environment_terrain_gaussian.rpkg");
-                    const auto phase = residency_quality_phase;
-                    const bool applied = settings.actual_applied_available &&
-                        settings.generation == residency_quality_generations[phase] &&
-                        settings.error == hs::ErrorCode::None &&
-                        (settings.state == hs::SettingsApplyState::Applied ||
-                         settings.state == hs::SettingsApplyState::Confirmed) &&
-                        settings.actual_applied.texture_quality == residency_texture_qualities[phase] &&
-                        settings.actual_applied.shadow_quality == residency_texture_qualities[phase];
-                    residency_quality_applied[phase] = residency_quality_applied[phase] || applied;
-                    const bool settled = applied && texture.registered && texture.publication_complete &&
-                        !texture.pending && texture.publications > residency_quality_publication_baselines[phase] &&
-                        texture.actual_resident_mip == texture.effective_desired_mip &&
-                        texture.actual_resident_mip == texture.target_mip &&
-                        (phase == 1
-                            ? texture.actual_resident_mip >= 2 && texture.actual_resident_mip > residency_quality_mips[0]
-                            : texture.actual_resident_mip <= 1 &&
-                                (phase != 2 || texture.actual_resident_mip < residency_quality_mips[1]));
-                    residency_quality_settled[phase] = settled;
-                    residency_quality_samples.push_back({
-                        {"frame", frame}, {"phase", phase},
-                        {"request_frame", residency_quality_frames[phase]},
-                        {"request_generation", residency_quality_generations[phase]},
-                        {"settings_generation", settings.generation},
-                        {"settings_state", static_cast<unsigned>(settings.state)},
-                        {"actual_quality_available", settings.actual_applied_available},
-                        {"actual_texture_quality", settings.actual_applied_available
-                            ? Json(static_cast<unsigned>(settings.actual_applied.texture_quality)) : Json(nullptr)},
-                        {"phase_applied", applied}, {"phase_settled", settled},
-                        {"required_mip_direction_observed", settled}, {"registered", texture.registered},
-                        {"pending", texture.pending}, {"resident_mip", texture.actual_resident_mip},
-                        {"effective_desired_mip", texture.effective_desired_mip},
-                        {"target_mip", texture.target_mip}, {"revision", texture.revision},
-                        {"requests", texture.requests}, {"uploads", texture.uploads},
-                        {"publications", texture.publications}, {"reclaims", texture.reclaims}});
-                    if (settled)
-                    {
-                        residency_quality_mips[phase] = texture.actual_resident_mip;
-                        residency_quality_phase = phase + 1u;
-                        if (residency_quality_phase < residency_texture_qualities.size())
-                        {
-                            request_residency_texture_phase(residency_quality_phase, frame + 1u);
-                        }
-                    }
-                }
-                if (!frame_result.vfx_world_step_submitted ||
-                    frame_result.vfx_world_tick != pair.current.header.tick ||
-                    frame_result.vfx_world_session_id != pair.current.header.session_id)
-                    throw std::runtime_error("Submitted world-step receipt does not match the rendered session/tick");
-
-                const auto queue_stats = renderer.LastQueueStats();
-                queue_totals.direct_batches += queue_stats.direct_batches;
-                queue_totals.compute_batches += queue_stats.compute_batches;
-                queue_totals.copy_batches += queue_stats.copy_batches;
-                queue_totals.cross_queue_waits += queue_stats.cross_queue_waits;
-                queue_totals.record_jobs += queue_stats.record_jobs;
-
-                if (persistent_scene_probe && frames >= 24 && frame >= 15 &&
-                    config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
-                {
-                    const auto path = artifacts / "visibility-commands.json";
-                    Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::GeometryDiagnostics}));
-                    ValidateVisibilityCommandCapture(path, pair.current.static_scene->instances, current, frame,
-                        receipt["visibility_command_cases"]);
-                }
-                if (persistent_scene_probe && frames >= 24 && frame == 14 &&
-                    config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
-                {
-                    const auto path = artifacts / "hzb-empty-slot-reuse.json";
-                    Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::VisibilityDiagnostics}));
-                    const auto diagnostic = Json::parse(std::ifstream(path));
-                    for (const auto &catalog : diagnostic.at("cluster_commands"))
-                        for (const auto &view : catalog.at("views"))
-                            if (view.at("view").get<std::uint32_t>() == 4 &&
-                                (view.at("published_count").get<std::uint64_t>() != 0 ||
-                                 view.at("nonzero_count").get<std::uint64_t>() != 0 ||
-                                 view.at("nonzero_outside_published_prefix").get<std::uint64_t>() != 0))
-                                throw std::runtime_error("Cluster Retest count survived frame 14 slot reuse");
-                    receipt["hzb_cluster_retest"]["empty_after_slot_reuse"] = true;
-                }
-                if (persistent_scene_probe && frame == 11 &&
-                    config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
-                {
-                    failure_code = "HS_RENDER_HZB_CLUSTER_RETEST_FAILED";
-                    const auto path = artifacts / "hzb-retest-commands.json";
-                    Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::VisibilityDiagnostics}));
-                    const auto diagnostic = Json::parse(std::ifstream(path));
-                    if (!diagnostic.at("execution_valid").get<bool>())
-                        throw std::runtime_error("HZB Cluster Retest diagnostic is invalid");
-                    std::uint64_t committed{}, published{}, live{}, vertices{}, mesh_groups{};
-                    for (const auto &catalog : diagnostic.at("cluster_commands"))
-                    {
-                        if (catalog.at("frame").get<std::uint64_t>() != frame ||
-                            catalog.at("failure_flags").get<std::uint32_t>() != 0)
-                            throw std::runtime_error("HZB Cluster Retest has stale or failed status");
-                        committed += catalog.at("committed_records").get<std::uint64_t>();
-                        for (const auto &view : catalog.at("views"))
-                        {
-                            if (view.at("nonzero_outside_published_prefix").get<std::uint64_t>() != 0)
-                                throw std::runtime_error("HZB Cluster draw prefix omits live commands");
-                            if (view.at("view").get<std::uint32_t>() != 4) continue;
-                            const auto count = view.at("published_count").get<std::uint64_t>();
-                            if (count < view.at("last_nonzero_exclusive").get<std::uint64_t>())
-                                throw std::runtime_error("HZB Cluster Retest suffix excludes a live command");
-                            const auto draw_work = view.at("draw_vertex_count_sum").get<std::uint64_t>();
-                            const auto mesh_work = view.at("mesh_group_count_sum").get<std::uint64_t>();
-                            const bool mesh = catalog.at("geometry_frontend_flags").get<std::uint32_t>() != 0u;
-                            if ((mesh ? draw_work : mesh_work) != 0 ||
-                                (view.at("nonzero_count").get<std::uint64_t>() != 0 && !(mesh ? mesh_work : draw_work)))
-                                throw std::runtime_error("HZB Cluster Retest workload does not match its frontend");
-                            published += count;
-                            live += view.at("nonzero_count").get<std::uint64_t>();
-                            vertices += draw_work;
-                            mesh_groups += mesh_work;
-                        }
-                    }
-                    if (!committed || !live || !(vertices || mesh_groups))
-                        throw std::runtime_error("HZB reveal did not exercise live Cluster Retest draws");
-                    receipt["hzb_cluster_retest"] = {
-                        {"frame", frame}, {"diagnostic", path.filename().string()},
-                        {"committed", committed}, {"published", published},
-                        {"nonzero", live}, {"draw_vertex_count_sum", vertices},
-                        {"mesh_group_count_sum", mesh_groups},
-                        {"nonzero_outside_published_prefix", 0},
-                    };
-                }
-
-                previous = current;
-                // Stop once every texture quality transition and every demanded
-                // geometry request has published and reclaimed its old backing.
-                // The larger frame count remains only the failure bound.
-                if (residency_streaming_complete()) break;
-            }
-        })();
-
-        const auto residency_stats = renderer.ResidencyStats();
-        const auto representative_texture = renderer.GetTextureStreamingStatus(
-            "render/texture/environment_terrain_gaussian.rpkg");
-        if (residency_streaming_probe)
+        for (std::uint32_t frame = 1; frame <= frames; ++frame)
         {
-            receipt["residency_streaming"] = {
-                {"rendered_frames", rendered_frame_count},
-                {"frame_bound", frames},
-                {"terminated_after_completion", rendered_frame_count < frames},
-                {"budget_valid", residency_stats.budget_valid},
-                {"local_budget_bytes", residency_stats.local_budget_bytes},
-                {"local_usage_bytes", residency_stats.local_usage_bytes},
-                {"tracked_live_bytes", residency_stats.tracked_live_bytes},
-                {"tracked_retiring_bytes", residency_stats.tracked_retiring_bytes},
-                {"tracked_reclaimed_bytes", residency_stats.tracked_reclaimed_bytes},
-                {"requests", residency_stats.streaming_requests},
-                {"uploads", residency_stats.streaming_uploads},
-                {"publications", residency_stats.streaming_publications},
-                {"reclaims", residency_stats.streaming_reclaims},
-                {"generation", residency_stats.streaming_generation},
-                {"state", residency_stats.streaming_state},
-                {"texture", {
-                    {"logical_id", "render/texture/environment_terrain_gaussian.rpkg"},
-                    {"registered", representative_texture.registered},
-                    {"pending", representative_texture.pending},
-                    {"publication_complete", representative_texture.publication_complete},
-                    {"requests", representative_texture.requests},
-                    {"uploads", representative_texture.uploads},
-                    {"publications", representative_texture.publications},
-                    {"reclaims", representative_texture.reclaims},
-                    {"revision", representative_texture.revision},
-                    {"actual_resident_mip", representative_texture.actual_resident_mip},
-                    {"effective_desired_mip", representative_texture.effective_desired_mip},
-                    {"target_mip", representative_texture.target_mip},
-                }},
-                {"geometry_requests", residency_stats.geometry_streaming_requests},
-                {"geometry_uploads", residency_stats.geometry_streaming_uploads},
-                {"geometry_publications", residency_stats.geometry_streaming_publications},
-                {"geometry_reclaims", residency_stats.geometry_streaming_reclaims},
-                {"geometry_generation", residency_stats.geometry_streaming_generation},
-                {"geometry_state", residency_stats.geometry_streaming_state},
-                {"texture_quality_phases", {
-                    {"requested_qualities", {static_cast<unsigned>(residency_texture_qualities[0]),
-                        static_cast<unsigned>(residency_texture_qualities[1]),
-                        static_cast<unsigned>(residency_texture_qualities[2])}},
-                    {"request_frames", residency_quality_frames},
-                    {"applied", residency_quality_applied},
-                    {"settled", residency_quality_settled},
-                    {"settled_mips", residency_quality_mips},
-                    {"samples", std::move(residency_quality_samples)}}},
-            };
-            if (std::ranges::any_of(residency_quality_settled, [](bool settled) { return !settled; }))
-                throw std::runtime_error("Texture streaming did not publish a settled fine→coarse→fine mip sequence within the probe's frame bound.");
+            MSG message;
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+            {
+                if (message.message == WM_QUIT) throw std::runtime_error("window closed");
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            pair.previous = pair.current;
+            pair.previous.instances = previous;
+
+            pair.has_previous = frame > 1;
+            if (persistent_scene_probe)
+            {
+                if (frame == 3) current[0].position.x = 1.0f;
+                else if (frame == 4) current.resize(1);
+                else if (frame == 5) current.push_back(replacement);
+                else if (frame == 6) std::ranges::reverse(current);
+                else if (frame == 7)
+                {
+                    current = {occluder};
+                    pair.current.static_scene = hzb_scene;
+                }
+                else if (frame == 8) current[0].position.x = 30.0f;
+                // Scene publication at frame7 resets Cluster membership. Let
+                // selection/page history settle before a second HZB reveal.
+                else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 10)
+                    current[0].position = occluder.position;
+                else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 11)
+                    current[0].position.x = 30.0f;
+                else if (frames >= 24 && frame >= 15)
+                {
+                    const bool dynamic_filled = frame >= 18 && frame <= 20;
+                    const bool static_filled = !dynamic_filled;
+                    pair.current.static_scene = static_filled ? visibility_filled_scene : visibility_empty_scene;
+                    current = dynamic_filled ? std::vector<hs::RenderInstance>{second} : std::vector<hs::RenderInstance>{};
+                    world_lights[0] = hs::LightView{};
+                    world_lights[0].stable_id = 1;
+                    world_lights[0].direction = hs::kEnvironmentSunDirection;
+                    world_lights[0].quantity = 50000.0f;
+                    world_lights[0].color = {1, 1, 1};
+                    world_lights[0].shadow_flags = dynamic_filled ? 0 : hs::kLightShadowRequested;
+                    pair.current.lights = std::span(world_lights).first(dynamic_filled ? 1u : world_lights.size());
+                }
+            }
+            else {
+                current[0].position.x = static_cast<float>(frame % 60) / 60.f;
+            }
+
+            pair.current.header.tick = frame;
+            pair.current.header.simulation_time = persistent_scene_probe
+                ? std::chrono::nanoseconds::zero()
+                : std::chrono::nanoseconds(
+                    static_cast<std::int64_t>(frame) * 1000000000ll / 60);
+
+            pair.current.instances = current;
+            const hs::RenderPackage render_input{
+                .camera = pair.current.camera,
+                .snapshots = pair,
+                .vfx = {.world_batch = {pair.current.header.session_id, pair.current.header.tick, frame}},
+                .devtools = {.delta_seconds = persistent_scene_probe
+                    ? std::optional<float>{0.0f} : std::nullopt, .wait_for_streaming = false},
+                .display_sample = hs::RenderDisplaySample{std::chrono::steady_clock::now(), 1.0f}};
+            Require(renderer.Render(render_input, frame_result));
+            if (!frame_result.vfx_world_step_submitted ||
+                frame_result.vfx_world_tick != pair.current.header.tick ||
+                frame_result.vfx_world_session_id != pair.current.header.session_id)
+                throw std::runtime_error("Submitted world-step receipt does not match the rendered session/tick");
+
+            const auto queue_stats = renderer.LastQueueStats();
+            queue_totals.direct_batches += queue_stats.direct_batches;
+            queue_totals.compute_batches += queue_stats.compute_batches;
+            queue_totals.copy_batches += queue_stats.copy_batches;
+            queue_totals.cross_queue_waits += queue_stats.cross_queue_waits;
+            queue_totals.record_jobs += queue_stats.record_jobs;
+
+            if (persistent_scene_probe && frames >= 24 && frame >= 15 &&
+                config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
+            {
+                const auto path = artifacts / "visibility-commands.json";
+                Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::GeometryDiagnostics}));
+                ValidateVisibilityCommandCapture(path, pair.current.static_scene->instances, current, frame,
+                    receipt["visibility_command_cases"]);
+            }
+            if (persistent_scene_probe && frames >= 24 && frame == 14 &&
+                config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
+            {
+                const auto path = artifacts / "hzb-empty-slot-reuse.json";
+                Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::VisibilityDiagnostics}));
+                const auto diagnostic = Json::parse(std::ifstream(path));
+                for (const auto &catalog : diagnostic.at("cluster_commands"))
+                    for (const auto &view : catalog.at("views"))
+                        if (view.at("view").get<std::uint32_t>() == 4 &&
+                            (view.at("published_count").get<std::uint64_t>() != 0 ||
+                             view.at("nonzero_count").get<std::uint64_t>() != 0 ||
+                             view.at("nonzero_outside_published_prefix").get<std::uint64_t>() != 0))
+                            throw std::runtime_error("Cluster Retest count survived frame 14 slot reuse");
+                receipt["hzb_cluster_retest"]["empty_after_slot_reuse"] = true;
+            }
+            if (persistent_scene_probe && frame == 11 &&
+                config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer)
+            {
+                failure_code = "HS_RENDER_HZB_CLUSTER_RETEST_FAILED";
+                const auto path = artifacts / "hzb-retest-commands.json";
+                Require(renderer.Capture({.path = path, .kind = hs::CaptureKind::VisibilityDiagnostics}));
+                const auto diagnostic = Json::parse(std::ifstream(path));
+                if (!diagnostic.at("execution_valid").get<bool>())
+                    throw std::runtime_error("HZB Cluster Retest diagnostic is invalid");
+                std::uint64_t committed{}, published{}, live{}, vertices{}, mesh_groups{};
+                for (const auto &catalog : diagnostic.at("cluster_commands"))
+                {
+                    if (catalog.at("frame").get<std::uint64_t>() != frame ||
+                        catalog.at("failure_flags").get<std::uint32_t>() != 0)
+                        throw std::runtime_error("HZB Cluster Retest has stale or failed status");
+                    committed += catalog.at("committed_records").get<std::uint64_t>();
+                    for (const auto &view : catalog.at("views"))
+                    {
+                        if (view.at("nonzero_outside_published_prefix").get<std::uint64_t>() != 0)
+                            throw std::runtime_error("HZB Cluster draw prefix omits live commands");
+                        if (view.at("view").get<std::uint32_t>() != 4) continue;
+                        const auto count = view.at("published_count").get<std::uint64_t>();
+                        if (count < view.at("last_nonzero_exclusive").get<std::uint64_t>())
+                            throw std::runtime_error("HZB Cluster Retest suffix excludes a live command");
+                        const auto draw_work = view.at("draw_vertex_count_sum").get<std::uint64_t>();
+                        const auto mesh_work = view.at("mesh_group_count_sum").get<std::uint64_t>();
+                        const bool mesh = catalog.at("geometry_frontend_flags").get<std::uint32_t>() != 0u;
+                        if ((mesh ? draw_work : mesh_work) != 0 ||
+                            (view.at("nonzero_count").get<std::uint64_t>() != 0 && !(mesh ? mesh_work : draw_work)))
+                            throw std::runtime_error("HZB Cluster Retest workload does not match its frontend");
+                        published += count;
+                        live += view.at("nonzero_count").get<std::uint64_t>();
+                        vertices += draw_work;
+                        mesh_groups += mesh_work;
+                    }
+                }
+                if (!committed || !live || !(vertices || mesh_groups))
+                    throw std::runtime_error("HZB reveal did not exercise live Cluster Retest draws");
+                receipt["hzb_cluster_retest"] = {
+                    {"frame", frame}, {"diagnostic", path.filename().string()},
+                    {"committed", committed}, {"published", published},
+                    {"nonzero", live}, {"draw_vertex_count_sum", vertices},
+                    {"mesh_group_count_sum", mesh_groups},
+                    {"nonzero_outside_published_prefix", 0},
+                };
+            }
+
+            previous = current;
         }
 
         receipt["queue_execution"] = {
@@ -987,34 +712,6 @@ int main(int argc, char **argv)
             queue_totals.compute_batches == 0 || queue_totals.copy_batches == 0 ||
             queue_totals.cross_queue_waits == 0 || queue_totals.record_jobs == 0))
             throw std::runtime_error("Production fixture did not execute three queues and worker recording");
-        if (residency_streaming_probe)
-        {
-            failure_code = "HS_RENDER_RESIDENCY_STREAMING_FAILED";
-            if (!residency_stats.budget_valid ||
-                residency_stats.local_budget_bytes == 0 ||
-                residency_stats.tracked_live_bytes == 0 ||
-                residency_stats.tracked_reclaimed_bytes == 0)
-                throw std::runtime_error("Residency budget accounting did not report a valid live/reclaimed transaction.");
-            if (residency_stats.streaming_publications == 0 ||
-                residency_stats.streaming_uploads < residency_stats.streaming_publications ||
-                residency_stats.streaming_requests < residency_stats.streaming_uploads)
-                throw std::runtime_error("Texture streaming transaction conservation failed: requests >= uploads >= publications is false.");
-            if (!representative_texture.registered || representative_texture.publications == 0 ||
-                representative_texture.pending || !representative_texture.publication_complete ||
-                representative_texture.actual_resident_mip != representative_texture.effective_desired_mip ||
-                representative_texture.actual_resident_mip != representative_texture.target_mip ||
-                representative_texture.reclaims == 0)
-                throw std::runtime_error("Texture streaming representative did not complete at its effective mip target and reclaim staging/backing.");
-            // View demand selects the families; require completion of actual requests.
-            if (residency_stats.geometry_streaming_requests == 0 ||
-                residency_stats.geometry_streaming_uploads !=
-                    residency_stats.geometry_streaming_requests ||
-                residency_stats.geometry_streaming_publications !=
-                    residency_stats.geometry_streaming_requests ||
-                residency_stats.geometry_streaming_reclaims <
-                    residency_stats.geometry_streaming_requests)
-                throw std::runtime_error("Geometry streaming did not publish and reclaim every requested geometry family.");
-        }
 
         failure_code = "HS_RENDER_SHUTDOWN_FAILED";
         { Require(renderer.Shutdown()); }
@@ -1024,7 +721,7 @@ int main(int argc, char **argv)
         const bool collection_valid = native_validation.MessageCollectionValid();
         receipt["validation_errors"] = validation_errors;
         if (export_diagnostics) receipt["validation_status"] = ValidationStatusReceipt(native_validation);
-        receipt["frames"] = residency_streaming_probe ? rendered_frame_count : frames;
+        receipt["frames"] = frames;
         receipt["enhanced_barriers"] = renderer.UsesEnhancedBarriers();
 
         receipt["execution_valid"] = collection_valid && validation_errors == 0;

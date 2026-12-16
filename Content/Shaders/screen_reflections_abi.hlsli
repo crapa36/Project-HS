@@ -45,9 +45,9 @@
  X(Texture,Sidecar1,11,uint4,SurfaceSidecar1,inputs.sidecars[1].version,sidecar_resource(1),sidecar_format(1)) \
  X(Texture,Ambient,12,float4,SsrAmbientVisibility,inputs.ambient_visibility.version,inputs.ambient_visibility_enabled ? inputs.ambient_visibility.resource : nullptr,DXGI_FORMAT_R8G8B8A8_UNORM)
 #define HS_SSR_UAVS(X) \
- X(Texture,Raw,0,float4,SsrRawOutput,raw,storage->raw.resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(Texture,Previous,1,float4,SsrPreviousRadiance,previous,storage->history[storage->read_index].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(Texture,Current,2,float4,SsrCurrentRadiance,current,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
+ X(Texture,Raw,0,float4,SsrRawOutput,raw,storage->raw.resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
+ X(Texture,Previous,1,float4,SsrPreviousRadiance,previous,storage->history[storage->read_index].resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
+ X(Texture,Current,2,float4,SsrCurrentRadiance,current,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(Texture,PreviousValidation,3,uint4,SsrPreviousValidation,previousValidation,storage->validation_history[storage->read_index].resource.Get(),DXGI_FORMAT_R32G32B32A32_UINT) \
  X(Texture,Validation,4,uint4,SsrCurrentValidation,validation,storage->validation_history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32B32A32_UINT) \
  X(Texture,Composed,5,float4,SsrComposed,composed,storage->composed.resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
@@ -55,8 +55,10 @@
 
 // Conditional lists are consumed only when the matching topology is present.
 #define HS_SSR_MATERIAL_READS(R) R(Base) R(Normal) R(Material) R(Parameters)
-#define HS_SSR_TRACE_READS(R) R(Depth) R(Metadata) R(Opaque) R(Environment)
-#define HS_SSR_TRACE_WRITES(W) W(Hierarchy) W(Raw) W(Validation)
+#define HS_SSR_HIERARCHY_READS(R) R(Depth)
+#define HS_SSR_HIERARCHY_WRITES(W) W(Hierarchy)
+#define HS_SSR_TRACE_READS(R,U) R(Depth) R(Metadata) R(Opaque) R(Environment) U(Hierarchy)
+#define HS_SSR_TRACE_WRITES(W) W(Raw) W(Validation)
 #define HS_SSR_TEMPORAL_READS(R,U) U(Raw) U(Validation) R(Motion) R(SurfaceHistory)
 #define HS_SSR_HISTORY_READS(U) U(Previous) U(PreviousValidation)
 #define HS_SSR_TEMPORAL_WRITES(W) W(Current)
@@ -72,7 +74,7 @@
 #define HS_SSR_NATIVE_FIELD_Uint4(name,init) HS_SSR_TYPE_Uint4 name HS_SSR_DEFAULT_##init;
 #define HS_SSR_NATIVE_FIELD_Uint4Array(name,init) std::array<DirectX::XMUINT4,16> name HS_SSR_DEFAULT_##init;
 #define HS_SSR_DEFAULT_Zero {}
-#define HS_SSR_DEFAULT_Trace {50.0f,0.15f,0.03f,0.75f}
+#define HS_SSR_DEFAULT_Trace {50.0f,0.15f,0.03f,0.6f}
 #define HS_SSR_DEFAULT_Filter {0.03f,0.85f,0.9f,0.08f}
 struct alignas(16) ScreenReflectionsConstants {
 #define HS_SSR_FIELD(type,native,shader,init) HS_SSR_NATIVE_FIELD_##type(native,init)

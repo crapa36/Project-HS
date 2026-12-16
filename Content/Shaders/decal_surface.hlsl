@@ -179,11 +179,12 @@ void DecalSurfaceCS(uint3 dispatch : SV_DispatchThreadID, uint groupIndex : SV_G
     float4 base = DecalBase.Load(int3(pixel, 0));
     const float2 packed_normal = DecalNormal.Load(int3(pixel, 0));
     float4 material = DecalMaterial.Load(int3(pixel, 0));
-    float3 normal = HsDecodeSurfaceNormal(packed_normal), emission = 0.0;
+    float3 normal = 0.0, emission = 0.0;
     const uint2 tile_mask = gDecalTileMask;
     bool modified = false;
     if (pixel_valid && (tile_mask.x | tile_mask.y) != 0u)
     {
+        normal = HsDecodeSurfaceNormal(packed_normal);
         const float ground_facing = smoothstep(0.45, 0.8, normal.y);
         // Reconstruct neighboring positions at their own depth outside material
         // and projector branches. A receiver discontinuity contributes zero
@@ -206,18 +207,19 @@ void DecalSurfaceCS(uint3 dispatch : SV_DispatchThreadID, uint groupIndex : SV_G
                 const uint index = word * 32u + bit;
                 const uint offset = index * HS_DECAL_COMMAND_STRIDE;
                 const float4 position_radius = asfloat(DecalCommands.Load4(offset));
-                const float4 axis_alpha_age = asfloat(DecalCommands.Load4(offset + 16u));
-                const float4 color_hdr = asfloat(DecalCommands.Load4(offset + 32u));
-                const float4 fracture = asfloat(DecalCommands.Load4(offset + 48u));
                 const float4 slab = asfloat(DecalCommands.Load4(offset + 64u));
                 const uint4 identity = DecalCommands.Load4(offset + 80u); // gradient, slice, material ordinal, seed
                 if (identity.z >= 2u || !HsDecalReceiver(metadata, DecalReceivers[identity.z]) ||
                     world.y < slab.x || world.y > slab.y) continue;
-                const float2 axis = axis_alpha_age.xy, across = float2(-axis.y, axis.x);
                 const float2 delta = (world.xz - position_radius.xz) / position_radius.w;
+                const float radial2 = dot(delta, delta);
+                if (radial2 >= 1.0) continue;
+                const float4 axis_alpha_age = asfloat(DecalCommands.Load4(offset + 16u));
+                const float4 color_hdr = asfloat(DecalCommands.Load4(offset + 32u));
+                const float4 fracture = asfloat(DecalCommands.Load4(offset + 48u));
+                const float2 axis = axis_alpha_age.xy, across = float2(-axis.y, axis.x);
                 const float2 local = float2(dot(delta, axis), dot(delta, across));
-                const float radial = length(local);
-                if (radial >= 1.0) continue;
+                const float radial = sqrt(radial2);
                 const float2 dx = float2(dot(world_dx, axis), dot(world_dx, across)) / (2.0 * position_radius.w);
                 const float2 dy = float2(dot(world_dy, axis), dot(world_dy, across)) / (2.0 * position_radius.w);
                 const float aa = max(length(dx), length(dy)) * 2.0;

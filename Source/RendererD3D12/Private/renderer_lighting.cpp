@@ -12,10 +12,8 @@ namespace hs
 Result D3D12Renderer::Impl::PrepareLocalProbes(const RendererConfig &candidate_config,
     LocalProbeRuntimeCandidate &candidate) const
 {
-    RendererConfig selected;
-    if (auto prepared = SelectTextureFeedbackShaders(candidate_config, selected); !prepared) return prepared;
     // Shader/parameter adoption preserves the resident geometry and immutable scene owner.
-    return local_probes.Prepare(device.Get(), allocator, root_signature.Get(), selected,
+    return local_probes.Prepare(device.Get(), allocator, root_signature.Get(), candidate_config,
         resource_generation_id, candidate, &pipeline_cache);
 }
 Result D3D12Renderer::Impl::PrepareVolumetrics(const OwnedView &owner, const RendererConfig &candidate_config,
@@ -111,8 +109,7 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
         "render/shader/virtual_shadow_feedback_cs.dxil", "render/shader/virtual_shadow_resident_cs.dxil",
         "render/shader/virtual_shadow_cull_cs.dxil", "render/shader/virtual_shadow_publish_cs.dxil",
         "render/shader/virtual_shadow_clear_vs.dxil", "render/shader/virtual_shadow_clear_ps.dxil",
-        "render/shader/virtual_shadow_admit_cs.dxil", "render/shader/virtual_shadow_seed_ps.dxil",
-        "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
+        "render/shader/virtual_shadow_admit_cs.dxil", "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
     VirtualShadowProfile profile;
     profile.enabled = candidate_config.shadow_mode == GraphicsShadowMode::Raster &&
         std::ranges::all_of(products, [&](const auto id) { return (candidate_config.product_paths.contains(id) || FindRendererBulk(candidate_config, id)); });
@@ -138,24 +135,21 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Authored shadow cache cannot admit one native guarded bank pair.");
     profile.physical_pages = columns * columns;
     profile.cache_budget_bytes = cache_bytes;
+    profile.virtual_side = 32;
+    const auto pages_with_headroom = [](std::uint32_t side) { return side * side * 3 / 2; };
+    while (profile.virtual_side > 8 && pages_with_headroom(profile.virtual_side) > profile.physical_pages)
+        profile.virtual_side -= 8;
     DXGI_QUERY_VIDEO_MEMORY_INFO memory{};
     const auto queried = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
     if (FAILED(queried)) return HResultFailure("Query virtual shadow admission budget", queried);
     profile.gpu_budget_bytes = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
     profile.filter_samples = QualityProfileFor(candidate_config.shadow_quality).shadow_filter_samples;
-    profile.max_casters = 65536;
+    profile.max_casters = 131072;
     // Keep the volume/probe reserve in addition to one receiver per monster caster.
-    profile.max_receivers = profile.max_casters + 256;
-    profile.command_capacity = 65536;
+    profile.max_receivers = 65536 + 256;
+    profile.command_capacity = 262144;
     profile.frame_slots = kFrameCount;
-    // Fit all three clipmaps in the native pool so a camera pan cannot displace
-    // one visible fine page with another. Eight-page steps keep request words aligned.
-    auto &fine_side = profile.virtual_sides.front();
-    while (fine_side > 8 && fine_side * fine_side + 2 * 8 * 8 > profile.physical_pages)
-        fine_side -= 8;
     profile.render_capacity = capacity;
-    profile.fixed_root_depth_span = candidate_config.shadow_distance_m * 2.0f;
-    if(auto loaded=VirtualShadowSystem::LoadBake(candidate_config,profile,baked_shadow_source);!loaded) return loaded;
     return owner.virtual_shadows.Prepare(device.Get(), allocator, profile,
         [candidate_config](std::string_view logical_id, std::vector<std::byte> &bytes) {
             RendererAssetSource path;
@@ -188,7 +182,7 @@ Result D3D12Renderer::Impl::PrepareLocalShadows(const OwnedView &owner, const Re
     local.maximum_lights = quality.local_shadow_max_lights;
     local.face_resolution = quality.local_shadow_resolution;
     local.byte_budget = UINT64(quality.local_shadow_budget_mib) * mib;
-    local.max_casters = 65536; local.max_draw_groups = 128; local.command_capacity = 65536;
+    local.max_casters = 131072; local.max_draw_groups = 128; local.command_capacity = 65536;
     local.frame_slots = kFrameCount;
     return owner.local_shadows.Prepare(device.Get(), allocator, local, candidate);
 }

@@ -1,7 +1,12 @@
 #ifndef HS_BSDF_LAYERS_HLSLI
 #define HS_BSDF_LAYERS_HLSLI
 
+#define HS_BSDF_COAT_F0 0.02
+
+#ifndef HS_BSDF_LAYERS_NATIVE
 #include "bsdf_metallic_roughness.hlsli"
+
+static const float HsBsdfCoatF0 = HS_BSDF_COAT_F0;
 
 float HsBsdfThinTransmissionWeight(HsSurfaceClosure surface)
 {
@@ -10,7 +15,7 @@ float HsBsdfThinTransmissionWeight(HsSurfaceClosure surface)
 
 float3 HsBsdfThinTransmissionColor(HsSurfaceClosure surface)
 {
-    return saturate(surface.base_color) * saturate(surface.transmission_color);
+    return saturate(surface.base_color) * surface.transmission_color;
 }
 
 bool HsBsdfHasLayers(HsSurfaceClosure surface)
@@ -233,7 +238,7 @@ HsBsdfSampleResult HsBsdfAnisotropicSample(HsSurfaceClosure surface, float3 wo, 
 
 HsSurfaceClosure HsBsdfCoatSurface(HsSurfaceClosure surface)
 {
-    return HsMaterialMakeSurfaceClosure(float3(0.04, 0.04, 0.04), surface.normal,
+    return HsMaterialMakeSurfaceClosure(HsBsdfCoatF0.xxx, surface.normal,
                                        surface.coat_roughness, 1.0, 1.0, 1.0);
 }
 
@@ -253,8 +258,7 @@ HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, 
     result.normal = normal; result.view = view;
     result.no_v = saturate(dot(normal, view));
     result.solid_f0 = HsBsdfSolidDielectricF0(surface);
-    const float dielectric = lerp(0.04, result.solid_f0, saturate(surface.solid_transmission_weight));
-    result.f0 = lerp(dielectric.xxx, surface.base_color, saturate(surface.metallic));
+    result.f0 = HsBsdfF0(surface);
     result.coat_entry = 1.0 - saturate(surface.coat_weight) * HsBsdfCoatFresnel(result.no_v);
     if (surface.anisotropy == 0.0)
         result.base = HsBsdfPrepareGgxView(surface, normal, view);
@@ -267,7 +271,7 @@ HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, 
 
 float HsBsdfCoatFresnel(float cosine)
 {
-    return 0.04 + 0.96 * HsBsdfPow5(1.0 - saturate(cosine));
+    return HsBsdfCoatF0 + (1.0 - HsBsdfCoatF0) * HsBsdfPow5(1.0 - saturate(cosine));
 }
 
 bool HsBsdfCanUseCoatedIbl(HsSurfaceClosure surface)
@@ -279,7 +283,7 @@ bool HsBsdfCanUseCoatedIbl(HsSurfaceClosure surface)
 
 float3 HsBsdfCoatedDiffuseKernel(float coat_weight)
 {
-    const float w = saturate(coat_weight), a = 1.0 - 0.04 * w, b = 0.96 * w;
+    const float w = saturate(coat_weight), a = 1.0 - HsBsdfCoatF0 * w, b = (1.0 - HsBsdfCoatF0) * w;
     // Exact band0..2 cosine-SH ratios for (1-q)*(a-b*q), q=(1-NoL)^5.
     const float m0 = a * (20.0 / 21.0) - b * (1.0 / 21.0 - 1.0 / 66.0);
     const float m1 = a * (2.0 / 3.0 - 1.0 / 84.0) - b * (1.0 / 84.0 - 1.0 / 429.0);
@@ -295,12 +299,12 @@ void HsBsdfCoatedIblFactors(HsSurfaceClosure surface, float no_v, float4 base_df
     const float w = saturate(surface.coat_weight);
     // ZW integrates the same GGX DFG against the full coat exit Fresnel.
     const float2 dfg = max(base_dfg.xy - w * base_dfg.zw, 0.0);
-    substrate_specular = f0 * dfg.x + dfg.y;
+    substrate_specular = f0 * dfg.x + HsBsdfF90(f0) * dfg.y;
     if (base_fresnel_override >= 0.0)
         substrate_specular = lerp(substrate_specular,
             saturate(base_fresnel_override).xxx * (dfg.x + dfg.y), saturate(surface.solid_transmission_weight));
     substrate_specular *= entry;
-    coat_specular = w * (0.04 * coat_dfg.x + coat_dfg.y);
+    coat_specular = w * (HsBsdfCoatF0 * coat_dfg.x + coat_dfg.y);
     // The exit factor is carried by the weighted diffuse SH convolution.
     diffuse = (1.0 - HsBsdfSchlickFresnel(f0, no_v)) * (1.0 - f0) *
         (1.0 - HsBsdfMetallic(surface)) * surface.base_color * entry;
@@ -380,7 +384,7 @@ float4 HsBsdfLayerProbabilities(HsSurfaceClosure surface, float3 view)
         + HsBsdfLuminance((1.0 - HsBsdfMetallic(surface)) * surface.base_color));
     // These are proposal probabilities, not extra BRDF factors. Pdf and Sample
     // use the same view-dependent mixture and retain rejected VNDF reflections.
-    float4 weights = float4(substrate * (1.0 - transmission) * base_energy,
+    float4 weights = float4(substrate * base_energy,
                             coat, HsBsdfLuminance(HsBsdfSheenColor(surface)),
                             substrate * transmission * HsBsdfLuminance(HsBsdfThinTransmissionColor(surface)));
     float total = dot(weights, float4(1.0, 1.0, 1.0, 1.0));
@@ -411,26 +415,16 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     {
         HsBsdfAnisotropicEvaluateComponentsView(surface, normal, view, light,
             base_fresnel_override, prepared.base, prepared.f0, substrate_diffuse, substrate_specular);
-        substrate_diffuse *= 1.0 - transmission;
-        substrate_specular *= 1.0 - transmission;
-        if (transmission > 0.0)
-        {
-            const float3 scatter_dir = normalize(light + normal * 0.45);
-            const float scatter_cosine = saturate(dot(view, -scatter_dir));
-            const float scatter_squared = scatter_cosine * scatter_cosine;
-            const float wrap_scatter = scatter_squared * scatter_squared * 0.18 * saturate(1.0 - no_l);
-            substrate_diffuse += transmission * HsBsdfThinTransmissionColor(surface) * (HsBsdfInvPi * wrap_scatter);
-        }
     }
-    else
+    if (transmission > 0.0)
     {
-        const float3 back_dir = normalize(light + normal * 0.35);
-        const float back_cosine = saturate(dot(view, -back_dir));
-        const float back_squared = back_cosine * back_cosine;
-        const float view_scatter = back_squared * back_squared * 0.65;
-        const float back_wrap = saturate((-no_l + 0.25) / 1.25);
-        substrate_diffuse = transmission * HsBsdfThinTransmissionColor(surface) *
-            (HsBsdfInvPi * (0.75 + view_scatter) * back_wrap / max(-no_l, 0.25));
+        // Two-sided foliage (UE TwoSidedBxDF): light through the leaf adds to the full
+        // reflection, wrapped past the terminator and peaked toward the light source.
+        // The caller multiplies by |NoL|, which this lobe already contains.
+        const float wrap = saturate((0.5 - no_l) / 2.25);
+        const float scatter = HsBsdfDSquared(saturate(-dot(view, light)), 0.36);
+        substrate_diffuse += transmission * HsBsdfThinTransmissionColor(surface) *
+            (wrap * scatter / max(abs(no_l), 1e-3));
     }
     float sheen_scale = HsBsdfSheenSubstrateScale(surface);
     substrate_diffuse *= sheen_scale;
@@ -452,7 +446,7 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     {
         float3 coat_diffuse, coat_specular;
         HsBsdfBaseEvaluateOpticalComponentsView(HsBsdfCoatSurface(surface), prepared.normal,
-            prepared.view, light, -1.0, prepared.coat, float3(0.04, 0.04, 0.04),
+            prepared.view, light, -1.0, prepared.coat, HsBsdfCoatF0.xxx,
             coat_diffuse, coat_specular);
         specular += coat_weight * (coat_diffuse + coat_specular);
     }
@@ -803,8 +797,7 @@ HsBsdfSampleResult HsBsdfSampleSpecularPrepared(HsSurfaceClosure surface, float3
 
     const float coat = saturate(surface.coat_weight) * HsBsdfCoatFresnel(no_v);
     const float substrate = (1.0 - coat) * HsBsdfSheenSubstrateScale(surface);
-    const float transmission = HsBsdfThinTransmissionWeight(surface);
-    const float w_base_raw = substrate * (1.0 - transmission) * max(HsBsdfLuminance(HsBsdfF0(surface)), 1e-4);
+    const float w_base_raw = substrate * max(HsBsdfLuminance(HsBsdfF0(surface)), 1e-4);
     const float w_coat_raw = coat;
     const float w_sheen_raw = (surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
         ? HsBsdfLuminance(HsBsdfSheenColor(surface)) : 0.0;
@@ -869,4 +862,5 @@ uint HsBsdfReverseBits(uint bits)
     return ((bits & 0x00FF00FFu) << 8) | ((bits & 0xFF00FF00u) >> 8);
 }
 
+#endif
 #endif

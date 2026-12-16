@@ -15,10 +15,9 @@ float3 HsLocalProbeProjectedDirection(HsLocalProbeRecord p,float3 worldPosition,
     const float3 d=unit_direction;
     // Influence is contained in the projection box. Compute the ray's forward
     // exit from that box from the receiver, then look up from the probe center.
-    float exit=1e30;
-    [unroll] for(uint axis=0;axis<3;++axis)
-        if(abs(d[axis])>1e-8)
-            exit=min(exit,((d[axis]>0?p.projection_max_capture_distance[axis]:p.projection_min_visibility_fade[axis])-worldPosition[axis])/d[axis]);
+    const float3 bound=select(d>0.0,p.projection_max_capture_distance.xyz,p.projection_min_visibility_fade.xyz);
+    const float3 t=select(abs(d)>1e-8,(bound-worldPosition)/d,1e30);
+    const float exit=min(t.x,min(t.y,t.z));
     // Both consumers use SampleLevel: cube coordinates depend only on direction ratios.
     return worldPosition+d*max(exit,0)-p.position_weight.xyz;
 }

@@ -21,13 +21,43 @@ SceneInput LoadGeometryVertex(uint descriptor, uint vertex_id)
     return input;
 }
 
+uint HsCanonicalPrimitive(GeometryDrawRecord geometry, uint primitive)
+{
+    if ((geometry.Flags & 2u) != 0u)
+        return primitive;
+    primitive += geometry.FirstIndex / 3u;
+    if ((geometry.Flags & 64u) != 0u)
+        primitive = GeometryBuffers[NonUniformResourceIndex(1u + geometry.PageSlot * 4u + 3u)].Load(
+            geometry.RemapOffset + primitive * 4u);
+    return primitive;
+}
+
+SceneOutput EvaluateClusterVertex(uint vertex_id, uint instance_id, bool evaluate_history)
+{
+    const uint shadow_pass = GeometryShadowPass(instance_id);
+    const GeometryDrawRecord record = LoadGeometryDrawRecord(HsShadowIsDraw(PassValue)
+        ? HsShadowLoadDraw(shadow_pass).geometry_record : PassValue >> 2u);
+    const uint descriptors = 1u + record.PageSlot * 4u;
+    const uint canonical_vertex = GeometryBuffers[NonUniformResourceIndex(descriptors + 1u)].Load(
+        (record.FirstIndex + vertex_id) * 4u);
+    return EvaluateSceneVertex(LoadGeometryVertex(descriptors, canonical_vertex),
+        GeometryVisibleInstance(instance_id), canonical_vertex, (SceneDrawMaterial & 1u) != 0,
+        evaluate_history, shadow_pass);
+}
+
 struct GeometryPrimitive
 {
     uint CanonicalPrimitive : SV_PrimitiveID;
 };
 
+void HsAssignMeshVertex(inout SceneOutput vertex, SceneOutput value)
+{
+    vertex = value;
+}
+
+template<typename MeshVertex>
 void EmitGeometryMesh(uint3 group_id, uint thread_id, bool shadow, bool evaluate_history,
-                      out SceneOutput vertices[64], out uint3 triangles[124],
+                      out MeshVertex vertices[64], out uint3 triangles[124],
                       out GeometryPrimitive primitives[124])
 {
     const bool cached_shadow = HsShadowIsDraw(PassValue);
@@ -67,12 +97,13 @@ void EmitGeometryMesh(uint3 group_id, uint thread_id, bool shadow, bool evaluate
             (record.Flags & 1u) != 0u, evaluate_history && !shadow, PassValue);
         if (shadow)
         {
+            const float3 shadow_world = HsShadowWorldPosition(output);
             if (cached_shadow)
-                output.Position = HsShadowProject(output.WorldPosition, PassValue, output.ShadowClipDistance);
+                output.Position = HsShadowProject(shadow_world, PassValue, output.ShadowClipDistance);
             else
-                output.Position = mul(float4(output.WorldPosition, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
+                output.Position = mul(float4(shadow_world, 1.0), ShadowViewProjection[(PassValue & 3u) - 1u]);
         }
-        vertices[thread_id] = output;
+        HsAssignMeshVertex(vertices[thread_id], output);
     }
     for (uint primitive_index = thread_id; primitive_index < triangle_count; primitive_index += 64u)
     {

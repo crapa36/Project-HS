@@ -1,6 +1,7 @@
 #pragma once
 
 #include "renderer_quality.hpp"
+#include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/vfx_owned_mesh.hpp>
 #include <algorithm>
 #include <array>
@@ -16,7 +17,8 @@ inline constexpr std::size_t kInstanceArcherBucket = 0;
 inline constexpr std::size_t kInstanceMonsterBucketBegin = 1;
 inline constexpr std::size_t kInstanceProjectileBucket = 7;
 inline constexpr std::size_t kInstanceEnvironmentBucketBegin = 8;
-inline constexpr std::size_t kInstanceTerrainBucket = 24 + kGroundDetailVariantCount;
+inline constexpr std::size_t kInstanceTerrainBucket =
+    kInstanceEnvironmentBucketBegin + render_data::kEnvironmentMaterialNames.size();
 inline constexpr std::size_t kInstanceOtherBucket = kInstanceTerrainBucket + 1;
 inline constexpr std::size_t kInstanceBucketCount = kInstanceOtherBucket + 1;
 
@@ -80,18 +82,10 @@ inline void FilterRenderInstancesForOwnedVfx(std::vector<RenderInstance> &instan
             return kInstanceMonsterBucketBegin + static_cast<std::size_t>(source.mesh) -
                    static_cast<std::size_t>(RenderMesh::MonsterMelee);
         if (source.mesh == RenderMesh::EnemyProjectile) return kInstanceProjectileBucket;
-        if (source.mesh == RenderMesh::MeadowSurface)
-            return kInstanceEnvironmentBucketBegin + 14 + kGroundDetailVariantCount + source.environment_variant % 2;
-        if (source.mesh == RenderMesh::GroundDetail)
-            return kInstanceEnvironmentBucketBegin + 14 + source.environment_variant % kGroundDetailVariantCount;
-        if (source.mesh >= RenderMesh::TreeTrunk && source.mesh <= RenderMesh::Grass)
-        {
-            constexpr std::array<std::size_t, 4> offsets{0, 3, 6, 10}, counts{3, 3, 4, 4};
-            const auto type = static_cast<std::size_t>(source.mesh) -
-                              static_cast<std::size_t>(RenderMesh::TreeTrunk);
-            return kInstanceEnvironmentBucketBegin + offsets[type] +
-                   source.environment_variant % counts[type];
-        }
+        if (source.mesh == RenderMesh::MeadowSurface || source.mesh == RenderMesh::GroundDetail ||
+            (source.mesh >= RenderMesh::TreeTrunk && source.mesh <= RenderMesh::Grass))
+            return kInstanceEnvironmentBucketBegin +
+                   render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant);
         return source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch
             ? kInstanceTerrainBucket : kInstanceOtherBucket;
     };

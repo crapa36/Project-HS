@@ -133,13 +133,10 @@ Result ReconstructionProvider::ConfigureAfterCompletion(ViewExtent capacity)
     if (!capacity.width || !capacity.height || availability_ != ReconstructionAvailability::Available)
         return ProviderFailure(ErrorCode::InvalidState, "Cannot configure an unavailable reconstruction candidate.");
     Result result = Result::Success();
-    if (kind_ == Kind::Dlss) result = streamline_->SelectReconstructionViewAfterCompletion(viewport_id_);
-    else if (kind_ == Kind::Fsr) result = fsr_->SelectReconstructionViewAfterCompletion(viewport_id_);
-    if (!result) return result;
     if (!configured_)
     {
         configuration_attempted_ = true;
-        if (kind_ == Kind::Dlss) result = streamline_->ConfigureReconstruction(quality_, output_, viewport_id_);
+        if (kind_ == Kind::Dlss) result = streamline_->ConfigureReconstruction(quality_, output_);
         else if (kind_ == Kind::Fsr) result = fsr_->ConfigureUpscaling(capacity, output_);
         else if (kind_ == Kind::Xess) result = xess_->Initialize(device_.Get(), output_, quality_, {true, true, true});
         else if (kind_ == Kind::DirectSr) result = directsr_->ConfigureAfterCompletion(capacity);
@@ -161,10 +158,6 @@ Result ReconstructionProvider::ConfigureAfterCompletion(ViewExtent capacity)
 Result ReconstructionProvider::ResetAfterCompletion()
 {
     if (!configured_ && !configuration_attempted_) return Result::Success();
-    if (kind_ == Kind::Dlss)
-        if (auto r = streamline_->SelectReconstructionViewAfterCompletion(viewport_id_); !r) return r;
-    if (kind_ == Kind::Fsr)
-        if (auto r = fsr_->SelectReconstructionViewAfterCompletion(viewport_id_); !r) return r;
     Result result = Result::Success();
     if (kind_ == Kind::Dlss) result = streamline_->ReleaseReconstructionAfterCompletion();
     else if (kind_ == Kind::Fsr) result = fsr_->ReleaseReconstructionAfterCompletion(true);

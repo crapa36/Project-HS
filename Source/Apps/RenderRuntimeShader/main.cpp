@@ -111,6 +111,14 @@ constexpr std::array kGeometryPrograms{
 
 constexpr std::array kVisibilityPrograms{
     ProgramOutput{"visibility_ps.dxil", L"VisibilityPS", L"ps_6_0"},
+    ProgramOutput{"visibility_raster_vs.dxil", L"VisibilityRasterVS", L"vs_6_0"},
+    ProgramOutput{"cluster_visibility_raster_vs.dxil", L"ClusterVisibilityRasterVS", L"vs_6_0"},
+    ProgramOutput{"visibility_raster_ms.dxil", L"VisibilityRasterMS", L"ms_6_5"},
+    ProgramOutput{"opaque_visibility_ps.dxil", L"OpaqueVisibilityPS", L"ps_6_0"},
+    ProgramOutput{"masked_visibility_vs.dxil", L"MaskedVisibilityVS", L"vs_6_0"},
+    ProgramOutput{"cluster_masked_visibility_vs.dxil", L"ClusterMaskedVisibilityVS", L"vs_6_0"},
+    ProgramOutput{"masked_visibility_ms.dxil", L"MaskedVisibilityMS", L"ms_6_5"},
+    ProgramOutput{"cutout_visibility_ps.dxil", L"CutoutVisibilityPS", L"ps_6_0"},
     ProgramOutput{"surface_resolve_cs.dxil", L"SurfaceResolveCS", L"cs_6_0"},
     ProgramOutput{"raster_records_cs.dxil", L"BuildRasterRecordsCS", L"cs_6_0"},
     ProgramOutput{"visibility_clear_cs.dxil", L"ClearVisibilityCS", L"cs_6_0"},
@@ -123,7 +131,8 @@ constexpr std::array kVisibilityClassificationPrograms{
 };
 
 constexpr std::array kStaticVisibilityPrograms{
-    ProgramOutput{"static_visibility_sparse_v2_cs.dxil", L"StaticVisibilityCS", L"cs_6_0"},
+    ProgramOutput{"static_visibility_count_cs.dxil", L"StaticVisibilityCountCS", L"cs_6_0"},
+    ProgramOutput{"static_visibility_write_cs.dxil", L"StaticVisibilityWriteCS", L"cs_6_0"},
     ProgramOutput{"visibility_retest_sparse_v2_cs.dxil", L"VisibilityRetestCS", L"cs_6_0"},
 };
 
@@ -138,6 +147,10 @@ constexpr std::array kParticleSimulationPrograms{
 constexpr std::array kSkinCachePrograms{
     ProgramOutput{"skin_cache_cs.dxil", L"SkinCacheCS", L"cs_6_0"},
     ProgramOutput{"skin_bounds_cs.dxil", L"SkinBoundsCS", L"cs_6_0"},
+    ProgramOutput{"contact_clear_cs.dxil", L"ContactClearCS", L"cs_6_0"},
+    ProgramOutput{"contact_project_cs.dxil", L"ContactProjectCS", L"cs_6_0"},
+    ProgramOutput{"contact_soil_cs.dxil", L"ContactSoilCS", L"cs_6_0"},
+    ProgramOutput{"contact_grass_cs.dxil", L"ContactGrassCS", L"cs_6_0"},
 };
 constexpr std::array kClusterRefinementPrograms{
     ProgramOutput{"cluster_count_cs.dxil", L"CountCuts", L"cs_6_0"},
@@ -188,7 +201,6 @@ std::span<const ShaderFamily> ShaderFamilies()
         ProgramOutput{"virtual_shadow_publish_cs.dxil", L"PublishCS", L"cs_6_0"},
         ProgramOutput{"virtual_shadow_clear_vs.dxil", L"ClearVS", L"vs_6_0"},
         ProgramOutput{"virtual_shadow_clear_ps.dxil", L"ClearPS", L"ps_6_0"},
-        ProgramOutput{"virtual_shadow_seed_ps.dxil", L"SeedPS", L"ps_6_0"},
         ProgramOutput{"virtual_shadow_dynamic_seed_ps.dxil", L"DynamicSeedPS", L"ps_6_0"}};
     static constexpr std::array volumetric_programs{
         ProgramOutput{"volumetric_density_cs.dxil", L"VolumetricDensityCS", L"cs_6_0"},

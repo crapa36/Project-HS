@@ -237,6 +237,7 @@ void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world
         const HsGpuLightRecord record = HsLightRecords[index];
         float3 light, radiance;
         if (!HsLightIncident(record, world, light, radiance)) continue;
+        if (HsBsdfThinTransmissionWeight(closure) <= 0.0 && dot(bsdf_normal, light) <= 0.0) continue;
         const float visibility = (record.metadata.w & 2u) != 0u ? primary_directional_visibility :
             HsLightShadowVisibility(record,world,closure.normal,world_query);
         // A fully shadowed light contributes exactly zero; skip its BSDF lobe.

@@ -7,20 +7,19 @@ namespace hs
 {
 namespace
 {
-std::array<ResourceVersion, 33> PostVersions(const PostSubgraphInputs &in,
+std::array<ResourceVersion, 29> PostVersions(const PostSubgraphInputs &in,
     const PostSubgraphTargets &target)
 {
     return {in.scene_hdr, in.composite_hdr, in.depth, in.normal, in.metadata,
         in.motion, in.surface_history, in.temporal_history, in.ui,
-        in.temporal_normal_history, in.temporal_material_history, in.exposure,
+        in.exposure,
         in.external_temporal, in.transparent_guides[0], in.transparent_guides[1],
         in.transparent_guides[2], in.transparent_guides[3], in.transparent_guides[4],
         in.transparent_guides[5], in.transparent_guides[6], in.screen_overlay_alpha,
         in.screen_overlay_upload, in.screen_overlay_gradient,
         target.temporal, target.bloom_half,
         target.bloom_quarter, target.bloom_half_combined, target.post_a,
-        target.post_b, target.back_buffer, target.temporal_normal,
-        target.temporal_material, target.display_linear};
+        target.post_b, target.back_buffer, target.display_linear};
 }
 bool SameVersion(ResourceVersion a, ResourceVersion b)
 {

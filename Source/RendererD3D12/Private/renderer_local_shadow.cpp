@@ -19,13 +19,9 @@ using local_shadow_detail::MeshCommand;
 
 bool Sphere(DirectX::XMFLOAT4 p)
 {return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.w)&&p.w>=0.0f;}
-// Wind ground cover always stays in the cached static faces at its rest pose
-// (the shadow VS freezes layer 0). A local light's grass sway is not worth
-// redrawing every face each frame, and the VSM near/far wind toggle must not
-// churn local caches.
 bool StaticCaster(const VirtualShadowCaster &c,bool previous=false)
-{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin&&(!c.previous_wind||c.wind_capable):
-    c.present&&c.immutable_source&&!c.skin&&(!c.wind||c.wind_capable);}
+{return previous?c.previous_present&&c.previous_immutable_source&&!c.previous_skin:
+    c.present&&c.immutable_source&&!c.skin;}
 bool SameShadowProjection(const LightView &a,const LightView &b)
 {
     return a.type==b.type&&
@@ -222,29 +218,33 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     std::ranges::sort(ranked,[](const auto &a,const auto &b){return a.priority!=b.priority?a.priority>b.priority:
         std::tie(a.light->stable_id,a.light->generation)<std::tie(b.light->stable_id,b.light->generation);});
     const auto group_count=in.draw_groups.size();
+    const std::size_t stable_group_count=in.stable_draw_group_count;
     std::vector<ChangedCaster> changed_static, changed_dynamic;
     std::vector<std::size_t> bucket_offsets;
     std::vector<const VirtualShadowCaster *> ordered_casters;
     // Empty light sets still publish empty records and invalidate old owners without reading casters.
     if(!ranked.empty())
     {
-        if(in.casters.size()>s->profile.max_casters||group_count>s->profile.max_draw_groups)
+        if(in.casters.size()>s->profile.max_casters||group_count>s->profile.max_draw_groups||stable_group_count>group_count)
             return Failure(ErrorCode::InvalidArgument,"Local shadow caster/draw capacity is invalid.");
         auto &stable=impl_->stable;
+        const auto stable_opacity=std::span(in.temporal_opacity_groups).first(
+            std::min(stable_group_count,in.temporal_opacity_groups.size()));
         if(!in.stable_caster_owner||!in.stable_caster_revision||stable.owner!=in.stable_caster_owner||
-            stable.revision!=in.stable_caster_revision||stable.count!=in.casters.stable.size()||stable.groups!=group_count||
-            !std::ranges::equal(stable.temporal_opacity_groups,in.temporal_opacity_groups))
+            stable.revision!=in.stable_caster_revision||stable.count!=in.casters.stable.size()||stable.groups!=stable_group_count||
+            !std::ranges::equal(stable.temporal_opacity_groups,stable_opacity))
         {
             Impl::StableClassification next;
             next.owner=in.stable_caster_owner;next.revision=in.stable_caster_revision;
-            next.count=in.casters.stable.size();next.groups=group_count;next.buckets.resize(group_count*2);
-            next.temporal_opacity_groups.assign(in.temporal_opacity_groups.begin(),in.temporal_opacity_groups.end());
+            next.count=in.casters.stable.size();next.groups=stable_group_count;next.buckets.resize(stable_group_count*2);
+            next.temporal_opacity_groups.assign(stable_opacity.begin(),stable_opacity.end());
             for(std::size_t index=0;index<in.casters.stable.size();++index)
             {
                 const auto &c=in.casters.stable[index];
-                if((c.present&&(!Sphere(c.current_bounds)||c.draw_group>=group_count))||
+                if((c.present&&(!Sphere(c.current_bounds)||c.draw_group>=stable_group_count))||
                     (c.previous_present&&!Sphere(c.previous_bounds)))
                     return Failure(ErrorCode::InvalidArgument,"Local shadow caster bounds/group invalid.");
+                if(c.grass)continue;
                 const bool current_static=StaticCaster(c),previous_static=StaticCaster(c,true);
                 if(LocalShadowCasterChanged(c,current_static,previous_static)&&(current_static||previous_static))
                     next.changed.push_back(index);
@@ -252,7 +252,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
                     (c.present&&!current_static&&(c.draw_group>=in.temporal_opacity_groups.size()||
                         in.temporal_opacity_groups[c.draw_group]!=0)))
                     next.dynamic_changed.push_back(index);
-                if(c.present) next.buckets[(current_static?0u:1u)*group_count+c.draw_group].push_back(index);
+                if(c.present) next.buckets[(current_static?0u:1u)*stable_group_count+c.draw_group].push_back(index);
             }
             stable=std::move(next);
         }
@@ -266,13 +266,17 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
             const auto &c=in.casters.stable[index];
             changed_dynamic.push_back({&c,StaticCaster(c),StaticCaster(c,true)});
         }
+        // Stable buckets are laid out over the stable group prefix; map them onto the live layout.
+        const auto live_bucket=[&](std::size_t stable_bucket)
+        { return stable_bucket/stable_group_count*group_count+stable_bucket%stable_group_count; };
         std::vector<std::size_t> bucket_counts(group_count*2);
-        for(std::size_t bucket=0;bucket<bucket_counts.size();++bucket) bucket_counts[bucket]=stable.buckets[bucket].size();
+        for(std::size_t bucket=0;bucket<stable.buckets.size();++bucket) bucket_counts[live_bucket(bucket)]=stable.buckets[bucket].size();
         for(const auto &c:in.casters.dynamic)
         {
             if((c.present&&(!Sphere(c.current_bounds)||c.draw_group>=group_count))||
                 (c.previous_present&&!Sphere(c.previous_bounds)))
                 return Failure(ErrorCode::InvalidArgument,"Local shadow caster bounds/group invalid.");
+            if(c.grass)continue;
             const bool current_static=StaticCaster(c),previous_static=StaticCaster(c,true);
             if(!in.reset_cache&&s->initialized&&LocalShadowCasterChanged(c,current_static,previous_static)&&
                 (current_static||previous_static)) changed_static.push_back({&c,current_static,previous_static});
@@ -289,8 +293,8 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
         ordered_casters.resize(bucket_offsets.back());
         // Stable scatter preserves the legacy caster sequence inside each layer/group.
         for(std::size_t bucket=0;bucket<stable.buckets.size();++bucket)
-            for(const auto index:stable.buckets[bucket]) ordered_casters[bucket_cursors[bucket]++]=&in.casters.stable[index];
-        for(const auto &caster:in.casters.dynamic)if(caster.present)
+            for(const auto index:stable.buckets[bucket]) ordered_casters[bucket_cursors[live_bucket(bucket)]++]=&in.casters.stable[index];
+        for(const auto &caster:in.casters.dynamic)if(caster.present&&!caster.grass)
         {
             const auto bucket=(StaticCaster(caster)?0u:1u)*group_count+caster.draw_group;
             ordered_casters[bucket_cursors[bucket]++]=&caster;
@@ -405,7 +409,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
                 }
                 ++next_draw;
             } while(next_draw<choice.draw_end && draws[next_draw].draw_group==first.draw_group &&
-                draws[next_draw].layer==first.layer && draws[next_draw].reserved==first.reserved);
+                draws[next_draw].layer==first.layer && draws[next_draw].view==first.view);
             const auto count=static_cast<UINT>(next_draw-begin);
             if(!mesh_group)
             {

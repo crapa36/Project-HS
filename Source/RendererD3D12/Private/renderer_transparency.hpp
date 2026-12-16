@@ -24,16 +24,21 @@ namespace hs
 {
 class RendererPipelineCache;
 struct AllocationResource;
-constexpr std::uint32_t kLayeredTranslucencyMaxLayers = 4;
-// Native root parameter 36: CBV followed by contiguous SRVs.
+constexpr std::uint32_t kLayeredTranslucencyMaxLayers = 8;
 constexpr std::uint32_t kLayeredTranslucencyRegisterSpace = HS_TRANSLUCENCY_SPACE;
 constexpr std::uint32_t kLayeredTranslucencySrvCount = HS_TRANSLUCENCY_SRV_COUNT;
+constexpr std::uint32_t kLayeredTranslucencyUavCount = HS_TRANSLUCENCY_UAV_COUNT;
 constexpr std::uint32_t kLayeredTranslucencyTableSize = HS_TRANSLUCENCY_TABLE_SIZE;
 constexpr std::uint32_t kLayeredTranslucencyPhaseCount = HS_TRANSLUCENCY_PHASE_COUNT;
 constexpr std::uint32_t kLayeredTranslucencyDescriptorsPerFrame =
     kLayeredTranslucencyTableSize * kLayeredTranslucencyPhaseCount;
-// Keep the historical semantic value in diagnostic logs; Guide is not a pass.
-enum class LayeredTranslucencyPhase : std::uint8_t { Front = 0, Tail = 2, Composite = 4 };
+enum class LayeredTranslucencyPhase : std::uint8_t
+{
+    Export = 0,
+    Water = 1,
+    MlabRaster = 2,
+    MlabResolve = 3
+};
 struct LayeredTranslucencyGuide { ResourceVersion version; ID3D12Resource *resource{}; };
 struct LayeredTranslucencySceneRead
 {
@@ -48,29 +53,24 @@ struct TranslucencyDiagnosticsContributorInput
     RendererTranslucencyDiagnosticsContributor source;
     ResourceVersion arguments;
     ID3D12Resource *argument_resource{};
-    std::uint64_t argument_offset{}; // root constant + indexed arguments, exactly24 bytes
+    std::uint64_t argument_offset{};
 };
 struct TranslucencyDiagnosticsDrawCalls { std::uint32_t execute_indirect{}, draw_indexed{}, dispatch_mesh{}; };
 using TranslucencyDiagnosticsDraw = std::function<TranslucencyDiagnosticsDrawCalls(ID3D12GraphicsCommandList *, ID3D12PipelineState *,
     LayeredTranslucencyPhase, std::uint32_t, D3D12_GPU_DESCRIPTOR_HANDLE, std::uint32_t contributor, std::uint64_t diagnostic_uav)>;
 struct LayeredTranslucencyInputs
 {
-    LayeredTranslucencyGuide opaque_depth, hdr, accumulation, revealage;
-    D3D12_CPU_DESCRIPTOR_HANDLE accumulation_rtv{}, revealage_rtv{}, opaque_readonly_dsv{};
+    LayeredTranslucencyGuide opaque_depth, hdr;
+    D3D12_CPU_DESCRIPTOR_HANDLE opaque_readonly_dsv{};
     ViewExtent render_active;
-    // Current-frame conservative HDR write rectangle. Empty selects a full copy.
-    D3D12_RECT composition_rect{};
-    // A sparse CPU contributor set may justify same-frame GPU occupancy queries.
-    bool use_occupancy_queries{};
+    bool has_water{}, has_slimes{};
     std::uint32_t frame_slot{};
     CompletionSet completed;
     // Reserved suffix of the current native frame SRV heap. Root owns its lease.
     ID3D12DescriptorHeap *shader_heap{};
     D3D12_GPU_DESCRIPTOR_HANDLE table_gpu{};
     std::uint32_t descriptor_stride{};
-    std::span<const LayeredTranslucencySceneRead> peel_reads;
     std::span<const LayeredTranslucencySceneRead> scene_reads;
-    // Previous geometry is consumed only by motion-writing front/water phases.
     ResourceVersion previous_instances{}, previous_skin{};
     LayeredTranslucencyDraw draw;
     // Used only by a capture_translucency_diagnostics target. Sources are copied at registration.
@@ -83,11 +83,11 @@ struct LayeredTranslucencyInputs
 };
 struct LayeredTranslucencyOutputs
 {
-    ResourceVersion accumulation, revealage;
     ResourceVersion depth, motion, history, classification, metadata, transport;
     ID3D12Resource *depth_resource{}, *motion_resource{}, *history_resource{};
     ID3D12Resource *classification_resource{}, *metadata_resource{};
     // RG16F transport = {solid transmission present, animated emissive present}.
+    ResourceVersion water_hdr;
     ResourceVersion corrected;
     ID3D12Resource *corrected_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE corrected_srv{};
@@ -109,18 +109,15 @@ struct LayeredTranslucencyLayout
 {
     std::uint64_t target_generation{};
     std::uint32_t layer_count{};
-    bool capture_work{}, occupancy{};
-    std::array<ResourceVersion, 4> inputs{};
-    ResourceVersion background{};
-    std::vector<LayeredTranslucencySceneRead> peel_reads, scene_reads;
+    bool capture_work{}, has_water{}, has_slimes{};
+    std::array<ResourceVersion, 2> inputs{};
+    ResourceVersion composition_background{};
+    std::vector<LayeredTranslucencySceneRead> scene_reads;
     ResourceVersion previous_instances{}, previous_skin{};
-    std::array<TextureHandle, kLayeredTranslucencyMaxLayers> front{}, identity{}, optical_component{};
-    std::array<TextureHandle, 2> color{};
+    TextureHandle mlab_nodes{}, mlab_count{};
+    TextureHandle color{};
     std::array<TextureHandle, 6> guides{};
-    std::array<BufferHandle, kLayeredTranslucencyMaxLayers> occupancy_results{};
-    std::array<std::uint32_t, kLayeredTranslucencyMaxLayers> front_pass{}, copy_pass{}, composite_pass{};
-    std::uint32_t tail_pass{};
-    ResourceVersion accumulation_version{}, revealage_version{};
+    std::uint32_t copy_pass{}, water_pass{}, mlab_raster_pass{}, mlab_resolve_pass{};
     TranslucencyDiagnosticsRetainedLayout work{};
 };
 struct LayeredTranslucencyTargets;
@@ -142,24 +139,19 @@ class TranslucencySystem
     TranslucencySystem &operator=(const TranslucencySystem &) = delete;
     [[nodiscard]] Result Prepare(ID3D12Device *, D3D12MA::Allocator *, ID3D12RootSignature *,
         ViewExtent capacity, std::uint32_t layer_count, bool enabled, std::uint32_t frame_slot_count,
-        const ShaderReader &, RendererPipelineCache &, LayeredTranslucencyCandidate &, bool capture_translucency_diagnostics = false, TranslucencyDiagnosticsMode mode = TranslucencyDiagnosticsMode::Full) const;
+        const ShaderReader &, RendererPipelineCache &, LayeredTranslucencyCandidate &,
+        bool capture_translucency_diagnostics = false, TranslucencyDiagnosticsMode mode = TranslucencyDiagnosticsMode::Full) const;
     [[nodiscard]] Result Commit(LayeredTranslucencyCandidate &&, const CompletionSet &completed);
-    // Root registers the regular VFX OIT first, excluding the hero bodies.
-    // These passes append only the unpeeled hero fragments to that OIT tail.
     [[nodiscard]] Result RegisterLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
         LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
     [[nodiscard]] Result BindRetainedLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
         const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
-    // Call after the existing distortion/OIT composite has produced background.
-    // Initializes both targets from the active background, then copies the
-    // qualified write rectangle for later layers before replacing fronts.
-    // The final draw emits four guides; depth/identity reuse the peeled front.
-    [[nodiscard]] Result RegisterComposition(RenderGraphBuilder &, LayeredTranslucencyGuide background,
+    [[nodiscard]] Result RegisterComposition(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
         LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
-    [[nodiscard]] Result BindRetainedComposition(RenderGraphBuilder &, LayeredTranslucencyGuide background,
+    [[nodiscard]] Result BindRetainedComposition(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
         const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
     // Pure topology check for selecting a retained plan before RestorePlan.
-    [[nodiscard]] bool MatchesShape(const LayeredTranslucencyLayout &, bool use_occupancy_queries,
+    [[nodiscard]] bool MatchesShape(const LayeredTranslucencyLayout &, bool has_water, bool has_slimes,
         std::size_t diagnostic_contributor_count) const noexcept;
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
@@ -169,12 +161,11 @@ class TranslucencySystem
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] std::array<const AllocationResource *, 13> DiagnosticResources() const noexcept;
 #endif
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterLayersImpl(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
         LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *capture,
         const LayeredTranslucencyLayout *retained);
-    [[nodiscard]] Result RegisterCompositionImpl(RenderGraphBuilder &, LayeredTranslucencyGuide,
+    [[nodiscard]] Result RegisterCompositionImpl(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
         LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *capture,
         const LayeredTranslucencyLayout *retained);
     struct Impl;

@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <initializer_list>
 #include <limits>
-#include <map>
 #include <string>
 #include <utility>
 
@@ -184,7 +183,7 @@ struct StreamlineSession::Impl
     bool has_package_token{};
     std::uint64_t constants_frame{std::numeric_limits<std::uint64_t>::max()};
     std::uint64_t evaluated_frame{std::numeric_limits<std::uint64_t>::max()};
-    std::uint32_t viewport{};
+    static constexpr std::uint32_t viewport{0};
     GraphicsModeId quality;
     ViewExtent output, fg_input;
     StreamlineInputExtent input_range;
@@ -193,23 +192,6 @@ struct StreamlineSession::Impl
     ComPtr<ID3D12CommandQueue> presenting_queue;
     std::wstring plugin_directory;
     sl::DLSSOptions sr_options;
-    struct ReconstructionView
-    {
-        bool reconstruction_configured{};
-        bool reconstruction_evaluated{};
-        bool sr_viewport_owned{};
-        bool force_reset{true};
-        bool has_frame{};
-        SdkFrameIdentity identity{};
-        sl::FrameToken * frame_token{};
-        std::uint64_t constants_frame{std::numeric_limits<std::uint64_t>::max()};
-        std::uint64_t evaluated_frame{std::numeric_limits<std::uint64_t>::max()};
-        GraphicsModeId quality;
-        ViewExtent output;
-        StreamlineInputExtent input_range;
-        sl::DLSSOptions sr_options;
-    };
-    std::map<std::uint32_t, ReconstructionView> reconstruction_views;
     sl::DLSSGOptions fg_options;
     StreamlineFrameGenerationCapabilities fg_capabilities;
     std::uint64_t fg_last_state_query_qpc{};
@@ -700,11 +682,9 @@ Result StreamlineSession::QueryInputExtent(const GraphicsModeId &quality, ViewEx
     return Result::Success();
 }
 
-Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &quality, ViewExtent output,
-                                                std::uint32_t viewport)
+Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &quality, ViewExtent output)
 {
     if (!impl_) return StreamlineFailure(ErrorCode::InvalidState, std::string(kNotStarted));
-    if (auto selected = SelectReconstructionViewAfterCompletion(viewport); !selected) return selected;
     auto &state = *impl_;
     if (state.reconstruction_configured || state.reconstruction_evaluated || state.sr_viewport_owned)
         return StreamlineFailure(ErrorCode::InvalidState, "Drain old DLSS graph uses and release reconstruction before reconfiguration.");
@@ -718,10 +698,9 @@ Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &quality,
     state.sr_options.outputHeight = output.height;
     state.sr_options.colorBuffersHDR = sl::Boolean::eTrue;
     state.sr_options.useAutoExposure = sl::Boolean::eFalse;
-    const auto native = state.sr_set_options(sl::ViewportHandle(viewport), state.sr_options);
+    const auto native = state.sr_set_options(sl::ViewportHandle(state.viewport), state.sr_options);
     if (native != sl::Result::eOk) return CandidateFailure("slDLSSSetOptions", native);
-    // Native options have changed; retain a releasable viewport if later allocation fails.
-    state.viewport = viewport;
+    // Native options have changed; keep them releasable if later allocation fails.
     state.reconstruction_configured = true;
     state.output = output;
     state.quality = quality;
@@ -775,33 +754,6 @@ Result StreamlineSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *comm
     if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::SuperResolution, "slEvaluateFeature(DLSS-SR)", native);
     state.evaluated_frame = frame.identity.render_id;
     state.force_reset = false;
-    return Result::Success();
-}
-
-Result StreamlineSession::SelectReconstructionViewAfterCompletion(std::uint32_t viewport)
-{
-    if (!impl_ || !impl_->started || impl_->viewport == viewport) return Result::Success();
-    auto &state = *impl_;
-    if (auto owner = state.RequireOwner(); !owner) return owner;
-    auto exchange = [&](Impl::ReconstructionView &view) {
-        using std::swap;
-        swap(state.reconstruction_configured, view.reconstruction_configured);
-        swap(state.reconstruction_evaluated, view.reconstruction_evaluated);
-        swap(state.sr_viewport_owned, view.sr_viewport_owned);
-        swap(state.force_reset, view.force_reset);
-        swap(state.has_frame, view.has_frame);
-        swap(state.identity, view.identity);
-        swap(state.frame_token, view.frame_token);
-        swap(state.constants_frame, view.constants_frame);
-        swap(state.evaluated_frame, view.evaluated_frame);
-        swap(state.quality, view.quality);
-        swap(state.output, view.output);
-        swap(state.input_range, view.input_range);
-        swap(state.sr_options, view.sr_options);
-    };
-    exchange(state.reconstruction_views[state.viewport]);
-    exchange(state.reconstruction_views[viewport]);
-    state.viewport = viewport;
     return Result::Success();
 }
 
@@ -997,8 +949,6 @@ Result StreamlineSession::ConfigureFrameGeneration(GraphicsFrameGenerationMode m
             return StreamlineFailure(ErrorCode::InvalidArgument, "Requested DLSS-G multiplier exceeds the actual native device range.");
         if (!state.reflex_enabled)
             return StreamlineFailure(ErrorCode::InvalidState, "Enable the selected Reflex latency owner before enabling DLSS-G.");
-        if (state.reconstruction_configured && state.viewport != 0)
-            return StreamlineFailure(ErrorCode::InvalidArgument, "DLSS-G and reconstruction must share viewport 0.");
         options.numFramesToGenerate = mode == GraphicsFrameGenerationMode::Dynamic ? 1 : multiplier - 1;
     }
     options.queueParallelismMode = sl::DLSSGQueueParallelismMode::eBlockPresentingClientQueue;
@@ -1242,16 +1192,7 @@ Result StreamlineSession::ShutdownAfterCompletion()
     {
         if (auto drained = DrainPresentation(); !drained) return drained;
         if (auto cleared = state.ClearPresentationTags(); !cleared) return cleared;
-        std::vector<std::uint32_t> viewports;
-        for (const auto &[viewport, _] : state.reconstruction_views) viewports.push_back(viewport);
-        for (const auto viewport : viewports)
-        {
-            if (auto selected = SelectReconstructionViewAfterCompletion(viewport); !selected) return selected;
-            if (auto released = ReleaseReconstructionAfterCompletion(); !released) return released;
-        }
-        if (auto selected = SelectReconstructionViewAfterCompletion(0); !selected) return selected;
         if (auto released = ReleaseReconstructionAfterCompletion(); !released) return released;
-        state.reconstruction_views.clear();
         if (state.fg_set_options)
         {
             sl::DLSSGOptions options;
@@ -1337,7 +1278,7 @@ Result StreamlineSession::AttachPresentation(IDXGISwapChain4 *, ID3D12CommandQue
 { return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
 Result StreamlineSession::QueryInputExtent(const GraphicsModeId &, ViewExtent, StreamlineInputExtent &)
 { return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
-Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &, ViewExtent, std::uint32_t)
+Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &, ViewExtent)
 { return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
 Result StreamlineSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *, const SdkReconstructionFrame &)
 { return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
@@ -1356,7 +1297,6 @@ Result StreamlineSession::PresentCompleted(SdkFrameIdentity, std::uint32_t *, Re
 { if (observation) *observation = {}; return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
 Result StreamlineSession::WaitForPresentationInputs(ID3D12CommandQueue *) { return Result::Success(); }
 Result StreamlineSession::DrainPresentation() { return Result::Success(); }
-Result StreamlineSession::SelectReconstructionViewAfterCompletion(std::uint32_t) { return Result::Success(); }
 Result StreamlineSession::ReleaseReconstructionAfterCompletion() { return Result::Success(); }
 Result StreamlineSession::DetachPresentationAfterCompletion() { return Result::Success(); }
 Result StreamlineSession::ShutdownAfterCompletion() { return Result::Success(); }

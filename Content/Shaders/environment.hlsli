@@ -57,18 +57,6 @@ EnvMaterial EnvOpaque(float2 uv,float2 dx,float2 dy,uint layer,bool rock,float d
     m.roughness=ra.x;m.ao=ra.y;
     return m;
 }
-void EnvironmentLodClip(SceneOutput input)
-{
-    if(((input.Mesh<16 || input.Mesh>19) && input.Mesh!=21) || (input.EnvironmentFlags&0x10000)==0) return;
-    // Both LOD surfaces use the same coverage decision at a raster sample,
-    // even when decimation changes their interpolated world positions.
-    uint2 cell=(uint2)input.Position.xy;
-    uint hash=EnvHash(cell.x^EnvHash(cell.y));
-    float sampleValue=(hash&0xffffff)/16777216.0;
-    bool below=sampleValue<saturate(input.EnvironmentFade);
-    bool complement=(input.EnvironmentFlags&0x20000)!=0;
-    clip(below!=complement?1.0:-1.0);
-}
 static const float4 GrassRects[30] = {
 float4(48,48,690,575),
 float4(834,48,676,538),
@@ -185,8 +173,8 @@ void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,
     }
     HsFoliageCardVertex(input,corner,HsPrepareFoliageCard(mesh,seed,card),entry);
 }
-Texture2D<float4> SceneAmbientOcclusion : register(t5, space9);
-Texture2D<float> SceneContactShadow : register(t6, space9);
+Texture2D<float4> SceneAmbientOcclusion : register(t3, space9);
+Texture2D<float> SceneContactShadow : register(t4, space9);
 
 float HsSpecularOcclusion(float no_v, float ao, float roughness)
 {
@@ -408,8 +396,8 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             (indirect_diffuse_enabled ? back_irradiance : HsProbeIrradiance(-n))*HsBsdfInvPi :
 #endif
             (HsFallbackSkyBottom+HsFallbackSkyTop)*0.5-(HsFallbackSkyTop-HsFallbackSkyBottom)*n.y/3.0;
-        ambient_diffuse=ambient_diffuse*(1.0-thinWeight)+HsBsdfThinTransmissionColor(closure)*
-            thinWeight*backSky*diffuse_ao;
+        // Tints above one shape the sun lobe; diffuse sky cannot leave brighter than the leaf.
+        ambient_diffuse+=base*saturate(closure.transmission_color)*thinWeight*backSky*diffuse_ao;
     }
     // The basic lobe uses the same sampled DFG as the authored GGX cube mips.
     float2 AB=EnvironmentBrdfLut.SampleLevel(LinearClamp,
@@ -424,10 +412,10 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
 #endif
         lerp(HsFallbackSkyBottom,HsFallbackSkyTop,skyT);
     const float3 integrated_fresnel=base_fresnel_override>=0.0 ?
-        lerp(F0*AB.x+AB.y,saturate(base_fresnel_override).xxx*(AB.x+AB.y),saturate(closure.solid_transmission_weight)) :
-        F0*AB.x+AB.y;
+        lerp(F0*AB.x+HsBsdfF90(F0)*AB.y,saturate(base_fresnel_override).xxx*(AB.x+AB.y),saturate(closure.solid_transmission_weight)) :
+        F0*AB.x+HsBsdfF90(F0)*AB.y;
     const float spec_ao=HsSpecularOcclusion(nv,ao,saturate(closure.roughness))*lerp(0.65,1.0,saturate(dot(reflected,irr_n)*0.5+0.5));
-    ambient_specular=sky*integrated_fresnel*spec_ao*(1.0-thinWeight);
+    ambient_specular=sky*integrated_fresnel*spec_ao;
 }
 
 // The closure is already oriented to prepared.view at the shading entry point.

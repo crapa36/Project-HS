@@ -49,7 +49,6 @@ class FsrSession
     [[nodiscard]] Result QueryVariants(FsrEffect effect, std::vector<FsrVariant> &variants);
     // Zero variant_id requests the SDK's default; other values must have been
     // returned by this session's query for exactly this effect and device.
-    [[nodiscard]] Result SelectReconstructionViewAfterCompletion(std::uint32_t viewport_id);
     [[nodiscard]] Result ConfigureUpscaling(ViewExtent maximum_render, ViewExtent output,
         std::uint64_t variant_id = 0);
     // The native context-free quality query exposes an optimal extent, not a

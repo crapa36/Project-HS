@@ -29,7 +29,7 @@ HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 pac
 {
     HsSurfaceClosure closure = HsMaterialMakeSurfaceClosure(base.rgb,
         HsDecodeSurfaceNormal(packed_normal),
-        material.r, material.g, material.b, 1.0);
+        material.r, material.g, material.b, 1.0, base.a);
     closure.normal_is_world = true;
     HsMaterialContext ctx = (HsMaterialContext)0;
     uint varying_mask = 0u;
@@ -38,7 +38,7 @@ HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 pac
     if (environment < HsAuthoredMaterialCount)
     {
         // The diagnostic grid terrain is produced without authored layers.
-        if (!((LodClock.w & 1u) != 0u && environment == 14u))
+        if (!((LodClock.w & HS_FRAME_GRID_FLOOR_PROBE) != 0u && environment == 14u))
         {
             ctx.parameter_base = MaterialParameterBases[environment / 4u][environment % 4u];
             closure = HsMaterialApplyDeferredLayers(closure, ctx, environment);

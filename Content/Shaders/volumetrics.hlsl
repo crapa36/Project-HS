@@ -276,9 +276,14 @@ void VolumetricHeroDensityCS(uint3 p:SV_DispatchThreadID)
 void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
+    const float depth=VmBoundaryDepth(float(p.z)+0.5);
+    if(VmHeroInfo.x==0u && (VmCounts.x==0u || depth<=0.8*VmAerialParams.z))
+    {
+        VmRawOutput[p]=0.0;
+        return;
+    }
     float g=0.0;float4 medium;
     const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
-    const float depth=VmBoundaryDepth(float(p.z)+0.5);
     VmRay ray=(VmRay)0;
     [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
     else {ray=VmPrepareRay(uv);medium=VmEvaluateMediumAt(VmRayAtDepth(ray,depth)+VmOriginNear.xyz,depth,g);}
@@ -300,8 +305,7 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
         if(cell.inside && cell.border_fade>0.0)
         {
             // Cosine-convolved SH L0 times Y00/pi is mean radiance; isotropic phase integrates to one.
-            float basis[9]={HsLocalProbeIsotropicBasis(),0,0,0,0,0,0,0,0};
-            lighting=lerp(lighting,HsLocalProbeGridIrradiance(cell,basis),cell.border_fade);
+            lighting=lerp(lighting,HsLocalProbeGridIsotropicIrradiance(cell),cell.border_fade);
         }
     }
     HsLightQuery query=HsBeginLightQuery(world,HsLightAllMask,false); uint index;
@@ -335,6 +339,11 @@ float4 VmPreviousSample(float3 coordinate)
 void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
+    if(VmHeroInfo.x==0u && (VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z))
+    {
+        VmTemporalOutput[p]=0.0;
+        return;
+    }
     const float4 current=VmRawScattering.Load(int4(p,0)); float4 resolved=current;
     if(VmFrameInfo.z!=0u)
     {
@@ -380,6 +389,11 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
 void VolumetricSpatialCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
+    if(VmHeroInfo.x==0u && (VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z))
+    {
+        VmFilteredOutput[p]=0.0;
+        return;
+    }
     const float center_depth=VmColumnDepth.Load(int3(p.xy,0));
     const float4 center=VmTemporalScattering.Load(int4(p,0));
     // The centre tap has unit weight and is the already loaded centre value.
@@ -404,20 +418,36 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
     if(any(p.xy>=uint2(VmFroxelSize.xy))) return;
     HsVolumetricTransport integrated=HsVolumetricIdentity();
     VmCumulativeTransportOutput[uint3(p.xy,0)]=float4(0.0,0.0,0.0,1.0);
-    const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
     if(VmCounts.y!=0u)
     {
+        if(VmHeroInfo.x==0u && VmCounts.x==0u)
+        {
+            [loop] for(uint slice=0u;slice<VmCounts.y;++slice)
+                VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(0.0,0.0,0.0,1.0);
+            return;
+        }
+        const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
         const VmRayMetric ray_metric=VmPrepareRayMetric(uv);
         float near_depth=VmBoundaryDepth(0.0);
         // Boundaries are geometric: one multiply per slice instead of exp2.
         const float slice_ratio=VmBoundaryDepth(1.0)/VmOriginNear.w;
+        const bool skip_empty_prefix=VmHeroInfo.x==0u;
+        const float active_start=0.8*VmAerialParams.z;
         [loop] for(uint slice=0u;slice<VmCounts.y;++slice)
         {
             const float far_depth=near_depth*slice_ratio;
-            const float4 source=VmFilteredScattering.Load(int4(p.xy,slice,0));
-            integrated=VmCompose(integrated,VmIntegrateCoefficient(source,
-                VmSegmentMeters(ray_metric,near_depth,far_depth)));
-            VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(integrated.radiance,integrated.transmittance);
+            if(skip_empty_prefix && VmBoundaryDepth(float(min(slice+1u,VmCounts.y-1u))+0.5)<=active_start)
+            {
+                VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(0.0,0.0,0.0,1.0);
+            }
+            else
+            {
+                const float4 source=VmFilteredScattering.Load(int4(p.xy,slice,0));
+                if(any(source!=0.0))
+                    integrated=VmCompose(integrated,VmIntegrateCoefficient(source,
+                        VmSegmentMeters(ray_metric,near_depth,far_depth)));
+                VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(integrated.radiance,integrated.transmittance);
+            }
             near_depth=far_depth;
         }
     }

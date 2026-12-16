@@ -1,35 +1,8 @@
-cbuffer FrameConstants : register(b0)
-{
-    float4x4 ViewProjection;
-    float4x4 PreviousViewProjection;
-    float4 TemporalOptions;
-    float4 CameraTime;
-    float4 LightDirectionIntensity;
-    float4 LightColor;
-    float4 ScreenSize;
-    float4 CameraForwardSoftness;
-    float4x4 ShadowViewProjection[3];
-    float4 ShadowAtlasScaleOffset[3];
-    float4 ShadowAtlasTexelSize;
-    uint4 MonsterAssetMeta[6];
-    uint4 MonsterClipMeta[6][5];
-    float4 RenderOptions;
-    uint4 ParticleOptions;
-    float4 GrassBenders[32];
-    uint4 GrassBenderCount;
-    uint4 AuthoredParticleClock;
-    uint4 VfxDecalCount;
-    uint4 SkinCacheOptions;
-};
+#include "frame_constants.hlsli"
+#include "contact_map.hlsli"
 
-cbuffer PassConstants : register(b1)
-{
-    // bits 0-7 mesh, 8-11 clip, 12-31 vertex count.
-    uint PassValue;
-    // Bitwise float normalized animation time.
-    uint SceneDrawMaterial;
-};
-
+// Skinning packs mesh, clip and vertex count into PassValue (8, 4 and 20 bits)
+// and passes the normalized animation time in SceneDrawMaterial.
 ByteAddressBuffer SkinSource : register(t0, space3);
 struct SkinMatrixElement
 {
@@ -182,4 +155,158 @@ void SkinBoundsCS(uint thread_id : SV_GroupIndex)
         const float radius = length(BoundMaximum[0] - center) + 0.0001;
         SkinBounds.Store4(0, asuint(float4(center, max(radius, 0.0001))));
     }
+}
+
+RWByteAddressBuffer ContactMap : register(u2, space3);
+
+static const float kContactReach = 0.4;
+// The weight of the body pushes it this far into soft soil.
+static const float kSoilSink = 0.05;
+
+void RaiseContact(uint word, float clearance)
+{
+    ContactMap.InterlockedMax(4u * word, uint(saturate(1.0 - clearance / kContactReach) * 65535.0));
+}
+
+float ContactClearance(uint word)
+{
+    return kContactReach * (1.0 - ContactMap.Load(4u * word) / 65535.0);
+}
+
+// PassValue: first word to clear.
+[numthreads(256, 1, 1)]
+void ContactClearCS(uint3 dispatch_id : SV_DispatchThreadID)
+{
+    ContactMap.Store(4u * (PassValue + dispatch_id.x), 0u);
+}
+
+// Ground position in fine cells from the window corner, then height above the ground.
+float3 ContactVertex(uint index)
+{
+    float s, c;
+    sincos(ContactBody.w, s, c);
+    float3 p = asfloat(SkinOutput.Load3(index * kDeformedVertexStride));
+    p.y += ContactScale.w;
+    p *= ContactScale.xyz;
+    const int2 corner = (ContactWindow.xy - kCoarseEdge / 2) * (kFineEdge / kCoarseEdge);
+    const float2 world = ContactBody.xz + float2(p.x * c + p.z * s, -p.x * s + p.z * c);
+    return float3(world / kSoilCellMetres - float2(corner), p.y);
+}
+
+// PassValue: triangle count. SkinSource holds the indices.
+[numthreads(64, 1, 1)]
+void ContactProjectCS(uint3 dispatch_id : SV_DispatchThreadID)
+{
+    if (dispatch_id.x >= PassValue) return;
+    const uint3 indices = SkinSource.Load3(12u * dispatch_id.x);
+    const float3 v[3] = {ContactVertex(indices.x), ContactVertex(indices.y), ContactVertex(indices.z)};
+    for (uint corner = 0; corner < 3; ++corner)
+    {
+        const int2 cell = int2(floor(v[corner].xy));
+        if (any(cell < 0) || any(cell >= kFineEdge)) continue;
+        RaiseContact(kCoarseBase + (cell.y >> 3) * kCoarseEdge + (cell.x >> 3), v[corner].z);
+        RaiseContact(kFineBase + cell.y * kFineEdge + cell.x, v[corner].z);
+    }
+    if (min(v[0].z, min(v[1].z, v[2].z)) > kSoilSink) return;
+    const float2 e1 = v[1].xy - v[0].xy, e2 = v[2].xy - v[0].xy;
+    const float area = e1.x * e2.y - e1.y * e2.x;
+    if (abs(area) < 1e-4) return;
+    const int2 low = max(int2(ceil(min(v[0].xy, min(v[1].xy, v[2].xy)) - 0.5)), 0);
+    const int2 high = min(int2(floor(max(v[0].xy, max(v[1].xy, v[2].xy)) - 0.5)), kFineEdge - 1);
+    for (int y = low.y; y <= high.y; ++y)
+        for (int x = low.x; x <= high.x; ++x)
+        {
+            const float2 p = float2(x, y) + 0.5 - v[0].xy;
+            const float2 b = float2(p.x * e2.y - p.y * e2.x, e1.x * p.y - e1.y * p.x) / area;
+            if (any(b < 0.0) || b.x + b.y > 1.0) continue;
+            RaiseContact(kFineBase + y * kFineEdge + x, v[0].z + b.x * (v[1].z - v[0].z) + b.y * (v[2].z - v[0].z));
+        }
+}
+
+// Presses the touching parts of the body into the soil and raises a rim around them.
+[numthreads(8, 8, 1)]
+void ContactSoilCS(uint3 dispatch_id : SV_DispatchThreadID)
+{
+    const int2 texel = int2(dispatch_id.xy);
+    float lowest = kContactReach;
+    for (int corner = 0; corner < 4; ++corner)
+    {
+        const int2 coarse = clamp(texel + int2(corner & 1, corner >> 1) * 8 - 4, 0, kFineEdge - 1) >> 3;
+        lowest = min(lowest, ContactClearance(kCoarseBase + coarse.y * kCoarseEdge + coarse.x));
+    }
+    if (lowest >= kSoilSink) return;
+    float press = 0.0, near = 0.0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x)
+        {
+            const int2 fine = clamp(texel + int2(x, y), 0, kFineEdge - 1);
+            const float touch = saturate(1.0 - ContactClearance(kFineBase + fine.y * kFineEdge + fine.x) / kSoilSink);
+            press += touch * (3 - abs(x)) * (3 - abs(y)) / 81.0;
+            near = max(near, touch);
+        }
+    if (near <= 0.0) return;
+    const float value = press - 0.35 * near * (1.0 - press);
+    const int2 cell = (ContactWindow.xy - kCoarseEdge / 2) * (kFineEdge / kCoarseEdge) + texel;
+    const uint address = HsSoilAddress(cell);
+    const uint stored = ContactMap.Load(address);
+    const float old = HsContactAge(stored, cell, 11, ContactStep.z) < 30.0 ? HsUnpackDent(stored) : 0.0;
+    if (value < 0.0 ? old > 0.0 || value > 0.9 * old : value < 0.9 * old) return;
+    const float merged = value < 0.0 ? min(old, value) : max(old, value);
+    ContactMap.Store(address, uint(int(round(merged * 127.0))) << 24u | HsContactStamp(cell, 11, ContactStep.z));
+}
+
+// Trampled grass rises slowly back over 16 s; the blade's drop follows the square of its lean.
+float GrassRebound(float age)
+{
+    return sqrt(1.0 - smoothstep(0.0, 16.0, age));
+}
+
+[numthreads(8, 8, 1)]
+void ContactGrassCS(uint3 dispatch_id : SV_DispatchThreadID)
+{
+    const int2 from_center = ((int2(dispatch_id.xy) - ContactWindow.xy + kGrassEdge / 2) & (kGrassEdge - 1)) - kGrassEdge / 2;
+    const int2 cell = ContactWindow.xy + from_center;
+    const uint address = HsGrassAddress(cell);
+    const uint4 stored = ContactMap.Load4(address);
+    const float age = HsContactAge(stored.w, cell, 9, ContactStep.z);
+    const bool touched = age < kContactUntouched;
+    const bool under_body = all(abs(from_center) <= kCoarseEdge / 2 + 3);
+    if (!touched && !under_body)
+    {
+        if (any(stored != 0u)) ContactMap.Store4(address, uint4(0, 0, 0, 0));
+        return;
+    }
+    const float2 pressed = touched ? HsUnpackLean(stored.z) : 0.0;
+    const float2 standing = pressed * GrassRebound(age);
+    uint4 next = uint4(HsPackLean(standing), touched ? stored.x : 0u, HsPackLean(pressed), touched ? stored.w : 0u);
+    if (under_body)
+    {
+        const int2 coarse = from_center + kCoarseEdge / 2;
+        float best = 0.0;
+        float2 push = 0.0;
+        for (int y = -4; y <= 4; ++y)
+            for (int x = -4; x <= 4; ++x)
+            {
+                const int2 body = coarse + int2(x, y);
+                if (any(body < 0) || any(body >= kCoarseEdge)) continue;
+                const float closeness = ContactMap.Load(4u * (kCoarseBase + body.y * kCoarseEdge + body.x)) / 65535.0;
+                const float weight = closeness - length(float2(x, y)) / 5.0;
+                if (weight <= 0.0) continue;
+                best = max(best, weight);
+                push -= weight * weight * float2(x, y);
+            }
+        // A body flattens grass long before it reaches the ground.
+        const float flat = saturate(4.0 * best);
+        if (flat > 0.08 && flat >= 0.9 * length(standing))
+        {
+            const float push_length = length(push);
+            if (push_length > 1.0) push /= push_length;
+            // A passing body drags the grass along; a still one only parts it.
+            push = 0.5 * push + ContactStep.xy + 0.05 * float2(sin(ContactBody.w), cos(ContactBody.w));
+            const float2 lean = lerp(standing, normalize(push) * flat, 1.0 - exp(-40.0 * ContactStep.w));
+            next.x = next.z = HsPackLean(lean);
+            next.w = HsContactStamp(cell, 9, ContactStep.z);
+        }
+    }
+    ContactMap.Store4(address, next);
 }

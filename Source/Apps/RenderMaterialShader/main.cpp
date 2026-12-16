@@ -43,7 +43,6 @@ struct ProgramOutput
     std::string source_relative;
     std::wstring_view entry;
     std::wstring_view profile;
-    bool feedback{};
 };
 
 void Require(bool condition, std::string_view reason)
@@ -76,9 +75,9 @@ void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_r
         "Content/Shaders/volumetric_sampling.hlsli", "Content/Shaders/volumetrics_abi.hlsli",
         "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/scene_hlod_abi.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
         "Content/Shaders/shadow_filter.hlsli", "Content/Shaders/environment_wind.hlsli",
-        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli",
+        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/contact_map.hlsli",
         "Content/Shaders/frame_constants.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
-        "Content/Shaders/terrain_histogram_abi.hlsli"})
+        "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli"})
         if(std::ranges::none_of(spec.inputs,[&](const auto &input) { return input.logical_id==relative; }))
             spec.inputs.push_back(ap::HashInput(relative,source_root/relative));
 }
@@ -95,7 +94,7 @@ std::size_t MaterialOrdinal(std::string_view name)
 struct MaterialShaderOptions
 {
     std::uint32_t sidecar_planes{};
-    bool feedback{}, translucency_diagnostics{}, character_translucent_domain{}, terrain_visibility_resolve{};
+    bool translucency_diagnostics{}, character_translucent_domain{}, terrain_visibility_resolve{}, translucency_compute{};
 };
 
 void RunDxc(const fs::path &dxc, const fs::path &source_root,
@@ -116,10 +115,10 @@ void RunDxc(const fs::path &dxc, const fs::path &source_root,
         source.wstring()};
     hs::shader_content::AppendRenderBindingArguments(args);
     if (!define.empty()) args.emplace_back(define);
-    if (options.feedback) args.emplace_back(L"-DHS_SAMPLER_FEEDBACK=1");
     if (options.translucency_diagnostics) args.emplace_back(L"-DHS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS=1");
     if (options.character_translucent_domain) args.emplace_back(L"-DHS_CHARACTER_TRANSLUCENT_DOMAIN_ONLY=1");
     if (options.terrain_visibility_resolve) args.emplace_back(L"-DHS_TERRAIN_VISIBILITY_RESOLVE=1");
+    if (options.translucency_compute) args.emplace_back(L"-DHS_TRANSLUCENCY_COMPUTE=1");
     args.emplace_back(L"-DHS_SURFACE_SIDECAR_PLANES=" + std::to_wstring(options.sidecar_planes));
     std::wstring command = hs::QuoteWindowsCommandLineArgument(dxc.wstring());
     for (const auto &arg : args)
@@ -267,14 +266,14 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                       "Content/Shaders/adaptive_shading.hlsl", L"AdaptiveShadingClassifyCS", L"cs_6_0"},
         ProgramOutput{"render/shader/adaptive_shading_rate_cs.dxil", "adaptive_shading_rate_cs.dxil",
                       "Content/Shaders/adaptive_shading.hlsl", L"AdaptiveShadingRateCS", L"cs_6_0"},
-        ProgramOutput{"render/shader/layered_translucency_peel_front_ps.dxil", "layered_translucency_peel_front_ps.dxil",
-                      "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyPeelFrontPS", L"ps_6_0"},
-        ProgramOutput{"render/shader/layered_translucency_accumulate_unpeeled_ps.dxil", "layered_translucency_accumulate_unpeeled_ps.dxil",
-                      "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyAccumulateUnpeeledPS", L"ps_6_0"},
-        ProgramOutput{"render/shader/layered_translucency_composite_front_ps.dxil", "layered_translucency_composite_front_ps.dxil",
-                      "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyCompositeFrontPS", L"ps_6_0"},
-        ProgramOutput{"render/shader/layered_translucency_composite_layer_ps.dxil", "layered_translucency_composite_layer_ps.dxil",
-                      "Content/Shaders/layered_translucency.hlsl", L"LayeredTranslucencyCompositeLayerPS", L"ps_6_0"}
+        ProgramOutput{"render/shader/layered_translucency_water_ps.dxil", "layered_translucency_water_ps.dxil",
+                      "Content/Shaders/layered_translucency.hlsl", L"TranslucencyWaterPS", L"ps_6_0"},
+        ProgramOutput{"render/shader/layered_translucency_mlab_raster_vs.dxil", "layered_translucency_mlab_raster_vs.dxil",
+                      "Content/Shaders/layered_translucency.hlsl", L"TranslucencyMlabRasterVS", L"vs_6_0"},
+        ProgramOutput{"render/shader/layered_translucency_mlab_raster_ps.dxil", "layered_translucency_mlab_raster_ps.dxil",
+                      "Content/Shaders/layered_translucency.hlsl", L"TranslucencyMlabRasterPS", L"ps_6_0"},
+        ProgramOutput{"render/shader/layered_translucency_mlab_resolve_cs.dxil", "layered_translucency_mlab_resolve_cs.dxil",
+                      "Content/Shaders/layered_translucency.hlsl", L"TranslucencyMlabResolveCS", L"cs_6_0"}
         };
     if (ssr)
     {
@@ -355,7 +354,8 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
             RunDxc(dxc, source_snapshot, stage, output, program.source_relative,
                    program.entry, program.profile, define,
                    {.sidecar_planes = sidecar_layout.plane_count, .translucency_diagnostics = translucency_diagnostics,
-                    .character_translucent_domain = translucent});
+                    .character_translucent_domain = translucent,
+                    .translucency_compute = translucent && program.profile == L"cs_6_0"});
             Require(ValidDxil(output), "DXC did not produce a DXIL container");
             products.push_back(ap::HashProduct(program.id, program.filename, output));
         }
@@ -692,11 +692,10 @@ void Produce(std::string_view name, const fs::path &source_root,
             outputs.push_back({namespace_path + "_shadow.dxil", stem + "_shadow.dxil",
                                "Content/Shaders/project_hs.hlsl",
                                L"EnvironmentMaskedShadowPS", L"ps_6_0"});
-        outputs.push_back({namespace_path + "_visibility.dxil", stem + "_visibility.dxil",
-                           "Content/Shaders/visibility_buffer.hlsl",
-                           masked ? L"EnvironmentMaskedVisibilityPS"
-                                  : L"EnvironmentOpaqueVisibilityPS",
-                           L"ps_6_0"});
+        if (masked && rd::EnvironmentMaterialMaskedVisibility(name))
+            outputs.push_back({namespace_path + "_visibility.dxil", stem + "_visibility.dxil",
+                               "Content/Shaders/visibility_buffer.hlsl",
+                               L"EnvironmentMaskedVisibilityPS", L"ps_6_0"});
         outputs.push_back({namespace_path + "_resolve.dxil", stem + "_resolve.dxil",
                            "Content/Shaders/visibility_buffer.hlsl", L"SurfaceResolveCS",
                            L"cs_6_0"});
@@ -714,29 +713,10 @@ void Produce(std::string_view name, const fs::path &source_root,
         }
     }
 
-    // Only programs that actually evaluate material texture samples get an
-    // immutable feedback variant. Baseline IDs and shader-model requirements
-    // remain unchanged for every adapter.
-    const auto baseline_count = outputs.size();
-    for (std::size_t index = 0; index < baseline_count; ++index)
-    {
-        const auto &baseline = outputs[index];
-        const bool samples = baseline.id.starts_with("render/shader/") &&
-            (baseline.id.ends_with("_scene.dxil") || baseline.id.ends_with("_resolve.dxil") ||
-             (masked && (baseline.id.ends_with("_visibility.dxil") || baseline.id.ends_with("_shadow.dxil"))));
-        if (!samples) continue;
-        auto variant = baseline;
-        variant.id.insert(variant.id.size() - 5u, "_feedback");
-        variant.filename.insert(variant.filename.size() - 5u, "_feedback");
-        variant.profile = baseline.profile.starts_with(L"cs_") ? L"cs_6_5" : L"ps_6_5";
-        variant.feedback = true;
-        outputs.push_back(std::move(variant));
-    }
-
     ap::ActionSpec spec;
     spec.action_id = "render.shader." + std::string(name);
     spec.recipe_id = "project-hs.render.material-shader";
-    spec.recipe_version = terrain ? 12 : 11;
+    spec.recipe_version = terrain ? 13 : 12;
     spec.namespace_path = namespace_path;
     spec.inputs.push_back(SemanticInput(
         "material/" + std::string(name) + "/shader-ir", material_path,
@@ -828,7 +808,7 @@ void Produce(std::string_view name, const fs::path &source_root,
             RunDxc(dxc, source_snapshot, stage, output,
                    program.source_relative, program.entry, program.profile,
                    L"-DHS_GENERATED_ENVIRONMENT_MATERIAL=1",
-                   {.sidecar_planes = sidecar_layout.plane_count, .feedback = program.feedback,
+                   {.sidecar_planes = sidecar_layout.plane_count,
                     .terrain_visibility_resolve = terrain && program.entry == L"SurfaceResolveCS"});
             Require(ValidDxil(output), "DXC did not produce a DXIL container");
             products.push_back(ap::HashProduct(std::string(program.id),

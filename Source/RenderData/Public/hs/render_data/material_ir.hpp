@@ -131,7 +131,7 @@ enum class MaterialContextInput
     return 0;
 }
 struct MaterialContextDemand { std::uint32_t surface_mask{}, opacity_mask{}; };
-enum class TerrainField { BaseColor, Normal, Detail, Roughness, Ao };
+enum class TerrainField { BaseColor, Normal, Detail, Roughness, Ao, Water };
 
 // Arithmetic operands have exactly the result type: uint or float/float2/3/4.
 // Saturate, Negate and Lerp accept floating types; Lerp's weight is the same type.
@@ -181,7 +181,7 @@ inline constexpr std::size_t kNoMaterialInput = std::numeric_limits<std::size_t>
     case MaterialOp::TerrainStochastic: return 15;
     case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic: return 15;
     case MaterialOp::TerrainField: return 1;
-    case MaterialOp::MetallicRoughnessClosure: return 6;
+    case MaterialOp::MetallicRoughnessClosure: return 7;
     case MaterialOp::CoatClosure: case MaterialOp::AnisotropyClosure:
     case MaterialOp::ThinTransmissionClosure: return 3;
     case MaterialOp::SheenClosure: return 4;

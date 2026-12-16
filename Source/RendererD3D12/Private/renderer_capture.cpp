@@ -4,7 +4,6 @@
 #include <hs/renderer/capture_request.hpp>
 
 #if defined(HS_DEVELOPMENT_TOOLS)
-#include <DirectXTex.h>
 #include <DirectXPackedVector.h>
 #endif
 
@@ -158,7 +157,7 @@ Result D3D12Renderer::Impl::WritePng(const std::filesystem::path &path,
     return Result::Success();
 }
 
-Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &path, ViewId view_id)
+Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &path)
 {
     if (!impl_->initialized)
     {
@@ -170,20 +169,15 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
         return result;
     }
 
-    const auto &view = *impl_->owned_views.at(view_id.value);
-    const auto output_index = view.last_presented_index;
-    const auto &output = view_id == kMainRenderViewId
-        ? impl_->back_buffers[output_index] : view.outputs[output_index];
+    const auto &view = *impl_->owned_views.at(impl_->active_view_id.value);
+    const auto &output = impl_->back_buffers[view.last_presented_index];
     const auto description = output->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT rows{};
     UINT64 row_size{};
     UINT64 total_size{};
-    if (!path.empty())
-    {
-        impl_->device->GetCopyableFootprints(&description, 0, 1, 0, &footprint, &rows, &row_size,
-                                             &total_size);
-    }
+    impl_->device->GetCopyableFootprints(&description, 0, 1, 0, &footprint, &rows, &row_size,
+                                         &total_size);
 
     constexpr auto particle_argument_bytes = kParticleDrawBinCount * kRibbonArgumentStride;
     AllocationResource readback;
@@ -209,26 +203,23 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
     {
         return HResultFailure("Reset capture list", result);
     }
-    if (!path.empty())
-    {
-        impl_->TransitionTexture(output.Get(),
-                                 D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                 D3D12_BARRIER_LAYOUT_PRESENT,
-                                 D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+    impl_->TransitionTexture(output.Get(),
+                             D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                             D3D12_BARRIER_LAYOUT_PRESENT,
+                             D3D12_BARRIER_LAYOUT_COPY_SOURCE);
 
-        D3D12_TEXTURE_COPY_LOCATION destination{};
-        destination.pResource = readback.resource.Get();
-        destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        destination.PlacedFootprint = footprint;
-        D3D12_TEXTURE_COPY_LOCATION source{};
-        source.pResource = output.Get();
-        source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        impl_->command_list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-        impl_->TransitionTexture(output.Get(),
-                                 D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT,
-                                 D3D12_BARRIER_LAYOUT_COPY_SOURCE,
-                                 D3D12_BARRIER_LAYOUT_PRESENT);
-    }
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = readback.resource.Get();
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    destination.PlacedFootprint = footprint;
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = output.Get();
+    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    impl_->command_list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    impl_->TransitionTexture(output.Get(),
+                             D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT,
+                             D3D12_BARRIER_LAYOUT_COPY_SOURCE,
+                             D3D12_BARRIER_LAYOUT_PRESENT);
     impl_->TransitionBuffer(
         impl_->indirect_arguments.resource.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
@@ -255,21 +246,17 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
     {
         return HResultFailure("Map capture", result);
     }
-    auto write = Result::Success();
-    if (!path.empty())
+    auto *png_pixels = static_cast<const std::byte *>(mapped_data);
+    auto png_pitch = footprint.Footprint.RowPitch;
+    std::vector<std::byte> preview;
+    if (description.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
     {
-        auto *png_pixels = static_cast<const std::byte *>(mapped_data);
-        auto png_pitch = footprint.Footprint.RowPitch;
-        std::vector<std::byte> preview;
-        if (description.Format == DXGI_FORMAT_R10G10B10A2_UNORM)
-        {
-            HdrPreview(png_pixels, png_pitch, view.width, view.height,
-                       view.display_state.paper_white_nits, preview);
-            png_pixels = preview.data();
-            png_pitch = view.width * 4;
-        }
-        write = impl_->WritePng(path, png_pixels, png_pitch, {view.width, view.height});
+        HdrPreview(png_pixels, png_pitch, view.width, view.height,
+                   view.display_state.paper_white_nits, preview);
+        png_pixels = preview.data();
+        png_pitch = view.width * 4;
     }
+    auto write = impl_->WritePng(path, png_pixels, png_pitch, {view.width, view.height});
     impl_->last_particle_count = 0;
     for (std::size_t bin = 0; bin < kParticleDrawBinCount; ++bin)
     {
@@ -470,15 +457,6 @@ struct CaptureNativeAccess
     return false;
 }
 
-} // namespace
-
-namespace
-{
-[[nodiscard]] Result HdrCaptureFailure(std::string message)
-{
-    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", std::move(message));
-}
-
 [[nodiscard]] std::string JsonString(std::string_view value)
 {
     std::string result;
@@ -499,207 +477,9 @@ namespace
     result.push_back('"');
     return result;
 }
-
-[[nodiscard]] std::string JsonNumber(std::uint64_t value)
-{
-    return value == 0 ? "null" : std::to_string(value);
-}
-
-template <typename Impl>
-[[nodiscard]] Result CaptureHdrColor(Impl &impl, const std::filesystem::path &path)
-{
-    auto &owner = *impl.owned_views.at(impl.active_view_id.value);
-    // The source is published by the successful frame transaction. It is the
-    // reconstructed scene HDR result before post processing/display encoding.
-    // In particular, do not substitute display_linear or the back buffer here:
-    // both can already contain display encoding or tone mapping.
-    if (!owner.hdr_capture_valid || !owner.hdr_capture_source.resource)
-        return HdrCaptureFailure(
-            "HDR capture has no successfully published reconstructed scene HDR source for this view.");
-    if (!owner.hdr_capture_extent.width || !owner.hdr_capture_extent.height)
-        return HdrCaptureFailure("HDR capture source has no published active extent.");
-
-    if (auto result = impl.WaitForGpu(); !result)
-        return result;
-
-    auto &source_resource = owner.hdr_capture_source;
-    const auto source_description = source_resource.resource->GetDesc();
-    if (source_description.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-        source_description.DepthOrArraySize != 1 || source_description.MipLevels != 1 ||
-        source_description.SampleDesc.Count != 1 ||
-        (source_description.Format != DXGI_FORMAT_R16G16B16A16_FLOAT &&
-         source_description.Format != DXGI_FORMAT_R32G32B32A32_FLOAT))
-    {
-        return HdrCaptureFailure(
-            "HDR capture source is not a single-sample RGBA floating-point texture.");
-    }
-
-    const auto width = owner.hdr_capture_extent.width;
-    const auto height = owner.hdr_capture_extent.height;
-    if (source_description.Width < width || source_description.Height < height)
-        return HdrCaptureFailure("HDR capture source is smaller than its published active extent.");
-
-    CaptureNativeAccess native{};
-    if (!GetCaptureNativeAccess(source_resource.graph_access, true, native))
-        return HdrCaptureFailure(
-            "HDR capture source has no known native state for a safe readback.");
-
-    // The footprint is for the active view extent. A source allocation may be
-    // larger because it is a capacity target; the source box below keeps the
-    // export tied to the completed view dimensions.
-    auto footprint_description = source_description;
-    footprint_description.Width = width;
-    footprint_description.Height = height;
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT rows{};
-    UINT64 row_size{};
-    UINT64 total_size{};
-    impl.device->GetCopyableFootprints(&footprint_description, 0, 1, 0, &footprint,
-                                       &rows, &row_size, &total_size);
-    if (rows != height || row_size == 0 || footprint.Footprint.RowPitch < row_size ||
-        total_size == 0 || total_size > std::numeric_limits<SIZE_T>::max())
-    {
-        return HdrCaptureFailure("HDR capture readback footprint is invalid.");
-    }
-
-    std::error_code directory_error;
-    if (!path.parent_path().empty())
-        std::filesystem::create_directories(path.parent_path(), directory_error);
-    if (directory_error)
-        return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
-                               "Could not create HDR capture output directory.");
-
-    AllocationResource readback;
-    D3D12MA::ALLOCATION_DESC allocation{};
-    allocation.HeapType = D3D12_HEAP_TYPE_READBACK;
-    if (auto result = impl.CreateAllocation(readback, allocation, BufferDescription(total_size),
-                                            D3D12_RESOURCE_STATE_COPY_DEST);
-        !result)
-    {
-        return result;
-    }
-
-    auto &frame = impl.frames[0];
-    auto result = frame.allocator->Reset();
-    if (FAILED(result))
-        return HResultFailure("Reset HDR capture allocator", result);
-    result = impl.command_list->Reset(frame.allocator.Get(), nullptr);
-    if (FAILED(result))
-        return HResultFailure("Reset HDR capture list", result);
-
-    impl.TransitionTexture(source_resource.resource.Get(), native.state,
-                           D3D12_RESOURCE_STATE_COPY_SOURCE, native.layout,
-                           D3D12_BARRIER_LAYOUT_COPY_SOURCE);
-    D3D12_TEXTURE_COPY_LOCATION destination{};
-    destination.pResource = readback.resource.Get();
-    destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    destination.PlacedFootprint = footprint;
-    D3D12_TEXTURE_COPY_LOCATION source{};
-    source.pResource = source_resource.resource.Get();
-    source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    const D3D12_BOX source_box{0, 0, 0, width, height, 1};
-    impl.command_list->CopyTextureRegion(&destination, 0, 0, 0, &source, &source_box);
-    impl.TransitionTexture(source_resource.resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
-                           native.state, D3D12_BARRIER_LAYOUT_COPY_SOURCE, native.layout);
-    if (auto wait = SubmitCaptureCopy(impl, frame.allocator.Get(), readback); !wait)
-        return wait;
-
-    void *mapped_data{};
-    const D3D12_RANGE read_range{0, static_cast<SIZE_T>(total_size)};
-    result = readback.resource->Map(0, &read_range, &mapped_data);
-    if (FAILED(result))
-        return HResultFailure("Map HDR capture", result);
-    const auto unmap = [&]() {
-        const D3D12_RANGE no_write{};
-        readback.resource->Unmap(0, &no_write);
-    };
-    const auto mapped = static_cast<const std::byte *>(mapped_data);
-
-    DirectX::ScratchImage source_image;
-    result = source_image.Initialize2D(source_description.Format, width, height, 1, 1);
-    if (FAILED(result))
-    {
-        unmap();
-        return HResultFailure("Initialize HDR capture image", result);
-    }
-    const auto *image = source_image.GetImage(0, 0, 0);
-    if (!image || !image->pixels || image->rowPitch < row_size)
-    {
-        unmap();
-        return HdrCaptureFailure("HDR capture image storage disagrees with the readback footprint.");
-    }
-    for (std::uint32_t row = 0; row < height; ++row)
-    {
-        const auto *source_row = mapped + footprint.Offset +
-            static_cast<std::size_t>(row) * footprint.Footprint.RowPitch;
-        std::memcpy(image->pixels + static_cast<std::size_t>(row) * image->rowPitch,
-                    source_row, static_cast<std::size_t>(row_size));
-    }
-
-    DirectX::ScratchImage float_image;
-    result = DirectX::Convert(*image, DXGI_FORMAT_R32G32B32A32_FLOAT,
-                              DirectX::TEX_FILTER_DEFAULT, 0.0f, float_image);
-    if (FAILED(result) || !float_image.GetImages())
-    {
-        unmap();
-        return HResultFailure("Convert HDR capture to FLOAT RGB", FAILED(result) ? result : E_FAIL);
-    }
-    result = DirectX::SaveToHDRFile(*float_image.GetImages(), path.c_str());
-    unmap();
-    if (FAILED(result))
-        return HResultFailure("Write Radiance HDR capture", result);
-
-    const auto metadata_path = path.parent_path() /
-        (path.stem().string() + ".metadata.json");
-    std::ofstream metadata(metadata_path, std::ios::trunc);
-    if (!metadata)
-        return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
-                               "Could not open HDR capture metadata output.");
-    const auto source_name = owner.hdr_capture_source_name.empty()
-        ? std::string{} : owner.hdr_capture_source_name;
-    metadata << "{\n"
-             << "  \"schema_version\": 1,\n"
-             << "  \"capture_kind\": \"hdr_color\",\n"
-             << "  \"source_stage\": \"reconstructed_scene_hdr_pre_post_processing\",\n"
-             << "  \"transparent_vfx_included\": true,\n"
-             << "  \"view_id\": " << impl.active_view_id.value << ",\n"
-             << "  \"file_format\": \"Radiance RGBE (.hdr)\",\n"
-             << "  \"source_resource\": "
-             << (source_name.empty() ? "null" : JsonString(source_name)) << ",\n"
-             << "  \"source_native_format\": \"" << FormatName(source_description.Format)
-             << "\",\n"
-             << "  \"source_graph_access\": "
-             << static_cast<unsigned>(source_resource.graph_access) << ",\n"
-             << "  \"source_graph_queue\": "
-             << static_cast<unsigned>(source_resource.graph_queue) << ",\n"
-             << "  \"extent\": {\"width\": " << width << ", \"height\": " << height << "},\n"
-             << "  \"color_space\": \"rec709_linear\",\n"
-             << "  \"units\": \"pre_exposed_scene_linear\",\n"
-             << "  \"pre_exposure_semantics\": \""
-             << (owner.hdr_capture_pre_exposed ? "pre_exposed_scene_linear"
-                                               : "scene_linear")
-             << "\",\n"
-             << "  \"display_hdr_active\": " << (owner.display_state.hdr_active ? "true" : "false")
-             << ",\n"
-             << "  \"frame\": {\n"
-             << "    \"submission_id\": " << JsonNumber(owner.hdr_capture_submission_id) << ",\n"
-             << "    \"submitted_view_id\": " << JsonNumber(impl.active_view_id.value) << ",\n"
-             << "    \"render_frame_id\": " << JsonNumber(owner.frame_number) << ",\n"
-             << "    \"render_package_id\": " << JsonNumber(owner.hdr_capture_package_id) << ",\n"
-             << "    \"view_session_id\": " << JsonNumber(owner.view_session_id) << ",\n"
-             << "    \"snapshot_tick\": " << JsonNumber(owner.hdr_capture_snapshot_tick) << ",\n"
-             << "    \"content_generation\": "
-             << (impl.resource_generation_id.empty() ? "null"
-                                                       : JsonString(impl.resource_generation_id))
-             << "\n  }\n}\n";
-    if (!metadata)
-        return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
-                               "Could not write HDR capture metadata output.");
-    return Result::Success();
-}
 } // namespace
 
-Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &path, std::ostream *summary)
+Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &path)
 {
     if (!impl_->initialized)
     {
@@ -771,7 +551,6 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
                 if (uses_refs(retired)) { static_scene = retired; break; }
         // Scratch supplies only source classification; values below come from GPU readback.
         dynamic_terrain_sources_current = dynamic_scene &&
-            dynamic_scene->package_id == impl_->render_package_id &&
             captured_frame->dynamic_input_ref_count == impl_->prepared_scene_package.ordered_instances.size();
     }
     const auto decal_surfaces = owner.decal_surface.DiagnosticResources();
@@ -784,17 +563,14 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         SurfaceCapture{"gbuffer_metadata", &owner.targets.gbuffer_metadata,
                        DXGI_FORMAT_R32_UINT, Access::ShaderRead},
     };
-    if (!summary)
-    {
-        const auto *surface_normal = owner.decal_surface_active ? decal_surfaces[1] : &owner.targets.gbuffer_normal;
-        const auto *surface_material = owner.decal_surface_active ? decal_surfaces[2] : &owner.targets.gbuffer_material;
-        surfaces.insert(surfaces.end(), {
-            SurfaceCapture{"gbuffer_normal", surface_normal,
-                           DXGI_FORMAT_R16G16_SNORM, Access::ShaderRead},
-            SurfaceCapture{"gbuffer_material", surface_material,
-                           DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead},
-        });
-    }
+    const auto *surface_normal = owner.decal_surface_active ? decal_surfaces[1] : &owner.targets.gbuffer_normal;
+    const auto *surface_material = owner.decal_surface_active ? decal_surfaces[2] : &owner.targets.gbuffer_material;
+    surfaces.insert(surfaces.end(), {
+        SurfaceCapture{"gbuffer_normal", surface_normal,
+                       DXGI_FORMAT_R16G16_SNORM, Access::ShaderRead},
+        SurfaceCapture{"gbuffer_material", surface_material,
+                       DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead},
+    });
     const auto motion_index = surfaces.size();
     surfaces.insert(surfaces.end(), {
         SurfaceCapture{"gbuffer_motion", &owner.targets.gbuffer_motion,
@@ -809,69 +585,64 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             surfaces.push_back(SurfaceCapture{name, resource, resource->resource->GetDesc().Format,
                                                resource->graph_access});
     };
-    if (!summary)
-    {
-        const auto *surface_base = owner.decal_surface_active ? decal_surfaces[0] : &owner.targets.gbuffer_base;
-        surfaces.push_back(SurfaceCapture{"gbuffer_base", surface_base,
-            DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead});
-        gbuffer_count = surfaces.size();
-        surfaces.insert(surfaces.end(), {
-            SurfaceCapture{"lighting_hdr", &owner.targets.hdr_color,
-                           DXGI_FORMAT_R16G16B16A16_FLOAT, Access::ShaderRead},
-            SurfaceCapture{"composite_hdr", &owner.targets.composite_hdr,
-                           DXGI_FORMAT_R16G16B16A16_FLOAT, Access::ShaderRead},
-            SurfaceCapture{"oit_accumulation", &owner.targets.oit_accumulation,
-                           DXGI_FORMAT_R32G32B32A32_FLOAT, Access::ShaderRead},
-            SurfaceCapture{"oit_revealage", &owner.targets.oit_revealage,
-                           DXGI_FORMAT_R16G16_FLOAT, Access::ShaderRead},
-        });
-        // Only the last submitted view can make the CSM atlas current.
-        if (owner.shadow_atlas_active)
-            surfaces.push_back(SurfaceCapture{"shadow_atlas", &owner.shadow_atlas,
-                               DXGI_FORMAT_R32_TYPELESS, Access::DepthWrite});
-        for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-            surfaces.push_back(SurfaceCapture{plane == 0 ? "material_sidecar_0" : "material_sidecar_1",
-                &owner.targets.material_sidecars[plane], impl_->MaterialSidecarFormat(plane), Access::ShaderRead});
-        const auto history_previous = 1u - history_current;
-        append_diagnostic("temporal_current", &owner.targets.temporal_history[history_current]);
-        append_diagnostic("temporal_previous", &owner.targets.temporal_history[history_previous]);
-        append_diagnostic("temporal_normal_previous", &owner.targets.temporal_normal_history[history_previous]);
-        append_diagnostic("temporal_material_previous", &owner.targets.temporal_material_history[history_previous]);
-        append_diagnostic("exposure_current", &owner.exposure_value);
-        append_diagnostic("exposure_previous", &owner.exposure_value);
-        constexpr std::array ao_names{"ao_raw", "ao_resolved", "ao_contact", "ao_history", "ao_previous_history"};
-        const auto ao_resources = owner.ambient_occlusion.DiagnosticResources();
-        for (std::size_t index = 0; index < ao_resources.size(); ++index)
-            append_diagnostic(ao_names[index], ao_resources[index]);
-        constexpr std::array ssr_names{"ssr_raw", "ssr_history", "ssr_validation"};
-        const auto ssr_resources = owner.screen_reflections.DiagnosticResources(owner.frame_number - 1u);
-        for (std::size_t index = 0; index < ssr_resources.size(); ++index)
-            append_diagnostic(ssr_names[index], ssr_resources[index]);
+    const auto *surface_base = owner.decal_surface_active ? decal_surfaces[0] : &owner.targets.gbuffer_base;
+    surfaces.push_back(SurfaceCapture{"gbuffer_base", surface_base,
+        DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead});
+    gbuffer_count = surfaces.size();
+    surfaces.insert(surfaces.end(), {
+        SurfaceCapture{"lighting_hdr", &owner.targets.hdr_color,
+                       DXGI_FORMAT_R16G16B16A16_FLOAT, Access::ShaderRead},
+        SurfaceCapture{"composite_hdr", &owner.targets.composite_hdr,
+                       DXGI_FORMAT_R16G16B16A16_FLOAT, Access::ShaderRead},
+        SurfaceCapture{"oit_accumulation", &owner.targets.oit_accumulation,
+                       DXGI_FORMAT_R32G32B32A32_FLOAT, Access::ShaderRead},
+        SurfaceCapture{"oit_revealage", &owner.targets.oit_revealage,
+                       DXGI_FORMAT_R16G16_FLOAT, Access::ShaderRead},
+    });
+    if (owner.shadow_atlas_active)
+        surfaces.push_back(SurfaceCapture{"shadow_atlas", &owner.shadow_atlas,
+                           DXGI_FORMAT_R32_TYPELESS, Access::DepthWrite});
+    for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
+        surfaces.push_back(SurfaceCapture{plane == 0 ? "material_sidecar_0" : "material_sidecar_1",
+            &owner.targets.material_sidecars[plane], impl_->MaterialSidecarFormat(plane), Access::ShaderRead});
+    const auto history_previous = 1u - history_current;
+    append_diagnostic("temporal_current", &owner.targets.temporal_history[history_current]);
+    append_diagnostic("temporal_previous", &owner.targets.temporal_history[history_previous]);
+    append_diagnostic("exposure_current", &owner.exposure_value);
+    append_diagnostic("exposure_previous", &owner.exposure_value);
+    constexpr std::array ao_names{"ao_raw", "ao_resolved", "ao_contact", "ao_history", "ao_previous_history"};
+    const auto ao_resources = owner.ambient_occlusion.DiagnosticResources();
+    for (std::size_t index = 0; index < ao_resources.size(); ++index)
+        append_diagnostic(ao_names[index], ao_resources[index]);
+    constexpr std::array ssr_names{"ssr_raw", "ssr_history", "ssr_validation"};
+    const auto ssr_resources = owner.screen_reflections.DiagnosticResources(owner.frame_number - 1u);
+    for (std::size_t index = 0; index < ssr_resources.size(); ++index)
+        append_diagnostic(ssr_names[index], ssr_resources[index]);
 #if defined(HS_DEVELOPMENT_TOOLS)
-        if (owner.translucency_capture_active)
-        {
-            constexpr std::array names{"translucency_depth", "translucency_motion", "translucency_history",
-                "translucency_classification", "translucency_metadata", "translucency_transport", "translucency_color",
-                "translucency_depth_layer1", "translucency_optical_component_0", "translucency_optical_component_1",
-                "translucency_optical_component_2", "translucency_optical_component_3",
-                "translucency_metadata_layer1"};
-            const auto resources = owner.translucency.DiagnosticResources();
-            for (std::size_t index = 0; index < resources.size(); ++index)
-                append_diagnostic(names[index], resources[index]);
-        }
-#endif
-        const auto adaptive_resources = owner.adaptive_shading.DiagnosticResources();
-        append_diagnostic("adaptive_density", adaptive_resources[0]);
-        append_diagnostic("adaptive_rate", adaptive_resources[1]);
-        constexpr std::array shadow_names{"virtual_shadow_metadata", "virtual_shadow_pages",
-            "virtual_shadow_static", "virtual_shadow_dynamic", "virtual_shadow_counts"};
-        const auto shadow_resources = owner.virtual_shadows.DiagnosticResources();
-        for (std::size_t index = 0; index < shadow_resources.size(); ++index)
-            append_diagnostic(shadow_names[index], shadow_resources[index]);
-        constexpr std::array light_names{"light_records", "light_grid"};
-        for (std::size_t index = 0; index < light_resources.resources.size(); ++index)
-            append_diagnostic(light_names[index], light_resources.resources[index]);
+    if (owner.translucency_capture_active)
+    {
+        constexpr std::array names{"translucency_depth", "translucency_motion", "translucency_history",
+            "translucency_classification", "translucency_metadata", "translucency_transport", "translucency_color",
+            "translucency_depth_layer1", "translucency_optical_component_0", "translucency_optical_component_1",
+            "translucency_optical_component_2", "translucency_optical_component_3",
+            "translucency_metadata_layer1"};
+        const auto resources = owner.translucency.DiagnosticResources();
+        for (std::size_t index = 0; index < resources.size(); ++index)
+            append_diagnostic(names[index], resources[index]);
     }
+#endif
+    const auto adaptive_resources = owner.adaptive_shading.DiagnosticResources();
+    append_diagnostic("adaptive_density", adaptive_resources[0]);
+    append_diagnostic("adaptive_rate", adaptive_resources[1]);
+    constexpr std::array shadow_names{"virtual_shadow_metadata", "virtual_shadow_pages",
+        "virtual_shadow_static", "virtual_shadow_dynamic", "virtual_shadow_counts",
+        "virtual_shadow_draws", "virtual_shadow_indexed"};
+    const auto shadow_resources = owner.virtual_shadows.DiagnosticResources();
+    for (std::size_t index = 0; index < shadow_resources.size(); ++index)
+        append_diagnostic(shadow_names[index], shadow_resources[index]);
+    constexpr std::array light_names{"light_records", "light_grid"};
+    for (std::size_t index = 0; index < light_resources.resources.size(); ++index)
+        append_diagnostic(light_names[index], light_resources.resources[index]);
     if (terrain_submission_available)
     {
         append_diagnostic("terrain_static_scene", static_scene ? &static_scene->instances : nullptr);
@@ -902,8 +673,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         surface.final_sync = native.sync;
         surface.final_native_access = native.access;
         surface.final_layout = native.layout;
-        if (!summary)
-            surface.raw_path = path.parent_path() / (path.stem().string() + "." + surface.name + ".raw");
+        surface.raw_path = path.parent_path() / (path.stem().string() + "." + surface.name + ".raw");
     }
 
     const auto width = static_cast<std::uint32_t>(
@@ -1087,7 +857,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             }
         }
     }
-    if (!summary) for (auto &surface : surfaces)
+    for (auto &surface : surfaces)
     {
         std::ofstream raw(surface.raw_path, std::ios::binary | std::ios::trunc);
         if (!raw)
@@ -1120,9 +890,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             return unmap_failure("Could not write surface diagnostic raw output.");
     }
 
-    std::ofstream file;
-    if (!summary) file.open(path, std::ios::trunc);
-    std::ostream &metadata_output = summary ? *summary : file;
+    std::ofstream metadata_output(path, std::ios::trunc);
     if (!metadata_output)
         return unmap_failure("Could not open surface diagnostic metadata output.");
     metadata_output << std::format(
@@ -2180,6 +1948,13 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             const auto &arguments = buffers[cut.command_buffer_indices[view + 1]];
             cluster_commands_raw.insert(cluster_commands_raw.end(), mapped + arguments.offset,
                                         mapped + arguments.offset + arguments.size);
+            // Emit writes no inactive-view commands; those arguments are stale.
+            if ((cut.constants.active_view_mask & (1u << (view == 4 ? 0u : static_cast<unsigned>(view)))) == 0u)
+            {
+                if (command.published)
+                    return fail_mapped("Cluster command diagnostic publishes an inactive view.");
+                continue;
+            }
             // Only same-frame committed prefixes were copied; unpublished
             // allocation tails are neither copied nor interpreted as commands.
             for (std::uint32_t selection = 0; selection < cut.status.committed_records; ++selection)
@@ -2190,9 +1965,6 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                 const auto y = ReadU32(argument + 8);
                 const auto z = cut.mesh ? ReadU32(argument + 12) : 1u;
                 if (!x || !y || !z) continue;
-                const auto active_bit = 1u << (view == 4 ? 0u : static_cast<unsigned>(view));
-                if ((cut.constants.active_view_mask & active_bit) == 0u)
-                    return fail_mapped("Cluster command diagnostic emits into an inactive view.");
                 if (selection >= command.published)
                 {
                     ++command.outside_prefix_nonzero;
@@ -2330,9 +2102,10 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                                id, record.page_generation, geometry.geometry_generation);
         const auto first_primitive = geometry.first_index / 3u;
         const auto primitive_count = geometry.index_count / 3u;
-        if (primitive < first_primitive || primitive - first_primitive >= primitive_count)
-            return std::format("Visibility pixel {} canonical primitive {} is outside geometry [{},{}).",
-                               pixel, primitive, first_primitive, first_primitive + primitive_count);
+        const auto primitive_base = (geometry.flags & kGeometryMeshEligible) != 0u ? first_primitive : 0u;
+        if (primitive < primitive_base || primitive - primitive_base >= primitive_count)
+            return std::format("Visibility pixel {} primitive {} is outside its draw range [{},{}).",
+                               pixel, primitive, primitive_base, primitive_base + primitive_count);
         if (geometry.reserved1 != record.ref_source || geometry.instance_count == 0u ||
             geometry.visible_base > UINT32_MAX - geometry.instance_count ||
             geometry.reserved2 > UINT32_MAX - geometry.instance_count ||
@@ -2479,7 +2252,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                 return invalid(std::format(
                     "Classified visibility pixel {} appears more than once.", pixel));
             const auto id = visibility_ids[static_cast<std::size_t>(pixel) * 2];
-            const auto primitive = visibility_ids[static_cast<std::size_t>(pixel) * 2 + 1];
+            auto primitive = visibility_ids[static_cast<std::size_t>(pixel) * 2 + 1];
             if (id == UINT32_MAX)
                 return invalid(std::format(
                     "Visibility variant {} contains an invalid visibility pixel {}.", variant,
@@ -2521,6 +2294,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                     return invalid(std::format(
                         "Classified bound pixel {} LOD {} mismatches resident page {}.",
                         pixel, geometry.lod, page->metadata.lod));
+                if ((geometry.flags & kGeometryMeshEligible) == 0u) primitive += geometry.first_index / 3u;
                 if (primitive > UINT32_MAX / 3u)
                     return invalid(std::format(
                         "Classified bound pixel {} primitive {} overflows its canonical index offset.",
@@ -2668,70 +2442,31 @@ Result D3D12Renderer::Capture(const CaptureRequest &request)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "Renderer not initialized.");
     }
-    if (request.path.empty() && request.kind != CaptureKind::ParticleCount &&
-        !(request.kind == CaptureKind::SurfaceDiagnostics && request.surface_summary))
+    if (request.path.empty())
     {
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Capture output path is empty.");
     }
-    if (request.view_id != kMainRenderViewId &&
-        !impl_->owned_views.contains(request.view_id.value))
+    const auto &view = *impl_->owned_views.at(impl_->active_view_id.value);
+    if (view.frame_number == 0)
     {
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Capture view ID is not keyed.");
-    }
-
-    const auto original_view = impl_->active_view_id;
-    if (auto result = impl_->ActivateView(request.view_id); !result)
-    {
-        return result;
-    }
-    const auto restore = [&](Result result) {
-        if (auto restored = impl_->ActivateView(original_view); !restored)
-        {
-            return restored;
-        }
-        return result;
-    };
-    if (impl_->owned_views.at(request.view_id.value)->frame_number == 0)
-    {
-        return restore(Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                       "Capture view has not produced a successful rendered output."));
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                               "Capture view has not produced a successful rendered output.");
     }
     if ((request.kind == CaptureKind::GeometryDiagnostics || request.kind == CaptureKind::VisibilityDiagnostics) &&
-        !impl_->SubmittedFrame(*impl_->owned_views.at(request.view_id.value)))
+        !impl_->SubmittedFrame(view))
     {
-        return restore(Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "This view has no completed submitted frame available for capture."));
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                               "This view has no completed submitted frame available for capture.");
     }
 
-    Result result = Result::Success();
     switch (request.kind)
     {
-    case CaptureKind::Color:
-        result = CaptureOutputAndParticles(request.path, request.view_id);
-        break;
-    case CaptureKind::ParticleCount:
-        result = CaptureOutputAndParticles({}, request.view_id);
-        break;
-    case CaptureKind::HdrColor:
-        result = CaptureHdrColor(*impl_, request.path);
-        break;
-    case CaptureKind::SurfaceDiagnostics:
-        result = CaptureSurfaceDiagnostics(request.path, request.surface_summary);
-        break;
-    case CaptureKind::GeometryDiagnostics:
-        result = CaptureGeometryDiagnostics(request.path);
-        break;
-    case CaptureKind::VisibilityDiagnostics:
-        result = CaptureVisibilityDiagnostics(request.path);
-        break;
-    default:
-        return restore(Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                                       "Capture kind is invalid."));
+    case CaptureKind::Color: return CaptureOutputAndParticles(request.path);
+    case CaptureKind::SurfaceDiagnostics: return CaptureSurfaceDiagnostics(request.path);
+    case CaptureKind::GeometryDiagnostics: return CaptureGeometryDiagnostics(request.path);
+    case CaptureKind::VisibilityDiagnostics: return CaptureVisibilityDiagnostics(request.path);
     }
-    return restore(std::move(result));
+    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Capture kind is invalid.");
 }
-
-
 } // namespace hs

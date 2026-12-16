@@ -28,7 +28,6 @@ inline constexpr std::uint32_t kVolumetricFrameDescriptorCount=VmExternalLocalSh
 inline constexpr std::uint32_t kVolumetricGradientOffset=VmExternalGradient;
 inline constexpr std::uint32_t kVolumetricLightOffset=VmExternalLight;
 inline constexpr std::uint32_t kVolumetricShadowOffset=VmExternalShadow;
-inline constexpr std::uint32_t kVolumetricShadowRootOffset=VmExternalShadowRoot;
 inline constexpr std::uint32_t kVolumetricLocalShadowOffset=VmExternalLocalShadow;
 enum class VolumetricShape : std::uint32_t { Global, Box, Sphere };
 struct alignas(16) VolumetricVolume
@@ -162,12 +161,12 @@ struct VolumetricLayout
     // Immutable graph declarations only. Native owners, descriptors and callbacks
     // are supplied afresh for each submission.
     std::uint64_t storage_generation{};
-    std::array<ResourceVersion, 19> input_versions{};
+    std::array<ResourceVersion, 17> input_versions{};
     std::array<ResourceHandle, kVolumetricImportCount> imports{};
     std::array<ResourceVersion, 5> output_versions{};
     std::uint32_t first_pass{};
     bool history{}, hero{}, shadows{}, local_shadows{}, compact_shadow{};
-    bool root_static{}, root_dynamic{}, probe_ready{};
+    bool probe_ready{};
 };
 // Minimal values needed to compare graph topology and volumetric history.
 // Native graph bindings remain in VolumetricInputs and are checked at bind time.
@@ -181,7 +180,7 @@ struct VolumetricShapeInput
     VolumetricRevisions revisions{};
     const VolumetricCamera *previous_camera{};
     ID3D12Resource *hero_blue_noise{}, *hero_gradient{}, *hero_noise_volume{};
-    bool shadows{}, local_shadows{}, compact_shadow{}, root_static{}, root_dynamic{};
+    bool shadows{}, local_shadows{}, compact_shadow{};
 };
 struct VolumetricStorage;
 class RendererPipelineCache;

@@ -11,14 +11,20 @@ ByteAddressBuffer HsGpuSceneTables : register(t28, space3);
 // Per-view previous deformation offsets must not mutate the shared current scene.
 ByteAddressBuffer HsViewSkinBindings : register(t30, space3);
 
+void HsLoadGpuSceneHeaders(ByteAddressBuffer scene, out uint4 header1,
+                           out uint4 header2, out uint4 header3)
+{
+    header1 = scene.Load4(16);
+    header2 = scene.Load4(32);
+    header3 = scene.Load4(48);
+}
+
 bool HsGpuSceneSlotValid(ByteAddressBuffer scene, uint slot,
                          out uint4 header0, out uint4 header1,
                          out uint4 header2, out uint4 header3)
 {
     header0 = scene.Load4(0);
-    header1 = scene.Load4(16);
-    header2 = scene.Load4(32);
-    header3 = scene.Load4(48);
+    HsLoadGpuSceneHeaders(scene, header1, header2, header3);
     return header0.x == HsGpuSceneMagic &&
            header0.y == HsGpuSceneVersion &&
            slot < header0.w;
@@ -31,7 +37,7 @@ bool HsGpuSceneSlotValid(uint slot, out uint4 header0, out uint4 header1,
                                header2, header3);
 }
 
-// Header arguments come from HsGpuSceneSlotValid on this scene and slot.
+// Header arguments come from HsLoadGpuSceneHeaders on this scene.
 InstanceData HsLoadGpuSceneInstance(ByteAddressBuffer scene, uint slot,
     uint4 header1, uint4 header2, uint4 header3)
 {

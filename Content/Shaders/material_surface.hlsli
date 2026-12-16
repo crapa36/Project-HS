@@ -25,6 +25,7 @@ struct HsSurfaceClosure
     float3 normal;
     float roughness;
     float metallic;
+    float specular;
     float ao;
     float opacity;
     bool normal_is_world;
@@ -53,13 +54,15 @@ static const float HsMaterialOpacityCutoff = 0.5;
 
 HsSurfaceClosure HsMaterialMakeSurfaceClosure(float3 base_color, float3 normal,
                                                float roughness, float metallic,
-                                               float ao, float opacity)
+                                               float ao, float opacity,
+                                               float specular = 0.5)
 {
     HsSurfaceClosure result = (HsSurfaceClosure)0;
     result.base_color = base_color;
     result.normal = normal;
     result.roughness = roughness;
     result.metallic = metallic;
+    result.specular = specular;
     result.ao = ao;
     result.opacity = opacity;
     result.ior = 1.5;
@@ -90,10 +93,13 @@ HsSurfaceClosure HsMaterialApplySheen(HsSurfaceClosure base, float weight, float
     return base;
 }
 
+// The tint scales base color; a leaf against the light is brighter than its reflected color.
+static const float HsThinTransmissionTintMax = 4.0;
+
 HsSurfaceClosure HsMaterialApplyThinTransmission(HsSurfaceClosure base, float weight, float3 color)
 {
     base.transmission_weight = saturate(weight);
-    base.transmission_color = saturate(color);
+    base.transmission_color = clamp(color, 0.0, HsThinTransmissionTintMax);
     return base;
 }
 

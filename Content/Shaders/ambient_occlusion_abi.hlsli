@@ -31,17 +31,22 @@
  X(Metadata,2,uint,AoMetadata,inputs.metadata.resource,DXGI_FORMAT_R32_UINT) \
  X(Motion,3,float2,AoMotion,storage->ao_enabled ? inputs.motion.resource : nullptr,DXGI_FORMAT_R16G16_FLOAT) \
  X(SurfaceHistory,4,float2,AoSurfaceHistory,storage->ao_enabled ? inputs.surface_history.resource : nullptr,DXGI_FORMAT_R32G32_FLOAT) \
- X(Raw,5,float4,AoRaw,storage->raw.resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(Previous,6,float4,AoPrevious,historyValid ? storage->history[storage->read_index].resource.Get() : nullptr,DXGI_FORMAT_R32G32B32A32_FLOAT) \
+ X(Raw,5,uint2,AoRaw,storage->raw.resource.Get(),DXGI_FORMAT_R32G32_UINT) \
+ X(Previous,6,uint2,AoPrevious,historyValid ? storage->history[storage->read_index].resource.Get() : nullptr,DXGI_FORMAT_R32G32_UINT) \
  X(PreviousMetadata,7,uint,AoPreviousMetadata,historyValid ? storage->metadata_history[storage->read_index].resource.Get() : nullptr,DXGI_FORMAT_R32_UINT) \
- X(Temporal,8,float4,AoTemporal,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(PreparedInverseW,9,uint,AoPreparedInverseW,storage->metadata_history[writeIndex].resource.Get(),DXGI_FORMAT_R32_UINT)
+ X(Temporal,8,uint2,AoTemporal,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32_UINT) \
+ X(WorkingDepth,9,float,AoWorkingDepth,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT)
 #define HS_AO_UAVS(X) \
- X(RawOutput,0,float4,AoRawOutput,storage->raw.resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(HistoryOutput,1,float4,AoHistoryOutput,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32B32A32_FLOAT) \
- X(ResolvedOutput,2,float4,AoResolvedOutput,storage->resolved.resource.Get(),DXGI_FORMAT_R8G8B8A8_UNORM) \
- X(ContactOutput,3,float,AoContactOutput,storage->contact.resource.Get(),DXGI_FORMAT_R16_FLOAT) \
- X(MetadataOutput,4,uint,AoMetadataOutput,storage->metadata_history[writeIndex].resource.Get(),DXGI_FORMAT_R32_UINT)
+ X(RawOutput,0,uint2,AoRawOutput,storage->raw.resource.Get(),DXGI_FORMAT_R32G32_UINT,0) \
+ X(HistoryOutput,1,uint2,AoHistoryOutput,storage->history[writeIndex].resource.Get(),DXGI_FORMAT_R32G32_UINT,0) \
+ X(ResolvedOutput,2,float4,AoResolvedOutput,storage->resolved.resource.Get(),DXGI_FORMAT_R8G8B8A8_UNORM,0) \
+ X(ContactOutput,3,float,AoContactOutput,storage->contact.resource.Get(),DXGI_FORMAT_R16_FLOAT,0) \
+ X(MetadataOutput,4,uint,AoMetadataOutput,storage->metadata_history[writeIndex].resource.Get(),DXGI_FORMAT_R32_UINT,0) \
+ X(WorkingDepthMip0,5,float,AoWorkingDepthMip0,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,0) \
+ X(WorkingDepthMip1,6,float,AoWorkingDepthMip1,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,1) \
+ X(WorkingDepthMip2,7,float,AoWorkingDepthMip2,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,2) \
+ X(WorkingDepthMip3,8,float,AoWorkingDepthMip3,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,3) \
+ X(WorkingDepthMip4,9,float,AoWorkingDepthMip4,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,4)
 #define HS_AO_ADAPTIVE(X) X(Adaptive,6,33,uint,AdGtaoDensity,inputs.adaptive_density.resource,DXGI_FORMAT_R8_UINT)
 
 // Graph versions correspond to the resource selected by each binding role.
@@ -54,7 +59,7 @@
 #define HS_AO_GRAPH_Previous previous
 #define HS_AO_GRAPH_PreviousMetadata previousMetadata
 #define HS_AO_GRAPH_Temporal history
-#define HS_AO_GRAPH_PreparedInverseW metadata
+#define HS_AO_GRAPH_WorkingDepth workingDepth
 #define HS_AO_GRAPH_Adaptive inputs.adaptive_density.version
 #define HS_AO_GRAPH_RawOutput raw
 #define HS_AO_GRAPH_HistoryOutput history
@@ -63,8 +68,9 @@
 #define HS_AO_GRAPH_MetadataOutput metadata
 #define HS_AO_GUIDES(R) R(Depth) R(Normal) R(Metadata)
 #define HS_AO_PREPARE_READS(R) R(Depth) R(Metadata)
-#define HS_AO_PREPARE_WRITES(W) W(MetadataOutput)
-#define HS_AO_HORIZON_PREPARED(R) R(PreparedInverseW)
+#define HS_AO_PREPARE_WRITES(W) W(WorkingDepth)
+#define HS_AO_HORIZON_PREPARED(R) R(WorkingDepth)
+#define HS_AO_CONTACT_PREPARED(R) R(WorkingDepth)
 #define HS_AO_HORIZON_ADAPTIVE(R) R(Adaptive)
 #define HS_AO_HORIZON_WRITES(W) W(RawOutput)
 #define HS_AO_TEMPORAL_READS(R) R(Raw) R(Motion) R(SurfaceHistory)
@@ -119,7 +125,7 @@ cbuffer AmbientOcclusionConstants : register(HS_AO_JOIN(b,HS_AO_CBV_REGISTER), H
 #define HS_AO_SRV(name,slot,type,shader,resource,format) Texture2D<type> shader : register(t##slot, HS_AO_JOIN(space,HS_AO_SPACE));
 HS_AO_SRVS(HS_AO_SRV)
 #undef HS_AO_SRV
-#define HS_AO_UAV(name,slot,type,shader,resource,format) RWTexture2D<type> shader : register(u##slot, HS_AO_JOIN(space,HS_AO_SPACE));
+#define HS_AO_UAV(name,slot,type,shader,resource,format,mip) RWTexture2D<type> shader : register(u##slot, HS_AO_JOIN(space,HS_AO_SPACE));
 HS_AO_UAVS(HS_AO_UAV)
 #undef HS_AO_UAV
 #define HS_AO_DECLARE_ADAPTIVE(name,slot,regspace,type,shader,resource,format) Texture2D<type> shader : register(t##slot, space##regspace);

@@ -3,7 +3,9 @@
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <span>
 #include <vector>
@@ -92,6 +94,29 @@ template<class Bender, std::size_t Extent>
         });
     for (std::size_t index = 0; index < count; ++index)
         result.instances[result.count++] = candidates[index].instance;
+    return result;
+}
+
+struct RippleSet
+{
+    std::array<Float4, kWaterRippleCapacity> ripples{}; // Position in xz, age in seconds, strength.
+    std::uint32_t count{};
+    GrassBenderGrid grid;
+};
+
+[[nodiscard]] inline RippleSet CollectRipples(std::span<const WaterRipple> ripples, std::chrono::nanoseconds now)
+{
+    struct Reach { float x, z, w; };
+    RippleSet result;
+    std::array<Reach, kWaterRippleCapacity> reaches{};
+    for (const auto &ripple : ripples.first(std::min(ripples.size(), kWaterRippleCapacity)))
+    {
+        const auto started = std::chrono::nanoseconds(16'666'667) * ripple.started;
+        const float age = std::max(0.0f, std::chrono::duration<float>(now - started).count());
+        reaches[result.count] = {ripple.position.x, ripple.position.y, 1.6f};
+        result.ripples[result.count++] = {ripple.position.x, ripple.position.y, age, ripple.strength};
+    }
+    result.grid = BuildGrassBenderGrid(std::span{reaches}.first(result.count));
     return result;
 }
 } // namespace hs

@@ -29,8 +29,8 @@ cbuffer FrameConstants : register(b0)
     float4 LodViewUp;
     float4 LodViewForward;
     float4 LodProjection; // x: perspective pixel scale; yzw: cascade pixels/world unit.
-    float4 LodOptions; // pixel tolerance, hysteresis, near distance, fade step.
-    uint4 LodClock; // frame, session epoch, valid view history, diagnostic flags.
+    float4 LodOptions;
+    uint4 LodClock; // frame, session epoch, valid view history, HS_FRAME_* flags.
     uint4 MaterialParameterBases[4]; // Same selected table used by raster and deferred.
     uint4 MaterialVaryingMasks[4];
     uint4 MaterialSidecarOffsets[2];
@@ -53,6 +53,13 @@ cbuffer FrameConstants : register(b0)
     uint4 PreviousGrassBenderMasks[16];
     float4 ParticleTerrain; // Upper floor, reserved yz, bit-cast section count.
     row_major float4x4 PreviousInstanceUnjitteredViewProjection;
+    float4 RippleGrid;
+    uint4 RippleMasks[16];
+    float4 Ripples[32]; // xz, age in seconds, strength.
+    float4 ContactBody; // Player position, yaw.
+    float4 ContactScale; // Player scale, height of the model origin above the feet.
+    float4 ContactStep; // Travel direction scaled by speed, contact clock in seconds, time step.
+    int4 ContactWindow; // Player grass cell xz, map enabled, ripple count.
 };
 
 cbuffer PassConstants : register(b1)

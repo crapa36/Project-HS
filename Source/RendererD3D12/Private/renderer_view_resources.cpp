@@ -11,8 +11,7 @@ Result D3D12Renderer::Impl::PrepareViewTargets(OptionTargets &targets,
                                              std::uint32_t capacity_width,
                                              std::uint32_t capacity_height,
                                              std::uint32_t output_width,
-                                             std::uint32_t output_height,
-                                             bool native_resolve)
+                                             std::uint32_t output_height)
 {
     if (!capacity_width || !capacity_height || !output_width || !output_height)
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
@@ -51,17 +50,6 @@ Result D3D12Renderer::Impl::PrepareViewTargets(OptionTargets &targets,
         return CreateAllocation(resource, allocation, description,
                                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear);
     };
-    if (native_resolve)
-    {
-    for (auto &history : targets.temporal_normal_history)
-        if (auto result = create(history, DXGI_FORMAT_R16G16_SNORM,
-                                  output_width, output_height); !result)
-            return result;
-    for (auto &history : targets.temporal_material_history)
-        if (auto result = create(history, DXGI_FORMAT_R32G32_UINT,
-                                  output_width, output_height); !result)
-            return result;
-    }
     if (auto result = create(targets.display_linear, DXGI_FORMAT_R16G16B16A16_FLOAT,
                               output_width, output_height); !result)
         return result;
@@ -107,10 +95,17 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     shadow_null.ptr += (static_cast<SIZE_T>(frame) * kTextureDescriptorCount + kVirtualShadowDescriptorOffset) * srv_stride;
     for (UINT index = 0; index < kVirtualShadowDescriptorCount; ++index)
     {
+        if (index == kVirtualShadowDynamicUavSlot)
+        {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
+            uav.Format = DXGI_FORMAT_R32_UINT; uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            device->CreateUnorderedAccessView(nullptr, nullptr, &uav, shadow_null);
+            shadow_null.ptr += srv_stride;
+            continue;
+        }
         D3D12_SHADER_RESOURCE_VIEW_DESC view{};
         view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        if (index == VirtualShadowGraphicsSrvStaticBank || index == VirtualShadowGraphicsSrvDynamicBank ||
-            index == VirtualShadowGraphicsSrvRootStatic || index == VirtualShadowGraphicsSrvRootDynamic)
+        if (index == VirtualShadowGraphicsSrvStaticBank || index == VirtualShadowGraphicsSrvDynamicBank)
         {
             view.Format = DXGI_FORMAT_R32_FLOAT;
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -195,10 +190,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         device->CreateRenderTargetView(resource, &view, rtv);
         rtv.ptr += rtv_stride;
     };
-    for (auto &history : owner.targets.temporal_normal_history)
-        create_rtv(history.resource.Get(), DXGI_FORMAT_R16G16_SNORM);
-    for (auto &history : owner.targets.temporal_material_history)
-        create_rtv(history.resource.Get(), DXGI_FORMAT_R32G32_UINT);
     create_rtv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     create_rtv(owner.targets.display_linear.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
 
@@ -214,8 +205,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
         device->CreateShaderResourceView(resource, &view, descriptor);
         descriptor.ptr += srv_stride;
     };
-    create_texture_srv(owner.targets.temporal_normal_history[read_history].resource.Get(), DXGI_FORMAT_R16G16_SNORM);
-    create_texture_srv(owner.targets.temporal_material_history[read_history].resource.Get(), DXGI_FORMAT_R32G32_UINT);
     create_texture_srv(owner.targets.composite_hdr.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
     create_texture_srv(owner.targets.display_linear.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
 
@@ -261,33 +250,9 @@ Result D3D12Renderer::Impl::PrepareDecalSurface(const RendererConfig &candidate_
         }, candidate);
 }
 
-
-void D3D12Renderer::Impl::InvalidateCanonicalDeformationAfterCompletion() noexcept
-{
-#if defined(HS_DEVELOPMENT_TOOLS)
-    for (auto &[id, view] : owned_views)
-    {
-        view->hdr_capture_source.Reset();
-        view->hdr_capture_valid = false;
-    }
-#endif
-    for (auto &[id, view] : owned_views)
-    {
-        if (id == active_view_id.value) continue;
-        view->previous_skin_deformation.reset();
-        view->previous_instances.reset();
-        view->skin_history.Clear();
-    }
-    canonical_skin_current.reset();
-    canonical_instance_current.reset();
-    canonical_skin_frames.clear();
-    for (auto &frame : frames) frame.skin_cache_valid = false;
-}
-
 Result D3D12Renderer::Impl::ResetOwnedViewAfterCompletion(OwnedView &view)
 {
     view.last_history_frame_slot = UINT32_MAX;
-    ResetClusterViewResources(view.cluster_view);
     if (view.reconstruction_provider)
         if (auto r = view.reconstruction_provider->ResetAfterCompletion(); !r) return r;
     if (auto r = view.ambient_occlusion.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
@@ -310,9 +275,6 @@ Result D3D12Renderer::Impl::ResetOwnedViewsAfterCompletion()
 {
     for (auto &[id, view] : owned_views)
         if (auto r = ResetOwnedViewAfterCompletion(*view); !r) return r;
-    for (auto &candidate : unresolved_view_candidates)
-        if (auto r = ResetOwnedViewAfterCompletion(*candidate); !r) return r;
-    unresolved_view_candidates.clear();
     owned_views.clear();
     timing_previous_source_endpoints.clear();
     return Result::Success();
