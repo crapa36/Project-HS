@@ -1,8 +1,8 @@
 #include "renderer_impl.hpp"
-#include "../../../Content/Shaders/terrain_histogram_abi.hlsli"
 
 #include <hs/core/cooked_format.hpp>
 #include <hs/core/sha256.hpp>
+#include <hs/render_data/environment_textures.hpp>
 #include <hs/render_data/texture_package.hpp>
 #include <hs/render_data/terrain_source_constants.hpp>
 
@@ -233,35 +233,6 @@ void D3D12Renderer::Impl::CommitMaterialParameters() noexcept
 
 Result D3D12Renderer::Impl::CreateEnvironmentTextures()
 {
-    struct TextureSpec { const char *name; DXGI_FORMAT format; UINT slices; UINT mips; UINT width{2048}; UINT height{2048}; };
-    constexpr UINT terrain_edge = HS_TERRAIN_SOURCE_TEXTURE_EDGE;
-    constexpr UINT terrain_mips = HS_TERRAIN_HISTOGRAM_MIPS;
-    constexpr UINT terrain_layers = HS_TERRAIN_HISTOGRAM_LAYERS;
-    constexpr TextureSpec specs[] = {
-        {"terrain_gaussian", DXGI_FORMAT_BC7_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"terrain_surface", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"terrain_normal", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"terrain_detail", DXGI_FORMAT_BC5_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"terrain_height", DXGI_FORMAT_BC4_UNORM,terrain_layers,terrain_mips,terrain_edge,terrain_edge},
-        {"rock_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,13,4096,4096},
-        {"rock_surface", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
-        {"rock_normal", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
-        {"rock_detail", DXGI_FORMAT_BC5_UNORM,4,13,4096,4096},
-        {"bark_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,4,12},
-        {"bark_surface", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"bark_normal", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"bark_detail", DXGI_FORMAT_BC5_UNORM,4,12},
-        {"grass_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,2,6},
-        {"grass_normal", DXGI_FORMAT_BC5_UNORM,2,6},
-        {"grass_roughness", DXGI_FORMAT_BC4_UNORM,2,6},
-        {"leaf_basecolor", DXGI_FORMAT_BC7_UNORM_SRGB,3,6},
-        {"leaf_normal", DXGI_FORMAT_BC5_UNORM,3,6},
-        {"leaf_roughness", DXGI_FORMAT_BC4_UNORM,3,6},
-        {"terrain_histogram", DXGI_FORMAT_R32G32B32A32_FLOAT,HS_TERRAIN_HISTOGRAM_LAYERS,1,
-            HS_TERRAIN_HISTOGRAM_WIDTH,HS_TERRAIN_HISTOGRAM_HEIGHT},
-        {"water_normal", DXGI_FORMAT_BC5_UNORM,1,12},
-    };
-    static_assert(std::size(specs) == kEnvironmentTextureCount);
     constexpr UINT kStreamTextureIndex = 0;
     environment_fallback_residency = {};
     environment_material_textures.clear();
@@ -273,16 +244,15 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
     result = command_list->Reset(frames[0].allocator.Get(), nullptr);
     if (FAILED(result)) return HResultFailure("Reset environment upload list", result);
     std::vector<AllocationResource> uploads;
-    for (UINT texture_index = 0; texture_index < std::size(specs); ++texture_index)
+    for (UINT texture_index = 0; texture_index < kEnvironmentTextureCount; ++texture_index)
     {
-        const auto &spec = specs[texture_index];
-        const std::string source_id = std::string("environment/environment_") + spec.name + ".dds";
-        const std::string logical_id =
-            std::string("render/texture/environment_") + spec.name + ".rpkg";
+        const auto &texture_spec = render_data::kEnvironmentTextures[texture_index];
+        const auto &spec = texture_spec.description;
+        const std::string name(texture_spec.name);
+        const std::string source_id = "environment/environment_" + name + ".dds";
+        const std::string logical_id = "render/texture/environment_" + name + ".rpkg";
         environment_texture_ids[texture_index] = logical_id;
-        environment_texture_descriptions[texture_index] = {
-            spec.width, spec.height, spec.slices, spec.mips,
-            static_cast<std::uint32_t>(spec.format)};
+        environment_texture_descriptions[texture_index] = spec;
         RendererAssetSource path;
         if (auto resolved = ResolveRendererAsset(config, logical_id, path); !resolved)
             return resolved;
@@ -302,31 +272,31 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
             }
             if (package.description.width != spec.width ||
                 package.description.height != spec.height ||
-                package.description.array_size != spec.slices ||
-                package.description.mip_count != spec.mips ||
-                package.description.format != static_cast<std::uint32_t>(spec.format) ||
+                package.description.array_size != spec.array_size ||
+                package.description.mip_count != spec.mip_count ||
+                package.description.format != spec.format ||
                 !RendererTextureDependencyMatches(config, logical_id, package, source_id) ||
-                package.subresources.size() != spec.slices * spec.mips)
+                package.subresources.size() != spec.array_size * spec.mip_count)
                 return invalid();
         }
-        const auto source_mip_base = FallbackFirstMip(spec.mips);
-        const auto target_mips = spec.mips - source_mip_base;
+        const auto source_mip_base = FallbackFirstMip(spec.mip_count);
+        const auto target_mips = spec.mip_count - source_mip_base;
         const auto target_width = std::max(1u, spec.width >> source_mip_base);
         const auto target_height = std::max(1u, spec.height >> source_mip_base);
         D3D12_RESOURCE_DESC description{};
         description.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
         description.Width = target_width;
         description.Height = target_height;
-        description.DepthOrArraySize = static_cast<UINT16>(spec.slices);
+        description.DepthOrArraySize = static_cast<UINT16>(spec.array_size);
         description.MipLevels = static_cast<UINT16>(target_mips);
-        description.Format = spec.format;
+        description.Format = static_cast<DXGI_FORMAT>(spec.format);
         description.SampleDesc = {1, 0};
         D3D12MA::ALLOCATION_DESC allocation{};
         allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         auto &texture = environment_textures[texture_index];
         if (auto created = CreateAllocation(texture, allocation, description,
                 D3D12_RESOURCE_STATE_COPY_DEST); !created) return created;
-        const auto count = spec.slices * target_mips;
+        const auto count = spec.array_size * target_mips;
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(count);
         std::vector<UINT> rows(count); std::vector<UINT64> row_sizes(count);
         UINT64 upload_size{};
@@ -344,7 +314,7 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
                 const auto target_slice = subresource / target_mips;
                 const auto target_mip = subresource % target_mips;
                 const auto source_mip = target_mip + source_mip_base;
-                const auto source_index = target_slice * spec.mips + source_mip;
+                const auto source_index = target_slice * spec.mip_count + source_mip;
                 const auto &source = package.subresources[source_index];
                 if (source.array_slice != target_slice ||
                     source.mip_level != source_mip ||
@@ -369,7 +339,7 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
             const auto target_slice = subresource / target_mips;
             const auto target_mip = subresource % target_mips;
             const auto source_mip = target_mip + source_mip_base;
-            const auto source_index = target_slice * spec.mips + source_mip;
+            const auto source_index = target_slice * spec.mip_count + source_mip;
             const render_data::TextureSubresourceView *source =
                 &package.subresources[source_index];
             for (UINT row = 0; row < rows[subresource]; ++row)
@@ -406,11 +376,11 @@ Result D3D12Renderer::Impl::CreateEnvironmentTextures()
         return waited;
     for (UINT frame = 0; frame < kFrameCount; ++frame)
     {
-        for (UINT index = 0; index < std::size(specs); ++index)
+        for (UINT index = 0; index < kEnvironmentTextureCount; ++index)
         {
             const auto resource_description = environment_textures[index].resource->GetDesc();
             WriteEnvironmentTextureDescriptor(
-                frame, index, environment_textures[index].resource.Get(), specs[index].format,
+                frame, index, environment_textures[index].resource.Get(), static_cast<DXGI_FORMAT>(environment_texture_descriptions[index].format),
                 resource_description.MipLevels, resource_description.DepthOrArraySize);
         }
         PublishEnvironmentMaterialTextures(frame);

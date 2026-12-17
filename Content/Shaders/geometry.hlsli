@@ -23,10 +23,10 @@ SceneInput LoadGeometryVertex(uint descriptor, uint vertex_id)
 
 uint HsCanonicalPrimitive(GeometryDrawRecord geometry, uint primitive)
 {
-    if ((geometry.Flags & 2u) != 0u)
+    if ((geometry.Flags & HS_GEOMETRY_MESH_ELIGIBLE) != 0u)
         return primitive;
     primitive += geometry.FirstIndex / 3u;
-    if ((geometry.Flags & 64u) != 0u)
+    if ((geometry.Flags & HS_GEOMETRY_RASTER_PRIMITIVE_REMAP) != 0u)
         primitive = GeometryBuffers[NonUniformResourceIndex(1u + geometry.PageSlot * 4u + 3u)].Load(
             geometry.RemapOffset + primitive * 4u);
     return primitive;
@@ -94,7 +94,7 @@ void EmitGeometryMesh(uint3 group_id, uint thread_id, bool shadow, bool evaluate
             (first_ref + thread_id) * 4u);
         const SceneInput input = LoadGeometryVertex(descriptors, unique_vertex);
         SceneOutput output = EvaluateSceneVertex(input, visible, unique_vertex,
-            (record.Flags & 1u) != 0u, evaluate_history && !shadow, PassValue);
+            (record.Flags & HS_GEOMETRY_GPU_SCENE_REFS) != 0u, evaluate_history && !shadow, PassValue);
         if (shadow)
         {
             const float3 shadow_world = HsShadowWorldPosition(output);

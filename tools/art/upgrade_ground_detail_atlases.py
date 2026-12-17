@@ -2,8 +2,11 @@
 
 Run with Blender 5.2:
   blender -b --python tools/art/upgrade_ground_detail_atlases.py -- <ph_cache_dir>
+
+Scan ids come from tools/art/scan_sources.json. tools/art/rebuild_props.py runs this as the last post-process.
 """
 
+import json
 import math
 import pathlib
 import struct
@@ -12,19 +15,13 @@ import zlib
 import bpy
 import numpy as np
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from environment_tables import ATLAS_CELL as CELL, ATLAS_GUTTER as GUTTER, ATLAS_INNER as INNER, atlas_cell
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ENV_TEX = ROOT / "ContentSource" / "Textures" / "Environment"
 TEX_DIR = ENV_TEX / "textures"
-
-SIZE, CELL, GUTTER = 2048, 512, 24
-INNER = CELL - 2 * GUTTER
-
-TILES = (
-    "leaf_green", "clover", "daisy", "buttercup",
-    "violet_upper", "violet_lower", "pollen", "stem",
-    "leaf_ochre", "leaf_brown", "leaf_red", "twig_bark",
-    "fence_wood", "fence_end", "lichen_bark", "leaf_under",
-)
+SCANS = json.loads((ROOT / "tools" / "art" / "scan_sources.json").read_text(encoding="utf-8"))["ground_detail_atlases"]
 
 
 def parse_cache_dir():
@@ -119,8 +116,7 @@ def linear_to_srgb(c):
 
 
 def stamp_cell(atlases, tile_name: str, rgb: np.ndarray, nor_dx: np.ndarray, rgh: np.ndarray, ao: np.ndarray):
-    i = TILES.index(tile_name)
-    by, bx = (i // 4) * CELL, (i % 4) * CELL
+    by, bx = atlas_cell(tile_name)
     bc4 = np.dstack((np.clip(rgb, 0, 1), np.ones((INNER, INNER), dtype=np.float32)))
     sr4 = np.dstack((np.clip(rgh, 0, 1), np.clip(ao, 0, 1), np.zeros((INNER, INNER), dtype=np.float32), np.ones((INNER, INNER), dtype=np.float32)))
     nr3 = np.clip(nor_dx, 0, 1)
@@ -143,9 +139,8 @@ def stamp_cell(atlases, tile_name: str, rgb: np.ndarray, nor_dx: np.ndarray, rgh
 
 
 def copy_cell(atlases, source: str, target: str):
-    si, ti = TILES.index(source), TILES.index(target)
-    sy, sx = (si // 4) * CELL, (si % 4) * CELL
-    ty, tx = (ti // 4) * CELL, (ti % 4) * CELL
+    sy, sx = atlas_cell(source)
+    ty, tx = atlas_cell(target)
     for atlas in atlases.values():
         atlas[ty:ty + CELL, tx:tx + CELL] = atlas[sy:sy + CELL, sx:sx + CELL]
 
@@ -233,7 +228,7 @@ def main():
 
     end_rgb, end_nor, end_rgh, end_ao = make_natural_end_grain(wood_rgb, wood_rgh, wood_ao)
 
-    jute_rgb, jute_nor, jute_rgh, jute_ao = load_scan_tiled(cache / "hessian_230", tile_repeat=0.75)
+    jute_rgb, jute_nor, jute_rgh, jute_ao = load_scan_tiled(cache / SCANS["jute"], tile_repeat=0.75)
     jute_lin = srgb_to_linear(jute_rgb) * np.array([1.05, 0.94, 0.78], dtype=np.float32)
     jute_lum = 0.2126 * jute_lin[..., 0] + 0.7152 * jute_lin[..., 1] + 0.0722 * jute_lin[..., 2]
     jute_med = float(np.median(jute_lum))
@@ -245,10 +240,11 @@ def main():
     jute_nvec /= np.maximum(np.linalg.norm(jute_nvec, axis=-1, keepdims=True), 1e-6)
     jute_nor = jute_nvec * 0.5 + 0.5
 
-    reed_raw_d = load_rgba_topdown(cache / "reed_roof_03" / "Diffuse.png", 1024)[280:620, :, :3]
-    reed_raw_n = load_rgba_topdown(cache / "reed_roof_03" / "nor_gl.png", 1024)[280:620, :, :3]
-    reed_raw_r = load_rgba_topdown(cache / "reed_roof_03" / "Rough.png", 1024)[280:620, :, 0]
-    reed_raw_a = load_rgba_topdown(cache / "reed_roof_03" / "AO.png", 1024)[280:620, :, 0]
+    reed = cache / SCANS["reed"]
+    reed_raw_d = load_rgba_topdown(reed / "Diffuse.png", 1024)[280:620, :, :3]
+    reed_raw_n = load_rgba_topdown(reed / "nor_gl.png", 1024)[280:620, :, :3]
+    reed_raw_r = load_rgba_topdown(reed / "Rough.png", 1024)[280:620, :, 0]
+    reed_raw_a = load_rgba_topdown(reed / "AO.png", 1024)[280:620, :, 0]
     reed_n_flip = reed_raw_n[::-1].copy()
     reed_n_flip[..., 1] = 1.0 - reed_n_flip[..., 1]
     tile_d = np.concatenate([reed_raw_d, reed_raw_d[::-1]], axis=0)
@@ -265,11 +261,11 @@ def main():
     reed_lin = srgb_to_linear(reed_rgb) * np.array([0.82, 0.70, 0.52], dtype=np.float32)
     reed_rgb = linear_to_srgb(np.clip(reed_lin, 0.0, 1.0))
 
-    rock_rgb, rock_nor, rock_rgh, rock_ao = load_scan_tiled(cache / "rock_08", tile_repeat=1.2)
+    rock_rgb, rock_nor, rock_rgh, rock_ao = load_scan_tiled(cache / SCANS["stone"], tile_repeat=1.2)
     rock_lin = srgb_to_linear(rock_rgb) * np.array([0.74, 0.76, 0.74], dtype=np.float32)
     rock_rgb = linear_to_srgb(np.clip(rock_lin, 0.0, 1.0))
 
-    leaves_rgb, leaves_nor, leaves_rgh, leaves_ao = load_scan_tiled(cache / "forest_leaves_02", tile_repeat=1.4)
+    leaves_rgb, leaves_nor, leaves_rgh, leaves_ao = load_scan_tiled(cache / SCANS["leaf_litter"], tile_repeat=1.4)
     litter_lin = srgb_to_linear(leaves_rgb)
     litter_lin = 0.4 * litter_lin + 0.6 * (litter_lin @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32))[..., None]
     ochre_lin = litter_lin * np.array([0.66, 0.54, 0.37], dtype=np.float32)

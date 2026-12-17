@@ -138,7 +138,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         config.monster_preview_asset != kNoConfigIndex || config.boss_vfx_capture != kNoConfigIndex ||
         config.boss_phase2_capture || config.slime_family_preview_count || config.environment_preview ||
         config.character_preview || config.vfx_showcase || config.skill_vfx_capture != kNoConfigIndex ||
-        config.preview_camera_override ||
+        config.preview_camera || !config.capture_plan.empty() ||
         !config.timeline_actions.empty())
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
             "Smoke, preview, replay, recording, and capture modes require a development executable.")};
@@ -307,7 +307,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     const auto initial_settings = PrepareStartupGraphicsSettings(requested_settings, config);
 #endif
     const bool mute_audio = config.mute_audio || capture_diagnostics || config.environment_preview ||
-        config.character_preview || config.vfx_showcase || config.preview_camera_override
+        config.character_preview || config.vfx_showcase || config.preview_camera
 #if defined(HS_DEVELOPMENT_TOOLS)
         || config.test_room
 #endif

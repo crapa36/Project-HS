@@ -114,8 +114,8 @@ Result D3D12Renderer::Impl::PrepareGeometryPageUpload(
     }
     std::array<std::uint64_t, 4> upload_offsets{};
     std::uint64_t upload_size{};
-    const bool monster_slot = (page_slot >= kMonsterGeometryPage && page_slot < kProjectileGeometryPage) ||
-        (page_slot >= kMonsterReducedGeometryPage && page_slot < kMonsterReducedGeometryPage + 12u);
+    const auto range = GeometryPageRangeOf(page_slot);
+    const bool monster_slot = range == GeometryPageRange::Monster || range == GeometryPageRange::MonsterReduced;
     const bool raster_suffix = monster_slot &&
         (metadata.flags & render_data::kGeometryFlagSkinned) != 0;
     const std::array<std::uint64_t, 4> sizes{bytes[0].size(),
@@ -222,23 +222,36 @@ Result D3D12Renderer::Impl::CreateGeometryPage(
     return Result::Success();
 }
 
+const GeometryPageGpu *D3D12Renderer::Impl::GeometryPageAt(std::uint32_t page_slot) const noexcept
+{
+    switch (GeometryPageRangeOf(page_slot))
+    {
+    case GeometryPageRange::Environment: return &environment_meshes[page_slot];
+    case GeometryPageRange::Archer: return &archer_geometry;
+    case GeometryPageRange::Monster: return &monster_assets[page_slot - kMonsterGeometryPage];
+    case GeometryPageRange::Projectile: return &gel_projectile_geometry;
+    case GeometryPageRange::Procedural: return &procedural_geometry;
+    case GeometryPageRange::MonsterReduced:
+    {
+        const auto reduced = page_slot - kMonsterReducedGeometryPage;
+        return &monster_reduced_geometry[reduced / 2u][reduced % 2u];
+    }
+    case GeometryPageRange::Cluster: return FindClusterGeometryPage(page_slot);
+    }
+    return nullptr;
+}
+
 const GeometryPageGpu *D3D12Renderer::Impl::FindGeometryPage(std::uint32_t page_slot) const noexcept
 {
-    if (page_slot >= kMonsterReducedGeometryPage + 12u) return FindClusterGeometryPage(page_slot);
+    const auto *page = GeometryPageAt(page_slot);
+    return page && page->storage.resource ? page : nullptr;
+}
+
+const GeometryPageGpu *D3D12Renderer::Impl::FindGeometryPageOrFallback(std::uint32_t page_slot) const noexcept
+{
     for (std::uint32_t attempt = 0; attempt < kGeometryPageCapacity; ++attempt)
     {
-        const GeometryPageGpu *page{};
-        if (page_slot < environment_meshes.size()) page = &environment_meshes[page_slot];
-        else if (page_slot == kArcherGeometryPage) page = &archer_geometry;
-        else if (page_slot >= kMonsterGeometryPage && page_slot < kProjectileGeometryPage)
-            page = &monster_assets[page_slot - kMonsterGeometryPage];
-        else if (page_slot == kProjectileGeometryPage) page = &gel_projectile_geometry;
-        else if (page_slot == kProceduralGeometryPage) page = &procedural_geometry;
-        else if (page_slot >= kMonsterReducedGeometryPage && page_slot < kMonsterReducedGeometryPage + 12u)
-        {
-            const auto reduced = page_slot - kMonsterReducedGeometryPage;
-            page = &monster_reduced_geometry[reduced / 2u][reduced % 2u];
-        }
+        const auto *page = GeometryPageAt(page_slot);
         if (!page) return nullptr;
         if (page->storage.resource) return page;
         if (page->fallback_page_slot >= kGeometryPageCapacity ||
@@ -257,7 +270,7 @@ void D3D12Renderer::Impl::WriteGeometryPageDescriptors(std::uint32_t frame_slot)
         frame_slot * kTextureDescriptorCount + kGeometryDescriptorOffset + 1) * srv_stride;
     for (std::uint32_t slot = 0; slot < kGeometryPageCapacity; ++slot)
     {
-        const auto *page = FindGeometryPage(slot);
+        const auto *page = FindGeometryPageOrFallback(slot);
         auto *resource = page ? page->storage.resource.Get() : nullptr;
         auto &cached = bank.pages[slot];
         const auto resolved_slot = page ? page->page_slot : UINT32_MAX;

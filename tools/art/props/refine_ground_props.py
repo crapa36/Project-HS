@@ -1,4 +1,4 @@
-"""Strip the moss from the Blender ground-detail props in environment_meshes.json.
+"""Strip the moss from the Blender ground-detail props in their mesh sources.
 
 - fallen_log (17): removes the moss cushions, paints the moss-cell top strip as
   bark, drops the upright root, shortens the others to uneven lengths, gives stub
@@ -10,24 +10,23 @@
 - twig_cluster (5): moves the lichen twig onto the bark cell.
 
 Run from the repository root with NumPy. Refined meshes have no moss or lichen
-faces, so rerunning leaves the file unchanged.
+faces, so rerunning leaves the files unchanged.
 """
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mesh_indexing import index_mesh
+from environment_mesh_source import index_mesh, read_mesh, write_mesh
+from environment_tables import ATLAS_GRID, ATLAS_INNER, ATLAS_SIZE, atlas_grid, atlas_origin_uv
 
-MESHES = Path(__file__).resolve().parents[3] / 'ContentSource/Models/Environment/environment_meshes.json'
-CELL = 464.0 / 2048.0
-BARK_ORIGIN = np.array([1560.0, 1048.0]) / 2048.0
-MOSS_ORIGIN = np.array([536.0, 1048.0]) / 2048.0
-STONE_ORIGIN = np.array([24.0, 1048.0]) / 2048.0
-LICHEN_ORIGIN = np.array([1048.0, 1560.0]) / 2048.0
-BARK, MOSS, LICHEN = (3, 2), (1, 2), (2, 3)
+CELL = ATLAS_INNER / ATLAS_SIZE
+BARK_ORIGIN = np.array(atlas_origin_uv('twig_bark'))
+MOSS_ORIGIN = np.array(atlas_origin_uv('leaf_brown'))
+STONE_ORIGIN = np.array(atlas_origin_uv('leaf_ochre'))
+LICHEN_ORIGIN = np.array(atlas_origin_uv('lichen_bark'))
+BARK, MOSS, LICHEN = atlas_grid('twig_bark'), atlas_grid('leaf_brown'), atlas_grid('lichen_bark')
 SINK = 0.04
 ROOT_SCALE = (0.62, 0.85, 0.48, 0.75)
 BRANCH_SCALE = 0.75
@@ -48,7 +47,7 @@ def components(position):
 
 
 def cell_faces(corners, cell):
-    return np.all(np.floor(corners[:, :, 6:8].mean(axis=1) * 4).astype(int) == cell, axis=1)
+    return np.all(np.floor(corners[:, :, 6:8].mean(axis=1) * ATLAS_GRID).astype(int) == cell, axis=1)
 
 
 def moss_faces(corners):
@@ -61,7 +60,7 @@ def remap_cell(mesh, cell, source, target):
     if not faces.any():
         return None
     corners[faces, :, 6:8] += target - source
-    return index_mesh({'name': mesh['name'], 'vertices': corners.reshape(-1, 13).tolist()})
+    return index_mesh({'vertices': corners.reshape(-1, 13).tolist()})
 
 
 def refine_rock(mesh):
@@ -72,7 +71,7 @@ def refine_rock(mesh):
     part = components(corners[:, :, :3])
     rock = part == part[corners[:, :, 1].min(axis=1).argmin()]
     corners[rock & moss, :, 6:8] += STONE_ORIGIN - MOSS_ORIGIN
-    return index_mesh({'name': mesh['name'], 'vertices': corners[rock].reshape(-1, 13).tolist()})
+    return index_mesh({'vertices': corners[rock].reshape(-1, 13).tolist()})
 
 
 def refine_fallen_log(mesh):
@@ -108,7 +107,7 @@ def refine_fallen_log(mesh):
         points = block[:, :, :3].reshape(-1, 3)
         stub_axis = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)[2][0]
         stub_length = np.ptp((points - points.mean(axis=0)) @ stub_axis)
-        bark = np.all(np.floor(block[:, :, 6:8].mean(axis=1) * 4).astype(int) == BARK, axis=1)
+        bark = np.all(np.floor(block[:, :, 6:8].mean(axis=1) * ATLAS_GRID).astype(int) == BARK, axis=1)
         local = (block[bark, :, 6:8] - BARK_ORIGIN) / CELL
         local *= np.array([STUB_AROUND, stub_length / trunk_length])
         block[bark, :, 6:8] = BARK_ORIGIN + CELL * local
@@ -132,26 +131,20 @@ def refine_fallen_log(mesh):
     tangent[:, :, 1] -= slope * tangent[:, :, 0]
     tangent -= normal * np.sum(tangent * normal, axis=-1, keepdims=True)
     tangent /= np.linalg.norm(tangent, axis=-1, keepdims=True)
-    return index_mesh({'name': mesh['name'], 'vertices': corners.reshape(-1, 13).tolist()})
+    return index_mesh({'vertices': corners.reshape(-1, 13).tolist()})
 
 
-document = json.loads(MESHES.read_text(encoding='utf-8'))
-changed = False
-for index, mesh in enumerate(document['meshes']):
-    base = mesh['name'].split('_lod')[0]
+for base in ('fallen_log', 'log_rotten', 'rock_mossy', 'twig_cluster'):
+    lods = read_mesh(base)
     if base == 'fallen_log':
-        refined = refine_fallen_log(mesh)
+        refined = [refine_fallen_log(mesh) for mesh in lods]
     elif base == 'log_rotten':
-        refined = remap_cell(mesh, MOSS, MOSS_ORIGIN, BARK_ORIGIN)
+        refined = [remap_cell(mesh, MOSS, MOSS_ORIGIN, BARK_ORIGIN) for mesh in lods]
     elif base == 'rock_mossy':
-        refined = refine_rock(mesh)
-    elif base == 'twig_cluster':
-        refined = remap_cell(mesh, LICHEN, LICHEN_ORIGIN, BARK_ORIGIN)
+        refined = [refine_rock(mesh) for mesh in lods]
     else:
-        continue
-    if refined is not None:
-        document['meshes'][index] = refined
-        changed = True
-        print(mesh['name'], len(mesh['indices']) // 3, '->', len(refined['indices']) // 3)
-if changed:
-    MESHES.write_text(json.dumps(document, separators=(',', ':')), encoding='utf-8')
+        refined = [remap_cell(mesh, LICHEN, LICHEN_ORIGIN, BARK_ORIGIN) for mesh in lods]
+    if any(mesh is not None for mesh in refined):
+        write_mesh(base, [new or old for new, old in zip(refined, lods)])
+        print(base, [len(mesh['indices']) // 3 for mesh in lods], '->',
+              [len((new or old)['indices']) // 3 for new, old in zip(refined, lods)])

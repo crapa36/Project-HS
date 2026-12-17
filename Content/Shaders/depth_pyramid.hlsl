@@ -1,12 +1,8 @@
+#include "frame_constants_fields.hlsli"
+
 cbuffer FrameConstants : register(b0)
 {
-    float4x4 ViewProjection;
-    float4x4 PreviousViewProjection;
-    float4 TemporalOptions;
-    float4 CameraTime;
-    float4 LightDirectionIntensity;
-    float4 LightColor;
-    float4 ScreenSize;
+    HS_FRAME_CONSTANTS_VIEW
 };
 
 cbuffer PyramidConstants : register(b1)

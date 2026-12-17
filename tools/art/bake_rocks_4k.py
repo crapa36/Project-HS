@@ -3,8 +3,11 @@
 Run with Blender 5.2:
   blender -b ContentSource/Models/Environment/project_hs_environment_v9_baked.blend \
       --python tools/art/bake_rocks_4k.py -- <ph_cache_dir>
+
+Scan ids come from tools/art/scan_sources.json.
 """
 
+import json
 import os
 import pathlib
 import struct
@@ -18,11 +21,12 @@ ENV_TEX = ROOT / "ContentSource" / "Textures" / "Environment"
 BAKED_DIR = ENV_TEX / "baked"
 TEX_DIR = ENV_TEX / "textures"
 
+SCANS = json.loads((ROOT / "tools" / "art" / "scan_sources.json").read_text(encoding="utf-8"))["rocks"]
 ROCK_SCANS = [
-    ("rock_0", "rock_boulder_cracked", 1.35, 1.0, (0.42, (0.92, 0.94, 0.98))),
-    ("rock_1", "rock_boulder_dry", 1.35, 1.0, None),
-    ("rock_2", "lichen_rock", 1.45, 1.0, None),
-    ("rock_3", "rock_08", 1.45, 1.0, None),
+    ("rock_0", 1.35, 1.0, (0.42, (0.92, 0.94, 0.98))),
+    ("rock_1", 1.35, 1.0, None),
+    ("rock_2", 1.45, 1.0, None),
+    ("rock_3", 1.45, 1.0, None),
 ]
 EDGE = 4096
 TILE_METER = 1.6
@@ -342,11 +346,11 @@ def main():
 
     mesh_rock_preview_saved = False
 
-    for obj_name, scan_id, freq_scale, nor_str, granite_tint in ROCK_SCANS:
+    for obj_name, freq_scale, nor_str, granite_tint in ROCK_SCANS:
         obj = bpy.data.objects.get(obj_name)
         if obj is None:
             raise RuntimeError(f"Missing rock object {obj_name} in blend")
-        scan_dir = cache / scan_id
+        scan_dir = cache / SCANS[obj_name]
         for m in ("Diffuse.png", "nor_gl.png", "Rough.png", "AO.png"):
             if not (scan_dir / m).exists():
                 raise RuntimeError(f"Missing scan map: {scan_dir / m}")

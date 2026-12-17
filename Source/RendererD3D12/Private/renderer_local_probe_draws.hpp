@@ -1,6 +1,6 @@
 #pragma once
 
-#include <hs/render_data/render_snapshot_values.hpp>
+#include <hs/render_data/material_schema.hpp>
 
 #include <algorithm>
 #include <array>
@@ -67,7 +67,7 @@ struct LocalProbeFrustum
     double radius = std::hypot(double(local[0]) * scale[0], double(local[1]) * scale[1],
                               double(local[2]) * scale[2]) + double(local[3]) * maximum_scale;
     // BendGrass's fixed world-space wind is bounded even at capture time zero.
-    if (HasEnvironmentWind(source.mesh, source.environment_variant)) radius += std::hypot(0.035, 0.035 * 0.7);
+    if (render_data::HasEnvironmentWind(source.mesh, source.environment_variant)) radius += std::hypot(0.035, 0.035 * 0.7);
     const double magnitude = std::max({1.0, std::abs(result.center[0]), std::abs(result.center[1]),
                                        std::abs(result.center[2]), radius});
     // Cover CPU/GPU float transform and clip-plane rounding at raster edges.

@@ -1,0 +1,27 @@
+{
+  "provider": "Poly Haven",
+  "page": "https://polyhaven.com/a/<id>",
+  "license": "CC0-1.0",
+  "resolution": "2k",
+  "cache_layout": "<scan_cache>/<id>/{Diffuse,nor_gl,Rough,AO}.png",
+  "rocks": {
+    "rock_0": "rock_boulder_cracked",
+    "rock_1": "rock_boulder_dry",
+    "rock_2": "lichen_rock",
+    "rock_3": "rock_08"
+  },
+  "ground_detail_atlases": {
+    "jute": "hessian_230",
+    "reed": "reed_roof_03",
+    "stone": "rock_08",
+    "leaf_litter": "forest_leaves_02"
+  },
+  "wood_and_bark": {
+    "planks": "rough_wood",
+    "oak_bark": "jolcham_oak_bark_01",
+    "zelkova_bark": "japanese_zelkova_bark"
+  },
+  "foliage": {
+    "leaf_micro": "forest_leaves_02"
+  }
+}

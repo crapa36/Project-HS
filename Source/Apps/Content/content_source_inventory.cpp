@@ -174,9 +174,15 @@ std::uint64_t ScanSourceIdentity(bool include_presentation,
                               monster_textures / "RAM_TEX.png");
 
     const auto environment_root = std::filesystem::path(paths::GameData()).parent_path() / "Textures/Environment";
-    append_asset("environment/meshes", environment_root.parent_path().parent_path() / "Models/Environment/environment_meshes.json");
-    append_asset("environment/meadow-surface", environment_root.parent_path().parent_path() / "Models/Environment/meadow_surface.json");
-    append_asset("environment/meadow-meshes", environment_root.parent_path().parent_path() / "Models/Environment/meadow_surface_meshes.json");
+    const auto model_root = environment_root.parent_path().parent_path() / "Models/Environment";
+    append_asset("environment/meadow-surface", model_root / "meadow_surface.json");
+    std::vector<std::filesystem::path> mesh_files;
+    for (const auto &entry : std::filesystem::directory_iterator(model_root / "Meshes"))
+        if (entry.is_regular_file() && entry.path().extension() == ".hsmesh")
+            mesh_files.push_back(entry.path());
+    std::ranges::sort(mesh_files);
+    for (const auto &path : mesh_files)
+        append_asset("environment/meshes/" + path.stem().string(), path);
     std::vector<std::filesystem::path> environment_files;
     for (const auto &entry : std::filesystem::recursive_directory_iterator(environment_root))
         if (entry.is_regular_file() && (entry.path().extension() == ".png" || entry.path().extension() == ".json"))

@@ -9,7 +9,9 @@ Runtime JSON uses indexed triangle lists in (x,z,-y), with UV V flipped before t
 import argparse, hashlib, json, math, random, struct, sys, zlib
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_indexing import index_mesh
+from environment_mesh_source import group_lods, index_mesh, write_mesh
+from environment_tables import (ATLAS_CELL as CELL, ATLAS_GUTTER as GUTTER, ATLAS_INNER, ATLAS_RECTS,
+                                ATLAS_REGIONS, ATLAS_SIZE as SIZE, atlas_cell)
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -32,10 +34,7 @@ if __name__ == "__main__":
     (OUT / "FBXTextures").mkdir(exist_ok=True)
 NAMES = ("flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
          "ground_leaves", "twig_cluster", "fence_short")
-TILES = ("leaf_green", "clover", "daisy", "buttercup", "violet_upper", "violet_lower",
-         "pollen", "stem", "leaf_ochre", "leaf_brown", "leaf_red", "twig_bark",
-         "fence_wood", "fence_end", "lichen_bark", "leaf_under")
-SIZE, CELL, GUTTER = 2048, 512, 24
+TILES = tuple(ATLAS_RECTS)
 ATLAS_NAMES = {"basecolor": "ground_detail_basecolor.png",
                "surface": "ground_detail_surface_ra.png", "normal": "ground_detail_normal.png"}
 
@@ -103,7 +102,7 @@ def atlas():
     sampled_bark = bark[np.linspace(0, bark.shape[0]-1, n).astype(int)[:, None],
                         np.linspace(0, bark.shape[1]-1, n).astype(int)[None, :]]
     provenance = {"source": "textures/mesh_bark_basecolor.png", "sha256": hashlib.sha256((TEX/"mesh_bark_basecolor.png").read_bytes()).hexdigest()}
-    for i, name in enumerate(TILES):
+    for name in TILES:
         noise = rng.normal(0, .009, (n,n))
         broad = .025*np.sin(xx*19 + np.sin(yy*9)) + .013*np.cos(yy*31 + xx*8)
         center = np.exp(-x*x*55)
@@ -197,7 +196,7 @@ def atlas():
         data = {"basecolor":np.dstack((np.clip(rgb,0,1), np.ones_like(xx))),
                 "surface":np.dstack((np.clip(surface_roughness,0,1), np.clip(ao,0,1),np.zeros_like(xx),np.ones_like(xx))),
                 "normal":np.dstack((encoded_normal,np.ones_like(xx)))}
-        by, bx = (i//4)*CELL, (i%4)*CELL
+        by, bx = atlas_cell(name)
         for target, role in ((base,"basecolor"),(surf,"surface"),(normal,"normal")):
             rgba = np.rint(np.clip(data[role],0,1)*255).astype(np.uint8)
             target[by:by+CELL,bx:bx+CELL] = np.pad(rgba,((GUTTER,GUTTER),(GUTTER,GUTTER),(0,0)),mode="edge")
@@ -207,17 +206,15 @@ def atlas():
     write_png(OUT/"FBXTextures"/"ground_detail_normal_opengl.png",preview_normal)
     rough_rgba=np.repeat(surf[...,:1],4,axis=2);rough_rgba[...,3]=255
     write_png(OUT/"FBXTextures"/"ground_detail_roughness.png",rough_rgba)
-    report={"size":[SIZE,SIZE],"gutter_px":GUTTER,"opaque_alpha":255,"normal_convention":"Runtime UV V-down; XY=-height image gradients. Blender/FBX +Y copy flips green.",
-            "surface_channels":{"R":"roughness","G":"ambient occlusion","B":"unused zero","A":"opaque 255"},
-            "source_reuse":[provenance,{"source":"ContentSource/Models/Environment/GroundDetail/Wood/source.json","tile":"fence_wood","license":"CC0-1.0"}],"tiles":[{"name":name,"rect_px":[(i%4)*CELL+GUTTER,(i//4)*CELL+GUTTER,CELL-2*GUTTER,CELL-2*GUTTER]} for i,name in enumerate(TILES)]}
-    (OUT/"atlas_regions.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
+    regions_path=ROOT/ATLAS_REGIONS;regions=json.loads(regions_path.read_text(encoding="utf-8"))
+    regions["source_reuse"][0]=provenance
+    regions_path.write_text(json.dumps(regions,indent=2),encoding="utf-8")
 
 
 def atlas_uv(tile, uv):
-    i = TILES.index(tile)
+    x, y = ATLAS_RECTS[tile][:2]
     u, v = uv
-    return (((i%4)*CELL+GUTTER+u*(CELL-2*GUTTER))/SIZE,
-            1-((i//4)*CELL+GUTTER+(1-v)*(CELL-2*GUTTER))/SIZE)
+    return ((x+u*ATLAS_INNER)/SIZE, 1-(y+(1-v)*ATLAS_INNER)/SIZE)
 
 
 class Builder:
@@ -644,20 +641,8 @@ def runtime_records():
 
 def register(records):
     records=[index_mesh(record) for record in records]
-    path=ROOT/"ContentSource/Models/Environment/environment_meshes.json"
-    document=json.loads(path.read_text(encoding="utf-8"))
-    owned={v["name"] for v in records}
-    assert len(owned)==len(records), "Duplicate authored mesh names"
-    base=[x for x in document["meshes"] if x["name"] not in owned]
-    assert len(base)>=42 and len(document)==2
-    replacements={v["name"]:v for v in records}
-    merged=[replacements.pop(x["name"],x) for x in document["meshes"]]
-    merged.extend(replacements.values())
-    assert [x for x in merged if x["name"] not in owned]==base
-    document["meshes"]=merged
-    temporary=path.with_suffix(".json.tmp")
-    temporary.write_text(json.dumps(document,separators=(",",":"),ensure_ascii=False),encoding="utf-8")
-    temporary.replace(path)
+    assert len({v["name"] for v in records})==len(records), "Duplicate authored mesh names"
+    for name,lods in group_lods(records).items():write_mesh(name,lods)
     if OPT.revision == "v001":
         material_path=ROOT/"ContentSource/Materials/ground_detail.json"
         source=json.loads((ROOT/"ContentSource/Materials/trunk_0.json").read_text(encoding="utf-8"))
@@ -671,7 +656,7 @@ def register(records):
         assert len(source["textures"])==3
         material_path.write_text(json.dumps(source,indent=2)+"\n",encoding="utf-8")
         p=PACK/"project_hs_environment_materials_v9_LEAN.json";doc=json.loads(p.read_text(encoding="utf-8"))
-        addition={"id":"mesh_ground_detail","mapping":{"mode":"uv0_atlas","atlas_size":[2048,2048],"gutter_px":GUTTER,"layers":1,"material_index":0,"opaque_geometry_silhouette":True},
+        addition={"id":"mesh_ground_detail","mapping":{"mode":"uv0_atlas","atlas_size":[SIZE,SIZE],"gutter_px":GUTTER,"layers":1,"material_index":0,"opaque_geometry_silhouette":True},
                   "textures":{"base_color":"textures/"+ATLAS_NAMES["basecolor"],"normal":"textures/"+ATLAS_NAMES["normal"],"surface_ra":"textures/"+ATLAS_NAMES["surface"]}}
         previous=[m for m in doc["opaque_mesh"]["materials"] if m["id"]!="mesh_ground_detail"]
         doc["opaque_mesh"]["materials"]=previous+[addition];p.write_text(json.dumps(doc,indent=2)+"\n",encoding="utf-8")
@@ -709,7 +694,6 @@ def finish():
             import shutil
             for name in ("ground_detail_normal_opengl.png", "ground_detail_roughness.png"):
                 shutil.copy2(SOURCE/"FBXTextures"/name, OUT/"FBXTextures"/name)
-            shutil.copy2(SOURCE/"atlas_regions.json", OUT/"atlas_regions.json")
         m=material()
         for ob in bpy.data.collections["COL-ground-detail-assets"].objects:
             ob.data.materials.clear();ob.data.materials.append(m)

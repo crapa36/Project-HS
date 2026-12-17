@@ -272,7 +272,7 @@ bool HsTranslucencyTryTransportSurface(SceneOutput input, bool front, HsSceneGra
 #endif
         return false;
     }
-    if(input.Mesh>=10u && input.Mesh<=12u) HsSlimeInterior(surface,input.WorldPosition,input.InstanceKey.x);
+    if(input.Mesh>=HS_MESH_MONSTER_MELEE && input.Mesh<=HS_MESH_MONSTER_SUICIDE) HsSlimeInterior(surface,input.WorldPosition,input.InstanceKey.x);
     return true;
 }
 
@@ -343,7 +343,7 @@ float HsComponentOpticalPath(SceneOutput input,uint page_slot,float3 transmitted
     float3 axes=HsOpticalAxes(header.x,input.OpticalComponentId-1u);
     if(header.y!=0u)
     {
-        const uint4 clip=MonsterClipMeta[input.Mesh-10u][min(input.AnimationClip,4u)];
+        const uint4 clip=MonsterClipMeta[input.Mesh-HS_MESH_MONSTER_MELEE][min(input.AnimationClip,4u)];
         const float frame=max(0.0,input.AnimationProgress*float(clip.y-1u)-0.5);
         const uint i=(uint)frame;
         const uint first=clip.x/clip.w;

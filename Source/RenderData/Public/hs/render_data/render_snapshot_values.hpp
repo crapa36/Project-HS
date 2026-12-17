@@ -156,13 +156,6 @@ inline constexpr std::uint32_t kGrassVariantCount = 8;
 inline constexpr std::uint32_t kGrassMaterialCount = 4;
 inline constexpr std::uint32_t kGroundDetailVariantCount = 28;
 
-[[nodiscard]] constexpr bool HasEnvironmentWind(RenderMesh mesh, std::uint32_t variant) noexcept
-{
-    return mesh == RenderMesh::Grass ||
-        (mesh == RenderMesh::GroundDetail && (variant <= 3u || variant == 7u));
-}
-
-
 struct RenderInstance
 {
     Float3 position{};

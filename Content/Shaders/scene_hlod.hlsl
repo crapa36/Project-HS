@@ -1,6 +1,9 @@
 // Scene-object SHL1 selection. Geometry storage and native records belong to
 // the existing renderer page stream; this service owns only cut metadata.
+#include "render_binding_contract.hlsli"
+#include "gpu_scene_abi.hlsli"
 #include "scene_hlod_abi.hlsli"
+#include "streaming_priority.hlsli"
 struct HlodView
 {
     float4 OriginNear, Forward;
@@ -31,13 +34,11 @@ struct ProxyBinding
     uint InstanceSlot, InstanceGeneration, VisibleRef, Reserved;
 };
 struct HlodBucket { uint FirstCommand, CommandCount, MaterialWord, Reserved; };
-struct StaticRef { uint InstanceSlot, MeshFlags; float LodThreshold; uint InstanceGeneration; };
 HS_HLOD_DECLARE_CONSTANTS
 HS_HLOD_SRVS(HS_HLOD_SRV)
 HS_HLOD_UAVS(HS_HLOD_UAV)
 static const uint Invalid = 0xffffffffu;
 static const uint FaultIdentity = 1u, FaultTables = 2u, FaultRecord = 4u, FaultCapacity = 8u;
-static const uint GeometrySceneRefs = 1u, GeometryMesh = 2u, GeometryStatic = 4u;
 
 uint Thread(uint3 id) { return id.x + id.y * (65535u * 64u); }
 bool Range(uint first, uint count, uint size) { return first <= size && count <= size - first; }
@@ -110,14 +111,14 @@ bool NativeRange(uint proxy, out bool resident)
     const uint address = b.RecordId * 64u;
     const uint4 r0 = GeometryRecords.Load4(address), r1 = GeometryRecords.Load4(address + 16u);
     const uint4 r2 = GeometryRecords.Load4(address + 32u), r3 = GeometryRecords.Load4(address + 48u);
-    const StaticRef ref = ProxyRefs[b.VisibleRef];
+    const StaticDrawRef ref = ProxyRefs[b.VisibleRef];
     const HlodBucket bucket = Buckets[b.Bucket];
     if (r0.x != b.PhysicalPage || r0.y != p.FirstIndex || r0.z != p.IndexCount ||
         r0.w != p.FirstMeshlet || r1.x != p.MeshletCount || r1.y != b.VisibleRef || r1.z != 1u ||
-        (r1.w & (GeometrySceneRefs | GeometryStatic)) != (GeometrySceneRefs | GeometryStatic) ||
-        r2.z != b.PageVersion || (r3.x & 255u) != p.MeshSemantic ||
-        ref.InstanceSlot != b.InstanceSlot || ref.InstanceGeneration != b.InstanceGeneration ||
-        (ref.MeshFlags & 255u) != p.MeshSemantic || !isfinite(ref.LodThreshold) ||
+        (r1.w & (HS_GEOMETRY_GPU_SCENE_REFS | HS_GEOMETRY_STATIC_INSTANCES)) != (HS_GEOMETRY_GPU_SCENE_REFS | HS_GEOMETRY_STATIC_INSTANCES) ||
+        r2.z != b.PageVersion || (r3.x & HS_GEOMETRY_MESH_ID_MASK) != p.MeshSemantic ||
+        ref.InstanceIndex != b.InstanceSlot || ref.InstanceGeneration != b.InstanceGeneration ||
+        HS_INSTANCE_MESH_ID(ref.MeshFlags) != p.MeshSemantic || !isfinite(ref.LodThreshold) ||
         !Range(bucket.FirstCommand, bucket.CommandCount, Limits.z) ||
         b.CommandOrdinal < bucket.FirstCommand || b.CommandOrdinal - bucket.FirstCommand >= bucket.CommandCount)
     { Fault(FaultRecord); return false; }
@@ -183,8 +184,8 @@ uint Eligible(uint id, HlodGroup group)
             for (uint p = group.FirstProxy; p < group.FirstProxy + group.ProxyCount; ++p)
             {
                 uint ignored;
-                const float priority = max(saturate(error / max(Views[view].ErrorPolicy.y, 1.0e-6)), 1.0e-6);
-                InterlockedMax(PageDemand[Proxies[p].LogicalPage], asuint(priority), ignored);
+                InterlockedMax(PageDemand[Proxies[p].LogicalPage], HsEncodeStreamingPriority(HS_STREAMING_PRIORITY_HLOD,
+                    error / max(Views[view].ErrorPolicy.y, HS_STREAMING_PRIORITY_HLOD_FLOOR)), ignored);
             }
         }
     }
@@ -282,7 +283,7 @@ void EmitCS(uint3 dispatch : SV_DispatchThreadID)
         const uint indexed = (view * Limits.z + b.CommandOrdinal) * 24u;
         IndexedCommands.Store4(indexed, uint4(pass, active ? p.IndexCount : 0u, active ? 1u : 0u, 0u));
         IndexedCommands.Store2(indexed + 16u, 0u);
-        const bool mesh = active && (flags & GeometryMesh) != 0u;
+        const bool mesh = active && (flags & HS_GEOMETRY_MESH_ELIGIBLE) != 0u;
         const uint x = mesh ? min(p.MeshletCount, 65535u) : 0u;
         const uint y = mesh ? (p.MeshletCount + 65534u) / 65535u : 1u;
         if (mesh && x * y > (1u << 22u)) { Fault(FaultCapacity); return; }

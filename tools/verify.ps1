@@ -14,7 +14,6 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 if ($All) { $Workflow = 'verify' }
 $preset = if ($Workflow -eq 'verify-core') { 'msvc-core' } else { 'msvc-debug' }
-$configurePreset = if ($Workflow -eq 'verify-core') { 'msvc-core' } else { 'verify' }
 $buildRoot = Join-Path $repoRoot "Build/$preset"
 $exitCode = 1
 $failure = $null
@@ -69,7 +68,7 @@ try {
     Start-VerificationPhase 'configure'
     # CMake owns cache/preset reconciliation and buildsystem regeneration.
     $ErrorActionPreference = 'Continue'
-    & $cmake --preset $configurePreset 2>&1 | Write-VerificationOutput
+    & $cmake --preset $preset 2>&1 | Write-VerificationOutput
     Assert-NativeSuccess 'CMake configuration failed.'
     $ErrorActionPreference = 'Stop'
     Start-VerificationPhase 'selection'

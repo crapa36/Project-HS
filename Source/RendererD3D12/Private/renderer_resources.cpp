@@ -843,7 +843,7 @@ Result D3D12Renderer::Impl::CreateGpuData()
     };
     if (auto created = CreateProceduralGeometry(command_list.Get(), geometry_uploads); !created)
         return created;
-    std::array<std::vector<std::array<float, 3>>, kMonsterReducedGeometryPage + 12> optical_ratios;
+    std::array<std::vector<std::array<float, 3>>, kClusterGeometryPageBegin> optical_ratios;
     const auto collect_optics = [&](std::uint32_t page_slot, const PreparedGeometryUpload &prepared) {
         auto &axes = optical_ratios[page_slot];
         if (prepared.descriptor)

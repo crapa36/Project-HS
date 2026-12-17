@@ -764,6 +764,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #endif
 #ifdef HS_DEVELOPMENT_TOOLS
     bool smoke_finished{};
+    std::size_t capture_view{};
 #endif
     bool resized{};
     bool vfx_showcase_injected{};
@@ -1980,11 +1981,14 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 camera.distance = subject.capture_distance;
                 camera.yaw_degrees = 180.0f; camera.pitch_degrees = 25.0f;
             }
-            camera = runtime_detail::PreviewScene::Camera(config, preview_edit, camera);
+            const auto *preview_camera = capture_view < config.capture_plan.size()
+                ? &config.capture_plan[capture_view].camera
+                : config.preview_camera ? &*config.preview_camera : nullptr;
+            camera = runtime_detail::PreviewScene::Camera(config, preview_camera, preview_edit, camera);
 #endif
             const auto *displayed_ui =
 #if defined(HS_DEVELOPMENT_TOOLS)
-                asset_test_room || config.preview_camera_override ? nullptr :
+                asset_test_room || preview_camera ? nullptr :
 #endif
                 snapshots.ui_frame.get();
             RenderPackage render_input{
@@ -2068,6 +2072,13 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 if (auto captured_room = renderer.Capture({.path = artifact_directory /
                         std::format("test-room-{}-{:05}.png", room_capture_session, ++room_capture_index)}); !captured_room)
                 { record_thread_failure(captured_room); break; }
+            }
+            if (capture_view < config.capture_plan.size() &&
+                source_snapshot_tick >= config.capture_plan[capture_view].tick)
+            {
+                const auto &view = config.capture_plan[capture_view++];
+                if (auto captured = renderer.Capture({.path = artifact_directory / (view.name + ".png")}); !captured)
+                { record_thread_failure(captured); break; }
             }
 #endif
             if (native_world.sequence != 0 && !receipts.native_batch_accepted)

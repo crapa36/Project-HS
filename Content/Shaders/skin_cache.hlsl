@@ -54,7 +54,7 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
     const uint4 tangent_bits = SkinSource.Load4(base + 56);
     float3 tangent = asfloat(tangent_bits.xyz);
 
-    if (mesh == 0u)
+    if (mesh == HS_MESH_ARCHER)
     {
         const float3x4 skin = BlendSkinMatrices(0u, bone_indices, bone_weights);
         position = mul(skin, float4(position, 1.0));
@@ -69,9 +69,9 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
         normal = normalize(mul(cofactor, normal) * (determinant < 0.0 ? -1.0 : 1.0));
         tangent = normalize(mul((float3x3)skin, tangent));
     }
-    else if (mesh >= 10u && mesh <= 15u)
+    else if (mesh >= HS_MESH_MONSTER_MELEE && mesh <= HS_MESH_BOSS_FINAL)
     {
-        const uint asset = mesh - 10u;
+        const uint asset = mesh - HS_MESH_MONSTER_MELEE;
         const uint4 clip_meta = MonsterClipMeta[asset][min(clip, 4u)];
         const float normalized_time = saturate(asfloat(SceneDrawMaterial));
         const float frame_position =
@@ -102,7 +102,7 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
         normal = normalize(mul(cofactor, normal) * (determinant < 0.0 ? -1.0 : 1.0));
         tangent = normalize(mul(linear_skin, tangent));
 
-        if (mesh == 12u && clip == 2u)
+        if (mesh == HS_MESH_MONSTER_SUICIDE && clip == HS_CHARACTER_CLIP_DRAW)
         {
             const float progress = normalized_time;
             const float phase = progress * 48.0;

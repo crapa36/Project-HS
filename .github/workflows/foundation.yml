@@ -53,7 +53,7 @@ jobs:
       # cooker or a GPU. This supplements, and does not replace, native verify.
       - name: Configure runtime compilation
         shell: pwsh
-        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+        run: ./Tools/cmake.ps1 --preset msvc-debug -DHS_BUILD_CONTENT_TOOLS=OFF -DHS_BUILD_TESTS=OFF -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
       - name: Compile runtime and renderer
         shell: pwsh
         run: ./Tools/cmake.ps1 --build Build/msvc-debug --target hs_runtime hs_renderer_d3d12 --parallel 4

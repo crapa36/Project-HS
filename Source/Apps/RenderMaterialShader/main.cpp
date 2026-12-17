@@ -75,9 +75,10 @@ void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_r
         "Content/Shaders/volumetric_sampling.hlsli", "Content/Shaders/volumetrics_abi.hlsli",
         "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/scene_hlod_abi.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
         "Content/Shaders/shadow_filter.hlsli", "Content/Shaders/environment_wind.hlsli",
-        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/contact_map.hlsli",
-        "Content/Shaders/frame_constants.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
-        "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli"})
+        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/environment_vertex.hlsli", "Content/Shaders/contact_map.hlsli",
+        "Content/Shaders/frame_constants.hlsli", "Content/Shaders/frame_constants_fields.hlsli", "Content/Shaders/gpu_scene_abi.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
+        "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli",
+        "Content/Shaders/ground_detail_atlas.hlsli"})
         if(std::ranges::none_of(spec.inputs,[&](const auto &input) { return input.logical_id==relative; }))
             spec.inputs.push_back(ap::HashInput(relative,source_root/relative));
 }
@@ -220,6 +221,7 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
     {
         for (const auto *relative : {"Content/Shaders/screen_reflections.hlsl",
                                      "Content/Shaders/screen_reflections_abi.hlsli",
+                                     "Content/Shaders/frame_constants_fields.hlsli",
                                      "Content/Shaders/screen_reflection_confidence.hlsli",
                                      "Content/Shaders/bsdf_metallic_roughness.hlsli",
                                      "Content/Shaders/bsdf_layers.hlsli",

@@ -5,11 +5,11 @@ Authored in Blender 5.2.2 LTS for Project HS. No downloaded assets or paid gener
 ## Deliverables and runtime contract
 
 - Seven archetypes, each with LOD0/LOD1/LOD2 at metre-scale ground pivots: flower_daisy, flower_buttercup, flower_violet, clover_patch, ground_leaves, twig_cluster, fence_short.
-- Native environment_meshes.json contains the original 42 records unchanged and 21 appended records.
+- Each archetype is one native source holding its three LODs, `ContentSource/Models/Environment/Meshes/<name>.hsmesh`.
 - Native coordinates use the proper rotation (x,z,-y). Runtime UV V is flipped before tangent calculation; the resulting bitangent sign is retained.
 - All triangles use material_index 0, renderer material ordinal 15, texture layer 0. One opaque ground_detail material uses three texture products.
 - Petals, clover and dried leaves have thin closed shells with front/back/edge geometry. There are no rectangular alpha cards.
-- Runtime atlas: 2048x2048, 16 cells, 24-pixel edge dilation in each cell. Basecolor is sRGB RGBA8, surface is linear RGBA8 with roughness R / AO G, normal is linear RGB8.
+- Runtime atlas: 2048x2048 with 24-pixel edge dilation in each cell; `atlas_regions.json` is the only source of the cell layout. Basecolor is sRGB RGBA8, surface is linear RGBA8 with roughness R / AO G, normal is linear RGB8.
 - Blender/FBX/GLB use a separate normal image with green flipped relative to the runtime V-down basis. Roughness export is the exact surface R channel. The canonical runtime surface map retains AO G.
 - The original project bark source is reused only inside the new twig/lichen texture cells; its hash is recorded in atlas_regions.json. Other atlas cells are authored deterministically.
 
@@ -31,8 +31,6 @@ Flower patches contain seven flowers at LOD0; these counts are per patch, not pe
 
 ## Reproduction
 
-Use absolute paths and an isolated Blender batch process:
+    python tools/art/rebuild_props.py --blender <blender.exe> --scan-cache <ph_cache_dir> ground-detail [--revision v002]
 
-    blender.exe --background --factory-startup --python tools/art/create_ground_detail_blender.py -- --root REPOSITORY --stage geometry
-
-Inspect `Build/art/GroundDetail/<revision>/preview/blockout.png`, then run the same command with --stage finish. That authors the atlas, assigns materials, writes the native JSON/material/manifest additions, exports FBX/GLB, saves the packed .blend and renders previews. Run --stage verify for FBX/GLB round trips. A fresh Scene remains preserved; only the task's new scene and collections are exported.
+This runs `create_ground_detail_blender.py` stages `geometry`, `finish` (authors the atlas, assigns materials, writes the native JSON/material/manifest additions, exports FBX/GLB, saves the packed .blend and renders previews), `verify` (FBX/GLB round trips) and `register`, then every mesh and atlas post-process in order. Review `Build/art/GroundDetail/<revision>/preview/` afterwards. A fresh Scene remains preserved; only the task's new scene and collections are exported.

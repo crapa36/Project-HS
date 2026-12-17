@@ -3,6 +3,9 @@
 #include "renderer_scene_sample.hpp"
 #include "renderer_skin_ranges.hpp"
 
+#include <hs/render_data/gpu_scene_flags.hpp>
+#include <hs/render_data/material_schema.hpp>
+
 #include <DirectXMath.h>
 
 #include <array>
@@ -17,21 +20,16 @@
 namespace hs
 {
 
-struct GpuInstance
+#define HS_GPU_SCENE_NATIVE
+#include "../../../Content/Shaders/gpu_scene_abi.hlsli"
+#undef HS_GPU_SCENE_NATIVE
+
+[[nodiscard]] constexpr std::uint32_t PackGpuInstanceMesh(RenderMesh mesh, std::uint32_t variant) noexcept
 {
-    DirectX::XMFLOAT4 position;
-    DirectX::XMFLOAT4 scale;
-    std::uint32_t color{};
-    std::uint32_t mesh{};
-    float yaw{};
-    float padding{};
-};
-
-static_assert(sizeof(GpuInstance) == 48);
-
-constexpr std::uint32_t kGpuSceneTableMagic = 0x37475348u; // "HSG7"
-// Version 3 records the actual current/previous deformation strides after skin.zw.
-constexpr std::uint32_t kGpuSceneTableVersion = 3;
+    return static_cast<std::uint32_t>(mesh) |
+        (render_data::IsEnvironmentMesh(mesh) ? render_data::kEnvironmentMeshFlag : 0u) |
+        (mesh == RenderMesh::GroundDetail ? variant << kInstanceMeshVariantShift : 0u);
+}
 
 struct GpuSceneTableHeader
 {
@@ -157,21 +155,6 @@ struct GpuSceneSerializedSlot
 [[nodiscard]] GpuSceneSerializedSlot SerializeGpuSceneSlot(
     std::uint32_t slot, const GpuInstance &instance,
     const GpuSceneMetadata &metadata) noexcept;
-
-// Qualified-bound refs without cached skin have no package draw/caster consumer.
-// Transitional shared draw-reference ABI for both immutable static instances
-// and persistent dynamic instance slots. InstanceGeneration is not consumed by
-// the current indexed frontend yet, but travels with the slot so visibility
-// history can reject a reused slot instead of confusing it with the old object.
-struct GpuStaticDrawRef
-{
-    std::uint32_t instance_index{};
-    std::uint32_t mesh_flags{};
-    float lod_threshold{1.0f};
-    std::uint32_t instance_generation{};
-};
-
-static_assert(sizeof(GpuStaticDrawRef) == 16);
 
 using PersistentGpuSceneKey = RenderSceneInstanceKey;
 

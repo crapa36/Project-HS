@@ -31,6 +31,22 @@ struct ApplicationTimelineAction
     Float2 position{};
 };
 
+struct PreviewCamera
+{
+    float yaw{};
+    float pitch{};
+    float distance{};
+    std::optional<Float3> target;
+};
+
+// Holds its camera from the previous view's tick until `tick`, then writes <name>.png.
+struct CaptureView
+{
+    std::string name;
+    PreviewCamera camera;
+    Tick tick{};
+};
+
 struct ApplicationConfig
 {
     bool test_room{};
@@ -58,11 +74,8 @@ struct ApplicationConfig
     bool environment_preview{};
     std::uint32_t monster_preview_clip{};
     float monster_preview_time{0.5f};
-    bool preview_camera_override{};
-    float preview_camera_yaw{180.0f};
-    float preview_camera_pitch{10.0f};
-    float preview_camera_distance{8.0f};
-    std::optional<Float3> preview_camera_target;
+    std::optional<PreviewCamera> preview_camera;
+    std::vector<CaptureView> capture_plan; // Ascending ticks; replaces the final smoke capture.
     bool vfx_showcase{};
     std::uint32_t skill_vfx_capture{kNoConfigIndex};
     std::uint32_t skill_vfx_upgrade_mask{0xFFu};

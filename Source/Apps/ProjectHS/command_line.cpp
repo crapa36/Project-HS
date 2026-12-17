@@ -2,15 +2,22 @@
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 #include <hs/game_domain/game_types.hpp>
+
+#include <nlohmann/json.hpp>
 #endif
 
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <iostream>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace hs
 {
@@ -54,6 +61,62 @@ std::optional<Float3> ParseTriplet(std::string_view text)
         !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
         return std::nullopt;
     return value;
+}
+
+// <yaw>,<pitch>,<distance>[@<x>,<y>,<z>]
+std::optional<PreviewCamera> ParsePreviewCamera(std::string_view text)
+{
+    const auto split = text.find('@');
+    const auto orbit = ParseTriplet(text.substr(0, split));
+    std::optional<Float3> target;
+    if (split != std::string_view::npos) target = ParseTriplet(text.substr(split + 1));
+    if (!orbit || orbit->x < -360.0f || orbit->x > 720.0f ||
+        orbit->y < -80.0f || orbit->y > 80.0f ||
+        orbit->z < 1.0f || orbit->z > 100.0f ||
+        (split != std::string_view::npos &&
+         (!target || std::max({std::abs(target->x), std::abs(target->y), std::abs(target->z)}) > 1000.0f)))
+        return std::nullopt;
+    return PreviewCamera{.yaw = orbit->x, .pitch = orbit->y, .distance = orbit->z, .target = target};
+}
+
+// {"ticks": <hold>, "views": [{"name": <file stem>, "camera": <preview camera>, "ticks": <hold>}]}
+// Each view holds its camera for its own or the plan's tick count, then captures.
+std::expected<std::vector<CaptureView>, std::string> LoadCapturePlan(const std::filesystem::path &path)
+{
+    using Json = nlohmann::json;
+    std::ifstream file(path, std::ios::binary);
+    const auto plan = Json::parse(file, nullptr, false);
+    if (plan.is_discarded() || !plan.is_object() || !plan.contains("views") || !plan["views"].is_array() ||
+        plan["views"].empty())
+        return std::unexpected("expected a JSON object with a nonempty 'views' array");
+    const auto hold = [](const Json &object, std::uint64_t fallback) -> std::optional<std::uint64_t> {
+        if (!object.contains("ticks")) return fallback;
+        const auto &ticks = object["ticks"];
+        if (!ticks.is_number_unsigned() || ticks.get<std::uint64_t>() == 0 || ticks.get<std::uint64_t>() > 36'000)
+            return std::nullopt;
+        return ticks.get<std::uint64_t>();
+    };
+    const auto plan_hold = hold(plan, 90);
+    if (!plan_hold) return std::unexpected("'ticks' must be 1..36000");
+    std::vector<CaptureView> views;
+    Tick tick{};
+    for (const auto &entry : plan["views"])
+    {
+        if (!entry.is_object() || !entry.contains("name") || !entry["name"].is_string() ||
+            !entry.contains("camera") || !entry["camera"].is_string())
+            return std::unexpected("each view needs string 'name' and 'camera'");
+        auto name = entry["name"].get<std::string>();
+        if (name.empty() || !std::ranges::all_of(name, [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+            }) || std::ranges::contains(views, name, &CaptureView::name))
+            return std::unexpected(std::format("view name '{}' must be unique [A-Za-z0-9_-]+", name));
+        const auto camera = ParsePreviewCamera(entry["camera"].get<std::string>());
+        const auto view_hold = hold(entry, *plan_hold);
+        if (!camera || !view_hold) return std::unexpected(std::format("view '{}' has an invalid camera or ticks", name));
+        tick += *view_hold;
+        views.push_back({.name = std::move(name), .camera = *camera, .tick = tick});
+    }
+    return views;
 }
 
 // Offscreen scripted capture: hidden window, unpaced frames.
@@ -180,25 +243,19 @@ ApplicationConfig ParseProjectHsArguments(
         }
         if (const auto value = OptionValue(argument, "--preview-camera="))
         {
-            // <yaw>,<pitch>,<distance>[@<x>,<y>,<z>]
-            const auto split = value->find('@');
-            const auto orbit = ParseTriplet(value->substr(0, split));
-            std::optional<Float3> target;
-            if (split != std::string_view::npos) target = ParseTriplet(value->substr(split + 1));
-            if (!orbit || orbit->x < -360.0f || orbit->x > 720.0f ||
-                orbit->y < -80.0f || orbit->y > 80.0f ||
-                orbit->z < 1.0f || orbit->z > 100.0f ||
-                (split != std::string_view::npos &&
-                 (!target || std::max({std::abs(target->x), std::abs(target->y), std::abs(target->z)}) > 1000.0f)))
+            if (const auto camera = ParsePreviewCamera(*value)) config.preview_camera = camera;
+            else invalid();
+            continue;
+        }
+        if (const auto value = OptionValue(argument, "--capture-plan="))
+        {
+            auto plan = LoadCapturePlan(std::filesystem::path(*value));
+            if (!plan)
             {
-                invalid();
+                std::cerr << "ProjectHS: ignoring '" << argument << "': " << plan.error() << '\n';
                 continue;
             }
-            config.preview_camera_override = true;
-            config.preview_camera_yaw = orbit->x;
-            config.preview_camera_pitch = orbit->y;
-            config.preview_camera_distance = orbit->z;
-            config.preview_camera_target = target;
+            config.capture_plan = std::move(*plan);
             continue;
         }
         if (argument == "--vfx-showcase") { config.vfx_showcase = true; continue; }
@@ -365,6 +422,14 @@ ApplicationConfig ParseProjectHsArguments(
         config.smoke_render_lockstep = true;
         config.mute_audio = true;
         config.maximum_ticks = 30 + static_cast<Tick>(std::ceil(config.test_room_time * 60.0f));
+    }
+    if (!config.capture_plan.empty())
+    {
+        EnableOffscreenSmoke(config);
+        config.smoke_render_lockstep = true;
+        config.mute_audio = true;
+        config.capture_smoke_frame = false;
+        config.maximum_ticks = config.capture_plan.back().tick;
     }
 #endif
     return config;

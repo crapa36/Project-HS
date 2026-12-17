@@ -9,6 +9,7 @@ SceneOutput LocalProbeCaptureSourceBaseVS(SceneInput input,uint instance_id : SV
     const uint source_slot=HsLocalProbeSourceSlot(PassValue,instance_id);
     HsSceneVertexContext context=(HsSceneVertexContext)0;
     context.skinSlot=0xffffffffu; context.rasterRecordId=0xffffffffu;
+    context.restPose=true; // Static captures bake the unanimated pose, independent of CameraTime.
     context.instanceKey=uint2(source_slot+1u,SkinCacheOptions.w);
     uint4 h0,h1,h2,h3;
     const bool valid=HsGpuSceneSlotValid(source_slot,h0,h1,h2,h3);
@@ -17,7 +18,7 @@ SceneOutput LocalProbeCaptureSourceBaseVS(SceneInput input,uint instance_id : SV
     context.instance=HsLoadGpuSceneInstance(source_slot);
     context.draw.InstanceIndex=source_slot; context.draw.InstanceGeneration=generation;
     SceneOutput output=EvaluateSceneVertex(input,context,vertex_id,false);
-    output.MaterialId=0x10000000u+HsLocalProbeMaterialOrdinal(PassValue);
+    output.MaterialId=HS_ENVIRONMENT_MATERIAL_ID_BASE+HsLocalProbeMaterialOrdinal(PassValue);
     output.HistoryConfidence=0.0; output.ShadowClipDistance=1.0;
     if(!valid || generation!=SkinCacheOptions.w)
         output.Position=float4(0,0,-1,1); // Invalid generation has no coverage.
@@ -50,7 +51,7 @@ float HsCaptureStaticShadowVisibility(float3 world)
 }
 void CaptureStaticShadowPS(SceneOutput input,bool front : SV_IsFrontFace)
 {
-    const bool opaque=input.Mesh!=17u && input.Mesh!=19u;
+    const bool opaque=input.Mesh!=HS_MESH_TREE_CANOPY && input.Mesh!=HS_MESH_GRASS;
     if(!HsSceneCovered(input,front,opaque,RasterSceneGradients(input),SceneDrawMaterial)) discard;
 }
 LocalProbeCaptureOutput HsCaptureStaticSurface(SceneOutput input,bool front,bool opaque)

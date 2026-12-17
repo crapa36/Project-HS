@@ -1,5 +1,6 @@
 #include "render_binding_contract.hlsli"
 #include "hzb_region.hlsli"
+#include "streaming_priority.hlsli"
 // Runtime hierarchy cut transaction. ABI: renderer_cluster_catalog.hpp.
 // Inputs and page residency stay immutable across Count/Prefix/Emit. One cut is
 // shared by camera and three cascades, using the largest output-pixel error.
@@ -53,18 +54,6 @@ struct ClusterCandidate
     float DeformationRadius;
     uint MeshFlags, FirstRoot, Reserved;
 };
-struct ClusterInstanceRef
-{
-    uint InstanceIndex, MeshFlags;
-    float LodThreshold;
-    uint InstanceGeneration;
-};
-struct InstanceData
-{
-    float4 Position, Scale;
-    uint Color, Mesh;
-    float Yaw, Padding;
-};
 #include "gpu_scene_tables.hlsli"
 #include "scene_hlod_sampling.hlsli"
 
@@ -86,7 +75,7 @@ RWStructuredBuffer<uint2> BlockOffsets : register(u3, space6);
 RWStructuredBuffer<uint> PageDemand : register(u4, space6);
 RWByteAddressBuffer CutStatus : register(u5, space6);
 RWByteAddressBuffer GeometryDrawRecords : register(u6, space6);
-RWStructuredBuffer<ClusterInstanceRef> CutRefs : register(u7, space6);
+RWStructuredBuffer<StaticDrawRef> CutRefs : register(u7, space6);
 RWByteAddressBuffer IndexedCommands : register(u8, space6);
 RWByteAddressBuffer MeshCommands : register(u9, space6);
 RWByteAddressBuffer CommandCounts : register(u10, space6);
@@ -183,7 +172,7 @@ bool Resident(uint page_slot)
 }
 bool DemandRepresentation(ClusterGroup group, float priority)
 {
-    const uint encoded = asuint(max(priority, 1.0));
+    const uint encoded = HsEncodeStreamingPriority(HS_STREAMING_PRIORITY_REFINEMENT, priority);
     bool complete = true;
     for (uint offset = 0u; offset < group.RepresentationPages.y; ++offset)
     {
@@ -499,19 +488,19 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
     const ClusterPage page = Pages[cluster.PageSlot];
     const uint record_id = GeometryDrawBase + selection;
     const uint address = record_id * 64u;
-    const uint flags = (page.DrawFlags & 8u) | 1u | 4u | 32u | GeometryFrontendFlags;
+    const uint flags = (page.DrawFlags & HS_GEOMETRY_PREVIOUS_PAGE) | HS_GEOMETRY_GPU_SCENE_REFS | HS_GEOMETRY_STATIC_INSTANCES | HS_GEOMETRY_EXPLICIT_MATERIAL_BINDING | GeometryFrontendFlags;
     GeometryDrawRecords.Store4(address, uint4(page.PhysicalPageSlot, cluster.FirstIndex, cluster.IndexCount, cluster.FirstMeshlet));
     const uint visible_ref = ClusterRefBase + selection;
     const uint raster_id = RasterRecordBase == Invalid ? Invalid : RasterRecordBase + selection;
     GeometryDrawRecords.Store4(address + 16u, uint4(cluster.MeshletCount, visible_ref, 1u, flags));
-    GeometryDrawRecords.Store4(address + 32u, uint4(page.TriangleOffset, page.RemapOffset, page.PageVersion, 0x10000000u + group.MaterialPartition));
+    GeometryDrawRecords.Store4(address + 32u, uint4(page.TriangleOffset, page.RemapOffset, page.PageVersion, HS_ENVIRONMENT_MATERIAL_ID_BASE + group.MaterialPartition));
     GeometryDrawRecords.Store4(address + 48u, uint4(candidate.MeshId, asuint(group.MinimumError.w), 6u, raster_id));
     const uint local_cluster = cluster_id - CatalogClusterBase;
-    ClusterInstanceRef reference;
+    StaticDrawRef reference;
     reference.InstanceIndex = candidate.InstanceIndex;
-    reference.MeshFlags = (candidate.MeshFlags & ~0x900000u) |
-        (candidate_history_valid ? 0u : 0x100000u) |
-        (SameSelectedHistory(candidate_history_valid, history_word_base, local_cluster, cluster, page) ? 0u : 0x800000u);
+    reference.MeshFlags = (candidate.MeshFlags & ~(HS_DRAW_NEW_CLUSTER | HS_DRAW_HISTORY_INVALID)) |
+        (candidate_history_valid ? 0u : HS_DRAW_HISTORY_INVALID) |
+        (SameSelectedHistory(candidate_history_valid, history_word_base, local_cluster, cluster, page) ? 0u : HS_DRAW_NEW_CLUSTER);
     reference.LodThreshold = 1.0; reference.InstanceGeneration = candidate.InstanceGeneration;
     CutRefs[visible_ref] = reference;
     SelectedBounds[selection] = sphere;
@@ -749,8 +738,8 @@ void CullClusters(uint3 dispatch : SV_DispatchThreadID)
         // carry history-reset membership and cannot trust previous depth.
         if (draw.x != 0u && draw.y != 0u)
         {
-            const ClusterInstanceRef reference = CutRefs[ClusterRefBase + selection];
-            if ((reference.MeshFlags & 0x800000u) == 0u && OcclusionPhase == 0u &&
+            const StaticDrawRef reference = CutRefs[ClusterRefBase + selection];
+            if ((reference.MeshFlags & HS_DRAW_NEW_CLUSTER) == 0u && OcclusionPhase == 0u &&
                 SphereOccluded(SelectedBounds[selection], OcclusionPreviousViewProjection))
             {
                 PreviousRejected[selection] = 1u;

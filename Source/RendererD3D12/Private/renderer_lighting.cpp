@@ -246,7 +246,7 @@ Result D3D12Renderer::Impl::BuildAdaptiveMaterialPolicies(std::vector<AdaptiveSh
             // analytic grid. Its actual line/normal/depth edges remain protected
             // by the pixel+halo classifier; authored terrain never inherits it.
             if (ordinal == kTerrainMaterialOrdinal && config.grid_floor_probe) eligible = true;
-            policies.push_back({0x10000000u + static_cast<std::uint32_t>(ordinal), eligible ? 1u : 0u});
+            policies.push_back({render_data::kEnvironmentMaterialIdBase + static_cast<std::uint32_t>(ordinal), eligible ? 1u : 0u});
         }
         for (std::size_t hero = 0; hero < kCharacterMaterialNames.size(); ++hero)
             // The current hero package ABI supplies closure/domain bindings but

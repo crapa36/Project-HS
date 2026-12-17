@@ -1,4 +1,5 @@
 #include <hs/render_data/render_snapshot_storage.hpp>
+#include <hs/render_data/material_schema.hpp>
 
 #include <bit>
 #include <array>
@@ -23,14 +24,16 @@ namespace
 constexpr std::uint64_t kFnvOffset = 14695981039346656037ull;
 constexpr std::uint64_t kFnvPrime = 1099511628211ull;
 
-constexpr AssetId ProductAssetId(std::string_view path) noexcept
+template <typename... Parts>
+constexpr AssetId ProductAssetId(const Parts &...parts) noexcept
 {
     auto hash = kFnvOffset;
-    for (const auto character : path)
-    {
-        hash ^= static_cast<std::uint8_t>(character);
-        hash *= kFnvPrime;
-    }
+    for (const std::string_view part : {std::string_view(parts)...})
+        for (const auto character : part)
+        {
+            hash ^= static_cast<std::uint8_t>(character);
+            hash *= kFnvPrime;
+        }
     return {hash};
 }
 
@@ -42,60 +45,25 @@ constexpr auto kBossFiveMinuteAsset = ProductAssetId("render/character/boss_5m.r
 constexpr auto kBossTenMinuteAsset = ProductAssetId("render/character/boss_10m.rpkg");
 constexpr auto kBossFinalAsset = ProductAssetId("render/character/boss_final.rpkg");
 constexpr auto kEnemyProjectileAsset = ProductAssetId("render/character/enemy_gel_projectile.rpkg");
-constexpr auto kMeadowGroundAsset = ProductAssetId("render/meadow_ground.rpkg");
-constexpr auto kMeadowWaterAsset = ProductAssetId("render/meadow_water.rpkg");
-constexpr auto kGroundDetailMaterial = ProductAssetId("render/material/ground_detail.rpkg");
-constexpr auto kTerrainMaterial = ProductAssetId("render/material/terrain.rpkg");
-constexpr std::array kTreeTrunkMaterials{
-    ProductAssetId("render/material/trunk_0/material.rpkg"),
-    ProductAssetId("render/material/trunk_1/material.rpkg"),
-    ProductAssetId("render/material/trunk_2/material.rpkg")};
-constexpr std::array kTreeCanopyMaterials{
-    ProductAssetId("render/material/leaf_0/material.rpkg"),
-    ProductAssetId("render/material/leaf_1/material.rpkg"),
-    ProductAssetId("render/material/leaf_2/material.rpkg")};
-constexpr std::array kRockMaterials{
-    ProductAssetId("render/material/rock_0/material.rpkg"),
-    ProductAssetId("render/material/rock_1/material.rpkg"),
-    ProductAssetId("render/material/rock_2/material.rpkg"),
-    ProductAssetId("render/material/rock_3/material.rpkg")};
-constexpr std::array kGrassMaterials{
-    ProductAssetId("render/material/grass_0/material.rpkg"),
-    ProductAssetId("render/material/grass_1/material.rpkg"),
-    ProductAssetId("render/material/grass_2/material.rpkg"),
-    ProductAssetId("render/material/grass_3/material.rpkg")};
-
-constexpr std::array kTreeTrunks{
-    ProductAssetId("render/trunk_0.rpkg"), ProductAssetId("render/trunk_1.rpkg"),
-    ProductAssetId("render/trunk_2.rpkg")};
-constexpr std::array kTreeCanopies{
-    ProductAssetId("render/leaf_0.rpkg"), ProductAssetId("render/leaf_1.rpkg"),
-    ProductAssetId("render/leaf_2.rpkg")};
-constexpr std::array kRocks{
-    ProductAssetId("render/rock_0.rpkg"), ProductAssetId("render/rock_1.rpkg"),
-    ProductAssetId("render/rock_2.rpkg"), ProductAssetId("render/rock_3.rpkg")};
-constexpr std::array kGrasses{
-    ProductAssetId("render/grass_0.rpkg"), ProductAssetId("render/grass_1.rpkg"),
-    ProductAssetId("render/grass_2.rpkg"), ProductAssetId("render/grass_3.rpkg"),
-    ProductAssetId("render/grass_4.rpkg"), ProductAssetId("render/grass_5.rpkg"),
-    ProductAssetId("render/grass_6.rpkg"), ProductAssetId("render/grass_7.rpkg")};
-static_assert(kGrasses.size() == kGrassVariantCount &&
-              kGrassMaterials.size() == kGrassMaterialCount);
-constexpr std::array<AssetId, kGroundDetailVariantCount> kGroundDetails{
-    ProductAssetId("render/flower_daisy.rpkg"), ProductAssetId("render/flower_buttercup.rpkg"),
-    ProductAssetId("render/flower_violet.rpkg"), ProductAssetId("render/clover_patch.rpkg"),
-    ProductAssetId("render/ground_leaves.rpkg"), ProductAssetId("render/twig_cluster.rpkg"),
-    ProductAssetId("render/fence_short.rpkg"), ProductAssetId("render/shrub_low.rpkg"),
-    ProductAssetId("render/stump_roots.rpkg"), ProductAssetId("render/crate_intact.rpkg"),
-    ProductAssetId("render/crate_broken.rpkg"), ProductAssetId("render/barrel_intact.rpkg"),
-    ProductAssetId("render/barrel_broken.rpkg"), ProductAssetId("render/cart_broken.rpkg"),
-    ProductAssetId("render/fence_broken.rpkg"), ProductAssetId("render/fence_splitrail.rpkg"),
-    ProductAssetId("render/sack_tied.rpkg"), ProductAssetId("render/fallen_log.rpkg"),
-    ProductAssetId("render/rock_mossy.rpkg"), ProductAssetId("render/waypost.rpkg"),
-    ProductAssetId("render/wicker_basket.rpkg"), ProductAssetId("render/haystack.rpkg"),
-    ProductAssetId("render/spent_fire.rpkg"), ProductAssetId("render/trailing_vine.rpkg"),
-    ProductAssetId("render/log_fresh.rpkg"), ProductAssetId("render/log_rotten.rpkg"),
-    ProductAssetId("render/pine_field.rpkg"), ProductAssetId("render/birch_field.rpkg")};
+constexpr auto kEnvironmentGeometryAssets = [] {
+    std::array<AssetId, render_data::kEnvironmentMaterialNames.size()> assets{};
+    for (std::size_t ordinal = 0; ordinal < assets.size(); ++ordinal)
+        assets[ordinal] = ProductAssetId("render/", render_data::kEnvironmentMaterialNames[ordinal], ".rpkg");
+    return assets;
+}();
+// Terrain and the shared ground-detail material are flat products; the others own a directory.
+constexpr auto kEnvironmentMaterialAssets = [] {
+    std::array<AssetId, render_data::kAuthoredMaterialNames.size()> assets{};
+    for (std::uint32_t ordinal = 0; ordinal < assets.size(); ++ordinal)
+    {
+        const auto name = render_data::kAuthoredMaterialNames[ordinal];
+        assets[ordinal] = ordinal == render_data::kTerrainMaterialOrdinal ||
+                ordinal == render_data::kGroundDetailMaterialOrdinal
+            ? ProductAssetId("render/material/", name, ".rpkg")
+            : ProductAssetId("render/material/", name, "/material.rpkg");
+    }
+    return assets;
+}();
 
 void HashByte(std::uint64_t &hash, std::uint8_t value) noexcept
 {
@@ -118,6 +86,8 @@ void HashFloat(std::uint64_t &hash, float value) noexcept
 
 AssetId PackagedRenderAsset(RenderMesh mesh, std::uint32_t variant) noexcept
 {
+    if (render_data::IsEnvironmentMesh(mesh))
+        return kEnvironmentGeometryAssets[render_data::EnvironmentGeometryOrdinal(mesh, variant)];
     switch (mesh)
     {
     case RenderMesh::Archer:
@@ -136,32 +106,8 @@ AssetId PackagedRenderAsset(RenderMesh mesh, std::uint32_t variant) noexcept
         return kBossFinalAsset;
     case RenderMesh::EnemyProjectile:
         return kEnemyProjectileAsset;
-    case RenderMesh::TreeTrunk:
-        return kTreeTrunks[variant % kTreeTrunks.size()];
-    case RenderMesh::TreeCanopy:
-        return kTreeCanopies[variant % kTreeCanopies.size()];
-    case RenderMesh::Rock:
-        return kRocks[variant % kRocks.size()];
-    case RenderMesh::Grass:
-        return kGrasses[variant % kGrasses.size()];
-    case RenderMesh::GroundDetail:
-        return kGroundDetails[variant % kGroundDetails.size()];
-    case RenderMesh::MeadowSurface:
-        return variant == 0 ? kMeadowGroundAsset : kMeadowWaterAsset;
     default:
         return {};
-    }
-}
-
-AssetId PackagedEnvironmentMaterial(RenderMesh mesh, std::uint32_t variant) noexcept
-{
-    switch (mesh)
-    {
-    case RenderMesh::TreeTrunk: return kTreeTrunkMaterials[variant % kTreeTrunkMaterials.size()];
-    case RenderMesh::TreeCanopy: return kTreeCanopyMaterials[variant % kTreeCanopyMaterials.size()];
-    case RenderMesh::Rock: return kRockMaterials[variant % kRockMaterials.size()];
-    case RenderMesh::Grass: return kGrassMaterials[variant % kGrassMaterials.size()];
-    default: return {};
     }
 }
 } // namespace
@@ -174,11 +120,10 @@ void PopulateRenderInstanceIdentity(RenderInstance &instance) noexcept
     // points at the shared canonical descriptor used by every LOD.
     if (instance.material_id.value == 0 && instance.asset_id.value != 0)
     {
-        const auto environment_material = PackagedEnvironmentMaterial(instance.mesh, instance.environment_variant);
-        instance.material_id = instance.mesh == RenderMesh::GroundDetail
-            ? kGroundDetailMaterial : instance.mesh == RenderMesh::MeadowSurface
-            ? (instance.environment_variant == 0 ? kTerrainMaterial : kGroundDetailMaterial)
-            : environment_material.value ? environment_material : instance.asset_id;
+        instance.material_id = render_data::IsEnvironmentMesh(instance.mesh)
+            ? kEnvironmentMaterialAssets[render_data::EnvironmentGeometryMaterialOrdinal(
+                  render_data::EnvironmentGeometryOrdinal(instance.mesh, instance.environment_variant))]
+            : instance.asset_id;
     }
 }
 

@@ -1,0 +1,18 @@
+{
+  "ticks": 90,
+  "views": [
+    {"name": "start_overview", "camera": "30,55,25@0,0,-3"},
+    {"name": "start_ground", "camera": "180,18,12@4,0,12"},
+    {"name": "stream_mud", "camera": "180,35,12@-3.3,-1.6,-8.2"},
+    {"name": "stream_level", "camera": "0,8,10@-2,-0.5,-2"},
+    {"name": "stream_bank", "camera": "199,7,12@-4.68,0.2,-9"},
+    {"name": "forest_edge", "camera": "190,30,40@5,0,10"},
+    {"name": "birch_close", "camera": "200,8,5@-18,1.5,-2"},
+    {"name": "trees_far", "camera": "200,6,60@0,0,0"},
+    {"name": "rocks", "camera": "200,15,5@20,0.8,16"},
+    {"name": "cart_close", "camera": "323,16,3.4@1.45,0.68,-5.88"},
+    {"name": "meadow_close", "camera": "120,25,5@10.4,0.3,20.37"},
+    {"name": "bush_close", "camera": "200,14,4.5@11.2,0.5,8.6"},
+    {"name": "far_view", "camera": "0,40,100@0,0,0"}
+  ]
+}

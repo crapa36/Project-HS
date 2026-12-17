@@ -4,7 +4,7 @@
 #include "material_surface.hlsli"
 #include "render_binding_contract.hlsli"
 
-static const uint HsCharacterMaterialIdBase = 0x20000000u;
+static const uint HsCharacterMaterialIdBase = HS_CHARACTER_MATERIAL_ID_BASE;
 static const uint HsCharacterInvalidOrdinal = 0xffffffffu;
 
 // Set headers and slot pairs share the immutable native material table.

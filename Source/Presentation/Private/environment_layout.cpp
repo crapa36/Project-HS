@@ -2,6 +2,7 @@
 #include <hs/presentation/meadow_surface.hpp>
 #include <hs/core/sha256.hpp>
 #include <hs/render_data/material_noise.hpp>
+#include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/terrain_source_constants.hpp>
 
 #include <algorithm>
@@ -306,7 +307,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         else
             add_environment({position.x, 0.0f, position.y}, yaw, {size, size, size},
                             0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,
-                            HasEnvironmentWind(RenderMesh::GroundDetail, variant) ? 0u : id);
+                            render_data::HasEnvironmentWind(RenderMesh::GroundDetail, variant) ? 0u : id);
         if (variant >= 7u) prop_footprints.emplace_back(position, footprint[variant] * size);
         if (const auto &solid = kSolidExtents[variant]; solid.max_x > 0.0f)
         {

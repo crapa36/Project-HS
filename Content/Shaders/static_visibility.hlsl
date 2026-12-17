@@ -1,39 +1,11 @@
 #include "hzb_region.hlsli"
 #include "environment_wind.hlsli"
 #include "scene_hlod_sampling.hlsli"
+#include "frame_constants_fields.hlsli"
 cbuffer FrameConstants : register(b0)
 {
-    float4x4 ViewProjection;
-    float4x4 PreviousViewProjection;
-    float4 TemporalOptions;
-    float4 CameraTime;
-    float4 LightDirectionIntensity;
-    float4 LightColor;
-    float4 ScreenSize;
-    float4 CameraForwardSoftness;
-    float4x4 ShadowViewProjection[3];
-    float4 ShadowAtlasScaleOffset[3];
-    float4 ShadowAtlasTexelSize;
-    uint4 MonsterAssetMeta[6];
-    uint4 MonsterClipMeta[6][5];
-    float4 RenderOptions;
-    uint4 ParticleOptions;
-    float4 GrassBenders[32];
-    uint4 GrassBenderCount;
-    uint4 AuthoredParticleClock;
-    uint4 VfxDecalCount;
-    uint4 SkinCacheOptions;
-    row_major float4x4 InverseViewProjection;
-    row_major float4x4 CurrentUnjitteredViewProjection;
-    row_major float4x4 PreviousUnjitteredViewProjection;
-    float4 SurfaceViewOrigin;
-    float4 SurfaceJitterUv;
-    float4 LodViewRight;
-    float4 LodViewUp;
-    float4 LodViewForward;
-    float4 LodProjection;
-    float4 LodOptions;
-    uint4 LodClock;
+    HS_FRAME_CONSTANTS_VIEW
+    HS_FRAME_CONSTANTS_SCENE
 };
 
 cbuffer VisibilityConstants : register(b1)
@@ -43,24 +15,7 @@ cbuffer VisibilityConstants : register(b1)
     uint VisibilityChunkGroups;
 };
 
-struct InstanceData
-{
-    float4 Position; // xyz: center; w: conservative world-space radius
-    float4 Scale;
-    uint Color;
-    uint Mesh;
-    float Yaw;
-    float Padding;
-};
 #include "gpu_scene_tables.hlsli"
-
-struct StaticDrawRef
-{
-    uint InstanceIndex;
-    uint MeshFlags;
-    float LodThreshold;
-    uint InstanceGeneration;
-};
 
 #include "static_visibility_abi.hlsli"
 
@@ -223,7 +178,7 @@ static const float kLodMorphStart = 2.0;
 float LodMorphThreshold(InstanceData instance, LodPage pages[3], uint canonical[3],
                         float errors[3], uint current, float tolerance)
 {
-    if ((instance.Mesh & 0xffu) != 19u) return 1.0;
+    if (HS_INSTANCE_MESH_ID(instance.Mesh) != HS_MESH_GRASS) return 1.0;
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
         if (canonical[bucket] == bucket &&
             pages[bucket].PhysicalLod == pages[current].PhysicalLod + 1u)
@@ -273,7 +228,7 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
         [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
         {
             selected[bucket] = source;
-            selected[bucket].MeshFlags &= ~0x120000u;
+            selected[bucket].MeshFlags &= ~HS_DRAW_HISTORY_INVALID;
             selected[bucket].LodThreshold = morph;
         }
         return 1u << direct;
@@ -287,10 +242,10 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
         [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
         {
             selected[bucket] = source;
-            selected[bucket].MeshFlags &= ~0x120000u;
+            selected[bucket].MeshFlags &= ~HS_DRAW_HISTORY_INVALID;
             selected[bucket].LodThreshold = asfloat(temporal.x);
             if (temporal.z != 0u)
-                selected[bucket].MeshFlags |= 0x100000u;
+                selected[bucket].MeshFlags |= HS_DRAW_HISTORY_INVALID;
         }
         return 1u << identity.z;
     }
@@ -318,7 +273,7 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
             desired = current;
     }
     const bool invalidate_history = !known ||
-        (identity.z != desired && (source.MeshFlags & 0x40000u) != 0u);
+        (identity.z != desired && (source.MeshFlags & HS_DRAW_CACHED_SKIN) != 0u);
 
     LodStates.Store4(address,
         uint4(source.InstanceGeneration, epoch, desired, desired));
@@ -327,10 +282,10 @@ uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
     [unroll] for (uint bucket = 0; bucket < 3u; ++bucket)
     {
         selected[bucket] = source;
-        selected[bucket].MeshFlags &= ~0x120000u;
+        selected[bucket].MeshFlags &= ~HS_DRAW_HISTORY_INVALID;
         selected[bucket].LodThreshold = morph;
         if (invalidate_history)
-            selected[bucket].MeshFlags |= 0x100000u;
+            selected[bucket].MeshFlags |= HS_DRAW_HISTORY_INVALID;
     }
     return 1u << desired;
 }
@@ -380,7 +335,7 @@ void ResolveVisibilitySphere(InstanceData instance, StaticDrawRef draw,
     center = instance.Position.xyz;
     radius = instance.Position.w;
     // Qualified cooked bounds already enclose every interpolated skin position.
-    if ((draw.MeshFlags & 0x40000u) != 0u && (draw.MeshFlags & 0x400000u) == 0u)
+    if ((draw.MeshFlags & HS_DRAW_CACHED_SKIN) != 0u && (draw.MeshFlags & HS_DRAW_COOKED_SKIN_BOUNDS) == 0u)
     {
         const uint skin_slot = HsLoadGpuSceneSkin(draw.InstanceIndex).x;
         const float4 local_bound = SkinBounds[skin_slot];
@@ -549,7 +504,7 @@ void EvaluateStaticDraw(VisibilityGroup group, uint view, uint local, bool commi
     if (local >= group.input.Count) return;
     const StaticDrawRef draw = StaticSceneDraws[group.input.Begin + local];
     output = draw;
-    if (!group.family && (draw.MeshFlags & 0x440000u) == 0x400000u) return;
+    if (!group.family && (draw.MeshFlags & (HS_DRAW_COOKED_SKIN_BOUNDS | HS_DRAW_CACHED_SKIN)) == HS_DRAW_COOKED_SKIN_BOUNDS) return;
     const InstanceData instance = HsLoadGpuSceneInstance(draw.InstanceIndex);
     float3 center;
     float radius;

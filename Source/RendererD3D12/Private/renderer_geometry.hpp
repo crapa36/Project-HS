@@ -1,5 +1,7 @@
 #pragma once
 
+#include <hs/render_data/gpu_scene_flags.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -42,13 +44,6 @@ constexpr bool GeometryPageLayout(const std::array<std::uint64_t, 4> &sizes,
 }
 
 inline constexpr std::uint32_t kGeometryDrawRecordCapacity = 4096;
-inline constexpr std::uint32_t kGeometryGpuSceneRefs = 1u;
-inline constexpr std::uint32_t kGeometryMeshEligible = 2u;
-inline constexpr std::uint32_t kGeometryStaticInstances = 4u;
-inline constexpr std::uint32_t kGeometryPreviousPage = 8u;
-inline constexpr std::uint32_t kGeometryBuiltin = 16u;
-inline constexpr std::uint32_t kGeometryExplicitMaterialBinding = 32u;
-inline constexpr std::uint32_t kGeometryRasterPrimitiveRemap = 64u;
 inline constexpr std::uint32_t kGeometryArgumentStride = 24;
 inline constexpr std::uint32_t kGeometryMeshDispatchDimension = 65535;
 inline constexpr std::uint32_t kGeometryMeshDispatchGroupLimit = 1u << 22;

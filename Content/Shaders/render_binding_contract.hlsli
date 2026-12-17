@@ -22,7 +22,9 @@
 #if !defined(HS_RENDER_AUTHORED_MATERIAL_COUNT) || !defined(HS_RENDER_CHARACTER_MATERIAL_COUNT) || \
     !defined(HS_RENDER_ENVIRONMENT_GEOMETRY_COUNT) || !defined(HS_RENDER_ENVIRONMENT_GEOMETRY_LOD_COUNT) || \
     !defined(HS_RENDER_MATERIAL_TEXTURE_SLOT_COUNT) || !defined(HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN) || \
-    !defined(HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL) || \
+    !defined(HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL) || !defined(HS_RENDER_GRASS_GEOMETRY_BEGIN) || \
+    !defined(HS_RENDER_GRASS_MATERIAL_ORDINAL) || !defined(HS_RENDER_GRASS_MATERIAL_COUNT) || \
+    !defined(HS_RENDER_TERRAIN_MATERIAL_ORDINAL) || !defined(HS_RENDER_MEADOW_GEOMETRY_BEGIN) || \
     !defined(HS_RENDER_GEOMETRY_PAGE_CAPACITY) || !defined(HS_RENDER_GEOMETRY_BUFFERS_PER_PAGE)
 #error Missing RenderData binding definitions; compile through the shared producer contract.
 #endif
@@ -38,9 +40,11 @@ static const uint HsEnvironmentGeometryPageCount = HS_RENDER_ENVIRONMENT_GEOMETR
 
 uint HsEnvironmentMaterialOrdinal(uint geometry_ordinal)
 {
-    return geometry_ordinal < 10u ? geometry_ordinal
-        : geometry_ordinal < HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN ? 10u + (geometry_ordinal - 10u) % 4u
-        : geometry_ordinal == HS_RENDER_ENVIRONMENT_GEOMETRY_COUNT-2u ? 14u : HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL;
+    return geometry_ordinal < HS_RENDER_GRASS_GEOMETRY_BEGIN ? geometry_ordinal
+        : geometry_ordinal < HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN
+            ? HS_RENDER_GRASS_MATERIAL_ORDINAL + (geometry_ordinal - HS_RENDER_GRASS_GEOMETRY_BEGIN) % HS_RENDER_GRASS_MATERIAL_COUNT
+        : geometry_ordinal == HS_RENDER_MEADOW_GEOMETRY_BEGIN ? HS_RENDER_TERRAIN_MATERIAL_ORDINAL
+        : HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL;
 }
 
 #endif // HS_RENDER_BINDING_NATIVE

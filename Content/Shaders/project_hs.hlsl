@@ -49,15 +49,6 @@ float3 HsFogEmission(float3 raw, float3 world, float2 pixel)
 #define HS_SURFACE_SIDECAR_PLANES 0
 #endif
 
-struct InstanceData
-{
-    float4 Position;
-    float4 Scale;
-    uint Color;
-    uint Mesh;
-    float Yaw;
-    float Padding;
-};
 #include "gpu_scene_tables.hlsli"
 ByteAddressBuffer SkinPreviousVertices : register(t3, space3);
 ByteAddressBuffer HsPreviousSceneTables : register(t4, space3);
@@ -77,13 +68,6 @@ struct FresnelShellGpu
 StructuredBuffer<FresnelShellGpu> FresnelShellCommands : register(t25, space3);
 
 StructuredBuffer<InstanceData> Instances : register(t0);
-struct StaticDrawRef
-{
-    uint InstanceIndex;
-    uint MeshFlags;
-    float LodThreshold;
-    uint InstanceGeneration;
-};
 StructuredBuffer<StaticDrawRef> StaticSceneDraws : register(t29, space3);
 #include "particle_bindings.hlsli"
 StructuredBuffer<float> GroundGapAngles : register(t11, space3);
@@ -212,6 +196,7 @@ struct SceneOutput
 #include "meadow_contact.hlsli"
 #include "grass_deformation.hlsli"
 #include "grass_swatches.hlsli"
+#include "ground_detail_atlas.hlsli"
 #define HS_TERRAIN_FOOTPRINTS(world) HsFootprints(world)
 #define HS_TERRAIN_RIPPLES(world) HsRippleTilt(world)
 #include "character_material.hlsli"
@@ -269,10 +254,10 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.d_uv_dx = gradients.uvDx;
     ctx.d_uv_dy = gradients.uvDy;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (input.Mesh == 21u && input.AnimationClip == 16u)
+    if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SACK_TIED)
     {
-        const float2 cell_min = float2(1048.0, 24.0) / 2048.0;
-        const float cell_size = 464.0 / 2048.0;
+        const float2 cell_min = HS_ATLAS_DAISY;
+        const float cell_size = HS_ATLAS_CELL;
         const float2 local = (input.Uv - cell_min) / cell_size;
         if (all(local >= 0.0) && all(local <= 1.0))
         {
@@ -281,10 +266,10 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
             ctx.d_uv_dy = gradients.uvDy * 2.0;
         }
     }
-    if (input.Mesh == 21u && input.AnimationClip == 27u)
+    if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_BIRCH_FIELD)
     {
-        const float2 cell_min = float2(1560.0, 1560.0) / 2048.0;
-        const float cell_size = 464.0 / 2048.0;
+        const float2 cell_min = HS_ATLAS_LEAF_UNDER;
+        const float cell_size = HS_ATLAS_CELL;
         const float2 local = (input.Uv - cell_min) / cell_size;
         if (all(local >= 0.0) && local.x <= 1.0 && local.y < 0.84)
         {
@@ -307,7 +292,7 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     const bool foliage = false;
 #else
-    const bool foliage = input.Mesh == 17 || input.Mesh == 19;
+    const bool foliage = input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GRASS;
 #endif
     ctx.shading_normal = normalize(foliage && !front ? -input.WorldNormal : input.WorldNormal);
     ctx.tangent = input.WorldTangent;
@@ -324,23 +309,23 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.sampled_base_color = input.Color.rgb;
     ctx.sampled_roughness = 1;
     ctx.sampled_alpha = 1;
-    ctx.sampled_ao = input.Mesh == 17u ? input.Color.a : 1.0;
+    ctx.sampled_ao = input.Mesh == HS_MESH_TREE_CANOPY ? input.Color.a : 1.0;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     if (foliage)
     {
-        const float4 rect = input.Mesh == 19 ? GrassRects[input.Material] : LeafRects[input.Material];
+        const float4 rect = input.Mesh == HS_MESH_GRASS ? GrassRects[input.Material] : LeafRects[input.Material];
         const float2 scale = rect.zw / 2048.0;
         ctx.uv = rect.xy / 2048.0 + card_uv * scale;
         ctx.d_uv_dx = card_dx * scale;
         ctx.d_uv_dy = card_dy * scale;
-        ctx.layer = input.Mesh == 19 ? GrassPages[input.Material] : LeafPages[input.Material];
+        ctx.layer = input.Mesh == HS_MESH_GRASS ? GrassPages[input.Material] : LeafPages[input.Material];
     }
 #endif
 #ifndef HS_GENERATED_ENVIRONMENT_MATERIAL
-    if (input.Mesh == 16 || input.Mesh == 18)
+    if (input.Mesh == HS_MESH_TREE_TRUNK || input.Mesh == HS_MESH_ROCK)
     {
         EnvMaterial material = EnvOpaque(ctx.uv, ctx.d_uv_dx, ctx.d_uv_dy, ctx.layer,
-                                        input.Mesh == 18, ctx.eye_distance);
+                                        input.Mesh == HS_MESH_ROCK, ctx.eye_distance);
         ctx.sampled_base_color = material.color;
         ctx.sampled_roughness = material.roughness;
         ctx.sampled_ao = material.ao;
@@ -349,21 +334,21 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     else if (foliage)
     {
         const float3 uv = float3(ctx.uv, ctx.layer);
-        const float4 color = input.Mesh == 19
+        const float4 color = input.Mesh == HS_MESH_GRASS
             ? GrassBase.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy)
             : LeafBase.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy);
-        ctx.sampled_base_color = color.rgb * (input.Mesh == 19u ? input.Color.rgb : float3(1,1,1));
+        ctx.sampled_base_color = color.rgb * (input.Mesh == HS_MESH_GRASS ? input.Color.rgb : float3(1,1,1));
         ctx.sampled_alpha = color.a;
-        ctx.normal = EnvDecode(input.Mesh == 19
+        ctx.normal = EnvDecode(input.Mesh == HS_MESH_GRASS
             ? GrassNormal.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy).rg
             : LeafNormal.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy).rg);
-        ctx.sampled_roughness = input.Mesh == 19
+        ctx.sampled_roughness = input.Mesh == HS_MESH_GRASS
             ? GrassRoughness.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy)
             : LeafRoughness.SampleGrad(FoliageClamp, uv, ctx.d_uv_dx, ctx.d_uv_dy);
     }
 #endif
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (input.Mesh == 19u)
+    if (input.Mesh == HS_MESH_GRASS)
     {
         const uint entry = input.Material;
         const float blade_t = HsGrassBladeParameter(entry, card_uv.y);
@@ -395,60 +380,60 @@ float4 UnpackColor(uint packed)
 float3 ShapePlaceholder(float3 position, uint mesh)
 {
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (mesh == 9u) position.y *= 0.1;
-    else if (mesh == 20u) position.y *= 0.035;
+    if (mesh == HS_MESH_GROUND) position.y *= 0.1;
+    else if (mesh == HS_MESH_DIRT_PATCH) position.y *= 0.035;
     return position;
 #else
     // Runtime-only primitives: boxes, tapered boxes, wedges, and planes.
-    if (mesh == 2) // ranged enemy: narrow column
+    if (mesh == HS_MESH_ENEMY_RANGED) // narrow column
     {
         position.xz *= 0.72;
     }
-    else if (mesh == 3) // suicide enemy: tapered warning shape
+    else if (mesh == HS_MESH_ENEMY_SUICIDE) // tapered warning shape
     {
         position.xz *= lerp(1.0, 0.28, saturate(position.y + 0.5));
     }
-    else if (mesh == 5) // projectiles: arrow-like wedge
+    else if (mesh == HS_MESH_PLAYER_PROJECTILE) // arrow-like wedge
     {
         position.x *= lerp(0.25, 1.0, saturate(0.5 - position.z));
         position.y *= 0.55;
     }
-    else if (mesh == 7) // area: ground plane
+    else if (mesh == HS_MESH_AREA) // ground plane
     {
         position.y *= 0.1;
     }
-    else if (mesh == 8) // pickup: tilted marker
+    else if (mesh == HS_MESH_PICKUP) // tilted marker
     {
         const float sine = 0.70710678;
         const float cosine = 0.70710678;
         position.xy = float2(position.x * cosine - position.y * sine,
                              position.x * sine + position.y * cosine);
     }
-    else if (mesh == 9) // test ground
+    else if (mesh == HS_MESH_GROUND) // test ground
     {
         position.y *= 0.1;
     }
-    else if (mesh == 16) // faceted tree trunk
+    else if (mesh == HS_MESH_TREE_TRUNK) // faceted tree trunk
     {
         position.xz *= lerp(0.72, 0.42, saturate(position.y + 0.5));
     }
-    else if (mesh == 17) // faceted tree canopy
+    else if (mesh == HS_MESH_TREE_CANOPY) // faceted tree canopy
     {
         position.y = position.y * 0.72 + 0.55;
         position.xz *= lerp(0.95, 0.58, saturate(position.y));
     }
-    else if (mesh == 18) // low-poly rock
+    else if (mesh == HS_MESH_ROCK) // low-poly rock
     {
         position.y = (position.y + 0.5) * 0.62 - 0.5;
         position.xz *= lerp(0.82, 0.58, saturate(position.y + 0.5));
     }
-    else if (mesh == 19) // thin grass blade
+    else if (mesh == HS_MESH_GRASS) // thin grass blade
     {
         position.x *= 0.08;
         position.z *= 0.8;
         position.y = (position.y + 0.5) * 0.5 - 0.5;
     }
-    else if (mesh == 20) // dirt patch
+    else if (mesh == HS_MESH_DIRT_PATCH)
     {
         position.y *= 0.035;
     }
@@ -481,12 +466,12 @@ bool HsTrySampleMeadowGroundHeight(float2 world_xz, out float terrain_y)
 
 float3 InstanceWorldPositionPrecomputed(InstanceData instance, float3 position, float sine_yaw, float cosine_yaw)
 {
-    const uint mesh = instance.Mesh & 255;
-    const bool authored = (instance.Mesh & 0x10000) != 0;
+    const uint mesh = HS_INSTANCE_MESH_ID(instance.Mesh);
+    const bool authored = (instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) != 0;
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     float3 local = (authored ? position : ShapePlaceholder(position, mesh)) * instance.Scale.xyz;
 #else
-    float3 local = ((authored || mesh == 16 || mesh == 17 || mesh == 19) ? position : ShapePlaceholder(position, mesh)) * instance.Scale.xyz;
+    float3 local = ((authored || mesh == HS_MESH_TREE_TRUNK || mesh == HS_MESH_TREE_CANOPY || mesh == HS_MESH_GRASS) ? position : ShapePlaceholder(position, mesh)) * instance.Scale.xyz;
 #endif
     float3 rotated = float3(
         local.x * cosine_yaw + local.z * sine_yaw,
@@ -494,7 +479,7 @@ float3 InstanceWorldPositionPrecomputed(InstanceData instance, float3 position, 
         -local.x * sine_yaw + local.z * cosine_yaw);
     float3 world = instance.Position.xyz + rotated;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (mesh == 19u || mesh == 21u)
+    if (mesh == HS_MESH_GRASS || mesh == HS_MESH_GROUND_DETAIL)
     {
         const uint packed_slope = asuint(instance.Padding);
         if (packed_slope != 0u)
@@ -505,7 +490,7 @@ float3 InstanceWorldPositionPrecomputed(InstanceData instance, float3 position, 
             world.y += dot(rotated.xz, surface_slope);
         }
     }
-    else if (mesh >= 13u && mesh <= 15u)
+    else if (mesh >= HS_MESH_BOSS_FIVE_MINUTE && mesh <= HS_MESH_BOSS_FINAL)
     {
         float vertex_ground = 0.0;
         float center_ground = 0.0;
@@ -520,13 +505,7 @@ float3 InstanceWorldPositionPrecomputed(InstanceData instance, float3 position, 
     return world;
 }
 
-float3 InstanceWorldPosition(InstanceData instance, float3 position)
-{
-    float sine_yaw;
-    float cosine_yaw;
-    sincos(instance.Yaw, sine_yaw, cosine_yaw);
-    return InstanceWorldPositionPrecomputed(instance, position, sine_yaw, cosine_yaw);
-}
+#include "environment_vertex.hlsli"
 
 struct HsSceneVertexContext
 {
@@ -535,8 +514,6 @@ struct HsSceneVertexContext
     uint skinSlot;
     uint2 skinVertexOffsets;
     uint2 skinVertexStrides;
-    bool cachedSkin;
-    bool cachedSkinHistory;
     bool gpuSceneRefs;
     GeometryDrawRecord geometry;
     bool geometryValid;
@@ -552,206 +529,84 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
 {
     const InstanceData instance = context.instance;
     const StaticDrawRef draw = context.draw;
-#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
-    const bool cached_skin = false;
-    const bool cached_skin_history = false;
-#else
-    const bool cached_skin = context.cachedSkin;
-    const bool cached_skin_history = evaluate_history && context.cachedSkinHistory;
-#endif
-    const uint skin_slot = context.skinSlot;
-    const uint mesh = instance.Mesh & 0xff;
+    const uint mesh = HS_INSTANCE_MESH_ID(instance.Mesh);
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     const uint environment_seed = asuint(instance.Padding);
 #else
-    const uint environment_seed = (mesh == 9 || mesh == 20 || mesh == 22) ? asuint(instance.Padding) : EnvCell(floor(instance.Position.xz * 16), 71);
+    const uint environment_seed = (mesh == HS_MESH_GROUND || mesh == HS_MESH_DIRT_PATCH || mesh == HS_MESH_MEADOW_SURFACE) ? asuint(instance.Padding) : EnvCell(floor(instance.Position.xz * 16), 71);
 #endif
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     uint environment_entry;
     EnvironmentVertex(input, instance, vertex_id, environment_seed, environment_entry);
 #endif
-    float3 local_position = input.Position;
-    float3 local_normal = input.Normal;
-    float3 local_tangent = input.Tangent.xyz;
-    if (cached_skin)
-    {
-        const uint cached_vertex = context.skinVertexOffsets.x + vertex_id;
-        const uint cached_offset = cached_vertex * context.skinVertexStrides.x;
-        local_position = asfloat(SkinCurrentVertices.Load3(cached_offset));
-        local_normal = asfloat(SkinCurrentVertices.Load3(cached_offset + 12u));
-        local_tangent = asfloat(SkinCurrentVertices.Load3(cached_offset + 24u));
-    }
-#ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (context.gpuSceneRefs && !context.restPose)
-        local_position = HsLodMorph(local_position, mesh, input.BoneWeights, draw.LodThreshold);
-#endif
-    float sine_yaw;
-    float cosine_yaw;
-    sincos(instance.Yaw, sine_yaw, cosine_yaw);
-    const float3 stable_world = InstanceWorldPositionPrecomputed(instance, local_position, sine_yaw, cosine_yaw);
-    const float grass_height = local_position.y + ((instance.Mesh & 0x10000) != 0 ? 0.0 : 0.5);
-    float3 world = stable_world;
-#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
-    const bool wind_deformed = false;
-    const bool canopy_wind = false;
-#else
     // Static shadow layers cache the rest pose; their pages redraw at unrelated times.
-    const bool wind_deformed = HsEnvironmentWind(instance.Mesh) && !context.restPose;
-    const bool canopy_wind = HsCanopyWind(instance.Mesh) && !context.restPose;
-#endif
-    HsGrassDeformation grass_deformation = (HsGrassDeformation)0;
-    HsGrassPressSample grass_press = (HsGrassPressSample)0;
-    float4 grass_plant = 0.0;
-    const float2 blade_axis = HsGrassBladeAxis(local_tangent, instance.Scale.xyz, sine_yaw, cosine_yaw);
-    if (wind_deformed)
-    {
-        grass_plant = HsGrassPlant(input.BoneIndices, stable_world.xz, instance.Position.xyz, instance.Scale.xyz, sine_yaw, cosine_yaw);
-        grass_press = HsSampleGrassPress(grass_plant.xy, HsBushWind(instance.Mesh));
-        grass_deformation = HsDeformGrass(stable_world, grass_plant, grass_height,
-            instance.Scale.y, float3(instance.Position.xz, instance.Yaw), blade_axis, CameraTime.w, GrassBenders, GrassBenderCount.x,
-            GrassBenderGrid, GrassBenderMasks, grass_press, HsBushWind(instance.Mesh), true);
-        world = lerp(grass_deformation.position, stable_world, context.windFade);
-    }
-    else if (canopy_wind)
-    {
-        const float canopy_flex = mesh == 17u
-            ? saturate(1.0 - input.BoneWeights.x)
-            : saturate((local_position.y - 1.5) * 0.16);
-        world = HsDeformTreeCanopy(stable_world, canopy_flex, CameraTime.w);
-    }
-    float3 previous_world = world;
-    const bool previous_static_grass = context.geometryValid &&
-        (context.geometry.Flags & 12u) == 12u;
-    // A retained static lease keeps the same native instance/vertex coordinates.
-    const bool previous_static_instance = evaluate_history && previous_static_grass &&
-        PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5;
-#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
-    const bool previous_dynamic_grass = false;
-    const bool grass_history = false;
-    const bool canopy_history = false;
-#else
-    const bool previous_dynamic_grass = context.gpuSceneRefs && context.geometryValid &&
-        (context.geometry.Flags & 8u) != 0u && (draw.MeshFlags & 0x200000u) != 0u;
-    const bool canopy_history = evaluate_history && canopy_wind &&
-        PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5 && previous_static_grass;
-    const bool grass_history = evaluate_history && wind_deformed &&
-        PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5 &&
-        (previous_static_grass || previous_dynamic_grass);
-#endif
-    bool previous_instance_basis = previous_static_instance;
-    if (grass_history)
-    {
-        float3 previous_stable = stable_world;
-        float previous_scale = instance.Scale.y;
-        if (previous_dynamic_grass)
-        {
-            const InstanceData previous = HsLoadGpuSceneInstance(HsPreviousSceneTables, draw.InstanceIndex);
-            previous_stable = InstanceWorldPosition(previous, local_position);
-            previous_scale = previous.Scale.y;
-        }
-        grass_press.lean = grass_press.previous_lean;
-        previous_world = HsDeformGrass(previous_stable, grass_plant + (previous_stable - stable_world).xzxz, grass_height,
-            previous_scale, float3(instance.Position.xz, instance.Yaw), blade_axis, PreviousGrassState.x, PreviousGrassBenders,
-            (uint)PreviousGrassState.y, PreviousGrassBenderGrid,
-            PreviousGrassBenderMasks, grass_press, HsBushWind(instance.Mesh), false).position;
-        previous_instance_basis = true;
-    }
-    else if (canopy_history)
-    {
-        const float canopy_flex = mesh == 17u
-            ? saturate(1.0 - input.BoneWeights.x)
-            : saturate((local_position.y - 1.5) * 0.16);
-        previous_world = HsDeformTreeCanopy(stable_world, canopy_flex, PreviousGrassState.x);
-        previous_instance_basis = true;
-    }
-    if (cached_skin_history)
-    {
-        const uint previous_vertex = context.skinVertexOffsets.y + vertex_id;
-        const float3 previous_local = asfloat(
-            SkinPreviousVertices.Load3(previous_vertex * context.skinVertexStrides.y));
-        previous_world = InstanceWorldPosition(
-            HsLoadGpuSceneInstance(HsPreviousSceneTables, skin_slot), previous_local);
-        previous_instance_basis = true;
-    }
-    const float3 scale_sign = float3(instance.Scale.x < 0.0 ? -1.0 : 1.0,
-        instance.Scale.y < 0.0 ? -1.0 : 1.0, instance.Scale.z < 0.0 ? -1.0 : 1.0);
-    local_normal /= scale_sign * max(abs(instance.Scale.xyz), 0.0001);
-    local_tangent *= instance.Scale.xyz;
-    float3 normal = normalize(float3(
-        local_normal.x * cosine_yaw + local_normal.z * sine_yaw,
-        local_normal.y,
-        -local_normal.x * sine_yaw + local_normal.z * cosine_yaw));
-    float3 tangent = normalize(float3(
-        local_tangent.x * cosine_yaw + local_tangent.z * sine_yaw,
-        local_tangent.y,
-        -local_tangent.x * sine_yaw + local_tangent.z * cosine_yaw));
-
-    float tangent_handedness = input.Tangent.w * scale_sign.x * scale_sign.y * scale_sign.z;
-    if (wind_deformed)
-        HsGrassDeformFrame(grass_deformation, normal, tangent, tangent_handedness);
+    const HsEnvironmentInstance environment_instance = HsPrepareEnvironmentInstance(instance, draw,
+        context.geometryValid ? context.geometry.Flags : 0u, context.skinSlot, context.skinVertexOffsets, context.skinVertexStrides,
+        context.restPose, context.windFade, context.gpuSceneRefs, evaluate_history);
+    const HsEnvironmentVertex vertex = HsEvaluateEnvironmentVertex(input, vertex_id, environment_instance);
+    const bool previous_instance_basis = environment_instance.previousStaticInstance || environment_instance.previousVertex;
 
     SceneOutput output;
-    output.Position = mul(float4(world, 1.0), ViewProjection);
-    output.WorldNormal = normal;
-    output.WorldPosition = world;
+    output.Position = mul(float4(vertex.world, 1.0), ViewProjection);
+    output.WorldNormal = vertex.normal;
+    output.WorldPosition = vertex.world;
     output.PreviousUnjitteredClipPosition = evaluate_history
-        ? mul(float4(previous_world, 1.0), previous_instance_basis
+        ? mul(float4(vertex.previousWorld, 1.0), previous_instance_basis
             ? PreviousInstanceUnjitteredViewProjection : PreviousUnjitteredViewProjection)
         : 0.0;
     output.Color = UnpackColor(instance.Color);
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     // Rigid canopy vertices carry baked sky occlusion in the unused blend weights.
-    if (mesh == 17u && (instance.Mesh & 0x10000u) != 0u)
+    if (mesh == HS_MESH_TREE_CANOPY && (instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) != 0u)
         output.Color.a = 1.0 - input.BoneWeights.x;
 #endif
     output.Mesh = mesh;
     output.Uv = input.Uv;
-    output.WorldTangent = float4(tangent, tangent_handedness);
+    output.WorldTangent = vertex.tangent;
     output.OpticalComponentId = input.OpticalComponentId;
     output.MaterialBindings = material_bindings;
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     output.Material = input.Material;
 #else
-    output.Material = (mesh == 17 || mesh == 19) ? environment_entry : input.Material;
+    output.Material = (mesh == HS_MESH_TREE_CANOPY || mesh == HS_MESH_GRASS) ? environment_entry : input.Material;
 #endif
-    const uint env_variant = (instance.Mesh >> 8u) & 0xffu;
-    const bool environment = mesh == 9 || mesh == 20 || ((mesh >= 16 && mesh <= 19) || mesh == 21 || mesh == 22);
+    const bool environment = mesh == HS_MESH_GROUND || mesh == HS_MESH_DIRT_PATCH || ((mesh >= HS_MESH_TREE_TRUNK && mesh <= HS_MESH_GRASS) || mesh == HS_MESH_GROUND_DETAIL || mesh == HS_MESH_MEADOW_SURFACE);
     const uint model = environment ? HsSurfaceModelEnvironment :
-        (mesh >= 10 && mesh <= 12 ? HsSurfaceModelJelly : HsSurfaceModelCel);
-    const uint foliage = (mesh == 17 || (mesh == 21 && (env_variant <= 3u || env_variant == 7u || env_variant == 26u || env_variant == 27u)))
-        ? HsSurfaceFoliageLeaf : (mesh == 19 ? HsSurfaceFoliageGrass : 0u);
-    output.SurfaceFlags = HsPackSurfaceFlags(model, foliage, mesh == 0 ? 1u : 0u);
-    output.MaterialId = (mesh == 9 || mesh == 20) ? 0x1000000eu : 0x30000000u + mesh;
-    output.HistoryConfidence = cached_skin_history || grass_history || canopy_history ? 1.0 : 0.0;
+        (mesh >= HS_MESH_MONSTER_MELEE && mesh <= HS_MESH_MONSTER_SUICIDE ? HsSurfaceModelJelly : HsSurfaceModelCel);
+    const uint foliage = HsFoliageLeafSurface(mesh, HS_INSTANCE_MESH_VARIANT(instance.Mesh))
+        ? HsSurfaceFoliageLeaf : (mesh == HS_MESH_GRASS ? HsSurfaceFoliageGrass : 0u);
+    output.SurfaceFlags = HsPackSurfaceFlags(model, foliage, mesh == HS_MESH_ARCHER ? 1u : 0u);
+    output.MaterialId = (mesh == HS_MESH_GROUND || mesh == HS_MESH_DIRT_PATCH) ? HS_ENVIRONMENT_MATERIAL_ID_BASE + HS_RENDER_TERRAIN_MATERIAL_ORDINAL : HS_MESH_MATERIAL_ID_BASE + mesh;
+    output.HistoryConfidence = environment_instance.previousVertex ? 1.0 : 0.0;
     if (context.geometryValid)
     {
         // Material binding identity is separate from a foliage atlas entry or
         // a character's vertex submaterial index.
-        if ((context.geometry.Flags & 16u) == 0u)
+        if ((context.geometry.Flags & HS_GEOMETRY_BUILTIN) == 0u)
             output.MaterialId = HsCharacterOpaqueOrdinalValid(output.MaterialBindings.x)
                 ? HsCharacterMaterialIdBase + output.MaterialBindings.x
-                : environment ? 0x10000000u + HsEnvironmentMaterialOrdinal(context.geometry.PageSlot / HsEnvironmentGeometryLodCount)
-                : 0x20000000u + (context.geometry.PageSlot << 16u) + input.Material;
-        if ((context.geometry.Flags & 32u) != 0u)
+                : environment ? HS_ENVIRONMENT_MATERIAL_ID_BASE + HsEnvironmentMaterialOrdinal(context.geometry.PageSlot / HsEnvironmentGeometryLodCount)
+                : HS_CHARACTER_MATERIAL_ID_BASE + (context.geometry.PageSlot << 16u) + input.Material;
+        if ((context.geometry.Flags & HS_GEOMETRY_EXPLICIT_MATERIAL_BINDING) != 0u)
             output.MaterialId = context.geometry.Lod;
-        if (environment && !wind_deformed && !canopy_wind && previous_static_instance)
+        if (environment && !environment_instance.wind && !environment_instance.canopy && environment_instance.previousStaticInstance)
             output.HistoryConfidence = 1.0;
     }
     // GPU selection invalidates history for new instances and skinned LOD swaps;
     // static LOD and cluster swaps keep it under the variance clip.
-    if ((draw.MeshFlags & 0x100000u) != 0u)
+    if ((draw.MeshFlags & HS_DRAW_HISTORY_INVALID) != 0u)
         output.HistoryConfidence = 0.0;
-    if (context.gpuSceneRefs && context.geometryValid && (context.geometry.Flags & 4u) != 0u &&
+    if (context.gpuSceneRefs && context.geometryValid && (context.geometry.Flags & HS_GEOMETRY_STATIC_INSTANCES) != 0u &&
         HsHlodHistoryFlags(draw.InstanceIndex, draw.InstanceGeneration) != 0u)
         output.HistoryConfidence = 0.0;
     output.RasterDrawRecordId = context.rasterRecordId;
     output.InstanceKey = context.instanceKey;
     output.EnvironmentSeed = environment_seed;
-    output.EnvironmentStableWorld = stable_world;
-    output.AnimationClip = (instance.Mesh >> 8) & 0xff;
+    output.EnvironmentStableWorld = vertex.stableWorld;
+    output.AnimationClip = HS_INSTANCE_MESH_VARIANT(instance.Mesh);
     output.AnimationProgress = saturate(instance.Padding);
     output.ShadowClipDistance = 1.0;
-    output.Charge = mesh == 12 && ((instance.Mesh >> 8) & 0xff) == 2
+    output.Charge = mesh == HS_MESH_MONSTER_SUICIDE && HS_INSTANCE_MESH_VARIANT(instance.Mesh) == HS_CHARACTER_CLIP_DRAW
         ? saturate(instance.Padding) : 0.0;
     return output;
 }
@@ -774,17 +629,15 @@ HsSceneVertexContext HsSceneRefVertexContext(uint visible_ref)
     context.draw = StaticSceneDraws[visible_ref];
     context.instance = HsLoadGpuSceneInstance(context.draw.InstanceIndex);
     context.instanceKey = uint2(context.draw.InstanceIndex + 1u, context.draw.InstanceGeneration);
-    context.cachedSkin = (context.draw.MeshFlags & 0x40000u) != 0;
-    context.cachedSkinHistory = (context.draw.MeshFlags & 0x80000u) != 0;
-    if (context.cachedSkin)
+    if ((context.draw.MeshFlags & HS_DRAW_CACHED_SKIN) != 0u)
     {
         const uint4 skin = HsLoadGpuSceneSkin(context.draw.InstanceIndex, context.skinVertexStrides);
         context.skinSlot = skin.x;
         context.skinVertexOffsets = skin.zw;
     }
     context.instance.Mesh |= context.draw.MeshFlags;
-    const uint resolved_mesh = context.instance.Mesh & 0xff;
-    if (resolved_mesh >= 10 && resolved_mesh <= 15)
+    const uint resolved_mesh = HS_INSTANCE_MESH_ID(context.instance.Mesh);
+    if (resolved_mesh >= HS_MESH_MONSTER_MELEE && resolved_mesh <= HS_MESH_BOSS_FINAL)
         context.instance.Padding = context.draw.LodThreshold;
     return context;
 }
@@ -816,7 +669,7 @@ SceneOutput EvaluateSceneVertex(SceneInput input, uint instance_id, uint vertex_
         if (HsVirtualShadowIsDraw(PassValue) && !context.restPose)
         {
             const float4 sway = HsShadowFloat4(HS_VSM_OFFSET_Sway);
-            const float radius = (context.instance.Mesh & 0xffu) == 19u ? sway.w : sway.z;
+            const float radius = HS_INSTANCE_MESH_ID(context.instance.Mesh) == HS_MESH_GRASS ? sway.w : sway.z;
             context.windFade = smoothstep(0.7 * radius, radius, distance(context.instance.Position.xz, sway.xy));
         }
     }
@@ -852,7 +705,7 @@ uint ShadowCascadeIndex()
 
 float3 HsShadowWorldPosition(SceneOutput output)
 {
-    if (output.Mesh == 19u)
+    if (output.Mesh == HS_MESH_GRASS)
     {
         const float edge = output.Uv.x - HsGrassBladeCenterU(output.Material);
         const float tangent_len_sq = dot(output.WorldTangent.xyz, output.WorldTangent.xyz);
@@ -877,7 +730,7 @@ SceneOutput ShadowVS(SceneInput input, uint instance_id : SV_InstanceID, uint ve
 void EnvironmentShadowPS(SceneOutput input, bool masked, bool front)
 {
     const float slope_depth = HsShadowLevelDepth(input.Position);
-    const float level_depth = input.Mesh == 19u ? saturate(input.Position.z) : slope_depth;
+    const float level_depth = input.Mesh == HS_MESH_GRASS ? saturate(input.Position.z) : slope_depth;
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
@@ -888,11 +741,11 @@ void EnvironmentShadowPS(SceneOutput input, bool masked, bool front)
 void ShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
 {
     const float slope_depth = HsShadowLevelDepth(input.Position);
-    const float level_depth = input.Mesh == 19u ? saturate(input.Position.z) : slope_depth;
+    const float level_depth = input.Mesh == HS_MESH_GRASS ? saturate(input.Position.z) : slope_depth;
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER) discard;
     HsShadowRasterClip(input.Position.xy, input.RasterDrawRecordId);
     const HsMaterialContext material_context = EnvironmentMaterialContext(input, front);
-    if (input.Mesh == 17 || input.Mesh == 19)
+    if (input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GRASS)
         clip(HsMaterialEvaluateOpacity(material_context) - HsMaterialOpacityCutoff);
     else if (!front) discard;
     HsShadowCommit(input.Position.xy, level_depth, input.RasterDrawRecordId);
@@ -951,11 +804,11 @@ float3 SampleMonsterPbr(float2 uv, HsSceneGradients gradients, out float3 ram)
 // depth behind the jelly, and the new marks must stay solid in the depth pass.
 float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
 {
-    const float3 family_uv = float3(input.Uv, input.Mesh - 10);
+    const float3 family_uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
     float4 color = FamilyDiffuse.SampleGrad(MaterialSampler, family_uv,
                                             gradients.uvDx, gradients.uvDy);
-    const bool dead = input.AnimationClip == 4;
-    const float strain = input.AnimationClip == 2
+    const bool dead = input.AnimationClip == HS_CHARACTER_CLIP_DEATH;
+    const float strain = input.AnimationClip == HS_CHARACTER_CLIP_DRAW
         ? smoothstep(0.0, 0.35, input.AnimationProgress) : 0.0;
     if (!dead && strain <= 0.0) return color;
     const float2 authored_uv = float2((input.Uv.x - 0.015) / 0.72, 1.0 - input.Uv.y);
@@ -982,7 +835,7 @@ float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
                                 1.0 - eye_center.y);
     // This is a fixed authored body-color anchor, not the varying surface UV.
     float4 body = FamilyDiffuse.SampleGrad(MaterialSampler,
-                                           float3(body_uv, input.Mesh - 10),
+                                           float3(body_uv, input.Mesh - HS_MESH_MONSTER_MELEE),
                                            float2(0.0, 0.0), float2(0.0, 0.0));
     body.a = 0.68;
     const float2 q = eye / float2(0.032, 0.073);
@@ -1073,10 +926,10 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
     ctx.tangent = float4(tangent, input.WorldTangent.w);
     const bool need_color = (demand & (HsContextSampledBaseColor | HsContextSampledAlpha)) != 0u;
     const bool need_roughness = (demand & HsContextSampledRoughness) != 0u;
-    if (input.Mesh == 0u || (input.Mesh >= 10u && input.Mesh <= 12u))
+    if (input.Mesh == HS_MESH_ARCHER || (input.Mesh >= HS_MESH_MONSTER_MELEE && input.Mesh <= HS_MESH_MONSTER_SUICIDE))
     {
-        const bool family = input.Mesh >= 10u;
-        const uint slice = family ? input.Mesh - 10u : input.Material;
+        const bool family = input.Mesh >= HS_MESH_MONSTER_MELEE;
+        const uint slice = family ? input.Mesh - HS_MESH_MONSTER_MELEE : input.Material;
         float4 color = 0.0;
         float4 normal_map = 1.0;
         if (family)
@@ -1084,7 +937,7 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
             if (need_color) color = SampleFamilyColor(input, gradients);
             if (need_shading_normal || need_roughness)
                 normal_map = FamilyNormal.SampleGrad(MaterialSampler, float3(input.Uv, slice), gradients.uvDx, gradients.uvDy);
-            if (need_color && input.Mesh == 12u)
+            if (need_color && input.Mesh == HS_MESH_MONSTER_SUICIDE)
             {
                 const float3 charge_color = input.Charge < 0.5
                     ? lerp(float3(1.0, 0.26, 0.025), float3(1.0, 0.065, 0.012), input.Charge * 2.0)
@@ -1109,7 +962,7 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
             normal = normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + normal * tangent_normal.z);
         }
     }
-    else if (input.Mesh >= 13u && input.Mesh <= 15u)
+    else if (input.Mesh >= HS_MESH_BOSS_FIVE_MINUTE && input.Mesh <= HS_MESH_BOSS_FINAL)
     {
         if (need_color) ctx.sampled_base_color = MonsterBasecolor.SampleGrad(MaterialSampler, input.Uv, gradients.uvDx, gradients.uvDy).rgb;
         if ((demand & (HsContextSampledRoughness | HsContextSampledMetallic | HsContextSampledAo)) != 0u)
@@ -1153,8 +1006,8 @@ HsSurfaceClosure HsCharacterClosureToWorld(HsSurfaceClosure surface, HsMaterialC
 
 bool HsIsTreeSurface(SceneOutput input)
 {
-    return input.Mesh == 16u || input.Mesh == 17u ||
-        (input.Mesh == 21u && (input.AnimationClip == 26u || input.AnimationClip == 27u));
+    return input.Mesh == HS_MESH_TREE_TRUNK || input.Mesh == HS_MESH_TREE_CANOPY ||
+        (input.Mesh == HS_MESH_GROUND_DETAIL && (input.AnimationClip == HS_GROUND_DETAIL_PINE_FIELD || input.AnimationClip == HS_GROUND_DETAIL_BIRCH_FIELD));
 }
 
 bool HsTreeCutoutCovered(SceneOutput input)
@@ -1187,7 +1040,7 @@ bool HsTreeCutoutCovered(SceneOutput input)
         const float3 adjusted_perp = perp + up_axis * (vertical_component * (vert_scale - 1.0));
         const float proj_dist = length(adjusted_perp) * (target_distance / max(t, 0.25));
         float organic = 0.0;
-        if (input.Mesh == 17u || input.Mesh == 21u)
+        if (input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GROUND_DETAIL)
         {
             const float amp = is_player ? 0.18 : 0.14;
             organic = (sin(input.WorldPosition.x * 3.7 + input.WorldPosition.z * 2.9) +
@@ -1214,13 +1067,13 @@ bool HsSceneCovered(SceneOutput input, bool front, bool environment_opaque,
     if (input.MaterialBindings.y != HsCharacterInvalidOrdinal &&
         !HsCharacterOpaqueOrdinalValid(input.MaterialBindings.x)) return false;
     if (!HsTreeCutoutCovered(input) ||
-        (!front && input.Mesh != 17 && input.Mesh != 19) ||
-        input.Mesh == 6)
+        (!front && input.Mesh != HS_MESH_TREE_CANOPY && input.Mesh != HS_MESH_GRASS) ||
+        input.Mesh == HS_MESH_ENEMY_PROJECTILE)
         return false;
 
-    if (input.Mesh == 0 || (input.Mesh >= 10 && input.Mesh <= 12))
+    if (input.Mesh == HS_MESH_ARCHER || (input.Mesh >= HS_MESH_MONSTER_MELEE && input.Mesh <= HS_MESH_MONSTER_SUICIDE))
     {
-        const bool family = input.Mesh >= 10;
+        const bool family = input.Mesh >= HS_MESH_MONSTER_MELEE;
         const float4 base_color = family
             ? SampleFamilyColor(input, gradients)
             : SampleArcherDiffuse(input.Material, input.Uv, gradients);
@@ -1228,10 +1081,10 @@ bool HsSceneCovered(SceneOutput input, bool front, bool environment_opaque,
             return false;
     }
 
-    if (input.Mesh == 9 || input.Mesh == 20 ||
-        ((input.Mesh >= 16 && input.Mesh <= 19) || input.Mesh == 21 || input.Mesh == 22))
+    if (input.Mesh == HS_MESH_GROUND || input.Mesh == HS_MESH_DIRT_PATCH ||
+        ((input.Mesh >= HS_MESH_TREE_TRUNK && input.Mesh <= HS_MESH_GRASS) || input.Mesh == HS_MESH_GROUND_DETAIL || input.Mesh == HS_MESH_MEADOW_SURFACE))
     {
-        if (!defer_environment_opacity && !environment_opaque && (input.Mesh == 17 || input.Mesh == 19))
+        if (!defer_environment_opacity && !environment_opaque && (input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GRASS))
         {
             const HsMaterialContext material_context =
                 EnvironmentMaterialContext(input, front, gradients, materialWord);
@@ -1340,10 +1193,10 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
     float3 world_normal = normalize(input.WorldNormal);
     float roughness = 0.3;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (input.Mesh == 0 || (input.Mesh >= 10 && input.Mesh <= 12))
+    if (input.Mesh == HS_MESH_ARCHER || (input.Mesh >= HS_MESH_MONSTER_MELEE && input.Mesh <= HS_MESH_MONSTER_SUICIDE))
     {
-        const bool family = input.Mesh >= 10;
-        const float3 uv = float3(input.Uv, input.Mesh - 10);
+        const bool family = input.Mesh >= HS_MESH_MONSTER_MELEE;
+        const float3 uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
         const float4 base_color = family ? SampleFamilyColor(input, gradients)
             : SampleArcherDiffuse(input.Material, input.Uv, gradients);
         output.BaseColor = float4(base_color.rgb, 1.0);
@@ -1364,14 +1217,14 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
 #endif
     output.Material.r = roughness;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    if (input.Mesh >= 13 && input.Mesh <= 15)
+    if (input.Mesh >= HS_MESH_BOSS_FIVE_MINUTE && input.Mesh <= HS_MESH_BOSS_FINAL)
     {
         float3 ram;
         output.BaseColor = float4(SampleMonsterPbr(input.Uv, gradients, ram), 1.0);
         output.Material = float4(ram.r, ram.b, ram.g, 0.0);
     }
 #endif
-    if ((LodClock.w & HS_FRAME_GRID_FLOOR_PROBE) != 0 && (input.Mesh == 9 || input.Mesh == 20))
+    if ((LodClock.w & HS_FRAME_GRID_FLOOR_PROBE) != 0 && (input.Mesh == HS_MESH_GROUND || input.Mesh == HS_MESH_DIRT_PATCH))
     {
         const float2 position = input.EnvironmentStableWorld.xz;
         const float2 footprint = abs(gradients.stableDx.xz) + abs(gradients.stableDy.xz);
@@ -1385,7 +1238,7 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
 #ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     else
 #else
-    else if (input.Mesh == 9 || input.Mesh == 20 || ((input.Mesh >= 16 && input.Mesh <= 19) || input.Mesh == 21 || input.Mesh == 22))
+    else if (input.Mesh == HS_MESH_GROUND || input.Mesh == HS_MESH_DIRT_PATCH || ((input.Mesh >= HS_MESH_TREE_TRUNK && input.Mesh <= HS_MESH_GRASS) || input.Mesh == HS_MESH_GROUND_DETAIL || input.Mesh == HS_MESH_MEADOW_SURFACE))
 #endif
     {
         const HsMaterialContext material_context =
@@ -1417,13 +1270,13 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
             }
             if (!surface.unlit)
             {
-                if (input.Mesh == 16u || input.Mesh == 18u)
+                if (input.Mesh == HS_MESH_TREE_TRUNK || input.Mesh == HS_MESH_ROCK)
                 {
                     const float macro = HsMacroValueNoise(material_context.actual_world_position.xz * 0.35 +
                         material_context.actual_world_position.y * 0.25);
                     m.color *= 1.0 + macro * 0.07;
                     m.roughness = saturate(m.roughness + macro * 0.05);
-                    if (input.Mesh == 18u)
+                    if (input.Mesh == HS_MESH_ROCK)
                     {
                         const float3 p = material_context.actual_world_position;
                         const float2 slant = float2(p.x + 0.62 * p.z + 0.35 * p.y, p.y * 1.3 - 0.48 * p.x + 0.55 * p.z);
@@ -1444,24 +1297,24 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         m.ao *= 1.0 - 0.45 * crack;
                     }
                 }
-                if (input.Mesh == 17u)
+                if (input.Mesh == HS_MESH_TREE_CANOPY)
                 {
                     const float cluster = HsMacroValueNoise(material_context.actual_world_position.xz * 0.45 +
                         material_context.actual_world_position.y * 0.35);
                     m.color *= lerp(float3(0.91, 0.94, 0.99), float3(1.08, 1.05, 0.94), saturate(cluster * 0.5 + 0.5));
                     m.roughness = saturate(m.roughness + cluster * 0.05);
                 }
-                if (input.Mesh == 21u)
+                if (input.Mesh == HS_MESH_GROUND_DETAIL)
                 {
-                    const float cell = 464.0 / 2048.0;
-                    const float2 bark_local = (input.Uv - float2(1560.0, 1048.0) / 2048.0) / cell;
-                    const float2 plank_local = (input.Uv - float2(24.0, 1560.0) / 2048.0) / cell;
-                    const bool log_bark = (input.AnimationClip == 8u || input.AnimationClip == 17u ||
-                        input.AnimationClip == 24u || input.AnimationClip == 25u) &&
+                    const float cell = HS_ATLAS_CELL;
+                    const float2 bark_local = (input.Uv - HS_ATLAS_TWIG_BARK) / cell;
+                    const float2 plank_local = (input.Uv - HS_ATLAS_FENCE_WOOD) / cell;
+                    const bool log_bark = (input.AnimationClip == HS_GROUND_DETAIL_STUMP_ROOTS || input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG ||
+                        input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH || input.AnimationClip == HS_GROUND_DETAIL_LOG_ROTTEN) &&
                         all(bark_local >= 0.0) && all(bark_local <= 1.0);
                     const bool plank = all(plank_local >= 0.0) && all(plank_local <= 1.0);
-                    const float2 hoop_local = (input.Uv - float2(1048.0, 1560.0) / 2048.0) / cell;
-                    if ((input.AnimationClip == 11u || input.AnimationClip == 12u) && all(hoop_local >= 0.0) && all(hoop_local <= 1.0))
+                    const float2 hoop_local = (input.Uv - HS_ATLAS_LICHEN_BARK) / cell;
+                    if ((input.AnimationClip == HS_GROUND_DETAIL_BARREL_INTACT || input.AnimationClip == HS_GROUND_DETAIL_BARREL_BROKEN) && all(hoop_local >= 0.0) && all(hoop_local <= 1.0))
                     {
                         // Barrel hoops: dark forged iron under patchy rust.
                         const float rust = smoothstep(-0.35, 0.55, HsMacroValueNoise(hoop_local * 70.0) * 0.6 + HsMacroValueNoise(hoop_local * 260.0) * 0.4);
@@ -1471,10 +1324,10 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         m.normal = material_context.shading_normal;
                         m.ao = 1.0;
                     }
-                    const float2 cut_local = (input.Uv - float2(536.0, 1560.0) / 2048.0) / cell;
+                    const float2 cut_local = (input.Uv - HS_ATLAS_FENCE_END) / cell;
                     if (all(cut_local >= 0.0) && all(cut_local <= 1.0))
                     {
-                        if (input.AnimationClip == 17u)
+                        if (input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG)
                         {
                             // Weathered end grain: growth rings, a dark heart and radial checks.
                             const float2 c = (cut_local - 0.5) * 0.64;
@@ -1497,11 +1350,11 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         const uint prop_h = EnvHash(input.EnvironmentSeed ^ (input.AnimationClip * 2654435761u));
                         const float2 uv_off = float2((prop_h & 0xffu) / 255.0, ((prop_h >> 8u) & 0xffu) / 255.0);
                         // Bark wraps a whole number of tiles around (x) so the cylinder closes without a seam.
-                        const float2 span = plank ? 8.0.xx : input.AnimationClip == 8u ? float2(2.0, 1.0) :
-                            input.AnimationClip == 24u ? float2(2.0, 4.0) : float2(2.0, 3.0);
-                        // Fallen logs keep rough bark; the smooth zelkova slice (2) reads as stripped wood on them.
-                        const uint bark_choices = input.AnimationClip == 17u || input.AnimationClip == 25u ? 2u : 3u;
-                        const float bark_slice = plank ? 3.0 : float((prop_h >> 16u) % bark_choices);
+                        const float2 span = plank ? 8.0.xx : input.AnimationClip == HS_GROUND_DETAIL_STUMP_ROOTS ? float2(2.0, 1.0) :
+                            input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? float2(2.0, 4.0) : float2(2.0, 3.0);
+                        // Fallen logs keep rough bark; the smooth zelkova slice reads as stripped wood on them.
+                        const uint bark_choices = input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG || input.AnimationClip == HS_GROUND_DETAIL_LOG_ROTTEN ? HS_BARK_SLICE_SMOOTH : HS_BARK_SLICE_PLANK;
+                        const float bark_slice = plank ? float(HS_BARK_SLICE_PLANK) : float((prop_h >> 16u) % bark_choices);
                         const float3 uv = float3((plank ? plank_local : bark_local) * span + uv_off, bark_slice);
                         const float2 dx = gradients.uvDx * (span / cell), dy = gradients.uvDy * (span / cell);
                         const float3 albedo = BarkBase.SampleGrad(EnvironmentWrap, uv, dx, dy).rgb;
@@ -1512,7 +1365,7 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         const float detail_fade = 1.0 - smoothstep(20.0, 42.0, eye_dist);
                         const float3 combined_tn = EnvRNM(tn, normalize(lerp(float3(0.0, 0.0, 1.0), detail_n, detail_fade)));
                         // Fallen wood greys as it weathers; fresh cuts (24) keep the living tone.
-                        const float grey = plank ? 0.58 : (input.AnimationClip == 24u ? 0.05 : 0.18);
+                        const float grey = plank ? 0.58 : (input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? 0.05 : 0.18);
                         m.color = lerp(albedo, dot(albedo, float3(0.2126, 0.7152, 0.0722)).xxx * float3(1.0, 0.96, 0.9), grey);
                         if (log_bark) m.color *= float3(0.68, 0.60, 0.52);
                         // Every board samples its own place in the cell, so a coarse noise tells neighbours apart.
@@ -1530,26 +1383,26 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         m.normal = normalize(t * combined_tn.x + b * combined_tn.y + n * combined_tn.z);
                     }
                 }
-                if (input.Mesh == 21u && input.AnimationClip == 16u)
+                if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SACK_TIED)
                     m.color = lerp(m.color, dot(m.color, float3(0.2126, 0.7152, 0.0722)).xxx, 0.45) * float3(0.50, 0.44, 0.37) *
                         lerp(0.5, 1.0, smoothstep(-0.7, 0.35, material_context.shading_normal.y));
-                if (input.Mesh == 21u && input.AnimationClip == 22u)
+                if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SPENT_FIRE)
                     m.color = lerp(m.color, dot(m.color, float3(0.2126, 0.7152, 0.0722)).xxx, 0.6);
-                if (input.Mesh == 21u && input.AnimationClip == 7u)
+                if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SHRUB_LOW)
                     m.color *= float3(1.25, 0.78, 0.55);
-                if (input.Mesh == 21u && input.AnimationClip == 27u)
+                if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_BIRCH_FIELD)
                     m.color *= 0.62;
                 const float micro_dist = material_context.eye_distance > 0.0
                     ? material_context.eye_distance : rcp(max(input.Position.w, 1e-4));
-                const bool micro_eligible = input.Mesh == 9u || input.Mesh == 16u || input.Mesh == 18u ||
-                    input.Mesh == 20u || input.Mesh == 22u ||
-                    (input.Mesh == 21u && (input.SurfaceFlags & HsSurfaceFoliageLeaf) == 0u);
+                const bool micro_eligible = input.Mesh == HS_MESH_GROUND || input.Mesh == HS_MESH_TREE_TRUNK || input.Mesh == HS_MESH_ROCK ||
+                    input.Mesh == HS_MESH_DIRT_PATCH || input.Mesh == HS_MESH_MEADOW_SURFACE ||
+                    (input.Mesh == HS_MESH_GROUND_DETAIL && (input.SurfaceFlags & HsSurfaceFoliageLeaf) == 0u);
                 if (micro_eligible && micro_dist < 11.0)
                 {
                     const float fade = 1.0 - smoothstep(2.5, 11.0, micro_dist);
-                    const float2 micro_uv = input.Mesh == 22u
+                    const float2 micro_uv = input.Mesh == HS_MESH_MEADOW_SURFACE
                         ? material_context.actual_world_position.xz * 7.5 : input.Uv * 14.0;
-                    const float strength = (input.Mesh == 22u ? 0.085 : 0.105) * fade * (1.0 - surface.coat_weight);
+                    const float strength = (input.Mesh == HS_MESH_MEADOW_SURFACE ? 0.085 : 0.105) * fade * (1.0 - surface.coat_weight);
                     m.normal = HsPerturbMicroNormal(m.normal, input.WorldTangent, micro_uv, strength);
                 }
             }
@@ -1557,7 +1410,7 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
         output.BaseColor=float4(m.color,surface.specular);world_normal=m.normal;
         output.Material=float4(m.roughness,saturate(surface.metallic),m.ao,0);
 #if HS_SURFACE_SIDECAR_PLANES > 0
-        const uint ordinal = input.MaterialId - 0x10000000u;
+        const uint ordinal = input.MaterialId - HS_ENVIRONMENT_MATERIAL_ID_BASE;
         const uint varying_mask = ordinal < HsAuthoredMaterialCount
             ? MaterialVaryingMasks[ordinal / 4u][ordinal % 4u] : 0u;
         if (varying_mask != 0u)
@@ -1598,7 +1451,7 @@ GBufferOutput HsCharacterEvaluateSceneSurface(SceneOutput input, HsMaterialConte
     surface.emission += entity_surface.rgb;
     float3 normal = surface.normal;
     const float char_dist = length(CameraTime.xyz - entity_world);
-    if (!surface.unlit && char_dist < 8.0 && (input.Mesh == 0u || (input.Mesh >= 13u && input.Mesh <= 15u)))
+    if (!surface.unlit && char_dist < 8.0 && (input.Mesh == HS_MESH_ARCHER || (input.Mesh >= HS_MESH_BOSS_FIVE_MINUTE && input.Mesh <= HS_MESH_BOSS_FINAL)))
     {
         const float micro_fade = 1.0 - smoothstep(2.0, 8.0, char_dist);
         normal = HsPerturbMicroNormal(normal, float4(ctx.tangent.xyz, ctx.tangent.w),
@@ -1722,7 +1575,7 @@ GBufferOutput ScenePSImpl(SceneOutput input, bool front, bool environment_opaque
     // Visibility/shadow keep their opacity-only evaluator and resolve stays unclipped.
     bool cover_environment_surface = false;
 #ifdef HS_GENERATED_ENVIRONMENT_MATERIAL
-    cover_environment_surface = !environment_opaque && (input.Mesh == 17 || input.Mesh == 19);
+    cover_environment_surface = !environment_opaque && (input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GRASS);
 #endif
     if (!HsSceneCovered(input, front, environment_opaque, gradients,
                         SceneDrawMaterial, cover_environment_surface))
@@ -2396,9 +2249,9 @@ OitOutput SlimePS(SceneOutput input)
     float4 base = float4(0.08, 0.68, 0.12, 0.72);
     float3 normal = normalize(input.WorldNormal);
     float roughness = 0.25;
-    if (input.Mesh != 6)
+    if (input.Mesh != HS_MESH_ENEMY_PROJECTILE)
     {
-        const float3 uv = float3(input.Uv, input.Mesh - 10);
+        const float3 uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
         base = SampleFamilyColor(input, gradients);
         if (base.a >= 0.98) discard; // opaque eyes and ornaments wrote depth already
         const float4 normal_map = FamilyNormal.SampleGrad(MaterialSampler, uv, gradients.uvDx, gradients.uvDy);
@@ -2408,7 +2261,7 @@ OitOutput SlimePS(SceneOutput input)
         const float3 tangent = normalize(input.WorldTangent.xyz - normal * dot(normal, input.WorldTangent.xyz));
         const float3 bitangent = normalize(cross(normal, tangent)) * input.WorldTangent.w;
         normal = normalize(tangent * tn.x + bitangent * tn.y + normal * tn.z);
-        if (input.Mesh == 12)
+        if (input.Mesh == HS_MESH_MONSTER_SUICIDE)
         {
             const float3 charge_color = input.Charge < 0.5
                 ? lerp(float3(1.0, 0.26, 0.025), float3(1.0, 0.065, 0.012), input.Charge * 2.0)

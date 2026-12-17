@@ -29,7 +29,7 @@
  X(PreviousBindings,7,StructuredBuffer<ProxyBinding>) \
  X(StaticScene,8,ByteAddressBuffer) \
  X(GeometryRecords,9,ByteAddressBuffer) \
- X(ProxyRefs,10,StructuredBuffer<StaticRef>)
+ X(ProxyRefs,10,StructuredBuffer<StaticDrawRef>)
 #define HS_HLOD_UAVS(X) \
  X(GroupChoice,0,RWStructuredBuffer<uint4>) \
  X(LeafMasks,1,RWStructuredBuffer<uint4>) \

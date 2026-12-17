@@ -35,14 +35,7 @@
       "name": "msvc-debug",
       "inherits": "msvc-base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      }
-    },
-    {
-      "name": "verify",
-      "inherits": "msvc-debug",
-      "binaryDir": "${sourceDir}/Build/msvc-debug",
-      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
         "HS_BUILD_TESTS": "ON"
       }
     },
@@ -79,7 +72,7 @@
     },
     {
       "name": "verify",
-      "configurePreset": "verify",
+      "configurePreset": "msvc-debug",
       "targets": [
         "test_prep/all"
       ]
@@ -95,7 +88,7 @@
     },
     {
       "name": "msvc-debug",
-      "configurePreset": "verify",
+      "configurePreset": "msvc-debug",
       "output": {
         "outputOnFailure": true
       }
@@ -124,7 +117,7 @@
       "steps": [
         {
           "type": "configure",
-          "name": "verify"
+          "name": "msvc-debug"
         },
         {
           "type": "build",

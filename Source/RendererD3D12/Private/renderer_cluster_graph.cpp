@@ -119,7 +119,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             entry.block_offsets = import(native.cuts[ordinal].block_offsets, "ClusterBlockOffsets");
             entry.demand = import(native.cuts[ordinal].demand, "ClusterPageDemand");
             entry.status = import(native.cuts[ordinal].status, "ClusterCutStatus");
-            if (cut.geometry_frontend_flags == kGeometryMeshEligible)
+            if (cut.geometry_frontend_flags == render_data::kGeometryMeshEligible)
                 entry.mesh_commands = import(native.cuts[ordinal].mesh_commands, "ClusterMeshCommands");
             else entry.draw_commands = import(native.cuts[ordinal].draw_commands, "ClusterDrawCommands");
             entry.command_counts = import(native.cuts[ordinal].command_counts, "ClusterCommandCounts");
@@ -128,7 +128,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             entry.history_generations = import(native.cuts[ordinal].history_generations, "ClusterSelectedInstanceGenerations");
             entry.selected_bounds = import(native.cuts[ordinal].selected_bounds, "ClusterSelectedWorldBounds");
             entry.previous_rejected = import(native.cuts[ordinal].previous_rejected, "ClusterPreviousHzbRejects");
-            if (cut.geometry_frontend_flags == kGeometryMeshEligible)
+            if (cut.geometry_frontend_flags == render_data::kGeometryMeshEligible)
                 entry.retest_mesh_commands = import(native.cuts[ordinal].retest_mesh_commands, "ClusterRetestMeshCommands");
             else entry.retest_draw_commands = import(native.cuts[ordinal].retest_draw_commands, "ClusterRetestDrawCommands");
             entry.previous_frame_slot = cut.previous_history_slot;
@@ -576,7 +576,7 @@ void D3D12Renderer::Impl::ReadClusterFrame(PassBuilder &pass, const ClusterFrame
         {
             const auto &cut = state.cuts[ordinal];
             if (!cut.active) continue;
-            const bool mesh = cluster_runtime->frames[state.frame_slot].cuts[ordinal].geometry_frontend_flags == kGeometryMeshEligible;
+            const bool mesh = cluster_runtime->frames[state.frame_slot].cuts[ordinal].geometry_frontend_flags == render_data::kGeometryMeshEligible;
             pass.Read(retest ? (mesh ? cut.retest_mesh_commands.version : cut.retest_draw_commands.version)
                 : (mesh ? cut.mesh_commands.version : cut.draw_commands.version), Access::IndirectArgs);
             pass.Read(cut.command_counts.version, Access::IndirectArgs);
@@ -604,7 +604,7 @@ Result D3D12Renderer::Impl::DrawClusterGeometry(ID3D12GraphicsCommandList *list,
         if (!ClusterHierarchyReady(ordinal))
             return GraphFailure("Unqualified dynamic geometry cannot enter the static hierarchy draw path.");
         list->SetGraphicsRoot32BitConstant(6, (material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)] << 1u) | 1u, 1);
-        const bool mesh = cut.geometry_frontend_flags == kGeometryMeshEligible;
+        const bool mesh = cut.geometry_frontend_flags == render_data::kGeometryMeshEligible;
         ID3D12PipelineState *pipeline{};
         if (mesh)
         {

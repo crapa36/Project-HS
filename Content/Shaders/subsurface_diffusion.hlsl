@@ -43,7 +43,7 @@ HsSurfaceClosure SssLoadProfile(uint material)
 {
     HsSurfaceClosure profile=HsMaterialMakeSurfaceClosure(0.0,float3(0,0,1),0.5,0.0,1.0,1.0);
     HsMaterialContext ctx=(HsMaterialContext)0;
-    const uint environment=material-0x10000000u,hero=material-0x20000000u;
+    const uint environment=material-HS_ENVIRONMENT_MATERIAL_ID_BASE,hero=material-HS_CHARACTER_MATERIAL_ID_BASE;
     if(environment<HsAuthoredMaterialCount)
     {
         ctx.parameter_base=SssMaterialParameterBases[environment/4u][environment%4u];

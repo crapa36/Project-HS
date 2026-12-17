@@ -86,12 +86,34 @@ inline constexpr std::array<std::string_view, kGroundDetailVariantCount + kGrass
 inline constexpr std::array<std::string_view, 16> kAuthoredMaterialNames{
     "trunk_0", "trunk_1", "trunk_2", "leaf_0", "leaf_1", "leaf_2",
     "rock_0", "rock_1", "rock_2", "rock_3", "grass_0", "grass_1", "grass_2", "grass_3", "terrain", "ground_detail"};
+template <std::size_t Count>
+[[nodiscard]] consteval std::uint32_t NameOrdinal(const std::array<std::string_view, Count> &names, std::string_view name)
+{
+    for (std::uint32_t ordinal = 0; ordinal < Count; ++ordinal)
+        if (names[ordinal] == name) return ordinal;
+    throw "unknown name";
+}
 inline constexpr std::uint32_t kEnvironmentGeometryLodCount = 3;
-inline constexpr std::uint32_t kTerrainMaterialOrdinal = 14;
-inline constexpr std::uint32_t kGroundDetailMaterialOrdinal = 15;
-inline constexpr std::uint32_t kGroundDetailGeometryBegin = 10 + kGrassVariantCount;
+inline constexpr std::uint32_t kGrassMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "grass_0");
+inline constexpr std::uint32_t kTerrainMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "terrain");
+inline constexpr std::uint32_t kGroundDetailMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "ground_detail");
+inline constexpr std::uint32_t kGrassGeometryBegin = NameOrdinal(kEnvironmentMaterialNames, "grass_0");
+inline constexpr std::uint32_t kGroundDetailGeometryBegin = kGrassGeometryBegin + kGrassVariantCount;
 inline constexpr std::uint32_t kMeadowGeometryBegin = kGroundDetailGeometryBegin + kGroundDetailVariantCount;
 inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
+// GroundDetail variants are named by their kEnvironmentMaterialNames entry.
+[[nodiscard]] consteval std::uint32_t GroundDetailVariant(std::string_view name)
+{
+    for (std::uint32_t variant = 0; variant < kGroundDetailVariantCount; ++variant)
+        if (kEnvironmentMaterialNames[kGroundDetailGeometryBegin + variant] == name) return variant;
+    throw "unknown GroundDetail variant";
+}
+[[nodiscard]] constexpr bool HasEnvironmentWind(RenderMesh mesh, std::uint32_t variant) noexcept
+{
+    return mesh == RenderMesh::Grass ||
+        (mesh == RenderMesh::GroundDetail &&
+            (variant <= GroundDetailVariant("clover_patch") || variant == GroundDetailVariant("shrub_low")));
+}
 [[nodiscard]] constexpr bool IsEnvironmentMesh(RenderMesh mesh) noexcept
 { return (mesh >= RenderMesh::TreeTrunk && mesh <= RenderMesh::Grass) || mesh == RenderMesh::GroundDetail || mesh == RenderMesh::MeadowSurface; }
 [[nodiscard]] constexpr std::uint32_t EnvironmentGeometryOrdinal(RenderMesh mesh, std::uint32_t variant) noexcept
@@ -101,7 +123,7 @@ inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
     case RenderMesh::TreeTrunk: return variant % 3u;
     case RenderMesh::TreeCanopy: return 3u + variant % 3u;
     case RenderMesh::Rock: return 6u + variant % 4u;
-    case RenderMesh::Grass: return 10u + variant % kGrassVariantCount;
+    case RenderMesh::Grass: return kGrassGeometryBegin + variant % kGrassVariantCount;
     case RenderMesh::GroundDetail: return kGroundDetailGeometryBegin + variant % kGroundDetailVariantCount;
     case RenderMesh::MeadowSurface: return kMeadowGeometryBegin + variant % 2u;
     default: return UINT32_MAX;
@@ -110,16 +132,18 @@ inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
 [[nodiscard]] constexpr RenderMesh EnvironmentMeshForOrdinal(std::uint32_t ordinal) noexcept
 {
     return ordinal < 3u ? RenderMesh::TreeTrunk : ordinal < 6u ? RenderMesh::TreeCanopy :
-        ordinal < 10u ? RenderMesh::Rock : ordinal < kGroundDetailGeometryBegin ? RenderMesh::Grass : ordinal < kMeadowGeometryBegin ? RenderMesh::GroundDetail : RenderMesh::MeadowSurface;
+        ordinal < kGrassGeometryBegin ? RenderMesh::Rock : ordinal < kGroundDetailGeometryBegin ? RenderMesh::Grass : ordinal < kMeadowGeometryBegin ? RenderMesh::GroundDetail : RenderMesh::MeadowSurface;
 }
 [[nodiscard]] constexpr std::uint32_t EnvironmentGeometryMaterialOrdinal(std::size_t ordinal) noexcept
-{ return ordinal < 10u ? static_cast<std::uint32_t>(ordinal) : ordinal < kGroundDetailGeometryBegin ? 10u + static_cast<std::uint32_t>(ordinal - 10u) % kGrassMaterialCount : ordinal == kMeadowGeometryBegin ? kTerrainMaterialOrdinal : kGroundDetailMaterialOrdinal; }
+{ return ordinal < kGrassGeometryBegin ? static_cast<std::uint32_t>(ordinal) : ordinal < kGroundDetailGeometryBegin ? kGrassMaterialOrdinal + static_cast<std::uint32_t>(ordinal - kGrassGeometryBegin) % kGrassMaterialCount : ordinal == kMeadowGeometryBegin ? kTerrainMaterialOrdinal : kGroundDetailMaterialOrdinal; }
 
-// Separate namespace/ordinals; the environment/terrain ABI above remains fixed.
+// Material id namespaces: environment ordinal, character ordinal, built-in RenderMesh.
+inline constexpr std::uint32_t kEnvironmentMaterialIdBase = 0x10000000u;
+inline constexpr std::uint32_t kCharacterMaterialIdBase = 0x20000000u;
+inline constexpr std::uint32_t kMeshMaterialIdBase = 0x30000000u;
 inline constexpr std::array<std::string_view, 7> kCharacterMaterialNames{
     "archer_skin", "archer_cloth", "archer_cutout", "archer_equipment",
     "slime_features", "slime_body", "monster_pbr"};
-inline constexpr std::uint32_t kCharacterMaterialIdBase = 0x20000000u;
 inline constexpr std::array<std::string_view, 2> kDecalMaterialNames{
     "decal_fracture", "decal_organic"};
 inline constexpr std::uint32_t kDecalShaderBindingAbi = 1;

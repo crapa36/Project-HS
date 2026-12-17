@@ -860,8 +860,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         impl_->particles_initialized = false;
     const auto now = frame_input.display_sample.time;
     const auto interpolation = canonical_frame.interpolation;
-    constexpr std::uint32_t kCachedSkinFlag = 0x40000u;
-    constexpr std::uint32_t kCachedSkinHistoryFlag = 0x80000u;
     if (!entity_surface_frame.Bytes().empty() &&
         (impl_->material_surface_layouts[kAuthoredMaterialNames.size() + 6].varying_mask & 16u) == 0)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
@@ -1115,7 +1113,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     static_environment_buckets[base].push_back({instance_index, 0, 1.0f, static_generation});
                     demand_points[ordinal].push_back({{source.position.x, source.position.y, source.position.z},
                         std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)}),
-                        instance_index, HasEnvironmentWind(source.mesh, source.environment_variant)});
+                        instance_index, render_data::HasEnvironmentWind(source.mesh, source.environment_variant)});
                 }
                 else if (source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch)
                     static_ground_bucket.push_back({instance_index, 0, 1.0f, static_generation});
@@ -1193,9 +1191,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 }
                 const auto environment = is_environment_mesh(source.mesh);
                 const float vertical_offset = environment ? 0.0f : source.scale.y * 0.5f;
-                const auto mesh = static_cast<std::uint32_t>(source.mesh) |
-                    (environment ? kEnvironmentMeshFlag : 0u) |
-                    (source.mesh == RenderMesh::GroundDetail ? source.environment_variant << 8u : 0u);
+                const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
                 const auto seed = UsesTerrainSection(source.mesh)
                     ? std::bit_cast<float>(impl_->TerrainSectionIndex(true, index, source))
                     : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
@@ -1457,8 +1453,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             if (auto result = impl_->AddGeometryDrawRecord(frame_slot, page,
                     static_cast<std::uint32_t>(view * stride + output_begin), range.count,
-                    kGeometryGpuSceneRefs | (mesh_eligible ? kGeometryMeshEligible : 0u) |
-                        (static_instances ? kGeometryStaticInstances : 0u),
+                    render_data::kGeometryGpuSceneRefs | (mesh_eligible ? render_data::kGeometryMeshEligible : 0u) |
+                        (static_instances ? render_data::kGeometryStaticInstances : 0u),
                     view, mesh_id, passes[view], material_binding_set); !result)
                 return result;
             frame.geometry_draw_records_cpu[passes[view] >> 2].reserved1 = ref_source;
@@ -1473,14 +1469,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             : bucket == kArcherVisibilityBucket ? kArcherGeometryPage
             : monster_bucket < 6 ? kMonsterGeometryPage + static_cast<std::uint32_t>(monster_bucket)
             : kMonsterReducedGeometryPage + static_cast<std::uint32_t>(monster_bucket - 6);
-        const auto *page = impl_->FindGeometryPage(page_slot);
+        const bool selected_monster_lod = bucket >= kMonsterVisibilityBucketBegin + 6 &&
+            dynamic_visibility_ranges[bucket].count != 0;
+        const auto *page = selected_monster_lod ? impl_->FindGeometryPage(page_slot)
+                                                : impl_->FindGeometryPageOrFallback(page_slot);
         if (!page)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Geometry bucket has no resident page or terminal fallback.");
-        if (bucket >= kMonsterVisibilityBucketBegin + 6 &&
-            dynamic_visibility_ranges[bucket].count != 0 && page->page_slot != page_slot)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Selected monster LOD resolved to a fallback page.");
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", selected_monster_lod
+                ? "Selected monster LOD has no resident page." : "Geometry bucket has no resident page or terminal fallback.");
         bucket_pages[bucket] = page;
         auto *pipeline = bucket < kEnvironmentVisibilityBucketCount ? environment_pipeline(bucket, false)
             : (use_visibility ? impl_->hero_visibility_pipeline.Get() : impl_->hero_scene_pipeline.Get());
@@ -1535,10 +1530,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 ? (terrain ? terrain_pipeline
                     : (use_visibility ? impl_->visibility_pipeline.Get() : impl_->scene_pipeline.Get()))
                 : impl_->shadow_pipeline.Get();
-            const auto flags = kGeometryGpuSceneRefs | kGeometryBuiltin |
-                (static_instances ? kGeometryStaticInstances : 0u) |
+            const auto flags = render_data::kGeometryGpuSceneRefs | render_data::kGeometryBuiltin |
+                (static_instances ? render_data::kGeometryStaticInstances : 0u) |
                 (impl_->GeometryUsesMesh(pipeline, impl_->procedural_geometry,
-                    static_cast<std::uint32_t>(count)) ? kGeometryMeshEligible : 0u);
+                    static_cast<std::uint32_t>(count)) ? render_data::kGeometryMeshEligible : 0u);
             if (auto result = impl_->AddGeometryDrawRecord(frame_slot,
                     impl_->procedural_geometry, static_cast<std::uint32_t>(begin),
                     static_cast<std::uint32_t>(count), flags, view,
@@ -1585,9 +1580,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (projectile_range.second != 0)
         if (auto result = impl_->AddGeometryDrawRecord(frame_slot,
                 impl_->gel_projectile_geometry, static_cast<std::uint32_t>(projectile_range.first),
-                static_cast<std::uint32_t>(projectile_range.second), kGeometryGpuSceneRefs |
+                static_cast<std::uint32_t>(projectile_range.second), render_data::kGeometryGpuSceneRefs |
                     (impl_->GeometryUsesMesh(impl_->slime_pipeline.Get(), impl_->gel_projectile_geometry,
-                        static_cast<std::uint32_t>(projectile_range.second)) ? kGeometryMeshEligible : 0u),
+                        static_cast<std::uint32_t>(projectile_range.second)) ? render_data::kGeometryMeshEligible : 0u),
                 0, static_cast<std::uint32_t>(RenderMesh::EnemyProjectile), projectile_geometry_pass); !result)
             return result;
     if (auto result = prepare_builtin(dynamic_terrain_begin, dynamic_terrain_count,
@@ -2113,7 +2108,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             : lod == 0 ? static_cast<const GeometryPageGpu &>(impl_->monster_assets[asset_index])
             : impl_->monster_reduced_geometry[asset_index][lod - 1u];
         if (auto result = impl_->AddGeometryDrawRecord(frame_slot, page,
-                static_cast<std::uint32_t>(instance_index), 1, kGeometryGpuSceneRefs, 0,
+                static_cast<std::uint32_t>(instance_index), 1, render_data::kGeometryGpuSceneRefs, 0,
                 static_cast<std::uint32_t>(render_instances[instance_index].mesh), geometry_pass,
                 impl_->geometry_material_domains[player ? kArcherVisibilityBucket :
                     kMonsterVisibilityBucketBegin + asset_index].binding_set); !result)
@@ -3339,10 +3334,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                                    static_cast<std::uint32_t>(RenderMesh::MonsterMelee))]
                                                    .ground_offset * source.scale.y
                                              : source.scale.y * 0.5f;
-        auto mesh = static_cast<std::uint32_t>(source.mesh);
-        if (is_environment_mesh(source.mesh))
-            mesh |= kEnvironmentMeshFlag;
-        if (source.mesh == RenderMesh::GroundDetail) mesh |= source.environment_variant << 8u;
+        const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
         float animation_time = UsesTerrainSection(source.mesh)
             ? std::bit_cast<float>(impl_->TerrainSectionIndex(false, ordered_source_indices[index], source))
             : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
@@ -3382,7 +3374,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (is_monster(source.mesh))
             {
                 dynamic_pose_flags[index] =
-                    static_cast<std::uint32_t>(skin.current_clip) << 8u;
+                    static_cast<std::uint32_t>(skin.current_clip) << kInstanceMeshVariantShift;
                 dynamic_pose_times[index] = skin.current_time;
                 const auto &asset = impl_->monster_assets[static_cast<std::uint32_t>(source.mesh) -
                     static_cast<std::uint32_t>(RenderMesh::MonsterMelee)];
@@ -3479,7 +3471,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     cpu_timings.skin_prepare_us = capture_elapsed(skin_prepare_start);
 
     // Keep transform/material/deformation payloads in stable GPU slots. Draw order,
-    // LOD fade and environment complement state live in a compact per-frame
+    // LOD fade and draw flags live in a compact per-frame
     // indirection stream instead of forcing the instance table to be reordered.
     const auto scene_reconcile_start = capture_clock();
     impl_->dynamic_scene_slots.BeginFrame(scene_new_session);
@@ -3502,7 +3494,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             source.asset_id.value,
             source.material_id.value,
             std::numeric_limits<std::uint32_t>::max(),
-            skinned ? kCachedSkinFlag : 0u,
+            skinned ? render_data::kDrawCachedSkin : 0u,
             0u,
             entity_surface_frame.InstancePayload(source.stable_id),
             dynamic_skin_offsets[index], dynamic_previous_skin_offsets[index],
@@ -3538,20 +3530,20 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             slot.index < previous_instance_snapshot->identities.size() &&
             previous_instance_snapshot->identities[slot.index].motion_epoch == source.motion_epoch;
         auto draw_flags = environment ? 0u : dynamic_pose_flags[index];
-        if (skinned) draw_flags |= kCachedSkinFlag;
-        if (dynamic_cooked_skin_bounds[index]) draw_flags |= 0x400000u;
-        if (HasEnvironmentWind(source.mesh, source.environment_variant) && continuous_motion &&
+        if (skinned) draw_flags |= render_data::kDrawCachedSkin;
+        if (dynamic_cooked_skin_bounds[index]) draw_flags |= render_data::kDrawCookedSkinBounds;
+        if (render_data::HasEnvironmentWind(source.mesh, source.environment_variant) && continuous_motion &&
             previous_instance_snapshot->identities[slot.index].mesh == current_instance.mesh)
-            draw_flags |= 0x200000u;
+            draw_flags |= render_data::kDrawWindHistory;
         if (skinned && dynamic_skin_history[index] && continuous_motion)
-            draw_flags |= kCachedSkinHistoryFlag;
+            draw_flags |= render_data::kDrawCachedSkinHistory;
         dynamic_draw_refs[index] = {
             slot.index,
             draw_flags,
             environment ? 1.0f : (monster ? dynamic_pose_times[index] : 1.0f),
             slot.generation};
         reads_previous_instance_scene |= previous_instance_snapshot &&
-            (draw_flags & (kCachedSkinHistoryFlag | 0x200000u)) != 0;
+            (draw_flags & (render_data::kDrawCachedSkinHistory | render_data::kDrawWindHistory)) != 0;
     }
     impl_->dynamic_scene_slots.EndFrame();
     std::shared_ptr<Impl::SubmittedInstanceFrame> current_instance_snapshot;
@@ -3970,7 +3962,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 if(!(asset.deformation_flags&render_data::kMonsterBoundsPositionEnclosure)||
                    dynamic_index>=dynamic_pose_times.size())
                 return Result::Success();
-                const auto clip=std::min((dynamic_pose_flags[dynamic_index]>>8u)&0xfu,4u);
+                const auto clip=std::min((dynamic_pose_flags[dynamic_index]>>kInstanceMeshVariantShift)&0xfu,4u);
                 const auto meta=asset.clip_meta[clip];
                 if(!meta.y) return Result::Success();
                 if(!std::isfinite(dynamic_pose_times[dynamic_index]))
@@ -3997,7 +3989,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 }
                 // Other placeholder operations only shrink the source box.
             }
-            const double wind=HasEnvironmentWind(source.mesh,source.environment_variant)?grass_visibility_radius:0;
+            const double wind=render_data::HasEnvironmentWind(source.mesh,source.environment_variant)?grass_visibility_radius:0;
             const auto receiver=TransformShadowSurfaceBounds(lo,hi,{scale.x,scale.y,scale.z},
                 {center.x,center.y,center.z},yaw,wind);
             if(!receiver)
@@ -4066,7 +4058,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto instance_index = reference.instance_index | (immutable ? 0x80000000u : 0u);
             caster.skin = hero;
             caster.grass = source.mesh == RenderMesh::Grass;
-            caster.wind = HasEnvironmentWind(source.mesh, source.environment_variant);
+            caster.wind = render_data::HasEnvironmentWind(source.mesh, source.environment_variant);
             auto *base = immutable ? &static_draws.shadow_bases[ref_index] : nullptr;
             if (hero && qualified_surface)
             {
@@ -4412,7 +4404,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         cut.projection_scale = {constants->lod_projection.x, constants->lod_projection.y,
             constants->lod_projection.z, constants->lod_projection.w};
         cut.error_tolerance.fill(constants->lod_options.x);
-        cut.geometry_frontend_flags = impl_->mesh_shader_enabled ? kGeometryMeshEligible : 0u;
+        cut.geometry_frontend_flags = impl_->mesh_shader_enabled ? render_data::kGeometryMeshEligible : 0u;
         cut.material_word = (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)] << 1u) | 1u;
         for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
             for (std::size_t plane = 0; plane < 6; ++plane)
@@ -4525,7 +4517,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                      std::abs(source.scale.z)});
         accumulate_geometry_demand_values(ordinal, source.position.x, source.position.y,
             source.position.z, scale,
-            HasEnvironmentWind(source.mesh, source.environment_variant),
+            render_data::HasEnvironmentWind(source.mesh, source.environment_variant),
             impl_->environment_variant_radii[ordinal],
             impl_->environment_meshes[ordinal * 3 + 1].metadata.geometric_error,
             consumers, inside_consumers);
@@ -4597,7 +4589,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     for (std::uint32_t ordinal = 0; ordinal < geometry_demand.size(); ++ordinal)
         if (geometry_demand[ordinal] > constants->lod_options.x || virtual_shadow_page_demand[ordinal])
             if (auto requested = impl_->DemandEnvironmentGeometry(ordinal,
-                    std::bit_cast<UINT>(std::max(geometry_demand[ordinal] / constants->lod_options.x, 1.0f)));
+                    HsEncodeStreamingPriority(HS_STREAMING_PRIORITY_REFINEMENT,
+                        geometry_demand[ordinal] / constants->lod_options.x));
                 !requested) return requested;
     record_scene_substage(cpu_timings.scene_geometry_demand_us);
     const auto material_needs_demand = [&](std::uint32_t material) {
@@ -4653,7 +4646,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (environment_material_requested[material]) return;
         const auto radius = impl_->environment_variant_radii[material] *
             std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)}) +
-            (HasEnvironmentWind(source.mesh, source.environment_variant) ? grass_visibility_radius : 0.0f);
+            (render_data::HasEnvironmentWind(source.mesh, source.environment_variant) ? grass_visibility_radius : 0.0f);
         for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
         {
             if (visible) break;
@@ -5173,7 +5166,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 const auto &record = frame.geometry_draw_records_cpu[passes[draw.bucket][0] >> 2];
                 if (draw.immutable || record.index_count < 3u ||
                     std::uint64_t{record.instance_count} * (record.index_count / 3u) > (1ull << 28) ||
-                    (record.flags & kGeometryMeshEligible) != 0)
+                    (record.flags & render_data::kGeometryMeshEligible) != 0)
                     throw std::runtime_error("Translucency MLAB draw exceeds its node identity range.");
             }
             if (bound_source != draw.immutable)
@@ -5375,7 +5368,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         translucency_diagnostics_sources,
         impl_->terrain_static_pages_current ? impl_->terrain_plane_needed : std::bitset<kTerrainPagePlaneCapacity>{}};
     std::vector<std::uint32_t> geometry_page_slots;
-    std::array<bool, kMonsterReducedGeometryPage + 12u> geometry_page_seen{};
+    std::array<bool, kClusterGeometryPageBegin> geometry_page_seen{};
     for (const auto &record : frame.geometry_draw_records_cpu)
     {
         if (record.page_slot >= geometry_page_seen.size() || !record.geometry_generation ||
@@ -6115,10 +6108,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             if (skin_only)
             {
-                if ((entry.page->page_slot >= kArcherGeometryPage &&
-                        entry.page->page_slot < kProjectileGeometryPage) ||
-                    (entry.page->page_slot >= kMonsterReducedGeometryPage &&
-                        entry.page->page_slot < kMonsterReducedGeometryPage + 12u))
+                const auto range = GeometryPageRangeOf(entry.page->page_slot);
+                if (range == GeometryPageRange::Archer || range == GeometryPageRange::Monster ||
+                    range == GeometryPageRange::MonsterReduced)
                     pass.Read(entry.version, Access::ComputeRead);
                 continue;
             }
@@ -6721,7 +6713,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     "Skinned instance has no complete geometry source.");
             if (index == archer_range.first)
                 contact_body_vertices = static_cast<UINT64>(dynamic_skin_offsets[index]) * SkinVertexRanges::kVertexBytes;
-            const auto clip = (dynamic_pose_flags[index] >> 8u) & 0x0fu;
+            const auto clip = (dynamic_pose_flags[index] >> kInstanceMeshVariantShift) & 0x0fu;
             const auto palette = archer
                 ? frame.upload.resource->GetGPUVirtualAddress() + archer_palette_data_offset +
                     static_cast<UINT64>(archer_palette_slots[index]) * archer_palette_stride
@@ -7140,7 +7132,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             {
                 const auto &cut = cluster_graph.cuts[ordinal];
                 if (!cut.active) continue;
-                const bool mesh = impl_->cluster_runtime->frames[cluster_graph.frame_slot].cuts[ordinal].geometry_frontend_flags == kGeometryMeshEligible;
+                const bool mesh = impl_->cluster_runtime->frames[cluster_graph.frame_slot].cuts[ordinal].geometry_frontend_flags == render_data::kGeometryMeshEligible;
                 csm_read(mesh ? cut.mesh_commands.version : cut.draw_commands.version, Access::IndirectArgs);
                 csm_read(cut.command_counts.version, Access::IndirectArgs);
             }
@@ -8613,7 +8605,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 list->SetGraphicsRootShaderResourceView(35, binding.immutable
                     ? frame.static_visible_refs.resource->GetGPUVirtualAddress() : frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
                 const auto pass = binding.immutable ? static_geometry_passes[binding.bucket][0] : dynamic_geometry_passes[binding.bucket][0];
-                if ((frame.geometry_draw_records_cpu.at(pass >> 2).flags & kGeometryMeshEligible) != 0)
+                if ((frame.geometry_draw_records_cpu.at(pass >> 2).flags & render_data::kGeometryMeshEligible) != 0)
                     throw std::runtime_error("Hero work capture requires the 24-byte indexed geometry command path.");
                 auto *arguments = binding.immutable ? frame.static_draw_args.resource.Get() : frame.dynamic_draw_args.resource.Get();
                 if (auto drawn = impl_->DrawGeometry(list, frame_slot, pipeline, *bucket_pages[binding.bucket],

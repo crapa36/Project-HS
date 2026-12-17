@@ -180,7 +180,7 @@ Result D3D12Renderer::Impl::CreateClusterResources(std::uint32_t generation_tag)
     auto next = std::make_unique<ClusterRuntimeState>();
     next->generation = generation_tag;
     next->content_generation = resource_generation_id;
-    next->first_physical_slot = kMonsterReducedGeometryPage + 12u;
+    next->first_physical_slot = kClusterGeometryPageBegin;
     next->physical_owner.fill(UINT32_MAX);
     next->physical_versions = owned_views.at(kMainRenderViewId.value)->previous_geometry_page_versions;
     try
@@ -637,7 +637,7 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
         if (cut.readback_pending)
             return ClusterFailure("Cluster demand/status must be consumed before rewriting a frame slot.");
         const auto frontend = input.constants.geometry_frontend_flags;
-        if (frontend != 0u && frontend != kGeometryMeshEligible)
+        if (frontend != 0u && frontend != render_data::kGeometryMeshEligible)
             return ClusterFailure("Cluster frontend must select pulling DRAW or Mesh.");
         const auto candidate_capacity = input.max_instance_count;
         const auto output_capacity = capacities[ordinal];

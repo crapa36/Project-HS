@@ -38,7 +38,7 @@ struct PackageInput
 {
     std::string logical_id;
     std::vector<std::string> dependencies;
-    std::string page_id, mesh_id, hierarchy_id;
+    std::string page_id, mesh_id, mesh_namespace, hierarchy_id;
     std::vector<rd::ExpandedVertex> vertices;
     std::uint16_t lod{};
 };
@@ -620,14 +620,15 @@ void Produce(std::string_view name, const fs::path &source_root,
         spec.upstream.push_back(upstream_products.Identity(texture_namespace, texture.product_id));
         upstream_sources.push_back({texture_namespace, texture.product_id});
     }
+    const auto mesh_namespace = "environment/meshes/" + std::string(name);
     for (const auto *suffix : {"", "_lod1", "_lod2"})
     {
         const auto stem = std::string(name) + suffix;
         const auto mesh_id = "environment/environment_" + stem + ".meshbin";
-        spec.upstream.push_back(upstream_products.Identity("environment/meshes", mesh_id));
-        upstream_sources.push_back({"environment/meshes", mesh_id});
+        spec.upstream.push_back(upstream_products.Identity(mesh_namespace, mesh_id));
+        upstream_sources.push_back({mesh_namespace, mesh_id});
         PackageInput package{"render/" + stem + ".rpkg", {mesh_id}};
-        package.page_id="render/geometry/"+stem+".rpage";package.mesh_id=mesh_id;
+        package.page_id="render/geometry/"+stem+".rpage";package.mesh_id=mesh_id;package.mesh_namespace=mesh_namespace;
         package.lod=static_cast<std::uint16_t>(packages.size());
         if (package.lod == 0 && bake_hierarchy)
         {
@@ -686,7 +687,7 @@ void Produce(std::string_view name, const fs::path &source_root,
     for (auto &package : packages)
     {
         ap::UpstreamProduct dependency;
-        const auto mesh = upstream_products.ReadBytes("environment/meshes", package.mesh_id, dependency);
+        const auto mesh = upstream_products.ReadBytes(package.mesh_namespace, package.mesh_id, dependency);
         decoded_upstream_ids.insert(package.mesh_id);
         Require(mesh.size() >= 16 && U32(mesh, 0) == 0x4d455348 && U32(mesh, 4) == 1 &&
                 U32(mesh, 8) > 0 && U32(mesh, 8) <= 3'000'000 &&
@@ -722,7 +723,7 @@ void Produce(std::string_view name, const fs::path &source_root,
         std::vector<ap::Product> products;
         products.reserve(packages.size()*2 + 1);
         const auto geometry_flags = (masked ? rd::kGeometryFlagTwoSided : 0u) |
-            (hs::HasEnvironmentWind(rd::EnvironmentMeshForOrdinal(geometry_ordinal),
+            (rd::HasEnvironmentWind(rd::EnvironmentMeshForOrdinal(geometry_ordinal),
                 geometry_ordinal >= rd::kGroundDetailGeometryBegin ? geometry_ordinal - rd::kGroundDetailGeometryBegin : 0u)
                 ? rd::kGeometryFlagWind : 0u);
         std::uint32_t max_selector{};

@@ -1,5 +1,5 @@
 function(hs_add_asset_action)
-    cmake_parse_arguments(A "" "NAME;BUILDER;RESULT;DEPFILE" "STATIC_INPUTS;UPSTREAM_RESULTS;ARGS" ${ARGN})
+    cmake_parse_arguments(A "" "NAME;BUILDER;RESULT;DEPFILE;JOB_POOL" "STATIC_INPUTS;UPSTREAM_RESULTS;ARGS" ${ARGN})
     foreach(required BUILDER RESULT DEPFILE)
         if(NOT A_${required})
             message(FATAL_ERROR "hs_add_asset_action requires ${required}")
@@ -9,6 +9,10 @@ function(hs_add_asset_action)
         message(FATAL_ERROR "hs_add_asset_action(${A_RESULT}): unknown arguments: ${A_UNPARSED_ARGUMENTS}")
     endif()
     list(REMOVE_DUPLICATES A_STATIC_INPUTS)
+    set(job_pool)
+    if(A_JOB_POOL)
+        set(job_pool JOB_POOL ${A_JOB_POOL})
+    endif()
     add_custom_command(
         OUTPUT "${A_RESULT}"
         COMMAND "$<TARGET_FILE:${A_BUILDER}>" ${A_ARGS}
@@ -16,6 +20,7 @@ function(hs_add_asset_action)
         DEPENDS_EXPLICIT_ONLY
         DEPFILE "${A_DEPFILE}"
         BYPRODUCTS "${A_DEPFILE}"
+        ${job_pool}
         VERBATIM
     )
     if(A_NAME)

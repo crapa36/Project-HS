@@ -1,23 +1,22 @@
-"""Map sawn wood along its grain at a fixed physical scale in environment_meshes.json.
+"""Map sawn wood along its grain at a fixed physical scale in its mesh sources.
 
-Run from the repository root with NumPy. Rerunning reproduces the same file.
+Run from the repository root with NumPy. Rerunning reproduces the same files.
 """
-import json
 import sys
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mesh_indexing import index_mesh
+from environment_mesh_source import index_mesh, read_mesh, write_mesh
+from environment_tables import ATLAS_GRID, ATLAS_INNER, ATLAS_SIZE, atlas_grid, atlas_origin_uv
 
-MESHES = Path(__file__).resolve().parents[3] / 'ContentSource/Models/Environment/environment_meshes.json'
 CELL_METRES = 4.0
-CELL = 464.0 / 2048.0
-PLANK_ORIGIN = np.array([24.0, 1560.0]) / 2048.0
-HOOP_ORIGIN = np.array([1048.0, 1560.0]) / 2048.0
-PLANK, HOOP = (0, 3), (2, 3)
-SOURCES = {'waypost': {PLANK, (3, 1)}, 'fence_splitrail': {PLANK, (3, 2)},
+CELL = ATLAS_INNER / ATLAS_SIZE
+PLANK_ORIGIN = np.array(atlas_origin_uv('fence_wood'))
+HOOP_ORIGIN = np.array(atlas_origin_uv('lichen_bark'))
+PLANK, HOOP = atlas_grid('fence_wood'), atlas_grid('lichen_bark')
+SOURCES = {'waypost': {PLANK, atlas_grid('stem')}, 'fence_splitrail': {PLANK, atlas_grid('twig_bark')},
            'barrel_intact': {PLANK, HOOP}, 'barrel_broken': {PLANK, HOOP}}
 PROPS = ('fence_short', 'crate_intact', 'crate_broken', 'barrel_intact', 'barrel_broken',
          'cart_broken', 'fence_broken', 'fence_splitrail', 'waypost')
@@ -81,7 +80,7 @@ def map_part(position, normal, rng, ring_origin):
 
 def remap(mesh, prop):
     corners = np.array(mesh['vertices'], dtype=np.float64)[mesh['indices']].reshape(-1, 3, 13)
-    cell = np.floor(corners[:, :, 6:8].mean(axis=1) * 4).astype(int)
+    cell = np.floor(corners[:, :, 6:8].mean(axis=1) * ATLAS_GRID).astype(int)
     wood = np.array([tuple(value) in SOURCES.get(prop, {PLANK}) for value in cell])
     part = components(corners[:, :, :3])
     for label in np.unique(part[wood]):
@@ -93,13 +92,10 @@ def remap(mesh, prop):
                                      HOOP_ORIGIN if prop.startswith('barrel') else PLANK_ORIGIN)
         block[:, :, 6:8], block[:, :, 8:11], block[:, :, 11] = uv, tangent, sign
         corners[chosen] = block
-    return index_mesh({'name': mesh['name'], 'vertices': corners.reshape(-1, 13).tolist()})
+    return index_mesh({'vertices': corners.reshape(-1, 13).tolist()})
 
 
-document = json.loads(MESHES.read_text(encoding='utf-8'))
-for index, mesh in enumerate(document['meshes']):
-    prop = mesh['name'].split('_lod')[0]
-    if prop in PROPS:
-        document['meshes'][index] = remap(mesh, prop)
-        print(mesh['name'], len(document['meshes'][index]['vertices']))
-MESHES.write_text(json.dumps(document, separators=(',', ':')), encoding='utf-8')
+for prop in PROPS:
+    lods = [remap(lod, prop) for lod in read_mesh(prop)]
+    write_mesh(prop, lods)
+    print(prop, [len(lod['vertices']) for lod in lods])

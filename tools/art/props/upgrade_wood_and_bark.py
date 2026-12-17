@@ -2,8 +2,11 @@
 
 Run with Blender 5.2:
   blender -b --python tools/art/props/upgrade_wood_and_bark.py -- <ph_cache_dir>
+
+Scan ids come from tools/art/scan_sources.json.
 """
 
+import json
 import pathlib
 import struct
 import sys
@@ -16,6 +19,7 @@ ENV_TEX = ROOT / "ContentSource" / "Textures" / "Environment"
 TEX_DIR = ENV_TEX / "textures"
 BAKED_DIR = ENV_TEX / "baked"
 TARGET_EDGE = 2048
+SCANS = json.loads((ROOT / "tools" / "art" / "scan_sources.json").read_text(encoding="utf-8"))["wood_and_bark"]
 
 
 def parse_cache_dir():
@@ -171,7 +175,7 @@ def main():
     cache = parse_cache_dir()
 
     process_material(
-        cache / "rough_wood",
+        cache / SCANS["planks"],
         TEX_DIR / "mesh_plank_basecolor.png",
         TEX_DIR / "mesh_plank_surface_ra.png",
         TEX_DIR / "mesh_plank_normal.png",
@@ -181,7 +185,7 @@ def main():
     )
 
     process_material(
-        cache / "jolcham_oak_bark_01",
+        cache / SCANS["oak_bark"],
         TEX_DIR / "mesh_bark_oak_basecolor.png",
         TEX_DIR / "mesh_bark_oak_surface_ra.png",
         BAKED_DIR / "bark_oak_normal.png",
@@ -191,7 +195,7 @@ def main():
     )
 
     process_material(
-        cache / "japanese_zelkova_bark",
+        cache / SCANS["zelkova_bark"],
         TEX_DIR / "mesh_bark_zelkova_basecolor.png",
         TEX_DIR / "mesh_bark_zelkova_surface_ra.png",
         BAKED_DIR / "bark_zelkova_normal.png",

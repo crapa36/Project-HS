@@ -24,24 +24,25 @@ struct PreviewScene
     std::vector<AnimationPoseRef> poses;
     std::vector<AnimationPoseRef> previous_poses;
 
-    static CameraView Camera(const ApplicationConfig &config, const PreviewEditValues &edit, CameraView camera)
+    static CameraView Camera(const ApplicationConfig &config, const PreviewCamera *preview,
+        const PreviewEditValues &edit, CameraView camera)
     {
         const bool family = config.slime_family_preview_count != 0;
         const bool monster = config.monster_preview_asset < kEnemyArchetypeCount || family;
         if (config.environment_preview)
         {
             camera.target = {0, 1, 0};
-            if (!config.preview_camera_override) { camera.yaw_degrees = 0; camera.pitch_degrees = 22; camera.distance = 22; }
+            if (!preview) { camera.yaw_degrees = 0; camera.pitch_degrees = 22; camera.distance = 22; }
         }
         if (monster) camera.target.y = TargetHeight(family ? RenderMesh::MonsterMelee :
             static_cast<RenderMesh>(static_cast<std::uint32_t>(RenderMesh::MonsterMelee) + config.monster_preview_asset));
         else if (edit.enabled) camera.target.y = 1.0f;
         if (family) { camera.target.x = 0; camera.target.z = 0; }
-        if (config.preview_camera_override)
+        if (preview)
         {
-            camera.yaw_degrees = config.preview_camera_yaw; camera.pitch_degrees = config.preview_camera_pitch;
-            camera.distance = config.preview_camera_distance;
-            if (config.preview_camera_target) camera.target = *config.preview_camera_target;
+            camera.yaw_degrees = preview->yaw; camera.pitch_degrees = preview->pitch;
+            camera.distance = preview->distance;
+            if (preview->target) camera.target = *preview->target;
         }
         else
         {

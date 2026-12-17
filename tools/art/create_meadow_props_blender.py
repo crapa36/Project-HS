@@ -362,26 +362,8 @@ def register():
     proof=json.loads((OUT/'verification/export_roundtrip.json').read_text())
     assert proof['complete'] and len(proof['fbx'])==21 and {r['name'] for r in proof['fbx']}==expected
     assert proof['runtime_records_sha256']==hashlib.sha256(raw_records).hexdigest(), 'Re-run verify for changed records'
-    target=ROOT/'ContentSource/Models/Environment/environment_meshes.json'
-    original=target.read_bytes();document=json.loads(original)
-    existing=document['meshes']
-    assert len({m['name'] for m in existing})==len(existing), 'Existing duplicate mesh names'
-    replacement={m['name']:g.index_mesh(m) for m in records}
-    untouched=[m for m in existing if m['name'] not in expected]
-    result=[replacement.pop(m['name']) if m['name'] in replacement else m for m in existing]
-    result.extend(replacement.values())
-    document['meshes']=result
-    assert [m for m in result if m['name'] not in expected]==untouched
-    assert len({m['name'] for m in result})==len(result)
-    encoded=json.dumps(document,separators=(',',':'),ensure_ascii=False).encode('utf-8')
-    assert json.loads(encoded)['meshes']==result
-    backup_root=WORK/'backups'
-    backup_root.mkdir(parents=True,exist_ok=True)
-    backup=backup_root/(f"environment_meshes_before_{hashlib.sha256(original).hexdigest()[:16]}.json")
-    if not backup.exists():backup.write_bytes(original)
-    temporary=target.with_suffix('.json.meadow.tmp')
-    temporary.write_bytes(encoded);temporary.replace(target)
-    print('MEADOW_PROPS_REGISTERED',len(records),'meshes;',len(untouched),'unrelated records preserved')
+    for name,lods in g.group_lods([g.index_mesh(record) for record in records]).items():g.write_mesh(name,lods)
+    print('MEADOW_PROPS_REGISTERED',len(records),'meshes')
 
 
 if __name__=='__main__':

@@ -360,7 +360,7 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
         m.roughness=lerp(m.roughness,max(m.roughness,.88),dryness*.7*meadow);
         if(meadow>=1) return;
     }
-    if(mesh==20u||path<=0.015) return;
+    if(mesh==HS_MESH_DIRT_PATCH||path<=0.015) return;
     float soil=path*(1.0-grassCoverage)*(1.0-meadow);
     float across=world.x-sin(world.z*0.085)*6.5;
     float fine=TerrainNoise(world.xz/1.3,seed+4013);
@@ -423,14 +423,14 @@ HsMaterialTerrainResult EnvTerrain(
     uint gaussian_slot,uint surface_slot,uint normal_slot,uint detail_slot,uint height_slot,uint histogram_slot,
     float2 authoredControls,float2 meadowLocal,float meadowWorldScale)
 {
-    if(mesh==22u) seed=MeadowSurfaceSeed;
+    if(mesh==HS_MESH_MEADOW_SURFACE) seed=MeadowSurfaceSeed;
     const float2 warp=TerrainWarp(world.xz,seed);
     const float meso=TerrainMeso(world.x,world.z,seed);
     const float reliefCoverage=smoothstep(.002,.018,abs(authoredControls.y-.5));
-    const float meadow=mesh==22u ? max(TerrainMeadowBlend(meadowLocal),
+    const float meadow=mesh==HS_MESH_MEADOW_SURFACE ? max(TerrainMeadowBlend(meadowLocal),
         max(saturate(authoredControls.x),reliefCoverage)) : 0;
     float wetness=0,wheelWear=0;
-    const float2 roadLocal=mesh==22u ? meadowLocal : world.xz;
+    const float2 roadLocal=mesh==HS_MESH_MEADOW_SURFACE ? meadowLocal : world.xz;
     const float verge=TerrainVerge(world.x,world.z,seed);
     const float edge=TerrainRoadEdge(warp.x,verge,meso);
     const float worn=MeadowWornGroundCoverage(roadLocal,edge/meadowWorldScale);
@@ -446,7 +446,7 @@ HsMaterialTerrainResult EnvTerrain(
     const float dryness=worn*(1-saturate(wetness*1.4))*.775;
     float4 w=float4(1,0,0,0);
     float cut=0;
-    [branch] if(mesh!=20u)
+    [branch] if(mesh!=HS_MESH_DIRT_PATCH)
     {
         const float bare=TerrainBareCoverage(world.x,world.z,warp.x,warp.y,meso,seed);
         const float soilDry=saturate(.5+.5*TerrainNoise(world.xz/22,seed+31));
@@ -554,7 +554,7 @@ HsMaterialTerrainResult EnvTerrain(
     m.ao*=lerp(1.0,0.74,smoothstep(0.35,0.90,grassCoverage));
     m.base_color=lerp(m.base_color,float3(0.040,0.056,0.013)*(1+meso*.25),0.75*smoothstep(0.55,0.95,grassCoverage));
     float2 slope=m.normal.xy*inv_total*(1+1.7*path);
-    [branch] if(mesh==22u && path>0)
+    [branch] if(mesh==HS_MESH_MEADOW_SURFACE && path>0)
     {
         const float2 road=TerrainRoadBed(roadLocal);
         const float depth=TerrainMudDepth(roadLocal,road);
@@ -570,7 +570,7 @@ HsMaterialTerrainResult EnvTerrain(
     m.detail=normalize(float3(m.detail.xy*inv_total,1.0));
     const float track=max(cut,.18*smoothstep(.4,.9,wheelWear)*meadow);
     TerrainGroundTraces(m,world,meadow,path,grassCoverage,mesh,seed,wetness,dryness,track);
-    [branch] if(mesh==22u)
+    [branch] if(mesh==HS_MESH_MEADOW_SURFACE)
     {
         float distance_squared=1.55;
         [unroll] for (uint i=0;i<MeadowColdHearthCount;++i)
@@ -772,7 +772,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
 #else
     const bool has_page=section.pageSlice!=0xffffffffu;
 #endif
-    const bool hasMeadowSpace=mesh==22u && all(section.span!=0);
+    const bool hasMeadowSpace=mesh==HS_MESH_MEADOW_SURFACE && all(section.span!=0);
     const float2 meadowLocal=hasMeadowSpace
         ? TerrainSectionLocal(world.xz-section.center,section.rotation)*(2*MeadowLandscapeHalfExtent)/section.span : world.xz;
     const float meadowWorldScale=hasMeadowSpace ? section.span.x/(2*MeadowLandscapeHalfExtent) : 1.0;
@@ -835,8 +835,8 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         supported=color_mip.qualityMipPlusOne!=0 && base_mip.qualityMipPlusOne!=0 && (detail_weight<=0 || weight_mip.qualityMipPlusOne!=0) &&
             float(resident)<=wanted_mip && minor>=2.0*(extent.x/4096.0) && all(edge>=support);
     }
-    const float wetness=mesh==22u ? saturate(authored_controls.x) : 0;
-    const float2 road=mesh==22u ? meadowLocal : float2(-1e3,0);
+    const float wetness=mesh==HS_MESH_MEADOW_SURFACE ? saturate(authored_controls.x) : 0;
+    const float2 road=mesh==HS_MESH_MEADOW_SURFACE ? meadowLocal : float2(-1e3,0);
     [branch] if(!supported)
         return TerrainStandingWater(EnvTerrain(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,
             world,dx,dy,mesh,section.seed,direction,distance_to_eye,
@@ -858,7 +858,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         weights/=max(dot(weights,float4(1,1,1,1)),1e-5);
         const float2 local_offset=(uv-start_uv)*tile_span*(16.0/14.0);
         const float2 world_offset=local_offset.x*float2(section.rotation.x,-section.rotation.y)+local_offset.y*section.rotation.yx;
-        page.detail=TerrainPageDetail(detail,environment_wrap,detail_slot,mesh==22u?MeadowSurfaceSeed:section.seed,world.xz+world_offset,
+        page.detail=TerrainPageDetail(detail,environment_wrap,detail_slot,mesh==HS_MESH_MEADOW_SURFACE?MeadowSurfaceSeed:section.seed,world.xz+world_offset,
             dx.xz,dy.xz,weights,detail_weight);
     }
     return TerrainStandingWater(page,wetness,road,world.xz,interpolated_normal);

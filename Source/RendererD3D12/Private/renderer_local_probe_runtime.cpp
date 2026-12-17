@@ -5,9 +5,9 @@
 #include "renderer_impl.hpp"
 #include "renderer_pipeline_cache.hpp"
 #include "renderer_quality.hpp"
-#include "visibility_encoding.hpp"
 
 #include <hs/core/sha256.hpp>
+#include <hs/render_data/gpu_scene_flags.hpp>
 #include <hs/render_data/lighting_probe.hpp>
 #include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/scene_probe_revision.hpp>
@@ -303,7 +303,7 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
             const float world_z=instance.position.z-x*sine+z*cosine;
             // Capture zeroes grass benders/time. BendGrass still adds its fixed
             // world-space wind envelope: 0.035 X and 0.035*0.7 Z, at most.
-            const float wind=HasEnvironmentWind(instance.mesh,instance.environment_variant)?.035f:0.0f;
+            const float wind=render_data::HasEnvironmentWind(instance.mesh,instance.environment_variant)?.035f:0.0f;
             for(UINT wind_corner=0;wind_corner<(wind>0?4u:1u);++wind_corner)
             {
                 const auto world=XMVectorSet(world_x+((wind_corner&1)?wind:-wind),world_y,
@@ -1674,8 +1674,7 @@ Result D3D12Renderer::Impl::PrepareWorldTransportInstances(
     {
         const auto &source = scene->instances[index];
         const bool environment = rd::IsEnvironmentMesh(source.mesh);
-        const auto mesh = static_cast<UINT>(source.mesh) | (environment ? kEnvironmentMeshFlag : 0u) |
-            (source.mesh == RenderMesh::GroundDetail ? source.environment_variant << 8u : 0u);
+        const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
         const bool has_terrain_seed = source.mesh == RenderMesh::Ground ||
             source.mesh == RenderMesh::DirtPatch || source.mesh == RenderMesh::MeadowSurface;
         const auto seed = has_terrain_seed

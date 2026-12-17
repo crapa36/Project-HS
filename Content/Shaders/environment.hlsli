@@ -117,11 +117,11 @@ static const uint FoliageSpeciesEntries[18]={0,9,11, 2,4,7,12, 1,3,5,6,8,10,13,1
 uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
 {
     uint h=EnvHash(seed+card*137);
-    if(mesh==19) return h%30;
+    if(mesh==HS_MESH_GRASS) return h%30;
     uint species=seed_hash%3;
     return FoliageSpeciesEntries[species==0?h%3:species==1?3+h%4:7+h%11];
 }
-// Per-card terms of a mesh 17/19 foliage card. A card is six consecutive
+// Per-card terms of a canopy or grass foliage card. A card is six consecutive
 // vertices, so the visibility resolve prepares them once per triangle; the
 // raster VS and the resolve share these exact expressions.
 struct HsFoliageCard
@@ -139,10 +139,10 @@ HsFoliageCard HsPrepareFoliageCard(uint mesh,uint seed,uint card)
     float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
     sincos(angle,result.sine_angle,result.cosine_angle);
     result.tangent=float3(result.cosine_angle,0,result.sine_angle);
-    const float4 rect=mesh==19?GrassRects[result.entry]:LeafRects[result.entry];
+    const float4 rect=mesh==HS_MESH_GRASS?GrassRects[result.entry]:LeafRects[result.entry];
     result.aspect=rect.z/rect.w;
-    result.height=mesh==19?0.65:0.68;
-    result.center=mesh==19?float3(0,-0.5,0):float3(result.cosine_angle*0.28,0.18+(card%3)*0.22,result.sine_angle*0.28);
+    result.height=mesh==HS_MESH_GRASS?0.65:0.68;
+    result.center=mesh==HS_MESH_GRASS?float3(0,-0.5,0):float3(result.cosine_angle*0.28,0.18+(card%3)*0.22,result.sine_angle*0.28);
     return result;
 }
 // Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
@@ -157,11 +157,11 @@ void HsFoliageCardVertex(inout SceneInput input,uint corner,HsFoliageCard card,o
 }
 void EnvironmentVertex(inout SceneInput input,InstanceData instance,uint vertex,uint seed,out uint entry)
 {
-    uint mesh=instance.Mesh&255;entry=0;
-    if((instance.Mesh&0x10000)!=0) {entry=input.Material;return;}
-    if(mesh!=16 && mesh!=17 && mesh!=19) return;
+    uint mesh=HS_INSTANCE_MESH_ID(instance.Mesh);entry=0;
+    if((instance.Mesh&HS_ENVIRONMENT_MESH_FLAG)!=0) {entry=input.Material;return;}
+    if(mesh!=HS_MESH_TREE_TRUNK && mesh!=HS_MESH_TREE_CANOPY && mesh!=HS_MESH_GRASS) return;
     uint card=vertex/6,corner=vertex%6;
-    if(mesh==16)
+    if(mesh==HS_MESH_TREE_TRUNK)
     {
         const float2 uv=HsFoliageCornerUv(corner);
         float u=(card+uv.x)/6.0,theta=u*6.2831853;float radius=lerp(0.36,0.21,uv.y);

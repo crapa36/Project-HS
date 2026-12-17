@@ -116,8 +116,7 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
         auto &stream = environment_geometry_streams[index];
         auto &mesh = environment_meshes[stream.target_index];
         const auto *fallback = FindGeometryPage(stream.fallback_index);
-        if (!fallback || fallback->page_slot != stream.fallback_index ||
-            stream.fallback_index == stream.target_index || !residency.IsPinned(fallback->residency) ||
+        if (!fallback || stream.fallback_index == stream.target_index || !residency.IsPinned(fallback->residency) ||
             stream.generation == UINT32_MAX)
             return StreamFailure("Whole-LOD pressure requires an intact pinned noncyclic fallback.");
         stream.retirement = {};
@@ -225,7 +224,7 @@ Result D3D12Renderer::Impl::CaptureClusterFrame(std::uint32_t frame_slot)
     for (auto &page : next)
         if (page.resident && page.physical_page_slot < kGeometryPageCapacity &&
             previous_versions[page.physical_page_slot] == page.page_version)
-            page.draw_flags |= kGeometryPreviousPage;
+            page.draw_flags |= render_data::kGeometryPreviousPage;
     if (frame.page_table_current && next.size() == frame.snapshot.size() &&
         (next.empty() || std::memcmp(next.data(), frame.snapshot.data(),
             next.size() * sizeof(GpuClusterPage)) == 0))

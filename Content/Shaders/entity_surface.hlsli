@@ -7,7 +7,7 @@ Texture3D<float4> EntitySurfaceNoise : register(t0, space35);
 
 float4 HsEntitySurface(uint mesh, uint2 key, float3 world)
 {
-    if (mesh < 13u || mesh > 15u || key.x == 0u) return 0.0;
+    if (mesh < HS_MESH_BOSS_FIVE_MINUTE || mesh > HS_MESH_BOSS_FINAL || key.x == 0u) return 0.0;
     uint4 h0, h1, h2, h3;
     const uint slot = key.x - 1u;
     if (!HsGpuSceneSlotValid(slot, h0, h1, h2, h3)) return 0.0;

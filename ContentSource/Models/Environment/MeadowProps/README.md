@@ -47,7 +47,7 @@ The current runtime source maps are under `ContentSource/Textures/Environment/te
 - `ground_detail_normal.png`: runtime normal convention, UV V-down.
 - `ground_detail_surface_ra.png`: R roughness, G ambient occlusion, B unused zero, A opaque 255.
 
-Atlas size is 2048 × 2048, with 16 cells and 24 px edge padding per cell. All meshes use material slot 0, renderer material ordinal 15, texture layer 0. No alpha-cutout material or metallic wood is introduced. Plant leaves have explicit thin closed shells. The meshes are static; this package does not supply wind weights, physics or collision assets.
+Atlas size is 2048 × 2048; the cell layout comes from `GroundDetail/atlas_regions.json`. All meshes use material slot 0, renderer material ordinal 15, texture layer 0. No alpha-cutout material or metallic wood is introduced. Plant leaves have explicit thin closed shells. The meshes are static; this package does not supply wind weights, physics or collision assets.
 
 Blender uses metres, Z-up, local ground pivots and identity asset transforms. Engine export rotates `(x,y,z)` to `(x,z,-y)`; UV V is flipped before tangent calculation. Runtime normals/tangents are checked for finite unit length and perpendicularity; their recalculated handedness is preserved. FBX uses forward -Z, up Y, `FBX_SCALE_UNITS`, tangent export, one material and no animation. GLB uses Y-up, normals/tangents and embedded material export.
 
@@ -57,19 +57,10 @@ Each plank receives deterministic seed-based UV cropping/offset and optional 180
 
 ## Reproduction
 
-Use the actual installed Blender executable. Run stages separately so the blockout and final images can be inspected before proceeding:
-
-```powershell
-$repo = (Resolve-Path .).Path
-& $blender --background --factory-startup --python "$repo/tools/art/create_meadow_props_blender.py" -- --root $repo --stage geometry
-# Open Build/art/MeadowProps/preview/blockout.png and inspect the source before finish.
-& $blender --background --factory-startup --python "$repo/tools/art/create_meadow_props_blender.py" -- --root $repo --stage finish
-& $blender --background --factory-startup --python "$repo/tools/art/create_meadow_props_blender.py" -- --root $repo --stage verify
-& $blender --background --factory-startup --python "$repo/tools/art/create_meadow_props_blender.py" -- --root $repo --stage register
-```
+`python tools/art/rebuild_props.py --blender <blender.exe> --scan-cache <ph_cache_dir> meadow-props` runs the `geometry`, `finish`, `verify` and `register` stages and then every mesh and atlas post-process in order. Review `Build/art/MeadowProps/preview/` afterwards.
 
 The script imports existing helpers without running their stage entry point. `finish` reuses existing atlas files; it does **not** regenerate them or call the older GroundDetail registration routine. If shared atlas inputs change, regenerate the atlas and its preview-map copies in a separate controlled operation, then rerun `finish` and `verify`. Preserve v003 or increment the version before a new art revision; rerunning these commands targets the current v003 filenames.
 
 `geometry` creates a separate scene and refuses conflicting asset names rather than deleting unrelated objects. It asserts radius limits. `finish` writes the 21-record interchange file and validates topology/UV/tangent contracts. `verify` reopens the source, checks FBX dimensions and triangle counts, imports GLB and binds its success record to the SHA256 of `runtime_records.json`.
 
-`register` requires that matching successful verification and exactly the 21 expected names. It upserts by name into `ContentSource/Models/Environment/environment_meshes.json`, preserves unrelated records and their order, saves a content-hash-named original backup, then uses a temporary file and atomic replacement.
+`register` requires that matching successful verification and exactly the 21 expected names. It writes the three LODs of each asset to its own `ContentSource/Models/Environment/Meshes/<asset>.hsmesh` through a temporary file and atomic replacement; other meshes are not touched.

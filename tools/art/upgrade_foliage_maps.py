@@ -2,6 +2,8 @@
 
 Run with Blender 5.2:
   blender -b --python tools/art/upgrade_foliage_maps.py -- <ph_cache_dir>
+
+Scan ids come from tools/art/scan_sources.json.
 """
 
 import json
@@ -18,6 +20,7 @@ TEX_DIR = ENV_TEX / "textures"
 BAKED_DIR = ENV_TEX / "baked"
 MANIFEST = ENV_TEX / "project_hs_environment_materials_v9_LEAN.json"
 EDGE = 2048
+LEAF_SCAN = json.loads((ROOT / "tools" / "art" / "scan_sources.json").read_text(encoding="utf-8"))["foliage"]["leaf_micro"]
 
 
 def parse_cache_dir():
@@ -68,7 +71,7 @@ def read_png_rgba_exact(path: pathlib.Path) -> np.ndarray:
 
 
 def load_leaf_scan_micro(cache: pathlib.Path):
-    img = bpy.data.images.load(str(cache / "forest_leaves_02" / "nor_gl.png"), check_existing=False)
+    img = bpy.data.images.load(str(cache / LEAF_SCAN / "nor_gl.png"), check_existing=False)
     img.colorspace_settings.name = "Non-Color"
     w, h = img.size[0], img.size[1]
     buf = np.empty(w * h * 4, dtype=np.float32)

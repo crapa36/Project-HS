@@ -18,6 +18,4 @@ enum class OcclusionMode
     return mode == OcclusionMode::Enabled ? radius : -radius;
 }
 
-inline constexpr unsigned kEnvironmentMeshFlag = 0x10000u;
-
 } // namespace hs

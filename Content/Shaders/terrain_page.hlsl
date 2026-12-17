@@ -37,13 +37,13 @@ void BakeCS(uint3 id : SV_DispatchThreadID)
     float2 xAxis=float2(c.x,-c.y), zAxis=c.yx;
     float2 world=Section.center+local.x*xAxis+local.y*zAxis;
     const float2 parentDelta=world-ParentCenter;
-    const bool hasMeadowSpace=Section.mesh==22u && all(ParentSpan!=0);
+    const bool hasMeadowSpace=Section.mesh==HS_MESH_MEADOW_SURFACE && all(ParentSpan!=0);
     const float2 meadowLocal=hasMeadowSpace
         ? float2(dot(parentDelta,xAxis),dot(parentDelta,zAxis))*(2*MeadowLandscapeHalfExtent)/ParentSpan : world;
     const float meadowWorldScale=hasMeadowSpace ? ParentSpan.x/(2*MeadowLandscapeHalfExtent) : 1.0;
     float2 dx=xAxis*Section.span.x/interior, dy=zAxis*Section.span.y/interior;
     float2 controls=float2(0,.5);
-    if(Section.mesh==22u && all(abs(meadowLocal)<12)) {
+    if(Section.mesh==HS_MESH_MEADOW_SURFACE && all(abs(meadowLocal)<12)) {
         uint packed=MeadowControls[id.y*Edge+id.x];
         controls=float2(f16tof32(packed&65535u),f16tof32(packed>>16));
     }

@@ -1,7 +1,7 @@
 #include "environment_mesh_cooker.hpp"
 #include "../AssetPipeline/action.hpp"
 #include <hs/core/cooked_format.hpp>
-#include <nlohmann/json.hpp>
+#include <hs/render_data/material_schema.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,6 +11,8 @@
 #include <set>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -21,11 +23,10 @@ namespace
 // Little-endian meshbin: uint32 magic (HSEM), version, vertex count, stride;
 // followed by triangle-expanded SkinnedVertex records (76 bytes each).
 constexpr std::uint32_t kMagic = 0x4d455348;
-constexpr std::array names{"trunk_0", "trunk_1", "trunk_2", "leaf_0", "leaf_1",
-    "leaf_2", "rock_0", "rock_1", "rock_2", "rock_3", "grass_0", "grass_1",
-    "grass_2", "grass_3", "grass_4", "grass_5", "grass_6", "grass_7", "flower_daisy", "flower_buttercup", "flower_violet", "clover_patch",
-    "ground_leaves", "twig_cluster", "fence_short",
-    "shrub_low", "stump_roots", "crate_intact", "crate_broken", "barrel_intact", "barrel_broken", "cart_broken", "fence_broken", "fence_splitrail", "sack_tied", "fallen_log", "rock_mossy", "waypost", "wicker_basket", "haystack", "spent_fire", "trailing_vine", "log_fresh", "log_rotten", "pine_field", "birch_field", "meadow_ground", "meadow_water"};
+// Little-endian .hsmesh source (tools/art/environment_mesh_source.py): char[4] "HSMS",
+// uint32 version, LOD count, (vertex count, index count) per LOD; then per LOD its
+// 13-float32 vertex records and uint32 indices.
+constexpr std::uint32_t kSourceMagic = 0x534d5348, kSourceVersion = 2, kLodCount = 3;
 struct CanopyGrid
 {
     static constexpr int side = 24;
@@ -291,63 +292,51 @@ std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const s
     return morph;
 }
 
-void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path &output,
-                  std::set<std::string> &found)
+
+struct MeshSource
 {
-    std::ifstream stream(asset_pipeline::NativeFilePath(path));
-    if (!stream) throw std::runtime_error("Cannot open environment mesh source: " + path.string());
-    auto root = nlohmann::json::parse(stream);
-    if (root.at("version") != 1 || !root.at("meshes").is_array())
-        throw std::runtime_error("Invalid environment mesh source: " + path.string());
-    auto &meshes = root.at("meshes").get_ref<nlohmann::json::array_t &>();
-    // Build crown visibility once from validated LOD0 positions, regardless of source order.
-    std::stable_partition(meshes.begin(), meshes.end(), [](const nlohmann::json &entry) {
-        const auto &name = entry.at("name").get_ref<const std::string &>();
-        return name == "leaf_0" || name == "leaf_1" || name == "leaf_2";
-    });
-    std::array<CanopyGrid, 3> canopy_grids;
-    for (const auto &entry : meshes)
+    std::vector<SkinnedVertex> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
+std::array<MeshSource, kLodCount> ReadMeshSource(const std::filesystem::path &path, const std::string &name)
+{
+    std::ifstream stream(asset_pipeline::NativeFilePath(path), std::ios::binary);
+    if (!stream) throw std::runtime_error("Cannot open environment mesh source: " + name);
+    std::array<std::uint32_t, 3> header{};
+    std::array<std::array<std::uint32_t, 2>, kLodCount> counts{};
+    stream.read(reinterpret_cast<char *>(header.data()), sizeof(header));
+    const auto [magic, version, lod_count] = header;
+    if (!stream || magic != kSourceMagic || version != kSourceVersion || lod_count != kLodCount)
+        throw std::runtime_error("Invalid environment mesh source header: " + name);
+    stream.read(reinterpret_cast<char *>(counts.data()), sizeof(counts));
+    if (!stream || std::ranges::any_of(counts, [](const auto &count) {
+            const auto [vertex_count, index_count] = count;
+            return vertex_count == 0 || vertex_count > 3'000'000 || index_count == 0 || index_count % 3 != 0 ||
+                   index_count > 3'000'000;
+        }))
+        throw std::runtime_error("Invalid environment mesh source LOD counts: " + name);
+    constexpr std::array atlas1_names{"fence_broken", "fence_splitrail", "sack_tied", "fallen_log", "rock_mossy", "waypost", "haystack", "spent_fire", "log_fresh", "log_rotten", "pine_field", "birch_field"};
+    const bool atlas1 = std::ranges::find(atlas1_names, name) != atlas1_names.end();
+    const int material_count = atlas1 ? 2 : name.starts_with("leaf_") ? 18 :
+                               name.starts_with("grass_") ? 30 :
+                               name.starts_with("trunk_") ? 3 :
+                               name.starts_with("rock_") ? 4 : 1;
+    std::array<MeshSource, kLodCount> lods;
+    for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
     {
-        const auto &name = entry.at("name").get_ref<const std::string&>();
-        std::vector<SkinnedVertex> mesh_vertices;
-        auto base_name = name;
-        if (base_name.ends_with("_lod1") || base_name.ends_with("_lod2")) base_name.resize(base_name.size()-5);
-        if (std::ranges::find(names, base_name) == names.end() || !found.insert(name).second)
-            throw std::runtime_error("Unknown or duplicate environment mesh: " + name);
-        const auto &vertices = entry.at("vertices");
-        const auto indices = entry.find("indices");
-        const bool indexed = indices != entry.end();
-        if (!vertices.is_array() || vertices.empty() || vertices.size() > 3'000'000 ||
-            (!indexed && vertices.size() % 3 != 0))
-            throw std::runtime_error("Invalid environment triangle count: " + name);
-        if (indexed && (!indices->is_array() || indices->empty() || indices->size() % 3 != 0 || indices->size() > 3'000'000))
-            throw std::runtime_error("Invalid environment index count: " + name);
-        mesh_vertices.reserve(vertices.size());
-        constexpr std::array atlas1_names{"fence_broken", "fence_splitrail", "sack_tied", "fallen_log", "rock_mossy", "waypost", "haystack", "spent_fire", "log_fresh", "log_rotten", "pine_field", "birch_field"};
-        const bool atlas1 = std::ranges::find(atlas1_names, base_name) != atlas1_names.end();
-        const int material_count = atlas1 ? 2 : name.starts_with("leaf_") ? 18 :
-                                   name.starts_with("grass_") ? 30 :
-                                   name.starts_with("trunk_") ? 3 :
-                                   name.starts_with("rock_") ? 4 : 1;
-        for (const auto &record : vertices)
+        const auto [vertex_count, index_count] = counts[lod];
+        auto &source = lods[lod];
+        std::vector<std::array<float, 13>> records(vertex_count);
+        source.indices.resize(index_count);
+        stream.read(reinterpret_cast<char *>(records.data()), static_cast<std::streamsize>(records.size() * sizeof(records[0])));
+        stream.read(reinterpret_cast<char *>(source.indices.data()), static_cast<std::streamsize>(index_count * sizeof(std::uint32_t)));
+        if (!stream) throw std::runtime_error("Environment mesh source size does not match its header: " + name);
+        source.vertices.reserve(vertex_count);
+        for (const auto &values : records)
         {
-            if (!record.is_array() || record.size() != 13)
-                throw std::runtime_error("Environment vertex must contain 13 values: " + name);
-            // Check the indexed source value before float32 conversion can round a fraction to an integer.
-            if (indexed)
-            {
-                if (!record[12].is_number())
-                    throw std::runtime_error("Invalid indexed environment material: " + name);
-                const auto material = record[12].get<double>();
-                if (!std::isfinite(material) || material != std::floor(material) || material < 0 || material >= material_count)
-                    throw std::runtime_error("Invalid indexed environment material: " + name);
-            }
-            std::array<float, 13> values{};
-            for (std::size_t i = 0; i < values.size(); ++i)
-            {
-                values[i] = record[i].get<float>();
-                if (!std::isfinite(values[i])) throw std::runtime_error("Nonfinite environment vertex: " + name);
-            }
+            if (!std::ranges::all_of(values, [](float value) { return std::isfinite(value); }))
+                throw std::runtime_error("Nonfinite environment vertex: " + name);
             const auto norm = [&](int offset) {
                 return values[offset]*values[offset] + values[offset+1]*values[offset+1] + values[offset+2]*values[offset+2];
             };
@@ -364,113 +353,90 @@ void CookMeshFile(const std::filesystem::path &path, const std::filesystem::path
             std::copy_n(values.begin()+6, 2, vertex.uv.begin());
             std::copy_n(values.begin()+8, 4, vertex.tangent.begin());
             vertex.material_index = static_cast<std::uint16_t>(values[12]);
-            mesh_vertices.push_back(vertex);
+            source.vertices.push_back(vertex);
         }
-        if (base_name.starts_with("leaf_") && base_name.size() == 6)
-        {
-            const auto tree = static_cast<std::size_t>(base_name.back() - '0');
-            auto &grid = canopy_grids[tree];
-            if (name == base_name) grid.Build(mesh_vertices);
-            else if (!found.contains(base_name))
-                throw std::runtime_error("Missing canopy base mesh: " + base_name);
-            for (auto &vertex : mesh_vertices)
+        if (std::ranges::any_of(source.indices, [&](std::uint32_t index) { return index >= vertex_count; }))
+            throw std::runtime_error("Invalid environment index range: " + name);
+    }
+    if (stream.peek() != std::char_traits<char>::eof())
+        throw std::runtime_error("Environment mesh source size does not match its header: " + name);
+    return lods;
+}
+
+std::vector<Position> Positions(std::span<const SkinnedVertex> vertices)
+{
+    std::vector<Position> positions;
+    positions.reserve(vertices.size());
+    for (const auto &vertex : vertices) positions.push_back(vertex.position);
+    return positions;
+}
+}
+
+std::vector<std::string> EnvironmentMeshProducts(std::string_view mesh)
+{
+    std::vector<std::string> names;
+    for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
+        names.push_back("environment_" + std::string(mesh) + (lod ? "_lod" + std::to_string(lod) : "") + ".meshbin");
+    return names;
+}
+
+void CookEnvironmentMesh(const std::filesystem::path &source, std::string_view mesh,
+                         const std::filesystem::path &output_directory)
+{
+    const std::string name(mesh);
+    if (std::ranges::find(render_data::kEnvironmentMaterialNames, name) == render_data::kEnvironmentMaterialNames.end())
+        throw std::runtime_error("Unknown environment mesh: " + name);
+    auto lods = ReadMeshSource(source, name);
+    const auto products = EnvironmentMeshProducts(name);
+    const bool leaf = name.starts_with("leaf_"), grass = name.starts_with("grass_");
+    // Every leaf LOD shades from the LOD0 canopy.
+    CanopyGrid grid;
+    if (leaf) grid.Build(lods[0].vertices);
+    for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
+    {
+        auto &[vertices, indices] = lods[lod];
+        if (leaf)
+            for (auto &vertex : vertices)
             {
                 const auto occlusion = grid.Occlusion(vertex.position);
                 vertex.bone_weights[0] = occlusion;
                 vertex.bone_weights[1] = 1.0f - occlusion;
                 grid.BendNormal(vertex);
             }
-        }
-        const int lod = name.ends_with("_lod1") ? 1 : name.ends_with("_lod2") ? 2 : 0;
-        if (lod < 2 && base_name.starts_with("grass_"))
+        if (grass && lod + 1 < kLodCount)
         {
-            const auto coarse_name = base_name + "_lod" + std::to_string(lod + 1);
-            const auto coarse = std::ranges::find_if(meshes, [&](const nlohmann::json &mesh) { return mesh.at("name") == coarse_name; });
-            if (coarse == meshes.end()) throw std::runtime_error("Missing coarser LOD mesh: " + coarse_name);
-            const auto read_indices = [](const nlohmann::json &mesh) {
-                std::vector<std::uint32_t> result;
-                const auto count = mesh.at("vertices").size();
-                if (const auto found = mesh.find("indices"); found != mesh.end())
-                    for (const auto &index : *found)
-                    {
-                        if (!index.is_number_unsigned() || index.get<std::uint64_t>() >= count)
-                            throw std::runtime_error("Invalid environment index range: " + mesh.at("name").get<std::string>());
-                        result.push_back(index.get<std::uint32_t>());
-                    }
-                else
-                    for (std::uint32_t i = 0; i < count; ++i) result.push_back(i);
-                if (result.size() % 3 != 0)
-                    throw std::runtime_error("Invalid environment index count: " + mesh.at("name").get<std::string>());
-                return result;
-            };
-            std::vector<Position> fine, coarse_positions;
-            for (const auto &vertex : mesh_vertices) fine.push_back(vertex.position);
-            for (const auto &record : coarse->at("vertices"))
-                coarse_positions.push_back({record[0].get<float>(), record[1].get<float>(), record[2].get<float>()});
-            const auto morph = LodMorph(fine, read_indices(entry), coarse_positions, read_indices(*coarse));
+            const auto &coarse = lods[lod + 1];
+            const auto morph = LodMorph(Positions(vertices), indices, Positions(coarse.vertices), coarse.indices);
             // Grass keeps its plant in the bone indices, so the offset fills normalized weights.
-            for (std::size_t i = 0; i < mesh_vertices.size(); ++i)
+            for (std::size_t i = 0; i < vertices.size(); ++i)
             {
-                auto &vertex = mesh_vertices[i];
+                auto &vertex = vertices[i];
                 for (int k = 0; k < 3; ++k) vertex.bone_weights[k + 1] = (morph[i][k] / kLodMorphReach + 1.0f) / 6.0f;
                 vertex.bone_weights[0] = 1.0f - vertex.bone_weights[1] - vertex.bone_weights[2] - vertex.bone_weights[3];
             }
         }
-        if (indexed)
+        // The meshbin/GPU ABI keeps the expanded triangle list in source index order.
+        std::vector<SkinnedVertex> expanded;
+        expanded.reserve(indices.size());
+        for (const auto index : indices) expanded.push_back(vertices[index]);
+        for (std::size_t i = 0; i < expanded.size(); i += 3)
         {
-            // Source-only compression: retain the existing expanded meshbin/GPU ABI and exact triangle order.
-            const auto source_vertices = std::move(mesh_vertices);
-            mesh_vertices.clear();
-            mesh_vertices.reserve(indices->size());
-            for (const auto &index : *indices)
-            {
-                if (!index.is_number_integer() ||
-                    (!index.is_number_unsigned() && index.get<std::int64_t>() < 0))
-                    throw std::runtime_error("Invalid environment index: " + name);
-                const auto source_index = index.get<std::uint64_t>();
-                if (source_index >= source_vertices.size())
-                    throw std::runtime_error("Invalid environment index range: " + name);
-                mesh_vertices.push_back(source_vertices[static_cast<std::size_t>(source_index)]);
-            }
-        }
-        for (std::size_t i = 0; i < mesh_vertices.size(); i += 3)
-        {
-            const auto &a = mesh_vertices[i]; const auto &b = mesh_vertices[i+1]; const auto &c = mesh_vertices[i+2];
+            const auto &a = expanded[i]; const auto &b = expanded[i+1]; const auto &c = expanded[i+2];
             std::array<float,3> u{}, v{}, cross{};
             for (int j=0; j<3; ++j) { u[j]=b.position[j]-a.position[j]; v[j]=c.position[j]-a.position[j]; }
             cross = {u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};
             if (cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2] <= 1e-16f ||
                 a.material_index != b.material_index || a.material_index != c.material_index)
-                throw std::runtime_error("Degenerate triangle or mixed triangle materials: " + name);
+                throw std::runtime_error("Degenerate triangle or mixed triangle materials: " + products[lod]);
         }
-        if (name.starts_with("grass_") || name.starts_with("flower_") || name.starts_with("clover_") ||
-            name.starts_with("shrub_"))
-            StoreGrassPlants(mesh_vertices);
-        const std::array<std::uint32_t,4> header{kMagic,1,static_cast<std::uint32_t>(mesh_vertices.size()),sizeof(SkinnedVertex)};
-        std::ofstream file(asset_pipeline::NativeFilePath(output / ("environment_" + name + ".meshbin")), std::ios::binary);
+        if (grass || name.starts_with("flower_") || name.starts_with("clover_") || name.starts_with("shrub_"))
+            StoreGrassPlants(expanded);
+        const std::array<std::uint32_t,4> header{kMagic,1,static_cast<std::uint32_t>(expanded.size()),sizeof(SkinnedVertex)};
+        std::ofstream file(asset_pipeline::NativeFilePath(output_directory / products[lod]), std::ios::binary);
         file.write(reinterpret_cast<const char *>(header.data()), sizeof(header));
-        file.write(reinterpret_cast<const char *>(mesh_vertices.data()), static_cast<std::streamsize>(mesh_vertices.size()*sizeof(SkinnedVertex)));
+        file.write(reinterpret_cast<const char *>(expanded.data()), static_cast<std::streamsize>(expanded.size()*sizeof(SkinnedVertex)));
         file.close();
-        if (!file) throw std::runtime_error("Cannot write environment mesh: " + name);
+        if (!file) throw std::runtime_error("Cannot write environment mesh: " + products[lod]);
     }
-}
-}
-
-std::vector<std::string> EnvironmentMeshProductNames()
-{
-    std::vector<std::string> products;
-    for (const auto *name : names) for (const auto *lod : {"", "_lod1", "_lod2"})
-        products.push_back("environment_" + std::string(name) + lod + ".meshbin");
-    return products;
-}
-
-void CookEnvironmentMeshes(const std::filesystem::path &source_json, const std::filesystem::path &output)
-{
-    std::filesystem::create_directories(asset_pipeline::NativeFilePath(output));
-    std::set<std::string> found;
-    CookMeshFile(source_json, output, found);
-    CookMeshFile(source_json.parent_path() / "meadow_surface_meshes.json", output, found);
-    if (found.size() != names.size() * 3)
-        throw std::runtime_error("Environment mesh source must contain all catalogued LOD meshes.");
 }
 }

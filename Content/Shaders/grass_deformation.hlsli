@@ -86,7 +86,7 @@ static const float kLodMorphReach = 2.0;
 float3 HsLodMorph(float3 position, uint mesh, float4 bone_weights, float threshold)
 {
     const float progress = 1.0 - threshold;
-    if (progress <= 0.0 || mesh != 19u || bone_weights.x + bone_weights.y <= 0.0) return position;
+    if (progress <= 0.0 || mesh != HS_MESH_GRASS || bone_weights.x + bone_weights.y <= 0.0) return position;
     return position + (bone_weights.yzw * 6.0 - 1.0) * (kLodMorphReach * progress);
 }
 
@@ -239,33 +239,11 @@ float3 HsDeformTreeCanopy(float3 world, float flex, float time)
     return world + float3(s0 * amp + s1 * (0.35 * amp), s1 * (0.20 * amp), s0 * (0.72 * amp));
 }
 
-void HsGrassDeformFrame(HsGrassDeformation deformation, inout float3 normal,
-    inout float3 tangent, inout float handedness)
-{
-    const float3 cofactor_x = cross(deformation.dy, deformation.dz);
-    const float determinant = dot(deformation.dx, cofactor_x);
-    // A locally collapsed/fold boundary has no well-defined inverse frame.
-    if (!isfinite(determinant) || abs(determinant) < 0.000001) return;
-    float3 bent_normal = normal.x * cofactor_x + normal.y * cross(deformation.dz, deformation.dx) +
-        normal.z * cross(deformation.dx, deformation.dy);
-    bent_normal *= determinant < 0.0 ? -1.0 : 1.0;
-    const float normal_length = dot(bent_normal, bent_normal);
-    if (!all(isfinite(bent_normal)) || !isfinite(normal_length) || normal_length < 0.000000000001) return;
-    bent_normal *= rsqrt(normal_length);
-    float3 bent_tangent = deformation.dx * tangent.x + deformation.dy * tangent.y + deformation.dz * tangent.z;
-    bent_tangent -= bent_normal * dot(bent_normal, bent_tangent);
-    const float tangent_length = dot(bent_tangent, bent_tangent);
-    if (!all(isfinite(bent_tangent)) || !isfinite(tangent_length) || tangent_length < 0.000000000001) return;
-    normal = bent_normal;
-    tangent = bent_tangent * rsqrt(tangent_length);
-    handedness *= determinant < 0.0 ? -1.0 : 1.0;
-}
-
-// HsGrassDeformFrame for an unnormalized frame (any positive scale). The bent
+// Bends the unnormalized normal and tangent frame (any positive scale). The bent
 // normal is linear in the normal and the bent tangent is linear in the tangent
 // once the unit bent normal is fixed, and both are renormalized, so a scale
 // cancels. Only a rejected (degenerate) frame needs the plain normalized input.
-void HsGrassDeformFrameUnnormalized(HsGrassDeformation deformation, inout float3 normal,
+void HsGrassDeformFrame(HsGrassDeformation deformation, inout float3 normal,
     inout float3 tangent, inout float handedness)
 {
     const float3 cofactor_x = cross(deformation.dy, deformation.dz);

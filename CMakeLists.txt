@@ -702,7 +702,7 @@ add_custom_target(hs_runtime_assets DEPENDS ${HS_AGILITY_OUTPUTS} ${HS_RUNTIME_A
 
 add_executable(ProjectHS Source/Apps/ProjectHS/main.cpp
     Source/Apps/ProjectHS/command_line.cpp)
-target_link_libraries(ProjectHS PRIVATE hs_runtime)
+target_link_libraries(ProjectHS PRIVATE hs_runtime nlohmann_json::nlohmann_json)
 target_include_directories(ProjectHS BEFORE PRIVATE "${agility_SOURCE_DIR}/build/native/include")
 target_compile_definitions(ProjectHS PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_definitions(ProjectHS PRIVATE $<$<NOT:$<CONFIG:Release>>:HS_DEVELOPMENT_TOOLS=1>)
@@ -874,7 +874,7 @@ add_executable(hs_environment
 target_link_libraries(hs_environment PRIVATE hs_asset_pipeline)
 target_include_directories(hs_environment PRIVATE Source/Apps/Content)
 target_link_libraries(hs_environment PRIVATE
-    hs_core nlohmann_json::nlohmann_json DirectXTex d3d11 dxgi ole32 bcrypt)
+    hs_render_data_texture hs_core nlohmann_json::nlohmann_json DirectXTex d3d11 dxgi ole32 bcrypt)
 target_compile_definitions(hs_environment PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_environment)
 if(MSVC)
@@ -884,7 +884,7 @@ endif()
 add_executable(hs_environment_mesh_cook
     Source/Apps/EnvironmentMeshes/main.cpp
     Source/Apps/Content/environment_mesh_cooker.cpp)
-target_link_libraries(hs_environment_mesh_cook PRIVATE hs_asset_pipeline hs_core nlohmann_json::nlohmann_json)
+target_link_libraries(hs_environment_mesh_cook PRIVATE hs_asset_pipeline hs_render_data_material hs_core nlohmann_json::nlohmann_json)
 hs_configure_target(hs_environment_mesh_cook)
 if(MSVC)
     set_property(TARGET hs_environment_mesh_cook PROPERTY MSVC_RUNTIME_CHECKS "")
@@ -892,17 +892,45 @@ if(MSVC)
 endif()
 set(HS_ENVIRONMENT_MANIFEST
     "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Textures/Environment/project_hs_environment_materials_v9_LEAN.json")
+set(HS_AUTHORED_MATERIAL_NAMES
+    trunk_0 trunk_1 trunk_2 leaf_0 leaf_1 leaf_2 rock_0 rock_1 rock_2 rock_3
+    grass_0 grass_1 grass_2 grass_3 terrain ground_detail)
+set(HS_SHARED_MATERIAL_MESH_NAMES
+    flower_daisy flower_buttercup flower_violet clover_patch ground_leaves twig_cluster fence_short
+    shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy waypost
+    wicker_basket haystack spent_fire trailing_vine log_fresh log_rotten pine_field birch_field
+    meadow_ground meadow_water grass_4 grass_5 grass_6 grass_7)
+# One cook action per mesh source; it publishes every LOD of the mesh.
+set(HS_ENVIRONMENT_MESH_NAMES ${HS_AUTHORED_MATERIAL_NAMES} ${HS_SHARED_MATERIAL_MESH_NAMES})
+list(REMOVE_ITEM HS_ENVIRONMENT_MESH_NAMES terrain ground_detail)
+set(HS_ENVIRONMENT_MESH_RESULTS)
+foreach(name IN LISTS HS_ENVIRONMENT_MESH_NAMES)
+    set(mesh_action "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/${name}")
+    hs_add_asset_action(
+        BUILDER hs_environment_mesh_cook
+        RESULT "${mesh_action}/result.json"
+        DEPFILE "${mesh_action}/result.d"
+        STATIC_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Models/Environment/Meshes/${name}.hsmesh"
+        ARGS --mesh ${name} --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
+            --build-root "${CMAKE_CURRENT_BINARY_DIR}")
+    set(HS_ENVIRONMENT_MESH_RESULTS_${name} "${mesh_action}/result.json")
+    list(APPEND HS_ENVIRONMENT_MESH_RESULTS "${mesh_action}/result.json")
+endforeach()
+add_custom_target(hs_environment_meshes DEPENDS ${HS_ENVIRONMENT_MESH_RESULTS})
+# One cook action per texture role plus the terrain histogram. The producer's
+# depfile adds the PNGs a role reads; the manifests are shared static inputs.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS hs_environment_texture=4)
+set(HS_ENVIRONMENT_TEXTURE_INPUTS
+    "${HS_ENVIRONMENT_MANIFEST}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Textures/Environment/baked_materials.json")
+set(HS_ENVIRONMENT_HISTOGRAM_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json")
 hs_add_asset_action(
-    NAME hs_environment_meshes
-    BUILDER hs_environment_mesh_cook
-    RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
-    DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.d"
-    STATIC_INPUTS
-        "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Models/Environment/environment_meshes.json"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Models/Environment/meadow_surface_meshes.json"
-    ARGS --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-        --build-root "${CMAKE_CURRENT_BINARY_DIR}")
-set_property(GLOBAL APPEND PROPERTY JOB_POOLS hs_environment_texture=1)
+    BUILDER hs_environment
+    RESULT "${HS_ENVIRONMENT_HISTOGRAM_RESULT}"
+    DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.d"
+    STATIC_INPUTS "${HS_ENVIRONMENT_MANIFEST}"
+    JOB_POOL hs_environment_texture
+    ARGS --histogram --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --build-root "${CMAKE_CURRENT_BINARY_DIR}")
 set(HS_ENVIRONMENT_TEXTURE_RESULTS)
 foreach(group IN ITEMS terrain rock bark grass leaf ground_detail water)
     if(group STREQUAL "water")
@@ -917,29 +945,23 @@ foreach(group IN ITEMS terrain rock bark grass leaf ground_detail water)
         set(roles base_color normal roughness)
     endif()
     foreach(role IN LISTS roles)
-        set(action_result "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/${group}/${role}/result.json")
-        list(APPEND HS_ENVIRONMENT_TEXTURE_RESULTS "${action_result}")
+        set(texture_action "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/${group}/${role}")
+        hs_add_asset_action(
+            BUILDER hs_environment
+            RESULT "${texture_action}/result.json"
+            DEPFILE "${texture_action}/result.d"
+            STATIC_INPUTS ${HS_ENVIRONMENT_TEXTURE_INPUTS}
+            JOB_POOL hs_environment_texture
+            ARGS --texture ${group}/${role} --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
+                --build-root "${CMAKE_CURRENT_BINARY_DIR}")
+        list(APPEND HS_ENVIRONMENT_TEXTURE_RESULTS "${texture_action}/result.json")
     endforeach()
 endforeach()
-set(HS_ENVIRONMENT_TEXTURE_FAMILY_STAMP
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/family.stamp")
-set(HS_ENVIRONMENT_TEXTURE_FAMILY_DEPFILE
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/family.d")
-add_custom_command(
-    OUTPUT "${HS_ENVIRONMENT_TEXTURE_FAMILY_STAMP}"
-    COMMAND "$<TARGET_FILE:hs_environment>" --texture-batch
-        --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-        --build-root "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS hs_environment "${HS_ENVIRONMENT_MANIFEST}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Textures/Environment/baked_materials.json"
-    DEPFILE "${HS_ENVIRONMENT_TEXTURE_FAMILY_DEPFILE}"
-    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json" ${HS_ENVIRONMENT_TEXTURE_RESULTS}
-    JOB_POOL hs_environment_texture
-    VERBATIM)
 add_custom_target(hs_environment_products
     DEPENDS
-        "${HS_ENVIRONMENT_TEXTURE_FAMILY_STAMP}"
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json")
+        "${HS_ENVIRONMENT_HISTOGRAM_RESULT}"
+        ${HS_ENVIRONMENT_TEXTURE_RESULTS}
+        ${HS_ENVIRONMENT_MESH_RESULTS})
 add_executable(hs_lighting_probe
     Source/Apps/LightingProbe/main.cpp
     Source/Apps/LightingProbe/coated_dfg_cooker.cpp)
@@ -1106,13 +1128,6 @@ foreach(family IN ITEMS terrain-page project particle-simulation fullscreen ui-d
 endforeach()
 set(HS_SURFACE_SHADER_RESULT
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/surface-passes/result.json")
-set(HS_AUTHORED_MATERIAL_NAMES
-    trunk_0 trunk_1 trunk_2 leaf_0 leaf_1 leaf_2 rock_0 rock_1 rock_2 rock_3
-    grass_0 grass_1 grass_2 grass_3 terrain ground_detail)
-set(HS_SHARED_MATERIAL_MESH_NAMES
-    flower_daisy flower_buttercup flower_violet clover_patch ground_leaves twig_cluster fence_short
-    shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy waypost
-    wicker_basket haystack spent_fire trailing_vine log_fresh log_rotten pine_field birch_field)
 set(HS_CHARACTER_MATERIAL_NAMES
     archer_skin archer_cloth archer_cutout archer_equipment slime_features slime_body monster_pbr)
 set(HS_DEFERRED_MATERIAL_INPUTS)
@@ -1132,6 +1147,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
@@ -1203,6 +1219,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
@@ -1261,7 +1278,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
     endif()
     set(material_geometry_results)
     if(NOT name STREQUAL "terrain" AND NOT name STREQUAL "ground_detail")
-        list(APPEND material_geometry_results "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json")
+        list(APPEND material_geometry_results ${HS_ENVIRONMENT_MESH_RESULTS_${name}})
     endif()
     hs_add_asset_action(
         BUILDER hs_render_material_shader
@@ -1274,6 +1291,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_capture.hlsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
@@ -1313,7 +1331,6 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
 endforeach()
 set(HS_SHARED_MATERIAL_GEOMETRY_RESULTS)
 set(HS_HLOD_GROUND_DETAIL_GEOMETRY_RESULTS)
-list(APPEND HS_SHARED_MATERIAL_MESH_NAMES meadow_ground meadow_water grass_4 grass_5 grass_6 grass_7)
 foreach(name IN LISTS HS_SHARED_MATERIAL_MESH_NAMES)
     if(name STREQUAL "meadow_ground")
         set(surface_material terrain)
@@ -1329,7 +1346,7 @@ foreach(name IN LISTS HS_SHARED_MATERIAL_MESH_NAMES)
         RESULT "${action_result}"
         DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/${name}/result.d"
         STATIC_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Materials/${surface_material}.json"
-        UPSTREAM_RESULTS "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
+        UPSTREAM_RESULTS ${HS_ENVIRONMENT_MESH_RESULTS_${name}}
             "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/${surface_material}/result.json"
         ARGS --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
@@ -1365,7 +1382,7 @@ hs_add_asset_action(NAME hs_render_scene_hlod BUILDER hs_render_scene_package
 set(HS_SCENE_PROBE_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/lighting/local-probes/result.json")
 list(APPEND HS_SCENE_RENDER_RESULTS
     ${HS_SHARED_MATERIAL_GEOMETRY_RESULTS} ${HS_ENVIRONMENT_TEXTURE_RESULTS} ${HS_RENDER_TEXTURE_RESULTS}
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
+    ${HS_ENVIRONMENT_MESH_RESULTS}
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json")
 foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
     list(APPEND HS_SCENE_RENDER_RESULTS
@@ -1614,7 +1631,7 @@ set(HS_RUNTIME_FULL_RESULTS
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json"
     ${HS_ENVIRONMENT_TEXTURE_RESULTS}
     ${HS_RENDER_TEXTURE_RESULTS}
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
+    ${HS_ENVIRONMENT_MESH_RESULTS}
     ${HS_RENDER_SHADER_RESULTS}
     ${HS_RENDER_ACTION_RESULTS}
     ${HS_DECAL_MATERIAL_RESULTS}
@@ -1628,7 +1645,7 @@ set(HS_RUNTIME_FULL_RESULTS
 if(HS_BUILD_RUNTIME)
     set(HS_TERRAIN_SURFACE_INPUT_RESULTS
         "${HS_ARENA_LAYOUT_RESULT}"
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/meshes/result.json"
+        ${HS_ENVIRONMENT_MESH_RESULTS}
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/histogram/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/meadow_ground/result.json"
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/terrain/result.json"

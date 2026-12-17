@@ -1,12 +1,9 @@
 #ifndef HS_GPU_SCENE_TABLES_HLSLI
 #define HS_GPU_SCENE_TABLES_HLSLI
+#include "gpu_scene_abi.hlsli"
 
 // Versioned Renderer-v7 current-scene buffer. One root SRV carries independent
 // logical tables so frontends can evolve without widening the root signature.
-static const uint HsGpuSceneMagic = 0x37475348u; // "HSG7"
-// Version 3 stores current/previous deformation strides in the second skin word.
-static const uint HsGpuSceneVersion = 3u;
-
 ByteAddressBuffer HsGpuSceneTables : register(t28, space3);
 // Per-view previous deformation offsets must not mutate the shared current scene.
 ByteAddressBuffer HsViewSkinBindings : register(t30, space3);

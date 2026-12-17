@@ -1,10 +1,13 @@
-"""Run with Blender --python, or runpy.run_path through Blender MCP. Authored metre-scale assets; original scene is preserved."""
+"""Run with Blender --python, or runpy.run_path through Blender MCP. Authored metre-scale assets; original scene is preserved.
+
+Prefer tools/art/rebuild_props.py environment <family>..., which also runs the mesh post-processes.
+"""
 import bpy, math, random, json
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from environment_tables import BLADE_SWATCHES, BLADE_V_HALF, ROCK_RADII, painted_swatch
-from mesh_indexing import index_mesh
+from environment_mesh_source import group_lods, index_mesh, read_mesh, write_mesh
 from mathutils import Vector
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'ContentSource/Models/Environment'
@@ -441,7 +444,7 @@ def build_rock(variant):
     ASSETS.append(obj);obj.location=(variant*3,-9,0);obj.select_set(False)
 
 def export(replace_only=False):
-    meshes=[];stats=[]
+    stats=[];records=[]
     for obj in ASSETS:
         mesh=obj.data;mesh.calc_loop_triangles();mesh.calc_tangents(uvmap='UVMap')
         vertices=[]
@@ -450,31 +453,36 @@ def export(replace_only=False):
                 loop=mesh.loops[li];p=mesh.vertices[loop.vertex_index].co;n=loop.normal;t=loop.tangent;uv=mesh.uv_layers.active.data[li].uv
                 # Blender Z-up to engine Y-up: proper rotation, no UV flip.
                 vertices.append([p.x,p.z,-p.y,n.x,n.z,-n.y,uv.x,uv.y,t.x,t.z,-t.y,loop.bitangent_sign,tri.material_index])
-        meshes.append(index_mesh({'name':obj.name,'vertices':vertices}))
+        records.append(index_mesh({'name':obj.name,'vertices':vertices}))
         stats.append({'name':obj.name,'triangles':len(vertices)//3,'bounds_blender_m':[list(min(v.co[i] for v in mesh.vertices) for i in range(3)),list(max(v.co[i] for v in mesh.vertices) for i in range(3))],'species':obj.get('species','')})
+    for name,lods in group_lods(records).items():
+        # Rocks get their LODs from bake_environment_blender.py and keep the current ones until then.
+        write_mesh(name,lods+read_mesh(name)[len(lods):])
     OUT.mkdir(parents=True,exist_ok=True)
     print(json.dumps(stats))
-    mesh_path=OUT/'environment_meshes.json';manifest_path=OUT/'asset_manifest.json'
+    manifest_path=OUT/'asset_manifest.json'
     if replace_only:
         def merge(entries,fresh):
             fresh={entry['name']:entry for entry in fresh}
             return [fresh.pop(entry['name'],entry) for entry in entries]+list(fresh.values())
-        meshes=merge(json.loads(mesh_path.read_text(encoding='utf-8'))['meshes'],meshes)
         manifest=json.loads(manifest_path.read_text(encoding='utf-8'));manifest['assets']=merge(manifest['assets'],stats)
     else:
         manifest={'units':'metres','coordinate_export':'Y-up, right-handed rotation from Blender','assets':stats}
-    mesh_path.write_text(json.dumps({'version':1,'meshes':meshes},separators=(',',':')),encoding='utf-8')
     manifest_path.write_text(json.dumps(manifest,indent=2),encoding='utf-8')
     if not replace_only: bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'project_hs_environment_v9.blend'))
 
+FAMILIES=('tree','grass','rock')
+
 if __name__ == '__main__':
     families = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
-    if not families or 'tree' in families:
+    if not families or not set(families) <= set(FAMILIES):
+        raise SystemExit('Name the families to rebuild after --: '+' '.join(FAMILIES)+'. rock also invalidates the 4K rock bakes (bake_rocks_4k.py).')
+    if 'tree' in families:
         for variant in range(3):
             for level in range(3): build_tree(variant, level)
-    if not families or 'grass' in families:
+    if 'grass' in families:
         for variant in range(8):
             for level in range(3): build_grass(variant, level)
-    if not families:
+    if 'rock' in families:
         for variant in range(4): build_rock(variant)
-    export(bool(families))
+    export(set(families) != set(FAMILIES))

@@ -1,7 +1,7 @@
 #include "../AssetPipeline/action.hpp"
-#include "../../../Content/Shaders/terrain_histogram_abi.hlsli"
 
 #include <hs/core/cooked_format.hpp>
+#include <hs/render_data/environment_textures.hpp>
 #include <hs/render_data/texture_package.hpp>
 #include <hs/render_data/dds_texture.hpp>
 
@@ -20,37 +20,7 @@ namespace ap = hs::asset_pipeline;
 namespace rd = hs::render_data;
 namespace fs = std::filesystem;
 
-struct TextureSpec
-{
-    std::string_view name;
-    rd::TextureDescription description;
-};
-constexpr TextureSpec kSpecs[] = {
-    {"terrain_gaussian", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc7}},
-    {"terrain_histogram", {HS_TERRAIN_HISTOGRAM_WIDTH, HS_TERRAIN_HISTOGRAM_HEIGHT, HS_TERRAIN_HISTOGRAM_LAYERS, 1, rd::kTextureFormatRgba32Float}},
-    {"terrain_surface", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
-    {"terrain_normal", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
-    {"terrain_detail", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc5}},
-    {"terrain_height", {HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_SOURCE_TEXTURE_EDGE, HS_TERRAIN_HISTOGRAM_LAYERS, HS_TERRAIN_HISTOGRAM_MIPS, rd::kTextureFormatBc4}},
-    {"rock_basecolor", {4096, 4096, 4, 13, rd::kTextureFormatBc7Srgb}},
-    {"rock_surface", {4096, 4096, 4, 13, rd::kTextureFormatBc5}},
-    {"rock_normal", {4096, 4096, 4, 13, rd::kTextureFormatBc5}},
-    {"rock_detail", {4096, 4096, 4, 13, rd::kTextureFormatBc5}},
-    {"bark_basecolor", {2048, 2048, 4, 12, rd::kTextureFormatBc7Srgb}},
-    {"bark_surface", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"bark_normal", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"bark_detail", {2048, 2048, 4, 12, rd::kTextureFormatBc5}},
-    {"grass_basecolor", {2048, 2048, 2, 6, rd::kTextureFormatBc7Srgb}},
-    {"grass_normal", {2048, 2048, 2, 6, rd::kTextureFormatBc5}},
-    {"grass_roughness", {2048, 2048, 2, 6, rd::kTextureFormatBc4}},
-    {"leaf_basecolor", {2048, 2048, 3, 6, rd::kTextureFormatBc7Srgb}},
-    {"leaf_normal", {2048, 2048, 3, 6, rd::kTextureFormatBc5}},
-    {"leaf_roughness", {2048, 2048, 3, 6, rd::kTextureFormatBc4}},
-    {"ground_detail_basecolor", {2048, 2048, 2, 12, rd::kTextureFormatBc7Srgb}},
-    {"ground_detail_surface", {2048, 2048, 2, 12, rd::kTextureFormatBc5}},
-    {"ground_detail_normal", {2048, 2048, 2, 12, rd::kTextureFormatBc5}},
-    {"water_normal", {2048, 2048, 1, 12, rd::kTextureFormatBc5}},
-};
+using TextureSpec = rd::EnvironmentTexture;
 
 std::string SourceId(const TextureSpec &texture)
 {
@@ -64,20 +34,13 @@ std::string ProductId(const TextureSpec &texture)
 
 std::string SourceNamespace(const TextureSpec &texture)
 {
-    if (texture.name == "terrain_gaussian" || texture.name == "terrain_histogram")
-        return "environment/histogram";
-    const auto separator = texture.name.rfind('_');
-    const auto group = texture.name.substr(0, separator);
-    const auto suffix = texture.name.substr(separator + 1);
-    const auto role = suffix == "basecolor" ? "base_color" :
-                      suffix == "surface" ? "surface_ra" :
-                      suffix == "detail" ? "detail_normal" : suffix;
-    return "environment/textures/" + std::string(group) + "/" + std::string(role);
+    if (texture.role.empty()) return "environment/histogram";
+    return "environment/textures/" + std::string(texture.group) + "/" + std::string(texture.role);
 }
 
 const TextureSpec &FindTexture(std::wstring_view name)
 {
-    for (const auto &texture : kSpecs)
+    for (const auto &texture : rd::kEnvironmentTextures)
         if (std::wstring(texture.name.begin(), texture.name.end()) == name)
             return texture;
     throw std::runtime_error("hs_render_texture_package: unknown texture name");

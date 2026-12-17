@@ -5,6 +5,7 @@
 #include <hs/render_data/character_package.hpp>
 #include <hs/render_data/character_animation_extension.hpp>
 #include <hs/render_data/character_descriptor.hpp>
+#include <hs/render_data/environment_textures.hpp>
 #include <hs/render_data/geometry_package.hpp>
 #include <hs/render_data/material_schema.hpp>
 #include <hs/render_data/material_sidecar.hpp>
@@ -12,6 +13,9 @@
 #include <hs/render_data/texture_package.hpp>
 #include <hs/render_data/terrain_surface.hpp>
 #include "../../../Content/Shaders/terrain_page_abi.hlsli"
+#define HS_STREAMING_PRIORITY_NATIVE
+#include "../../../Content/Shaders/streaming_priority.hlsli"
+#undef HS_STREAMING_PRIORITY_NATIVE
 #include <hs/render_data/quality_profiles.hpp>
 #include <hs/renderer/renderer.hpp>
 #include <hs/render_data/ui_draw_content.hpp>
@@ -147,7 +151,7 @@ constexpr std::uint32_t kUiHeight = 1'080;
 constexpr std::uint32_t kPostTextureDescriptorCount = 10;
 constexpr std::uint32_t kCharacterDescriptorCount = 3;
 constexpr std::uint32_t kMonsterPbrDescriptorCount = 5;
-constexpr std::uint32_t kEnvironmentTextureCount = 21;
+constexpr std::uint32_t kEnvironmentTextureCount = render_data::kEnvironmentResidentTextureCount;
 constexpr std::uint32_t kEnvironmentDescriptorCount = 23;
 constexpr std::array<DXGI_FORMAT, kPostTextureDescriptorCount> kPostTextureSrvFormats{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R32_UINT,
@@ -268,7 +272,31 @@ constexpr std::size_t kGpuVisibilityBucketCount = kMonsterGeometryPage + 18;
 constexpr std::uint32_t kProjectileGeometryPage = kMonsterGeometryPage + 6;
 constexpr std::uint32_t kProceduralGeometryPage = kProjectileGeometryPage + 1;
 constexpr std::uint32_t kMonsterReducedGeometryPage = kProceduralGeometryPage + 1;
-static_assert(kMonsterReducedGeometryPage + 12u < kGeometryPageCapacity);
+constexpr std::uint32_t kMonsterReducedGeometryPageCount = 12;
+constexpr std::uint32_t kClusterGeometryPageBegin = kMonsterReducedGeometryPage + kMonsterReducedGeometryPageCount;
+static_assert(kClusterGeometryPageBegin < kGeometryPageCapacity);
+// Every slot below kClusterGeometryPageBegin is a startup page with a fixed
+// owner; cluster slots are physical pages the hierarchy streams in and out.
+enum class GeometryPageRange : std::uint8_t
+{
+    Environment,
+    Archer,
+    Monster,
+    Projectile,
+    Procedural,
+    MonsterReduced,
+    Cluster,
+};
+constexpr GeometryPageRange GeometryPageRangeOf(std::uint32_t page_slot) noexcept
+{
+    if (page_slot < kArcherGeometryPage) return GeometryPageRange::Environment;
+    if (page_slot == kArcherGeometryPage) return GeometryPageRange::Archer;
+    if (page_slot < kProjectileGeometryPage) return GeometryPageRange::Monster;
+    if (page_slot == kProjectileGeometryPage) return GeometryPageRange::Projectile;
+    if (page_slot == kProceduralGeometryPage) return GeometryPageRange::Procedural;
+    if (page_slot < kClusterGeometryPageBegin) return GeometryPageRange::MonsterReduced;
+    return GeometryPageRange::Cluster;
+}
 static_assert(render_data::kMaterialTextureSlots == 6);
 static_assert(kVisibilityVariantCount == 24);
 constexpr std::uint32_t kVfxDistortionDescriptorOffset =
@@ -1547,7 +1575,9 @@ struct D3D12Renderer::Impl
         PreparedGeometryUpload *preparation = nullptr);
     void RecordGeometryPageUpload(ID3D12GraphicsCommandList *list,
         const GeometryPageGpu &page, const AllocationResource &upload) const;
+    [[nodiscard]] const GeometryPageGpu *GeometryPageAt(std::uint32_t page_slot) const noexcept;
     [[nodiscard]] const GeometryPageGpu *FindGeometryPage(std::uint32_t page_slot) const noexcept;
+    [[nodiscard]] const GeometryPageGpu *FindGeometryPageOrFallback(std::uint32_t page_slot) const noexcept;
     void WriteGeometryPageDescriptors(std::uint32_t frame_slot);
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] FrameContext *SubmittedFrame(const OwnedView &owner) noexcept;

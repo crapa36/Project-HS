@@ -1,6 +1,6 @@
 #include "environment_texture_cooker.hpp"
 #include "../AssetPipeline/action.hpp"
-#include "../../../Content/Shaders/terrain_histogram_abi.hlsli"
+#include <hs/render_data/environment_textures.hpp>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -19,31 +19,47 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace hs::content
 {
 namespace
 {
+namespace rd = hs::render_data;
 using Json = nlohmann::json;
 struct Pixel { float r{}, g{}, b{}, a{}; };
 struct Rect { int page{}, x{}, y{}, w{}, h{}; };
-struct Group { std::string name; std::vector<Json> pages; std::vector<Rect> rects; bool foliage{}; int edge{2048}; };
+struct Group { std::string name; std::vector<Json> pages; std::vector<Rect> rects; bool foliage{}; int edge{}; };
+struct RoleGroup { Group group; const rd::EnvironmentTexture* texture{}; };
 void Check(HRESULT hr, const std::string& action) { if (FAILED(hr)) throw std::runtime_error(action + " (HRESULT " + std::to_string(hr) + ")"); }
+const rd::TextureDescription& GroupShape(std::string_view group)
+{
+    for (const auto& texture : rd::kEnvironmentTextures)
+        if (texture.group == group) return texture.description;
+    throw std::runtime_error("Unknown environment texture group " + std::string(group));
+}
+Group MakeGroup(std::string name, bool foliage = false)
+{
+    Group group{std::move(name)};
+    group.foliage = foliage;
+    group.edge = static_cast<int>(GroupShape(group.name).width);
+    return group;
+}
 Json Read(const std::filesystem::path& root)
 {
     std::ifstream input(asset_pipeline::NativeFilePath(root / "project_hs_environment_materials_v9_LEAN.json"));
     if (!input) throw std::runtime_error("Missing environment material manifest");
     Json j; input >> j;
-    if (j.at("schema_version") != 9 || j.at("target").at("texture_size_px") != 2048 ||
-        j.at("terrain").at("texture_size_px") != HS_TERRAIN_SOURCE_TEXTURE_EDGE ||
-        j.at("texture_cook").at("mip_levels").at("opaque") != 12 ||
-        j.at("texture_cook").at("mip_levels").at("foliage") != 6)
+    if (j.at("schema_version") != 9 || j.at("target").at("texture_size_px") != GroupShape("bark").width ||
+        j.at("terrain").at("texture_size_px") != GroupShape("terrain").width ||
+        j.at("texture_cook").at("mip_levels").at("opaque") != GroupShape("bark").mip_count ||
+        j.at("texture_cook").at("mip_levels").at("foliage") != GroupShape("grass").mip_count)
         throw std::runtime_error("Unsupported environment texture contract");
     std::ifstream baked_input(asset_pipeline::NativeFilePath(root / "baked_materials.json"));
     if (!baked_input) throw std::runtime_error("Missing Blender baked material manifest");
     Json baked; baked_input >> baked;
-    if (baked.at("version") != 1 || baked.at("bark").size() != 4 || baked.at("rock").size() != 4)
+    if (baked.at("version") != 1)
         throw std::runtime_error("Invalid Blender baked material arrays");
     j["baked_materials"] = std::move(baked);
     return j;
@@ -51,34 +67,30 @@ Json Read(const std::filesystem::path& root)
 std::vector<Group> Groups(const Json& j)
 {
     std::vector<Group> groups;
-    Group terrain{"terrain"};
-    terrain.edge = HS_TERRAIN_SOURCE_TEXTURE_EDGE;
+    auto terrain = MakeGroup("terrain");
     for (const auto& layer : j.at("terrain").at("layers")) {
         if (layer.at("slice").get<size_t>() != terrain.pages.size()) throw std::runtime_error("Environment terrain slices must be ordered");
         terrain.pages.push_back(layer.at("textures"));
     }
-    if (terrain.pages.size() != 4) throw std::runtime_error("Expected four terrain slices");
     groups.push_back(std::move(terrain));
-    groups.push_back(Group{"water", {Json{{"normal", "textures/meadow_water_normal.png"}}}});
+    auto water = MakeGroup("water");
+    water.pages.push_back(Json{{"normal", "textures/meadow_water_normal.png"}});
+    groups.push_back(std::move(water));
     for (const auto& material : j.at("opaque_mesh").at("materials")) {
         const auto id = material.at("id").get<std::string>();
         if (id != "mesh_rock" && id != "mesh_bark" && id != "mesh_ground_detail") throw std::runtime_error("Unknown environment material " + id);
-        Group group{id.substr(5)};
-        if (group.name == "rock") group.edge = 4096;
+        auto group = MakeGroup(id.substr(5));
         for (const auto &page : j.at("baked_materials").at(group.name)) group.pages.push_back(page);
-        if (group.name == "ground_detail" && group.pages.size() != 2)
-            throw std::runtime_error("Expected two shared ground-detail atlas slices");
         groups.push_back(std::move(group));
     }
     for (const auto* name : {"grass", "leaf"}) {
         const auto& f = j.at("foliage").at(name);
-        Group g{name, {}, {}, true};
+        auto g = MakeGroup(name, true);
         for (const auto& page : f.at("pages")) {
             auto baked_page = page;
             baked_page["normal"] = j.at("baked_materials").at("foliage_normals").at(name).at(g.pages.size());
             g.pages.push_back(std::move(baked_page));
         }
-        if (g.pages.size() != (g.name == "grass" ? 2u : 3u)) throw std::runtime_error("Invalid foliage page count");
         for (const auto& e : f.at("entries")) {
             if (e.size() != 6 || !e[5].is_string()) throw std::runtime_error("Invalid foliage entry");
             Rect r{e[0].get<int>(), e[1].get<int>(), e[2].get<int>(), e[3].get<int>(), e[4].get<int>()};
@@ -100,10 +112,9 @@ std::filesystem::path TexturePath(const std::filesystem::path& root, const Json&
     for (const auto& part : relative) if (part == "..") throw std::runtime_error("Environment source path escapes pack");
     return root / relative;
 }
-std::filesystem::path OutputPath(const std::filesystem::path& output,const Group& group,const std::string& role)
+std::string OutputName(const rd::EnvironmentTexture& texture)
 {
-    const std::string suffix=role=="base_color"?"basecolor":role=="surface_ra"?"surface":role=="detail_normal"?"detail":role;
-    return output/("environment_"+group.name+"_"+suffix+".dds");
+    return "environment_" + std::string(texture.name) + ".dds";
 }
 void ValidatePngRole(const std::filesystem::path& path, const std::string& role)
 {
@@ -197,30 +208,27 @@ float RoughnessAA(float roughness,float r)
     const float k=(3*r-r*r*r)/std::max(1-r*r,1e-5f);
     return std::clamp(std::sqrt(roughness*roughness+1/std::max(k,1e-5f)),0.f,1.f);
 }
-std::vector<std::string> Roles(const Group& g)
+RoleGroup FindRoleGroup(const Json& manifest, const std::string& name, const std::string& role)
 {
-    if(g.foliage) return {"base_color","normal","roughness"};
-    if(g.name=="water") return {"normal"};
-    if(g.name=="ground_detail") return {"base_color","surface_ra","normal"};
-    if(g.name=="terrain") return {"surface_ra","normal","detail_normal","height"};
-    return {"base_color","surface_ra","normal","detail_normal"};
-}
-Group FindRoleGroup(const Json& manifest, const std::string& name, const std::string& role)
-{
+    const auto* texture = rd::FindEnvironmentTexture(name, role);
+    if (role.empty() || !texture) throw std::runtime_error("Unknown environment texture group/role: " + name + "/" + role);
     for (auto& group : Groups(manifest)) {
         if (group.name != name) continue;
-        const auto roles = Roles(group);
-        if (std::ranges::find(roles, role) == roles.end()) break;
-        return group;
+        if (group.pages.size() != texture->description.array_size)
+            throw std::runtime_error("Environment " + name + " has " + std::to_string(group.pages.size()) +
+                                     " slices; RenderData expects " + std::to_string(texture->description.array_size));
+        return {std::move(group), texture};
     }
-    throw std::runtime_error("Unknown environment texture group/role: " + name + "/" + role);
+    throw std::runtime_error("Environment manifest has no " + name + " group");
 }
-void CookRole(const std::filesystem::path& root,const std::filesystem::path& output,const Group& group,const std::string& role,ID3D11Device* device,DecodedImageCache& decoded)
+void CookRole(const std::filesystem::path& root,const std::filesystem::path& output,const RoleGroup& role_group,const std::string& role,ID3D11Device* device,DecodedImageCache& decoded)
 {
+    const auto& group=role_group.group;
+    const auto& shape=role_group.texture->description;
     const bool normal=role=="normal"||role=="detail_normal", color=role=="base_color";
     const bool rough=role=="surface_ra"||role=="roughness";
-    const int edge=group.edge;
-    const int mips=group.foliage?6:(group.name=="terrain"?HS_TERRAIN_HISTOGRAM_MIPS:(edge==4096?13:12));
+    const int edge=static_cast<int>(shape.width);
+    const int mips=static_cast<int>(shape.mip_count);
     DirectX::ScratchImage array;
     Check(array.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM,edge,edge,group.pages.size(),mips),"Allocate environment array");
     std::memset(array.GetPixels(),0,array.GetPixelsSize());
@@ -282,7 +290,7 @@ void CookRole(const std::filesystem::path& root,const std::filesystem::path& out
             }
         }
     }
-    const auto format=color?DXGI_FORMAT_BC7_UNORM_SRGB:(role=="height"||role=="roughness"?DXGI_FORMAT_BC4_UNORM:DXGI_FORMAT_BC5_UNORM);
+    const auto format=static_cast<DXGI_FORMAT>(shape.format);
     // Values are already encoded as sRGB: tag the input to avoid a second conversion.
     if(color) array.OverrideFormat(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
     DirectX::ScratchImage compressed;
@@ -290,18 +298,16 @@ void CookRole(const std::filesystem::path& root,const std::filesystem::path& out
         Check(DirectX::Compress(device,array.GetImages(),array.GetImageCount(),array.GetMetadata(),format,DirectX::TEX_COMPRESS_DEFAULT,1.f,compressed),"GPU compress environment "+group.name+" "+role);
     else
         Check(DirectX::Compress(array.GetImages(),array.GetImageCount(),array.GetMetadata(),format,DirectX::TEX_COMPRESS_PARALLEL,.5f,compressed),"CPU compress environment "+group.name+" "+role);
-    const auto path=OutputPath(output,group,role);
+    const auto path=output/OutputName(*role_group.texture);
     Check(DirectX::SaveToDDSFile(compressed.GetImages(),compressed.GetImageCount(),compressed.GetMetadata(),DirectX::DDS_FLAGS_FORCE_DX10_EXT,asset_pipeline::NativeFilePath(path).c_str()),"Save "+path.string());
 }
 }
 std::vector<std::filesystem::path> EnvironmentTextureRoleInputs(
     const std::filesystem::path& source, const std::string& group_name, const std::string& role)
 {
-    const auto group=FindRoleGroup(Read(source),group_name,role);
-    std::set<std::filesystem::path> paths{source/"project_hs_environment_materials_v9_LEAN.json"};
-    if (group_name=="rock" || group_name=="bark" || group_name=="ground_detail" ||
-        (group.foliage && role!="base_color"))
-        paths.insert(source/"baked_materials.json");
+    const auto group=FindRoleGroup(Read(source),group_name,role).group;
+    std::set<std::filesystem::path> paths{source/"project_hs_environment_materials_v9_LEAN.json",
+                                          source/"baked_materials.json"};
     for(const auto& page:group.pages) {
         paths.insert(TexturePath(source,page,role));
         if(role=="surface_ra"||role=="roughness") paths.insert(TexturePath(source,page,"normal"));
@@ -312,22 +318,13 @@ std::vector<std::filesystem::path> EnvironmentTextureRoleInputs(
 std::string EnvironmentTextureRoleProduct(
     const std::filesystem::path& source, const std::string& group_name, const std::string& role)
 {
-    return OutputPath({},FindRoleGroup(Read(source),group_name,role),role).filename().string();
+    return OutputName(*FindRoleGroup(Read(source),group_name,role).texture);
 }
-void CookEnvironmentTextureRoles(const std::filesystem::path& source,
-                                const std::vector<EnvironmentTextureRoleRequest>& requests,
+void CookEnvironmentTextureRole(const std::filesystem::path& source, const std::string& group_name,
+                                const std::string& role, const std::filesystem::path& output,
                                 ID3D11Device* device)
 {
-    const auto manifest=Read(source);
     DecodedImageCache decoded;
-    std::set<std::pair<std::string,std::string>> seen;
-    for(const auto& request:requests) {
-        if(!seen.emplace(request.group,request.role).second)
-            throw std::runtime_error("Duplicate environment texture role in batch");
-        const auto group=FindRoleGroup(manifest,request.group,request.role);
-        std::filesystem::create_directories(asset_pipeline::NativeFilePath(request.output));
-        CookRole(source,request.output,group,request.role,
-                 request.role=="base_color"?device:nullptr,decoded);
-    }
+    CookRole(source,output,FindRoleGroup(Read(source),group_name,role),role,device,decoded);
 }
 }

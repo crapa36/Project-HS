@@ -3,7 +3,7 @@ import bpy, math, json, random, runpy
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mesh_indexing import index_mesh
+from environment_mesh_source import group_lods, index_mesh, write_mesh
 from mathutils import Vector
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'ContentSource/Models/Environment'
@@ -128,7 +128,7 @@ def build_lods():
 
 def finish():
     assets=[o for o in SC.objects if o.type=='MESH' and o.name.startswith(('trunk_','leaf_','rock_','grass_'))]
-    meshes=[];stats=[]
+    stats=[];records=[]
     for ob in assets:
         mesh=ob.data;mesh.calc_loop_triangles();is_baked=ob.name.startswith(('trunk','rock'))
         # Keep working Blender UVs intact; temporary mesh uses runtime UV orientation.
@@ -141,9 +141,9 @@ def finish():
                 loop=copy.loops[li];p=copy.vertices[loop.vertex_index].co;n=loop.normal;t=loop.tangent;uv=copy.uv_layers.active.data[li].uv
                 material=int(ob.name.split('_')[1]) if is_baked else tri.material_index
                 vertices.append([p.x,p.z,-p.y,n.x,n.z,-n.y,uv.x,uv.y,t.x,t.z,-t.y,loop.bitangent_sign,material])
-        meshes.append(index_mesh({'name':ob.name,'vertices':vertices}));stats.append({'name':ob.name,'triangles':len(vertices)//3,'units':'metres','pivot':'ground origin','uv0':True,'normal':True,'tangent':True})
+        records.append(index_mesh({'name':ob.name,'vertices':vertices}));stats.append({'name':ob.name,'triangles':len(vertices)//3,'units':'metres','pivot':'ground origin','uv0':True,'normal':True,'tangent':True})
         bpy.data.meshes.remove(copy)
-    (OUT/'environment_meshes.json').write_text(json.dumps({'version':1,'meshes':meshes},separators=(',',':')),encoding='utf-8')
+    for name,lods in group_lods(records).items():write_mesh(name,lods)
     (OUT/'asset_manifest.json').write_text(json.dumps({'units':'metres','assets':stats,'highpoly':[o.name for o in SC.objects if o.name.startswith('HP_')],'collision':[o.name for o in SC.objects if o.name.startswith('UCX_')]},indent=2),encoding='utf-8')
     material_path=PACK/'baked_materials.json'
     material=json.loads(material_path.read_text(encoding='utf-8')) if material_path.exists() else {"version":1}

@@ -33,7 +33,7 @@ HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 pac
     closure.normal_is_world = true;
     HsMaterialContext ctx = (HsMaterialContext)0;
     uint varying_mask = 0u;
-    const uint environment = metadata.x - 0x10000000u;
+    const uint environment = metadata.x - HS_ENVIRONMENT_MATERIAL_ID_BASE;
     const uint hero = metadata.x - HsCharacterMaterialIdBase;
     if (environment < HsAuthoredMaterialCount)
     {

@@ -49,9 +49,9 @@ Result D3D12Renderer::Impl::AddGeometryDrawRecord(
 {
     if (frame_slot >= kFrameCount || view > 3 || page.page_slot >= kGeometryPageCapacity ||
         mesh_id > HS_GEOMETRY_MESH_ID_MASK ||
-        !page.storage.resource || (flags & ~(kGeometryGpuSceneRefs | kGeometryMeshEligible |
-            kGeometryStaticInstances | kGeometryPreviousPage | kGeometryBuiltin |
-            kGeometryExplicitMaterialBinding)) != 0 ||
+        !page.storage.resource || (flags & ~(render_data::kGeometryGpuSceneRefs | render_data::kGeometryMeshEligible |
+            render_data::kGeometryStaticInstances | render_data::kGeometryPreviousPage | render_data::kGeometryBuiltin |
+            render_data::kGeometryExplicitMaterialBinding)) != 0 ||
         static_cast<std::uint64_t>(visible_base) + instance_count > UINT32_MAX)
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Geometry record has an invalid page, view or instance range.");
@@ -59,14 +59,14 @@ Result D3D12Renderer::Impl::AddGeometryDrawRecord(
     if (records.empty() || records.size() >= kGeometryDrawRecordCapacity)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "Geometry record capacity exceeded or frame was not begun.");
-    if ((flags & kGeometryMeshEligible) != 0 &&
+    if ((flags & render_data::kGeometryMeshEligible) != 0 &&
         !GeometryMeshDispatchFits(page.meshlet_count, instance_count))
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Geometry mesh dispatch exceeds the hardware group limit.");
     packed_pass = (static_cast<std::uint32_t>(records.size()) << 2) | view;
-    if (page.raster_index_offset != 0) flags |= kGeometryRasterPrimitiveRemap;
+    if (page.raster_index_offset != 0) flags |= render_data::kGeometryRasterPrimitiveRemap;
     if (owned_views.at(active_view_id.value)->previous_geometry_page_versions[page.page_slot] == page.generation)
-        flags |= kGeometryPreviousPage;
+        flags |= render_data::kGeometryPreviousPage;
     records.push_back({page.page_slot, 0, page.index_count, 0,
         page.meshlet_count, visible_base, instance_count, flags,
         page.triangle_offset, page.remap_offset, page.generation, page.metadata.lod,
@@ -131,7 +131,7 @@ Result D3D12Renderer::Impl::DrawGeometry(ID3D12GraphicsCommandList *list,
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "Geometry draw record does not match its resident page.");
     list->SetGraphicsRoot32BitConstant(6, packed_pass, 0);
-    if ((record.flags & kGeometryMeshEligible) != 0)
+    if ((record.flags & render_data::kGeometryMeshEligible) != 0)
     {
         for (const auto &pair : mesh_pipeline_pairs)
             if (pair.indexed == indexed_pipeline && pair.mesh)

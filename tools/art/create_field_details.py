@@ -1,16 +1,16 @@
-"""Build the spruce, large-leaf plant, waypost lantern and boulder facets.
+"""Build the spruce, large-leaf plant and waypost lantern; with `rock`, also cut the boulder facets.
 
-Run from the repository root with Python. Rerunning reproduces the same meshes.
+Run from the repository root with Python: create_field_details.py [rock]. Rerunning without
+`rock` reproduces the same meshes. Faceting re-derives normals and tangents from its input, so
+pass `rock` only on rocks fresh from the rock generator; tools/art/rebuild_props.py does that.
 """
-import json
 import math
 import random
-from pathlib import Path
+import sys
 
 from environment_tables import ROCK_RADII
-from mesh_indexing import index_mesh
+from environment_mesh_source import index_mesh, read_mesh, write_mesh
 
-MESHES = Path(__file__).resolve().parents[2] / 'ContentSource/Models/Environment/environment_meshes.json'
 DETAIL_PAGE, ADDITIONS_PAGE = 0, 1
 NEEDLES = (.530, .720, .785, .962)
 BARK = (.765, .985, .515, .735)
@@ -18,7 +18,7 @@ IRON = (.02, .10, .27, .48)
 BROAD_LEAF = (.015, .235, .015, .235)
 STEM = (.765, .985, .265, .485)
 GLASS = (.765, .985, .015, .235)
-WAYPOST_TRIANGLES = {'': 2368, '1': 660, '2': 364}
+WAYPOST_TRIANGLES = (2368, 660, 364)
 
 
 def add(a, b, s=1.0):
@@ -245,23 +245,20 @@ def faceted(mesh, variant):
             normal = unit(normal)
             tangent = unit(add(source[8:11], normal, -dot(source[8:11], normal)))
             vertices.append([*positions[i], *normal, *source[6:8], *tangent, *source[11:]])
-    return index_mesh({'name': mesh['name'], 'vertices': vertices})
+    return index_mesh({'vertices': vertices})
 
 
 if __name__ == '__main__':
-    document = json.loads(MESHES.read_text(encoding='utf-8'))
-    for position, mesh in enumerate(document['meshes']):
-        name, _, level = mesh['name'].partition('_lod')
+    rocks = ('rock_0', 'rock_1', 'rock_2', 'rock_3') if sys.argv[1:] == ['rock'] else ()
+    for name in ('pine_field', 'shrub_low', 'waypost', *rocks):
         if name == 'pine_field':
-            document['meshes'][position] = index_mesh({'name': mesh['name'], 'vertices': spruce(int(level or 0))})
+            lods = [index_mesh({'vertices': spruce(level)}) for level in range(3)]
         elif name == 'shrub_low':
-            document['meshes'][position] = index_mesh({'name': mesh['name'], 'vertices': broadleaf(int(level or 0))})
+            lods = [index_mesh({'vertices': broadleaf(level)}) for level in range(3)]
         elif name == 'waypost':
-            post = [mesh['vertices'][i] for i in mesh['indices'][:3*WAYPOST_TRIANGLES[level]]]
-            document['meshes'][position] = index_mesh({'name': mesh['name'], 'vertices': post + lantern()})
-        elif name in ('rock_0', 'rock_1', 'rock_2', 'rock_3'):
-            document['meshes'][position] = faceted(mesh, int(name[-1]))
+            lods = [index_mesh({'vertices': [lod['vertices'][i] for i in lod['indices'][:3*triangles]] + lantern()})
+                    for lod, triangles in zip(read_mesh(name), WAYPOST_TRIANGLES)]
         else:
-            continue
-        print(mesh['name'], len(document['meshes'][position]['indices'])//3)
-    MESHES.write_text(json.dumps(document, separators=(',', ':')), encoding='utf-8')
+            lods = [faceted(lod, int(name[-1])) for lod in read_mesh(name)]
+        write_mesh(name, lods)
+        print(name, [len(lod['indices'])//3 for lod in lods])

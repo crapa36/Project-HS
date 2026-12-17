@@ -93,7 +93,7 @@ float ParticleCollisionFloor(ParticleData particle, float2 position)
     [loop] for (uint index=0u; index<asuint(ParticleTerrain.w); ++index)
     {
         const HsTerrainPageSection section=HsTerrainSections[index];
-        if (section.mesh!=22u || any(section.span==0)) continue;
+        if (section.mesh!=HS_MESH_MEADOW_SURFACE || any(section.span==0)) continue;
         float height;
         if (!ParticleSectionHeight(particle,section,position,height)) continue;
         floor_y=found ? max(floor_y,height) : height;
@@ -111,7 +111,7 @@ float3 ParticleTerrainNormal(ParticleData particle, float2 position)
     [loop] for (uint index=0u; index<asuint(ParticleTerrain.w); ++index)
     {
         const HsTerrainPageSection section=HsTerrainSections[index];
-        if (section.mesh!=22u || any(section.span==0)) continue;
+        if (section.mesh!=HS_MESH_MEADOW_SURFACE || any(section.span==0)) continue;
         [unroll] for (uint tap=0u; tap<4u; ++tap)
         {
             float height;

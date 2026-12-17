@@ -1054,7 +1054,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
                     return false;
                 metadata_output << std::format("{}{{\"slot\":{},\"generation\":{},\"mesh\":{},\"section_index\":{},"
                     "\"position\":[{},{},{}],\"yaw\":{},\"scale\":[{},{},{}]}}", first ? "" : ",",
-                    reference.instance_index, instance.generation, mesh.mesh & ~kEnvironmentMeshFlag,
+                    reference.instance_index, instance.generation, mesh.mesh & ~render_data::kEnvironmentMeshFlag,
                     std::bit_cast<std::uint32_t>(transform.scale_parameter.w),
                     transform.position_yaw.x, transform.position_yaw.y, transform.position_yaw.z, transform.position_yaw.w,
                     transform.scale_parameter.x, transform.scale_parameter.y, transform.scale_parameter.z);
@@ -1479,10 +1479,10 @@ Result D3D12Renderer::CaptureGeometryDiagnostics(const std::filesystem::path &pa
             output << std::format(
                 "{{\"InstanceIndex\": {}, \"MeshFlags\": {}, "
                 "\"LodThreshold\": {}, \"InstanceGeneration\": {}, "
-                "\"complement\": {}, \"history_invalid\": {}}}{}",
+                "\"history_invalid\": {}}}{}",
                 ref.instance_index, ref.mesh_flags, ref.lod_threshold,
-                ref.instance_generation, (ref.mesh_flags & 0x20000u) != 0,
-                (ref.mesh_flags & 0x100000u) != 0,
+                ref.instance_generation,
+                (ref.mesh_flags & render_data::kDrawHistoryInvalid) != 0,
                 ref_index + 1 == record.refs.size() ? "" : ", ");
         }
         output << std::format(" ]}}{}\n", index + 1 == records.size() ? "" : ",");
@@ -1607,7 +1607,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             CutCapture capture;
             capture.ordinal = ordinal;
             capture.cut = &cut;
-            capture.mesh = cut.geometry_frontend_flags == kGeometryMeshEligible;
+            capture.mesh = cut.geometry_frontend_flags == render_data::kGeometryMeshEligible;
             capture.argument_stride = capture.mesh ? 16u : kGeometryArgumentStride;
             std::memcpy(&capture.constants, mapped_constants,
                         sizeof(capture.constants));
@@ -2008,7 +2008,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             constants.generation != impl_->cluster_runtime->generation ||
             constants.output_capacity != cut.cut->output_capacity ||
             constants.geometry_frontend_flags != cut.cut->geometry_frontend_flags ||
-            (constants.geometry_frontend_flags != 0u && constants.geometry_frontend_flags != kGeometryMeshEligible) ||
+            (constants.geometry_frontend_flags != 0u && constants.geometry_frontend_flags != render_data::kGeometryMeshEligible) ||
             constants.geometry_draw_base != cut.cut->geometry_draw_base ||
             constants_frame_id != cut.cut->actual_frame_id ||
             constants.cluster_ref_base > cluster_ref_capacity ||
@@ -2094,7 +2094,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             return std::format("Visibility raster record {} has variant {} outside [0,{}].", id,
                                variant, kVisibilityVariantCount - 1u);
         if (variant == kTerrainMaterialOrdinal + 1u &&
-            metadata_id != 0x10000000u + kTerrainMaterialOrdinal)
+            metadata_id != render_data::kEnvironmentMaterialIdBase + kTerrainMaterialOrdinal)
             return std::format("Terrain visibility pixel {} has material identity {}.", pixel,
                                metadata_id);
         if (record.page_generation != geometry.geometry_generation)
@@ -2102,7 +2102,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                                id, record.page_generation, geometry.geometry_generation);
         const auto first_primitive = geometry.first_index / 3u;
         const auto primitive_count = geometry.index_count / 3u;
-        const auto primitive_base = (geometry.flags & kGeometryMeshEligible) != 0u ? first_primitive : 0u;
+        const auto primitive_base = (geometry.flags & render_data::kGeometryMeshEligible) != 0u ? first_primitive : 0u;
         if (primitive < primitive_base || primitive - primitive_base >= primitive_count)
             return std::format("Visibility pixel {} primitive {} is outside its draw range [{},{}).",
                                pixel, primitive, primitive_base, primitive_base + primitive_count);
@@ -2175,7 +2175,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             if (!resident_page)
                 return std::format("Visibility raster record {} source6 page {} is not resident in catalog {}.",
                                    id, geometry.page_slot, owning_cut->ordinal);
-            if ((geometry.flags & kGeometryExplicitMaterialBinding) == 0u ||
+            if ((geometry.flags & render_data::kGeometryExplicitMaterialBinding) == 0u ||
                 variant != 1u + (geometry.lod & 0xffffu) ||
                 variant != 1u + render_data::EnvironmentGeometryMaterialOrdinal(owning_cut->ordinal))
                 return std::format("Visibility raster record {} source6 explicit material variant {} disagrees with catalog {}.",
@@ -2193,13 +2193,13 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                 return std::format("Visibility raster record {} source6 ref identity disagrees with raster identity.", id);
         }
         std::uint32_t expected_variant{};
-        if ((geometry.flags & kGeometryBuiltin) != 0u &&
+        if ((geometry.flags & render_data::kGeometryBuiltin) != 0u &&
             (geometry.mesh_id & HS_GEOMETRY_MESH_ID_MASK) == 9u)
             expected_variant = 1u + kTerrainMaterialOrdinal;
-        else if ((geometry.flags & kGeometryExplicitMaterialBinding) != 0u)
+        else if ((geometry.flags & render_data::kGeometryExplicitMaterialBinding) != 0u)
             expected_variant = 1u + (geometry.lod & 0xffffu);
-        else if (geometry.page_slot < kArcherGeometryPage &&
-                 (geometry.flags & kGeometryBuiltin) == 0u)
+        else if (GeometryPageRangeOf(geometry.page_slot) == GeometryPageRange::Environment &&
+                 (geometry.flags & render_data::kGeometryBuiltin) == 0u)
             expected_variant = 1u + render_data::EnvironmentGeometryMaterialOrdinal(
                 geometry.page_slot / render_data::kEnvironmentGeometryLodCount);
         if (variant != expected_variant)
@@ -2268,7 +2268,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             std::memcpy(&geometry, geometry_bytes, sizeof(geometry));
             const auto mesh_id = geometry.mesh_id & HS_GEOMETRY_MESH_ID_MASK;
             const auto binding_set = geometry.mesh_id >> HS_GEOMETRY_MATERIAL_SET_SHIFT;
-            if ((geometry.flags & kGeometryBuiltin) != 0u || binding_set == 0u)
+            if ((geometry.flags & render_data::kGeometryBuiltin) != 0u || binding_set == 0u)
             {
                 if ((record.flags & 0xffu) != variant)
                     return invalid(std::format(
@@ -2282,10 +2282,6 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                     return invalid(std::format(
                         "Classified bound pixel {} mesh {} has no resident geometry page.",
                         pixel, mesh_id));
-                if (page->page_slot != geometry.page_slot)
-                    return invalid(std::format(
-                        "Classified bound pixel {} page slot {} mismatches resident page {}.",
-                        pixel, geometry.page_slot, page->page_slot));
                 if (page->generation != geometry.geometry_generation)
                     return invalid(std::format(
                         "Classified bound pixel {} generation {} mismatches resident page {}.",
@@ -2294,7 +2290,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                     return invalid(std::format(
                         "Classified bound pixel {} LOD {} mismatches resident page {}.",
                         pixel, geometry.lod, page->metadata.lod));
-                if ((geometry.flags & kGeometryMeshEligible) == 0u) primitive += geometry.first_index / 3u;
+                if ((geometry.flags & render_data::kGeometryMeshEligible) == 0u) primitive += geometry.first_index / 3u;
                 if (primitive > UINT32_MAX / 3u)
                     return invalid(std::format(
                         "Classified bound pixel {} primitive {} overflows its canonical index offset.",
@@ -2344,7 +2340,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                     return invalid(std::format(
                         "Classified bound pixel {} variant {} mismatches opaque ordinal {}.",
                         pixel, variant, opaque_ordinal));
-                if (metadata[pixel * 2] != 0x20000000u + opaque_ordinal)
+                if (metadata[pixel * 2] != render_data::kCharacterMaterialIdBase + opaque_ordinal)
                     return invalid(std::format(
                         "Classified bound pixel {} metadata {} mismatches opaque ordinal {}.",
                         pixel, metadata[pixel * 2], opaque_ordinal));

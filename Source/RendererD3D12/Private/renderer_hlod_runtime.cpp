@@ -447,8 +447,8 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
         // retains complete children/leaves instead of suppressing any member.
         if (frames[frame_slot].geometry_draw_records_cpu.size() >= kGeometryDrawRecordCapacity) continue;
         std::uint32_t packed{};
-        const auto flags = kGeometryGpuSceneRefs | kGeometryStaticInstances | kGeometryExplicitMaterialBinding |
-            (mesh_shader_enabled && GeometryMeshDispatchFits(proxy.meshlet_count, 1u) ? kGeometryMeshEligible : 0u);
+        const auto flags = render_data::kGeometryGpuSceneRefs | render_data::kGeometryStaticInstances | render_data::kGeometryExplicitMaterialBinding |
+            (mesh_shader_enabled && GeometryMeshDispatchFits(proxy.meshlet_count, 1u) ? render_data::kGeometryMeshEligible : 0u);
         if (auto result = AddGeometryDrawRecord(frame_slot, *page, ref_index, 1u, flags, 0,
             proxy.mesh_semantic, packed); !result) return result;
         auto &record = frames[frame_slot].geometry_draw_records_cpu[packed >> 2u];
@@ -456,7 +456,7 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
         record.first_meshlet = proxy.first_meshlet; record.meshlet_count = proxy.meshlet_count;
         // Shared physical page slots carry no environment material ordinal.
         // Preserve the same explicit surface identity used by cluster Emit.
-        record.lod = 0x10000000u + material;
+        record.lod = render_data::kEnvironmentMaterialIdBase + material;
         record.reserved1 = 4u; // Existing complete immutable static input refs.
         binding.flags = kHlodProxyResident; binding.geometry_record_id = packed >> 2u;
         binding.physical_page_slot = page->page_slot; binding.page_version = page->generation;
@@ -628,7 +628,7 @@ Result D3D12Renderer::Impl::DrawHlodGeometry(ID3D12GraphicsCommandList *list,
         // limit keeps every range in the mesh dispatch bound when enabled.
         for (const auto &binding : native.bindings)
             if (binding.bucket_index == index && (binding.flags & kHlodProxyResident) != 0u &&
-                (frames[frame_slot].geometry_draw_records_cpu[binding.geometry_record_id].flags & kGeometryMeshEligible) == 0u)
+                (frames[frame_slot].geometry_draw_records_cpu[binding.geometry_record_id].flags & render_data::kGeometryMeshEligible) == 0u)
                 mesh = false;
         if (mesh)
         {

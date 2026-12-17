@@ -11,10 +11,8 @@
 #include <wrl/client.h>
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cstdint>
-#include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
@@ -31,6 +29,7 @@ using hs::environment_producer::InputSnapshot;
 using hs::environment_producer::IsCurrent;
 using hs::environment_producer::Require;
 constexpr std::uint32_t kHistogramRecipeVersion=3;
+constexpr std::uint32_t kTextureRoleRecipeVersion=1;
 
 struct ScopedComInitialization
 {
@@ -51,8 +50,6 @@ Microsoft::WRL::ComPtr<ID3D11Device> HardwareCompressor()
     if (FAILED(result))
         std::cout << "Environment BC7: D3D11 hardware unavailable (HRESULT " << result
                   << "); using CPU compressor\n";
-    else
-        std::cout << "Environment BC7: D3D11 GPU compressor\n";
     return device;
 }
 
@@ -77,6 +74,7 @@ std::string EncoderIdentity(ID3D11Device *device)
            std::to_string(static_cast<std::uint64_t>(driver.QuadPart));
 }
 
+// Predicts EncoderIdentity without creating a device, so an up-to-date action stays cheap.
 std::string DefaultEncoderIdentity()
 {
     Microsoft::WRL::ComPtr<IDXGIFactory> factory;
@@ -94,209 +92,96 @@ std::string DefaultEncoderIdentity()
         std::to_string(static_cast<std::uint64_t>(driver.QuadPart));
 }
 
-struct PendingAction
+struct TextureAction
 {
     ap::ActionSpec spec;
-    std::vector<std::string> names;
-    fs::path stage;
-    std::string group;
-    std::string role;
-    bool needs_cook{};
+    std::string recipe;
+    bool gpu{};
+    std::function<std::vector<fs::path>(const fs::path&)> inputs;
+    std::function<std::vector<std::string>(const fs::path&)> names;
+    std::function<void(const fs::path&, const fs::path&, ID3D11Device*)> cook;
 };
 
-void AddRoleAction(PendingAction& action, const fs::path& source_root,
-                   const fs::path& texture_source, const std::string& group,
-                   const std::string& role, const std::string& gpu_identity)
+TextureAction RoleAction(const std::string& group, const std::string& role)
 {
-    action.group=group;
-    action.role=role;
+    TextureAction action;
     action.spec.action_id="environment.texture."+group+"."+role;
-    action.spec.recipe_id="project-hs.environment.texture-role"+
-        (role=="base_color"?gpu_identity:".cpu-bc7");
-    action.spec.recipe_version=1;
+    action.spec.recipe_version=kTextureRoleRecipeVersion;
     action.spec.namespace_path="environment/textures/"+group+"/"+role;
-    auto inputs=hs::content::EnvironmentTextureRoleInputs(texture_source,group,role);
-    inputs.push_back(texture_source/"baked_materials.json");
-    AddInputs(action.spec,source_root,inputs);
-    action.names={hs::content::EnvironmentTextureRoleProduct(texture_source,group,role)};
+    action.recipe="project-hs.environment.texture-role";
+    action.gpu=role=="base_color";
+    action.inputs=[=](const fs::path& source) {
+        return hs::content::EnvironmentTextureRoleInputs(source,group,role);
+    };
+    action.names=[=](const fs::path& source) {
+        return std::vector{hs::content::EnvironmentTextureRoleProduct(source,group,role)};
+    };
+    action.cook=[=](const fs::path& source,const fs::path& stage,ID3D11Device* device) {
+        hs::content::CookEnvironmentTextureRole(source,group,role,stage,device);
+    };
+    return action;
 }
 
-std::string EscapeDepfile(const fs::path& path)
+TextureAction HistogramAction()
 {
-    std::string result;
-    for(const char ch:path.generic_string()) {
-        Require(ch!='\n'&&ch!='\r',"newline in environment batch depfile path");
-        if(ch==' '||ch=='#'||ch==':'||ch=='\\') result.push_back('\\');
-        result.push_back(ch=='$'?'$':ch);
-        if(ch=='$') result.push_back('$');
-    }
-    return result;
+    TextureAction action;
+    action.spec.action_id="environment.histogram";
+    action.spec.recipe_version=kHistogramRecipeVersion;
+    action.spec.namespace_path="environment/histogram";
+    action.recipe="project-hs.environment.histogram";
+    action.gpu=true;
+    action.inputs=hs::content::EnvironmentHistogramInputs;
+    action.names=[](const fs::path&) {
+        return std::vector<std::string>{"environment_terrain_gaussian.dds","environment_terrain_histogram.dds"};
+    };
+    action.cook=hs::content::CookEnvironmentHistogram;
+    return action;
 }
 
-void ProduceTextureBatch(const fs::path& source_root,const fs::path& build_root)
+void Produce(const fs::path& source_root,const fs::path& build_root,TextureAction action)
 {
-    const auto texture_source=source_root/"ContentSource/Textures/Environment";
-    const std::array<std::pair<const char*,std::vector<const char*>>,7> roles{{
-        {"terrain",{"surface_ra","normal","detail_normal","height"}},
-        {"rock",{"base_color","surface_ra","normal","detail_normal"}},
-        {"bark",{"base_color","surface_ra","normal","detail_normal"}},
-        {"grass",{"base_color","normal","roughness"}},
-        {"leaf",{"base_color","normal","roughness"}},
-        {"ground_detail",{"base_color","surface_ra","normal"}},
-        {"water",{"normal"}}}};
-    const auto guessed_gpu_identity=DefaultEncoderIdentity();
-    std::vector<PendingAction> actions;
-    for(const auto& [group,group_roles]:roles) for(const auto* role:group_roles) {
-        PendingAction action;
-        AddRoleAction(action,source_root,texture_source,group,role,guessed_gpu_identity);
-        actions.push_back(std::move(action));
-    }
-    PendingAction histogram;
-    histogram.spec.action_id="environment.histogram";
-    histogram.spec.recipe_id="project-hs.environment.histogram"+guessed_gpu_identity;
-    histogram.spec.recipe_version=kHistogramRecipeVersion;
-    histogram.spec.namespace_path="environment/histogram";
-    AddInputs(histogram.spec,source_root,hs::content::EnvironmentHistogramInputs(texture_source));
-    histogram.names={"environment_terrain_gaussian.dds","environment_terrain_histogram.dds"};
-    actions.push_back(std::move(histogram));
-
-    std::vector<hs::content::EnvironmentTextureRoleRequest> requests;
-    std::vector<std::string> all_inputs;
-    std::vector<bool> current(actions.size());
-    fs::path input_stage;
+    const fs::path texture_directory="ContentSource/Textures/Environment";
+    auto& spec=action.spec;
+    spec.recipe_id=action.recipe+(action.gpu?DefaultEncoderIdentity():".cpu-bc7");
+    AddInputs(spec,source_root,action.inputs(source_root/texture_directory));
+    std::ranges::sort(spec.inputs,{},&ap::Input::logical_id);
+    auto names=action.names(source_root/texture_directory);
+    if(IsCurrent(build_root,spec,names)) return;
+    const auto input_stage=ap::CreateStage(build_root/"Actions"/spec.namespace_path);
     try {
-    for(size_t i=0;i<actions.size();++i) {
-        std::ranges::sort(actions[i].spec.inputs,{},&ap::Input::logical_id);
-        current[i]=IsCurrent(build_root,actions[i].spec,actions[i].names);
-    }
-    bool need_gpu=false;
-    for(size_t i=0;i<actions.size();++i)
-        if(!current[i] && (actions[i].role=="base_color" || actions[i].spec.action_id=="environment.histogram"))
-            need_gpu=true;
-    Microsoft::WRL::ComPtr<ID3D11Device> device;
-    if(need_gpu) {
-        device=HardwareCompressor();
-        const auto actual_identity=EncoderIdentity(device.Get());
-        if(actual_identity!=guessed_gpu_identity) {
-            for(auto& action:actions) {
-                if(action.role=="base_color") action.spec.recipe_id="project-hs.environment.texture-role"+actual_identity;
-                else if(action.spec.action_id=="environment.histogram")
-                    action.spec.recipe_id="project-hs.environment.histogram"+actual_identity;
-            }
-            for(size_t i=0;i<actions.size();++i)
-                current[i]=IsCurrent(build_root,actions[i].spec,actions[i].names);
-        }
-    }
-    if(std::ranges::any_of(current,[](bool value){return !value;})) {
-        input_stage=ap::CreateStage(build_root/"Actions/environment/textures");
         InputSnapshot snapshot{source_root,input_stage,{}};
-        const auto frozen_texture_source=input_stage/"ContentSource/Textures/Environment";
-        snapshot.Capture(frozen_texture_source/"project_hs_environment_materials_v9_LEAN.json");
-        snapshot.Capture(frozen_texture_source/"baked_materials.json");
-        for(size_t i=0;i<actions.size();++i) {
-            auto& action=actions[i];
-            const auto has_same_snapshot_input=[&](const fs::path& frozen_path) {
-                const auto relative=frozen_path.lexically_relative(input_stage).generic_string();
-                const auto frozen=snapshot.captured.find(relative);
-                const auto original=std::ranges::find(action.spec.inputs,relative,&ap::Input::logical_id);
-                return frozen!=snapshot.captured.end() && original!=action.spec.inputs.end() &&
-                    frozen->second.digest==original->digest;
-            };
-            const bool metadata_unchanged=has_same_snapshot_input(
-                frozen_texture_source/"project_hs_environment_materials_v9_LEAN.json") &&
-                (!action.spec.action_id.starts_with("environment.texture.") ||
-                 has_same_snapshot_input(frozen_texture_source/"baked_materials.json"));
-            if(current[i] && metadata_unchanged) continue;
-            if(action.spec.action_id.starts_with("environment.texture.")) {
-                auto paths=hs::content::EnvironmentTextureRoleInputs(
-                    frozen_texture_source,action.group,action.role);
-                paths.push_back(frozen_texture_source/"baked_materials.json");
-                snapshot.SetInputs(action.spec,paths);
-                action.names={hs::content::EnvironmentTextureRoleProduct(
-                    frozen_texture_source,action.group,action.role)};
-            } else {
-                snapshot.SetInputs(action.spec,hs::content::EnvironmentHistogramInputs(frozen_texture_source));
-            }
-            current[i]=IsCurrent(build_root,action.spec,action.names);
-        }
-        need_gpu=false;
-        for(size_t i=0;i<actions.size();++i)
-            if(!current[i] && (actions[i].role=="base_color" || actions[i].spec.action_id=="environment.histogram"))
-                need_gpu=true;
-        if(need_gpu && !device) {
+        const auto frozen=input_stage/texture_directory;
+        snapshot.Capture(frozen/"project_hs_environment_materials_v9_LEAN.json");
+        snapshot.Capture(frozen/"baked_materials.json");
+        snapshot.SetInputs(spec,action.inputs(frozen));
+        names=action.names(frozen);
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        if(action.gpu) {
             device=HardwareCompressor();
-            const auto actual_identity=EncoderIdentity(device.Get());
-            if(actual_identity!=guessed_gpu_identity) {
-                const auto was_current=current;
-                for(auto& action:actions) {
-                    if(action.role=="base_color") action.spec.recipe_id="project-hs.environment.texture-role"+actual_identity;
-                    else if(action.spec.action_id=="environment.histogram")
-                        action.spec.recipe_id="project-hs.environment.histogram"+actual_identity;
-                }
-                for(size_t i=0;i<actions.size();++i) {
-                    current[i]=IsCurrent(build_root,actions[i].spec,actions[i].names);
-                    if(was_current[i] && !current[i]) {
-                        auto& action=actions[i];
-                        if(action.spec.action_id.starts_with("environment.texture.")) {
-                            auto paths=hs::content::EnvironmentTextureRoleInputs(
-                                frozen_texture_source,action.group,action.role);
-                            paths.push_back(frozen_texture_source/"baked_materials.json");
-                            snapshot.SetInputs(action.spec,paths);
-                            action.names={hs::content::EnvironmentTextureRoleProduct(
-                                frozen_texture_source,action.group,action.role)};
-                        } else {
-                            snapshot.SetInputs(action.spec,
-                                hs::content::EnvironmentHistogramInputs(frozen_texture_source));
-                        }
-                        current[i]=IsCurrent(build_root,action.spec,action.names);
-                    }
-                }
-            }
+            spec.recipe_id=action.recipe+EncoderIdentity(device.Get());
         }
-    }
-    for(size_t i=0;i<actions.size();++i) {
-        auto& action=actions[i];
-        for(const auto& input:action.spec.inputs) all_inputs.push_back(input.path.generic_string());
-        if(current[i]) {
-            continue;
+        if(IsCurrent(build_root,spec,names)) {
+            ap::RemoveStage(input_stage);
+            return;
         }
-        action.needs_cook=true;
-        action.stage=ap::CreateStage(build_root/"Actions"/action.spec.namespace_path);
-        if(action.spec.action_id.starts_with("environment.texture.")) {
-            requests.push_back({action.group,action.role,action.stage});
-        }
-    }
-        const auto cook_texture_source=input_stage.empty()?texture_source:
-            input_stage/"ContentSource/Textures/Environment";
-        if(!requests.empty()) hs::content::CookEnvironmentTextureRoles(cook_texture_source,requests,device.Get());
-        for(auto& action:actions) if(action.needs_cook&&action.spec.action_id=="environment.histogram")
-            hs::content::CookEnvironmentHistogram(cook_texture_source,action.stage,device.Get());
-        for(auto& action:actions) if(action.needs_cook) {
+        const auto stage=ap::CreateStage(build_root/"Actions"/spec.namespace_path);
+        try {
+            action.cook(frozen,stage,device.Get());
+            Require(std::distance(fs::directory_iterator(stage),fs::directory_iterator{})==
+                    static_cast<std::ptrdiff_t>(names.size()),"unexpected environment texture stage files");
             std::vector<ap::Product> products;
-            for(const auto& name:action.names)
-                products.push_back(ap::HashProduct("environment/"+name,name,action.stage/name));
-            Require(std::distance(fs::directory_iterator(action.stage),fs::directory_iterator{})==
-                    static_cast<std::ptrdiff_t>(action.names.size()),"unexpected environment batch stage files");
-            ap::Publish(build_root,action.spec,action.stage,std::move(products));
-            ap::RemoveStage(action.stage);
-            action.stage.clear();
-            std::cout<<action.spec.action_id<<" published\n";
+            for(const auto& name:names)
+                products.push_back(ap::HashProduct("environment/"+name,name,stage/name));
+            ap::Publish(build_root,spec,stage,std::move(products));
+        } catch(...) {
+            ap::RemoveStageAfterFailure(stage);
+            throw;
         }
-
-        std::ranges::sort(all_inputs);
-        all_inputs.erase(std::unique(all_inputs.begin(),all_inputs.end()),all_inputs.end());
-        const auto completion=build_root/"Actions/environment/textures/family.stamp";
-        const auto depfile=build_root/"Actions/environment/textures/family.d";
-        std::string dep=EscapeDepfile(completion)+":";
-        for(const auto& input:all_inputs) dep+=" "+EscapeDepfile(input);
-        dep+='\n';
-        ap::AtomicWriteIfDifferent(depfile,dep);
-        const auto timestamp=std::chrono::steady_clock::now().time_since_epoch().count();
-        ap::AtomicWriteIfDifferent(completion,"environment-texture-family-v1\n"+std::to_string(timestamp)+"\n");
-        if(!input_stage.empty()) { ap::RemoveStage(input_stage); input_stage.clear(); }
+        ap::RemoveStage(stage);
+        ap::RemoveStage(input_stage);
+        std::cout<<spec.action_id<<" published\n";
     } catch(...) {
-        for(auto& action:actions) if(!action.stage.empty()) ap::RemoveStageAfterFailure(action.stage);
-        if(!input_stage.empty()) ap::RemoveStageAfterFailure(input_stage);
+        ap::RemoveStageAfterFailure(input_stage);
         throw;
     }
 }
@@ -305,8 +190,8 @@ void ProduceTextureBatch(const fs::path& source_root,const fs::path& build_root)
 
 int wmain(int argc, wchar_t** argv)
 {
-    bool texture_batch = false;
-    ap::Json action_id = nullptr;
+    std::string texture;
+    bool histogram = false;
     fs::path source_root;
     fs::path build_root;
     try {
@@ -319,25 +204,31 @@ int wmain(int argc, wchar_t** argv)
                 source_root = fs::path(argv[i]);
             else if (arg == L"--build-root" && build_root.empty() && ++i < argc)
                 build_root = fs::path(argv[i]);
-            else if (arg == L"--texture-batch" && !texture_batch)
-                texture_batch = true;
+            else if (arg == L"--texture" && texture.empty() && ++i < argc)
+                texture = fs::path(argv[i]).string();
+            else if (arg == L"--histogram" && !histogram)
+                histogram = true;
             else
                 throw std::runtime_error("hs_environment: invalid command line");
         }
-        Require(texture_batch && !source_root.empty() && !build_root.empty(),
-                "usage: hs_environment --texture-batch --source-root <absolute> --build-root <absolute>");
-        action_id = "environment.texture-batch";
+        const auto separator = texture.find('/');
+        Require(histogram != !texture.empty() && (histogram || separator != std::string::npos) &&
+                !source_root.empty() && !build_root.empty(),
+                "usage: hs_environment (--texture <group>/<role> | --histogram) "
+                "--source-root <absolute> --build-root <absolute>");
         const auto normalized_source_root = source_root.lexically_normal();
         const auto normalized_build_root = build_root.lexically_normal();
         Require(normalized_source_root.is_absolute() && normalized_build_root.is_absolute(),
                 "source and build roots must be absolute");
         ap::RequireDirectory(normalized_source_root);
         ap::MakeDirectory(normalized_build_root);
-        ProduceTextureBatch(normalized_source_root, normalized_build_root);
+        Produce(normalized_source_root, normalized_build_root,
+                histogram ? HistogramAction()
+                          : RoleAction(texture.substr(0, separator), texture.substr(separator + 1)));
         return 0;
     } catch (const std::exception& error) {
         ap::ReportFailure("hs_environment", error.what(),
-                          {{"action_id", action_id}, {"mode", texture_batch ? "texture-batch" : ""},
+                          {{"texture", histogram ? "histogram" : texture},
                            {"source_root", ap::DiagnosticPath(source_root)},
                            {"build_root", ap::DiagnosticPath(build_root)}});
         return 1;

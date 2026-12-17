@@ -1,5 +1,6 @@
-"""Meadow v004 source props. geometry -> reviewed blockout -> finish -> verify.
-No registry mutation. New props use ground_detail array layer 1; optimized existing props keep layer 0.
+"""Meadow v004 source props. geometry -> reviewed blockout -> finish -> verify -> register.
+Only register writes ContentSource/Models/Environment/Meshes, for the five new props and the optimized
+crate, barrel and cart. New props use ground_detail array layer 1; optimized existing props keep layer 0.
 """
 import argparse, hashlib, importlib.util, json, math, random, sys
 from functools import partial
@@ -10,7 +11,7 @@ from mathutils import Vector
 
 parser=argparse.ArgumentParser()
 parser.add_argument('--root',type=Path,required=True)
-parser.add_argument('--stage',choices=('geometry','finish','verify'),required=True)
+parser.add_argument('--stage',choices=('geometry','finish','verify','register'),required=True)
 args=parser.parse_args(sys.argv[sys.argv.index('--')+1:]);ROOT=args.root.resolve()
 OUT=ROOT/'ContentSource/Models/Environment/MeadowProps/v004'
 TEX=ROOT/'ContentSource/Textures/Environment/textures'
@@ -207,28 +208,28 @@ def paint_field_materials(arrays, cell, gutter, rock):
     twig = np.clip((y-.831)/.027,0,1)
     twig_bark = np.array([.421,.359,.290]) + (paper+fibres*2+grain*.6-.11*scar)[...,None]
     birch_bark += (twig_bark-birch_bark)*twig[...,None]
-    for tile, rgb, height in ((3, straw, straw_height),
-                              (4, fire, char_height),
-                              (6, birch_leaf, leaf_ridges),
-                              (14, pine, needle_relief),
-                              (15, birch_bark, paper*.07+fibres*.34-scar*.095+peel*.055)):
+    for tile, rgb, height in (('buttercup', straw, straw_height),
+                              ('violet_upper', fire, char_height),
+                              ('pollen', birch_leaf, leaf_ridges),
+                              ('lichen_bark', pine, needle_relief),
+                              ('leaf_under', birch_bark, paper*.07+fibres*.34-scar*.095+peel*.055)):
         dy, dx = np.gradient(height)
-        strength = 8 if tile in (3,4,15) else 5
+        strength = 8 if tile in ('buttercup','violet_upper','leaf_under') else 5
         normal = np.stack((-strength*dx, -strength*dy, np.ones_like(x)), axis=2)
         normal /= np.linalg.norm(normal, axis=2)[...,None]
-        roughness = {3:.89, 4:.97, 6:.71, 14:.78, 15:.86}[tile] + .5*grain
-        ao = straw_ao if tile == 3 else .90 + .04*split
-        if tile == 4:
+        roughness = {'buttercup':.89, 'violet_upper':.97, 'pollen':.71, 'lichen_bark':.78, 'leaf_under':.86}[tile] + .5*grain
+        ao = straw_ao if tile == 'buttercup' else .90 + .04*split
+        if tile == 'violet_upper':
             ao -= np.where(x < .445, np.where(floor,.09*(1-patches),.16*cracks), 0)
             stone_normal=rock['normal'][source_y,source_x,:3]/127.5-1
             normal=np.where((x < .445)[...,None],normal,stone_normal)
-        if tile == 15:
+        if tile == 'leaf_under':
             ao -= .16*scar
         surface = np.dstack((roughness, ao, np.zeros_like(x)))
         for role, channels in (('basecolor', rgb), ('normal', normal*.5+.5), ('surface', surface)):
             sample = np.rint(255*np.clip(channels, 0, 1)).astype(np.uint8)
-            row, col = divmod(tile, 4)
-            target = arrays[role][row*cell:(row+1)*cell, col*cell:(col+1)*cell]
+            by, bx = g.atlas_cell(tile)
+            target = arrays[role][by:by+cell, bx:bx+cell]
             target[:,:,:3] = np.pad(sample, ((gutter,gutter),(gutter,gutter),(0,0)), mode='edge')
             if target.shape[2] == 4:
                 target[:,:,3] = 255
@@ -242,7 +243,7 @@ def atlas(destination=TEX):
     noise=rng.normal(0,.009,(n,n));sources=[]
     rock={role:read_pixels(TEX/('mesh_rock_'+{'basecolor':'basecolor','surface':'surface_ra','normal':'normal'}[role]+'.png')) for role in ATLAS}
     for name,tile in (('jute','daisy'),('rope','stem'),('stone','leaf_ochre'),('moss','leaf_brown')):
-        i=g.TILES.index(tile);by,bx=(i//4)*g.CELL,(i%4)*g.CELL
+        by,bx=g.atlas_cell(tile)
         if name=='stone':
             for role in ATLAS:
                 data=rock[role];sample=data[np.linspace(0,data.shape[0]-1,n).astype(int)[:,None],np.linspace(0,data.shape[1]-1,n).astype(int)[None,:]].copy()
@@ -278,16 +279,19 @@ def atlas(destination=TEX):
             arrays[role][by:by+g.CELL,bx:bx+g.CELL]=np.pad(sample,((g.GUTTER,g.GUTTER),(g.GUTTER,g.GUTTER),(0,0)),mode='edge')
     paint_field_materials(arrays, g.CELL, g.GUTTER, rock)
     paint=OUT.parent/'Waypost/waypost_paint.png'
-    arrays['basecolor'][:g.CELL,:2*g.CELL]=read_pixels(paint)
-    for role in ('normal','surface'):
-        timber=arrays[role][3*g.CELL:4*g.CELL,:g.CELL]
-        arrays[role][:g.CELL,:2*g.CELL]=np.tile(timber,(1,2,1))
+    painted=read_pixels(paint)
+    wood_y,wood_x=g.atlas_cell('fence_wood')
+    for half,tile in enumerate(('leaf_green','clover')):
+        by,bx=g.atlas_cell(tile)
+        arrays['basecolor'][by:by+g.CELL,bx:bx+g.CELL]=painted[:,half*g.CELL:(half+1)*g.CELL]
+        for role in ('normal','surface'):
+            arrays[role][by:by+g.CELL,bx:bx+g.CELL]=arrays[role][wood_y:wood_y+g.CELL,wood_x:wood_x+g.CELL]
     for role,data in arrays.items():g.write_png(destination/ATLAS[role],data[...,:3] if role=='normal' else data)
     normal=arrays['normal'].copy();normal[...,1]=255-normal[...,1];g.write_png(OUT/'FBXTextures/meadow_additions_v004_normal_opengl.png',normal)
     rough=np.repeat(arrays['surface'][...,:1],4,axis=2);rough[...,3]=255;g.write_png(OUT/'FBXTextures/meadow_additions_v004_roughness.png',rough)
     for name in list(g.ATLAS_NAMES.values())+['mesh_rock_'+role+'.png' for role in ('basecolor','surface_ra','normal')]:
         sources.append({'path':str((TEX/name).relative_to(ROOT)),'sha256':hashlib.sha256((TEX/name).read_bytes()).hexdigest()})
-    manifest={'size':[2048,2048],'gutter_px':24,'opaque':True,'array_layer':1,'normal_convention':'Runtime UV V-down; Blender preview flips green','surface_channels':{'R':'roughness','G':'AO','B':'unused zero','A':'opaque'},'source_reuse':sources,'overrides':{'daisy':'jute','stem':'rope','leaf_ochre':'stone','leaf_brown':'moss'},'textures':{role:str((TEX/name).relative_to(ROOT)) for role,name in ATLAS.items()}}
+    manifest={'size':[g.SIZE,g.SIZE],'gutter_px':g.GUTTER,'opaque':True,'array_layer':1,'normal_convention':'Runtime UV V-down; Blender preview flips green','surface_channels':{'R':'roughness','G':'AO','B':'unused zero','A':'opaque'},'source_reuse':sources,'overrides':{'daisy':'jute','stem':'rope','leaf_ochre':'stone','leaf_brown':'moss'},'textures':{role:str((TEX/name).relative_to(ROOT)) for role,name in ATLAS.items()}}
     manifest['overrides'].update(leaf_green='waypost_village',clover='waypost_hunting_ground',
                                  buttercup='dry_straw',violet_upper='charcoal_and_scorched_stone',pollen='birch_leaf',
                                  lichen_bark='pine_needles',leaf_under='birch_bark')
@@ -548,6 +552,16 @@ def verify():
             for m in records:
                 assert len(m['indices'])%3==0 and max(m['indices'])<len(m['vertices']);assert all(len(v)==13 and v[12]==layer for v in m['vertices'])
         print('V004_ROUNDTRIP_PASS',len(report),'FBX meshes + 2 GLBs')
+
+
+def register():
+    count=0
+    for filename,names in [('runtime_records.json',NAMES),('optimized_existing_runtime_records.json',EXISTING)]:
+        records=json.loads((OUT/filename).read_text())['meshes']
+        assert {r['name'] for r in records}=={n+suffix for n in names for suffix in ('','_lod1','_lod2')}
+        for name,lods in g.group_lods([g.index_mesh(record) for record in records]).items():g.write_mesh(name,lods)
+        count+=len(records)
+    print('V004_REGISTERED',count,'meshes')
 
 
 if __name__=='__main__':globals()[args.stage]()
