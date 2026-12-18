@@ -26,6 +26,13 @@ struct DrawRecord
 };
 HS_VSM_DECLARE_COMPUTE_BINDINGS
 groupshared uint AdmissionFirstFailure, AdmissionImpossible;
+groupshared uint ResMissMask[256];
+groupshared uint ResMissPrefix[256];
+groupshared uint ResFreeBits[64];
+groupshared uint ResFreePrefix[64];
+groupshared uint ResMissEntry[2048];
+groupshared uint ResFreeSlot[2048];
+groupshared uint ResTotalMissing, ResTotalFree;
 
 static const uint PageStaticCurrent = HS_VSM_PAGE_REQUESTED | HS_VSM_PAGE_DYNAMIC_REDRAW;
 static const uint PageFullRedraw = PageStaticCurrent | HS_VSM_PAGE_STATIC_REDRAW;
@@ -116,17 +123,20 @@ float CasterProjectionPad(float4 sphere)
     return (dot(abs(sphere.xyz), float3(1, 1, 1)) + sphere.w + 1.0) * 2e-6;
 }
 bool LevelTakesRadius(float radius, uint level) { return radius >= Clipmaps[level].y; }
+bool CasterSphereInPage(float4 sphere, float min_radius, float2 page_x, float2 page_y)
+{
+    if (sphere.w < min_radius) return false;
+    const float3 light = LightPosition(sphere.xyz);
+    const float padded_radius = sphere.w + CasterProjectionPad(sphere);
+    return light.x + padded_radius >= page_x.x && light.y + padded_radius >= page_y.x &&
+        light.x - padded_radius <= page_x.y && light.y - padded_radius <= page_y.y &&
+        light.z + padded_radius >= Depth.x && light.z - padded_radius <= Depth.x + Depth.w;
+}
 bool CasterDrawsInPage(float4 sphere, ResidentPage page)
 {
-    if (!LevelTakesRadius(sphere.w, page.level)) return false;
-    const float3 light = LightPosition(sphere.xyz);
-    const float guard = Clipmaps[page.level].y * 2.0;
-    const float padded_radius = sphere.w + CasterProjectionPad(sphere);
-    const float2 x = PageAxisBounds(page.key.x, Clipmaps[page.level].x, guard);
-    const float2 y = PageAxisBounds(page.key.y, Clipmaps[page.level].x, guard);
-    return light.x + padded_radius >= x.x && light.y + padded_radius >= y.x &&
-        light.x - padded_radius <= x.y && light.y - padded_radius <= y.y && light.z + padded_radius >= Depth.x &&
-        light.z - padded_radius <= Depth.x + Depth.w;
+    const float page_side = Clipmaps[page.level].x, guard = Clipmaps[page.level].y * 2.0;
+    return CasterSphereInPage(sphere, Clipmaps[page.level].y,
+        PageAxisBounds(page.key.x, page_side, guard), PageAxisBounds(page.key.y, page_side, guard));
 }
 bool CandidateAxisRange(float minimum, float maximum, int origin, int side, float page_side,
     float guard, out int first, out int last)
@@ -264,16 +274,24 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         ResidentPage resident = Residents[p];
         const uint kind = resident.state & ResidentKindMask;
         if (kind == ResidentEmpty) return;
-        if (kind == ResidentValid) for (uint c = Limits.x; c < Counts.x; c = Casters[c].properties.w)
+        if (kind == ResidentValid && Limits.x < Counts.x)
         {
-            const uint f = Casters[c].properties.x;
-            if ((f & HS_VSM_CASTER_FINEST_LEVEL_ONLY) != 0u && resident.level != 0u) continue;
-            if (((f & HS_VSM_CASTER_PRESENT) != 0u && CasterDrawsInPage(Casters[c].current_bounds, resident)) ||
-                ((f & HS_VSM_CASTER_PREVIOUS_PRESENT) != 0u && CasterDrawsInPage(Casters[c].previous_bounds, resident)))
+            const float page_side = Clipmaps[resident.level].x;
+            const float min_radius = Clipmaps[resident.level].y;
+            const float guard = min_radius * 2.0;
+            const float2 page_x = PageAxisBounds(resident.key.x, page_side, guard);
+            const float2 page_y = PageAxisBounds(resident.key.y, page_side, guard);
+            for (uint c = Limits.x; c < Counts.x; c = Casters[c].properties.w)
             {
-                resident.state = (resident.state & ~ResidentKindMask) | ResidentDirty;
-                Residents[p].state = resident.state;
-                break;
+                const uint f = Casters[c].properties.x;
+                if ((f & HS_VSM_CASTER_FINEST_LEVEL_ONLY) != 0u && resident.level != 0u) continue;
+                if (((f & HS_VSM_CASTER_PRESENT) != 0u && CasterSphereInPage(Casters[c].current_bounds, min_radius, page_x, page_y)) ||
+                    ((f & HS_VSM_CASTER_PREVIOUS_PRESENT) != 0u && CasterSphereInPage(Casters[c].previous_bounds, min_radius, page_x, page_y)))
+                {
+                    resident.state = (resident.state & ~ResidentKindMask) | ResidentDirty;
+                    Residents[p].state = resident.state;
+                    break;
+                }
             }
         }
         const uint entry = EntryForKey(resident.key, resident.level);
@@ -285,13 +303,123 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         }
         return;
     }
-    // The UAV boundary between phases completes invalidation/mapping. A single
-    // monotonic free-slot scan allocates without races in O(entries+physical).
-    if (tid.x != 0u) return;
+    // The UAV boundary between phases completes invalidation/mapping.
     if (Options.y == 0u) return;
+    if (Frame.z <= 256u && Counts.w <= 2048u)
+    {
+        const uint lane = tid.x;
+        if (lane == 0u) { ResTotalMissing = 0u; ResTotalFree = 0u; }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint rank = lane; rank < Frame.z; rank += 64u)
+        {
+            const uint word = RequestWord(rank);
+            uint mask = Requests.Load(word * 4u);
+            uint missing = 0u;
+            while (mask != 0u)
+            {
+                const uint bit = uint(firstbitlow(mask));
+                mask &= mask - 1u;
+                const uint entry = word * 32u + bit;
+                if (entry < Counts.z && PageTable[entry].physical == 0xffffffffu)
+                    missing |= 1u << bit;
+            }
+            ResMissMask[rank] = missing;
+            if (missing != 0u)
+            {
+                uint ignored;
+                InterlockedAdd(ResTotalMissing, countbits(missing), ignored);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (ResTotalMissing == 0u) return;
+        const uint free_words = (Counts.w + 31u) >> 5u;
+        for (uint w = lane; w < free_words; w += 64u) ResFreeBits[w] = 0u;
+        GroupMemoryBarrierWithGroupSync();
+        for (uint p = lane; p < Counts.w; p += 64u)
+        {
+            const ResidentPage old = Residents[p];
+            const uint old_entry = (old.state & ResidentKindMask) == ResidentEmpty ? 0xffffffffu : EntryForKey(old.key, old.level);
+            if (!Requested(old_entry))
+            {
+                uint ignored;
+                InterlockedOr(ResFreeBits[p >> 5u], 1u << (p & 31u), ignored);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (lane == 0u)
+        {
+            uint miss_sum = 0u;
+            for (uint rank = 0u; rank < Frame.z; ++rank)
+            {
+                ResMissPrefix[rank] = miss_sum;
+                miss_sum += countbits(ResMissMask[rank]);
+            }
+        }
+        else if (lane == 1u)
+        {
+            uint free_sum = 0u;
+            for (uint w = 0u; w < free_words; ++w)
+            {
+                ResFreePrefix[w] = free_sum;
+                free_sum += countbits(ResFreeBits[w]);
+            }
+            ResTotalFree = free_sum;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        const uint alloc_count = min(ResTotalMissing, ResTotalFree);
+        if (alloc_count == 0u) return;
+        for (uint rank = lane; rank < Frame.z; rank += 64u)
+        {
+            const uint base = ResMissPrefix[rank];
+            if (base >= alloc_count) continue;
+            const uint word = RequestWord(rank);
+            uint mask = ResMissMask[rank];
+            uint k = 0u;
+            while (mask != 0u && base + k < alloc_count)
+            {
+                const uint bit = uint(firstbitlow(mask));
+                mask &= mask - 1u;
+                ResMissEntry[base + k] = word * 32u + bit;
+                ++k;
+            }
+        }
+        for (uint w = lane; w < free_words; w += 64u)
+        {
+            const uint base = ResFreePrefix[w];
+            if (base >= alloc_count) continue;
+            uint mask = ResFreeBits[w];
+            uint k = 0u;
+            while (mask != 0u && base + k < alloc_count)
+            {
+                const uint bit = uint(firstbitlow(mask));
+                mask &= mask - 1u;
+                ResFreeSlot[base + k] = w * 32u + bit;
+                ++k;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        for (uint i = lane; i < alloc_count; i += 64u)
+        {
+            const uint entry = ResMissEntry[i];
+            const uint slot = ResFreeSlot[i];
+            const ResidentPage old = Residents[slot];
+            const uint old_entry = (old.state & ResidentKindMask) == ResidentEmpty ? 0xffffffffu : EntryForKey(old.key, old.level);
+            if (old_entry != 0xffffffffu)
+            {
+                PageTable[old_entry].physical = 0xffffffffu;
+                PageTable[old_entry].flags = 0u;
+            }
+            const PageEntry page = PageTable[entry];
+            ResidentPage fresh = {int2(page.x, page.y), page.level, ResidentDirty};
+            Residents[slot] = fresh;
+            PageTable[entry].physical = slot;
+            PageTable[entry].flags = PageFullRedraw;
+        }
+        return;
+    }
+    if (tid.x != 0u) return;
     uint free_cursor = 0u;
-    // Requests are immutable here. Preserve ascending entry/allocation order,
-    // while reading each request word once and skipping its unrequested pages.
+    // Preserve ascending entry/allocation order on the fallback path too.
     for (uint rank = 0u; rank < Frame.z && free_cursor < Counts.w; ++rank)
     {
         const uint word=RequestWord(rank);

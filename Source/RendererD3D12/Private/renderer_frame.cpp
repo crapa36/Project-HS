@@ -1637,10 +1637,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         (impl_->config.grid_floor_probe ? HS_FRAME_GRID_FLOOR_PROBE : 0u) |
             (grid_aa_disabled ? HS_FRAME_GRID_AA_DISABLED : 0u)};
     impl_->FillMaterialFrameConstants(*constants);
+    const bool active_color_grading = owned_view.hdr_post.HasActiveGrade();
     constants->output_size = {static_cast<float>(owned_view.width), static_cast<float>(owned_view.height),
                              1.0f / owned_view.width, 1.0f / owned_view.height};
     constants->post_options = {impl_->config.bloom_strength, 0.0f,
-                              impl_->config.color_grading ? 1.0f : 0.0f, impl_->config.sharpening};
+                              active_color_grading ? 1.0f : 0.0f, impl_->config.sharpening};
     constants->display_options = {owned_view.display_state.hdr_active ? 1.0f : 0.0f,
         owned_view.display_state.paper_white_nits, owned_view.display_state.peak_nits, 0};
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -2735,7 +2736,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         !typed_screen.empty() && screen_intensity > 0, !entity_surface_frame.Bytes().empty(),
         constants->vfx_decal_count.x != 0,
         impl_->config.motion_blur != GraphicsMotionBlur::Off, impl_->config.depth_of_field,
-        impl_->config.color_grading, impl_->sdk_presentation.IsEnabled(),
+        active_color_grading, impl_->sdk_presentation.IsEnabled(),
         devtools_ui_hook,
         output_dependency_interval, source_output_ready,
         impl_->config.contact_shadows,
@@ -2743,6 +2744,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         overlap_ao_csm,
         active_features.ao_mode, active_features.gi_mode,
         active_features.reflection_mode, active_features.shadow_mode,
+        active_features.reflection_mode != GraphicsReflectionMode::Off &&
+            owned_view.screen_reflections.CanShareDepthHierarchy(
+                owned_view.state.render_active,
+                {owned_view.render_width, owned_view.render_height},
+                owned_view.targets.hzb_layout.count),
         static_cast<std::uint32_t>(std::ranges::count_if(impl_->environment_geometry_streams,
             [](const auto &stream) { return stream.upload_pending; })),
         translucency_diagnostics_sources,
@@ -2923,9 +2929,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 owned_view.state.render_active, ambient_constants.view_depth)) return false;
         if (!owned_view.subsurface.MatchesShape(saved.subsurface)) return false;
 
+        const bool share_ssr_hierarchy =
+            active_features.reflection_mode != GraphicsReflectionMode::Off &&
+            owned_view.screen_reflections.CanShareDepthHierarchy(
+                owned_view.state.render_active,
+                {owned_view.render_width, owned_view.render_height},
+                owned_view.targets.hzb_layout.count);
         if (!owned_view.screen_reflections.MatchesShape(saved.reflections,
                 !(owned_view.temporal_history_valid || owned_view.hzb_history_valid) || new_session,
-                owned_view.frame_number, saved.ambient.ao, impl_->material_sidecar_layout.plane_count)) return false;
+                owned_view.frame_number, saved.ambient.ao, impl_->material_sidecar_layout.plane_count,
+                share_ssr_hierarchy)) return false;
 
         if (constants->vfx_decal_count.x)
         {
@@ -2939,7 +2952,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         const bool pre_bloom = impl_->config.motion_blur != GraphicsMotionBlur::Off ||
             impl_->config.depth_of_field;
-        const bool pre_tone_map = impl_->config.color_grading;
+        const bool pre_tone_map = active_color_grading;
         if (!MatchesPostSubgraphShape(impl_->config.bloom, fxaa_identity,
                 !owned_view.view_targets_initialized, pre_bloom, pre_tone_map,
                 devtools_ui_hook, saved.post)) return false;
@@ -3410,6 +3423,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto hzb_write_index = owned_view.hzb_read_index ^ 1u;
     const auto previous_hzb = imports.Buffer(owned_view.targets.hzb_history[owned_view.hzb_read_index], Access::ComputeRead, "PreviousHZB");
     const auto current_hzb = imports.Buffer(owned_view.targets.hzb_history[hzb_write_index], Access::ComputeRead, "CurrentHZB");
+    const bool share_ssr_hierarchy =
+        active_features.reflection_mode != GraphicsReflectionMode::Off &&
+        owned_view.screen_reflections.CanShareDepthHierarchy(
+            owned_view.state.render_active,
+            {owned_view.render_width, owned_view.render_height},
+            owned_view.targets.hzb_layout.count);
+    auto *ssr_hierarchy_alloc = share_ssr_hierarchy ? owned_view.screen_reflections.HierarchyAllocation() : nullptr;
+    const auto ssr_hierarchy_buffer = ssr_hierarchy_alloc
+        ? imports.Buffer(*ssr_hierarchy_alloc, ssr_hierarchy_alloc->graph_access, "SSR.ClosestDepthHierarchy")
+        : BufferHandle{};
+    auto ssr_hierarchy_version = ssr_hierarchy_buffer ? impl_->graph.Version(ssr_hierarchy_buffer) : ResourceVersion{};
     const auto initial_depth_access =
         owned_view.transient_textures_common ? Access::Common : Access::DepthWrite;
     const auto initial_color_access =
@@ -4396,11 +4420,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         return impl_->DrawHlodGeometry(list, frame_slot, 0);
     });
 
-    const auto record_depth_pyramid = [&](RenderPassContext &context) {
+    const auto record_depth_pyramid = [&](RenderPassContext &context, ID3D12Resource *closest_resource,
+                                          ResourceHandle closest_handle) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         BindCompute(list, view_bindings);
         list->SetComputeRootUnorderedAccessView(
             3, owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(
+            4, closest_resource ? closest_resource->GetGPUVirtualAddress()
+                                : owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
         // Each dispatch folds up to 4 levels through groupshared memory; the
         // first one also copies level 0 from depth.
@@ -4408,12 +4436,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         for (std::uint32_t level = 0; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
         {
             const auto &destination = owned_view.targets.hzb_layout.levels[level];
-            const std::array<UINT, 2> constants{level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level)};
+            const std::array<UINT, 3> constants{
+                level, std::min(kLevelsPerDispatch, owned_view.targets.hzb_layout.count - level),
+                closest_resource ? 1u : 0u};
             list->SetComputeRoot32BitConstants(
                 6, static_cast<UINT>(constants.size()), constants.data(), 0);
             list->Dispatch((destination.width + 7u) / 8u,
                                          (destination.height + 7u) / 8u, 1);
-            context.UavBarrier(current_hzb);
+            if (closest_resource) context.UavBarriers({current_hzb, closest_handle});
+            else context.UavBarrier(current_hzb);
         }
     };
 
@@ -4429,7 +4460,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     current_hzb_version = depth_layout.output;
     depth_pyramid_pass->SetExecute(
-        [&](RenderPassContext &context) { record_depth_pyramid(context); });
+        [&](RenderPassContext &context) { record_depth_pyramid(context, nullptr, {}); });
 
     if (auto prepared = impl_->AddClusterOcclusionPass(owned_view, frame_slot, cluster_graph,
             current_hzb_version, true, restored_graph ? nullptr : &pending_graph_layout.cluster,
@@ -4560,11 +4591,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (!restored_graph)
     {
         final_depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
-        final_depth_layout.output = final_depth_pyramid_pass->ReadWrite(current_hzb_version, Access::UnorderedWrite);
+        final_depth_layout.first = final_depth_pyramid_pass->ReadWrite(current_hzb_version, Access::UnorderedWrite);
+        if (share_ssr_hierarchy)
+            final_depth_layout.second = final_depth_pyramid_pass->Write(ssr_hierarchy_version, Access::UnorderedWrite);
     }
-    current_hzb_version = final_depth_layout.output;
-    final_depth_pyramid_pass->SetExecute(
-        [&](RenderPassContext &context) { record_depth_pyramid(context); });
+    current_hzb_version = final_depth_layout.first;
+    if (share_ssr_hierarchy) ssr_hierarchy_version = final_depth_layout.second;
+    final_depth_pyramid_pass->SetExecute([&](RenderPassContext &context) {
+        record_depth_pyramid(context,
+            ssr_hierarchy_alloc ? ssr_hierarchy_alloc->resource.Get() : nullptr,
+            ssr_hierarchy_buffer);
+    });
 
     if (use_visibility)
     {
@@ -5262,6 +5299,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     reflection_inputs.reset_history = !previous_view_valid || new_session;
     reflection_inputs.ambient_visibility = {ambient_outputs.ao, ambient_outputs.ao_resource};
     reflection_inputs.ambient_visibility_enabled = static_cast<bool>(ambient_outputs.ao.resource);
+    if (share_ssr_hierarchy && ssr_hierarchy_alloc)
+        reflection_inputs.precomputed_hierarchy = {ssr_hierarchy_version, ssr_hierarchy_alloc->resource.Get()};
     ScreenReflectionsOutputs reflection_outputs;
     const auto registered_reflections = restored_graph
         ? owned_view.screen_reflections.BindRetained(impl_->graph, reflection_inputs,
@@ -5967,7 +6006,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 list->ClearRenderTargetView(post_a_rtv, clear, 0, nullptr);
         }
         DrawFullscreen(list, impl_->tone_map_pipeline.Get(), tone_map_output_rtv,
-                                   impl_->config.bloom && !impl_->config.color_grading ? texture_table : tone_map_input);
+                                   impl_->config.bloom && !active_color_grading ? texture_table : tone_map_input);
     };
     post_callbacks[7] = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -6084,7 +6123,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             return Result::Success();
         };
-    if (impl_->config.color_grading)
+    if (active_color_grading)
         post_inputs.pre_tone_map = [&](RenderGraphBuilder &graph, ResourceVersion hdr, ResourceVersion &graded) -> Result {
             auto inputs = hdr_post_guides;
             inputs.hdr = {hdr, impl_->config.bloom

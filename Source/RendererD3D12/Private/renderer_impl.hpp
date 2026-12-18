@@ -931,6 +931,7 @@ struct FrameGraphLayout
         GraphicsGiMode gi_mode{};
         GraphicsReflectionMode reflection_mode{};
         GraphicsShadowMode shadow_mode{};
+        bool share_ssr_hierarchy{};
         std::uint32_t geometry_upload_count{};
         std::array<std::uint64_t, (kGpuVisibilityBucketCount * 2 + 63) / 64> translucency_diagnostics_sources{};
         std::bitset<kTerrainPagePlaneCapacity> terrain_sampling;
@@ -954,7 +955,8 @@ struct FrameGraphLayout
     SkinGraphLayout skin;
     VisibilityGraphLayout visibility;
     SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
-    SingleOutputGraphLayout depth_pyramid, final_depth_pyramid;
+    SingleOutputGraphLayout depth_pyramid;
+    DoubleOutputGraphLayout final_depth_pyramid;
     RetestGraphLayout retest;
     SurfacePassGraphLayout gbuffer_retest, surface_resolve, material_scatter_surface;
     SingleOutputGraphLayout raster_records, material_count;

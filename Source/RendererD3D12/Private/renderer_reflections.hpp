@@ -42,6 +42,7 @@ struct ScreenReflectionsInputs
     bool reset_history{};
     ScreenReflectionResource ambient_visibility;
     bool ambient_visibility_enabled{};
+    ScreenReflectionResource precomputed_hierarchy;
 };
 // Shared by initial registration and retained-plan binding checks.
 [[nodiscard]] inline std::array<ResourceVersion, SsrSrvCount> ReflectionGuides(const ScreenReflectionsInputs &inputs)
@@ -60,11 +61,12 @@ struct ScreenReflectionsOutputs
 };
 struct ScreenReflectionsLayout
 {
-    bool valid{}, active{}, history{}, ambient{};
+    bool valid{}, active{}, history{}, ambient{}, precomputed_hierarchy{};
     ViewExtent render_capacity{},trace_capacity{};
     std::uint32_t hierarchy_elements{};
     std::uint32_t sidecars{};
     std::array<ResourceVersion, SsrSrvCount> guides{};
+    ResourceVersion precomputed_hierarchy_version;
     std::array<ResourceHandle, 7> resources{};
     std::array<std::uint32_t, 4> passes{};
     ResourceVersion composed;
@@ -101,7 +103,11 @@ class ScreenReflectionsSystem
         ScreenReflectionsConstants, const ScreenReflectionsLayout &, ScreenReflectionsOutputs &);
     [[nodiscard]] bool MatchesLayout(const ScreenReflectionsInputs &,const ScreenReflectionsLayout &)const noexcept;
     [[nodiscard]] bool MatchesShape(const ScreenReflectionsLayout &, bool reset_history,
-        std::uint64_t frame_index, bool ambient_visibility, std::uint32_t sidecar_planes) const noexcept;
+        std::uint64_t frame_index, bool ambient_visibility, std::uint32_t sidecar_planes,
+        bool precomputed_hierarchy) const noexcept;
+    [[nodiscard]] bool CanShareDepthHierarchy(ViewExtent render_active, ViewExtent hzb_extent,
+        std::uint32_t hzb_levels) const noexcept;
+    [[nodiscard]] AllocationResource *HierarchyAllocation() noexcept;
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     void ResetHistory() noexcept;

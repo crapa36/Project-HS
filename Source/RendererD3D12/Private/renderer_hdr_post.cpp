@@ -51,7 +51,7 @@ bool GeometryEffects(const HdrPostSettings &settings)
 {
     return settings.motion_blur != GraphicsMotionBlur::Off || settings.depth_of_field;
 }
-bool Enabled(const HdrPostSettings &settings) { return GeometryEffects(settings) || settings.color_grading; }
+bool Enabled(const HdrPostSettings &settings) { return GeometryEffects(settings) || IsActiveColorGrade(settings); }
 bool ValidGrade(const DirectX::XMFLOAT4 &value, bool positive, bool nonnegative)
 {
     for (const auto channel : {value.x, value.y, value.z})
@@ -264,6 +264,10 @@ HdrPostSystem::HdrPostSystem() : impl_(std::make_unique<Impl>()) {}
 HdrPostSystem::~HdrPostSystem() = default;
 std::uint64_t HdrPostCandidate::AllocatedBytes() const noexcept { return targets_ ? targets_->bytes : 0; }
 std::uint64_t HdrPostSystem::AllocatedBytes() const noexcept { return impl_->targets ? impl_->targets->bytes : 0; }
+bool HdrPostSystem::HasActiveGrade() const noexcept
+{
+    return impl_->targets && impl_->targets->usable && IsActiveColorGrade(impl_->targets->settings);
+}
 Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocator, ViewExtent renderCapacity,
     ViewExtent outputCapacity, const HdrPostSettings &settings, std::uint32_t frameSlots, const ShaderReader &readShader,
     HdrPostCandidate &candidate) const
@@ -275,8 +279,9 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
     next->device = device; next->allocator = allocator; next->render_capacity = renderCapacity; next->output_capacity = outputCapacity;
     next->settings = settings; next->frame_slot_count = frameSlots; next->slot_completion.resize(frameSlots);
     if (!Enabled(settings)) { candidate.targets_ = std::move(next); return Result::Success(); }
+    const bool active_grade = IsActiveColorGrade(settings);
     const std::array<bool, TargetCount> selected{GeometryEffects(settings), settings.motion_blur != GraphicsMotionBlur::Off,
-        settings.depth_of_field, settings.depth_of_field, settings.depth_of_field, settings.color_grading, settings.color_grading,
+        settings.depth_of_field, settings.depth_of_field, settings.depth_of_field, active_grade, active_grade,
         settings.motion_blur != GraphicsMotionBlur::Off, settings.depth_of_field};
     // CoC tiles hold one texel per 8x8 dilate/tile-max dispatch group.
     const ViewExtent tileCapacity{(outputCapacity.width + 7) / 8, (outputCapacity.height + 7) / 8};
@@ -311,7 +316,7 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
     native = device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(&next->root));
     if (FAILED(native)) return NativeFailure("Create HDR post root", native);
     const std::array<bool, kPhaseCount> phases{GeometryEffects(settings), settings.motion_blur != GraphicsMotionBlur::Off,
-        settings.depth_of_field, settings.depth_of_field, settings.color_grading, settings.color_grading, settings.depth_of_field};
+        settings.depth_of_field, settings.depth_of_field, active_grade, active_grade, settings.depth_of_field};
     for (std::uint32_t index = 0; index < kPhaseCount; ++index)
         if (phases[index])
         {
@@ -489,7 +494,7 @@ bool HdrPostSystem::MatchesGradeShape(const HdrPostGradeLayout &layout,
 {
     const auto storage=impl_->targets;
     return storage&&storage->usable&&storage->generation==layout.target_generation&&
-        layout.enabled==storage->settings.color_grading&&
+        layout.enabled==IsActiveColorGrade(storage->settings)&&
         (!layout.enabled||(layout.initialize_lut==!storage->lut_initialized&&
             layout.imports_in_grade==!geometry_registered_before_grade));
 }
@@ -515,11 +520,11 @@ Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPost
     const auto storage = impl_->targets;
     if (!storage) return Failure(ErrorCode::InvalidState, "Prepare and commit HDR post before registration.");
     if(layout){*layout={};layout->target_generation=storage->generation;
-        layout->enabled=storage->settings.color_grading;
+        layout->enabled=IsActiveColorGrade(storage->settings);
         layout->input=inputs.hdr.version;
         layout->initialize_lut=!storage->lut_initialized;
         layout->imports_in_grade=!impl_->pending.graph;}
-    if (!storage->settings.color_grading) return Result::Success();
+    if (!IsActiveColorGrade(storage->settings)) return Result::Success();
     if(retained && retained->imports_in_grade!=!impl_->pending.graph)
         return Failure(ErrorCode::InvalidState,"HDR grade retained phase branch changed.");
     if (impl_->pending.grade_registered) return Failure(ErrorCode::InvalidState, "Register HDR grading once per graph.");

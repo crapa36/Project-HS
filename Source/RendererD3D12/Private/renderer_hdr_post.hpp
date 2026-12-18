@@ -26,6 +26,13 @@ struct HdrPostSettings
     DirectX::XMFLOAT4 grade_contrast{1, 1, 1, 0};
     DirectX::XMFLOAT4 grade_gain{1, 1, 1, 0};
 };
+[[nodiscard]] inline bool IsActiveColorGrade(const HdrPostSettings &s) noexcept
+{
+    return s.color_grading &&
+        (s.grade_lift.x != 0.0f || s.grade_lift.y != 0.0f || s.grade_lift.z != 0.0f ||
+         s.grade_contrast.x != 1.0f || s.grade_contrast.y != 1.0f || s.grade_contrast.z != 1.0f ||
+         s.grade_gain.x != 1.0f || s.grade_gain.y != 1.0f || s.grade_gain.z != 1.0f);
+}
 #define HS_HDR_POST_NATIVE
 #include "../../../Content/Shaders/hdr_post_abi.hlsli"
 #undef HS_HDR_POST_NATIVE
@@ -87,6 +94,7 @@ class HdrPostSystem
         ViewExtent output_capacity, const HdrPostSettings &, std::uint32_t frame_slot_count,
         const ShaderReader &, HdrPostCandidate &) const;
     [[nodiscard]] Result Commit(HdrPostCandidate &&, const CompletionSet &completed);
+    [[nodiscard]] bool HasActiveGrade() const noexcept;
     // Pre-exposed output-resolution HDR. These passes never write temporal history.
     [[nodiscard]] Result RegisterMotionAndDoF(RenderGraphBuilder &, const HdrPostInputs &,
         HdrPostConstants, HdrPostOutputs &, HdrPostMotionLayout *layout = nullptr);
