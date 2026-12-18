@@ -1,5 +1,6 @@
 // Environment colors use sRGB views; the Gaussian terrain source stays linear.
 #include "material_surface.hlsli"
+#include "shader_random.hlsli"
 #include "bsdf_metallic_roughness.hlsli"
 #include "light_list.hlsli"
 #include "probe_ibl.hlsli"
@@ -24,7 +25,7 @@ Texture2D<float4> GBufferMaterial : register(t21, space2);
 Texture2D<float2> GBufferMotion : register(t22, space2);
 SamplerState EnvironmentWrap : register(s3);
 SamplerState FoliageClamp : register(s4);
-uint EnvHash(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; return x ^ (x >> 16); }
+uint EnvHash(uint x) { return HsLowbias32(x); }
 uint EnvCell(float2 p, uint seed) { return EnvHash(asuint((int)p.x) ^ EnvHash(asuint((int)p.y)) ^ seed); }
 float3 EnvDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float3 EnvRNM(float3 n,float3 d) { float3 t=n+float3(0,0,1),u=d*float3(-1,-1,1); return normalize(t*dot(t,u)/max(t.z,0.001)-u); }

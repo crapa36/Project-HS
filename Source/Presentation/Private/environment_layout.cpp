@@ -62,15 +62,6 @@ float ExclusionDistance(const GrassExclusion &solid, Float2 position) noexcept
         std::max(0.0f, std::abs(delta.y * solid.axis.x - delta.x * solid.axis.y) - solid.half.y)};
     return std::sqrt(LengthSquared(outside)) - solid.radius;
 }
-struct SolidExtent { float min_x, max_x, min_z, max_z; };
-constexpr std::array<SolidExtent, kGroundDetailVariantCount> kSolidExtents{{
-    {}, {}, {}, {}, {}, {}, {}, {},
-    {-.50f, .50f, -.48f, .52f}, {-.45f, .45f, -.43f, .43f}, {-.45f, .45f, -.43f, .50f},
-    {-.34f, .34f, -.34f, .34f}, {-.34f, .42f, -.34f, .34f}, {-.97f, .95f, -.54f, 1.62f}, {}, {},
-    {-.26f, .28f, -.24f, .23f}, {-1.36f, 1.22f, -.29f, .37f}, {-.60f, .66f, -.46f, .47f},
-    {-.08f, .10f, -.07f, .09f}, {-.26f, .26f, -.20f, .20f}, {-1.18f, 1.17f, -.62f, .62f},
-    {-.46f, .49f, -.47f, .47f}, {}, {-1.60f, 1.60f, -.21f, .22f}, {-1.15f, 1.15f, -.27f, .29f},
-    {-.16f, .16f, -.15f, .15f}, {-.12f, .12f, -.10f, .10f}}};
 void HashWord(Sha256Stream &digest, std::uint32_t value)
 {
     std::array<std::byte, 4> bytes;
@@ -307,7 +298,7 @@ EnvironmentLayout BuildEnvironmentLayout(
                             0xFFFFFFFFu, RenderMesh::GroundDetail, variant, id,
                             render_data::HasEnvironmentWind(RenderMesh::GroundDetail, variant) ? 0u : id);
         if (variant >= 7u) prop_footprints.emplace_back(position, footprint[variant] * size);
-        if (const auto &solid = kSolidExtents[variant]; solid.max_x > 0.0f)
+        if (const auto &solid = props.solid_extents[variant]; solid.max_x > 0.0f)
         {
             const Float2 axis{std::cos(yaw), -std::sin(yaw)};
             const Float2 offset{.5f * size * (solid.min_x + solid.max_x), .5f * size * (solid.min_z + solid.max_z)};
@@ -338,17 +329,19 @@ EnvironmentLayout BuildEnvironmentLayout(
             if (ContainsArenaPoint(boundary, position, footprint[variant] * size))
                 place_detail(position, variant, key, size, yaw);
         };
-        place_detail({4.95f, 5.8f}, 19u, 0x200013u, 1.0f, 0.0f);
-        // The cart slipped off the verge. The crate rests past its broken wheel.
-        const Float2 cart{1.4f, -5.9f};
-        place_detail(cart, 13u, 0x20000du, 1.0f, 1.39f);
-        place_detail({0.38f, -7.26f}, 10u, 0x20000au, .88f, -1.48f);
-        const Float2 sack{1.05f, -6.06f};
-        const float bed_height = .795f + MeadowGroundHeight(Multiply(cart, 1.0f / landscape_scale)) -
-                                 MeadowGroundHeight(Multiply(sack, 1.0f / landscape_scale));
-        const auto sack_id = ProvenanceId(5) | 0x825000u;
-        add_environment({sack.x, bed_height, sack.y}, 1.78f, {1.35f,.915f,1.29f},
-                        0xFFFFFFFFu, RenderMesh::GroundDetail, 16u, sack_id, sack_id);
+        // The cart slipped off the verge; its bed sack rides on the authored cart placement.
+        if (const auto cart_it = std::ranges::find(props.placements,
+                render_data::GroundDetailVariant("cart_broken"), &EnvironmentProp::variant);
+            cart_it != props.placements.end())
+        {
+            const Float2 cart = cart_it->position;
+            const Float2 sack{1.05f, -6.06f};
+            const float bed_height = .795f + MeadowGroundHeight(Multiply(cart, 1.0f / landscape_scale)) -
+                                     MeadowGroundHeight(Multiply(sack, 1.0f / landscape_scale));
+            const auto sack_id = ProvenanceId(5) | 0x825000u;
+            add_environment({sack.x, bed_height, sack.y}, 1.78f, {1.35f,.915f,1.29f},
+                            0xFFFFFFFFu, RenderMesh::GroundDetail, 16u, sack_id, sack_id);
+        }
         place_detail({.43f, -6.34f}, 1u, 0x825001u, 1.03f, -.93f);
         place_detail({.74f, -6.52f}, 2u, 0x825002u, 1.14f, .69f);
         place_detail({1.00f, -6.96f}, 0u, 0x825003u, .98f, -1.57f);
@@ -357,34 +350,8 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({3.11f, -5.54f}, 2u, 0x825006u, 1.17f, -.82f);
         ground_covers.push_back({{.97f, -6.83f}, Normalize({1.05f, -.87f}), .66f, .71f, .68f});
         ground_covers.push_back({{2.93f, -5.61f}, Normalize({.36f, .14f}), .28f, .65f, .61f});
-        place_detail({3.65f, -6.25f}, 11u, 0x20000bu, .92f, 2.35f);
-        field_prop({4.65f, -3.55f}, -.82f, 14u, 0x500002u, .95f);
-        place_detail({5.45f, -2.65f}, 6u, 0x200006u, .92f, -.95f);
-        field_prop({-4.90f, -2.85f}, -1.26f, 14u, 0x500001u, .88f);
         place_detail({-7.4f, -3.6f}, 7u, 0x500020u, 1.0f, .3f);
-        field_prop({.96f, 8.5f}, -1.16f, 15u, 0x810000u);
-        field_prop({2.22f, 11.7f}, -1.27f, 15u, 0x810001u);
-        field_prop({3.03f, 15.1f}, -1.42f, 14u, 0x810002u);
-        field_prop({.95f, 27.2f}, -1.91f, 14u, 0x810003u);
-        field_prop({-.41f, 30.5f}, -2.03f, 15u, 0x810004u);
-        field_prop({-6.72f, -33.4f}, -1.86f, 14u, 0x810005u);
-        field_prop({-7.45f, -30.25f}, -1.74f, 15u, 0x810006u);
-        field_prop({-9.68f, -17.8f}, -1.53f, 15u, 0x810007u);
-        field_prop({-9.39f, -14.6f}, -1.40f, 14u, 0x810008u);
-        field_prop({3.06f, 20.6f}, -1.68f, 14u, 0x810009u);
-        field_prop({-5.48f, 41.0f}, -1.98f, 14u, 0x81000au);
-        field_prop({-6.30f, -5.93f}, -1.12f, 15u, 0x81000bu);
-        field_prop({8.76f, 7.32f}, -.54f, 14u, 0x81000cu);
-        field_prop({11.66f, 8.66f}, -.37f, 15u, 0x81000du);
-        field_prop({-2.65f, -38.05f}, -2.10f, 15u, 0x81000eu);
-        field_prop({-1.10f, -41.36f}, -1.94f, 14u, 0x81000fu);
-        field_prop({-3.64f, 37.48f}, -2.00f, 15u, 0x810010u);
-        const auto &fork_hearth = render_data::kMeadowForkHearth;
-        place_detail(Multiply({fork_hearth[0], fork_hearth[1]}, landscape_scale), 22u, 0x820000u, 1.05f, .28f);
         place_detail(Multiply({-3.5f, 3.8f}, landscape_scale), 23u, 0x820005u, .88f, -.94f);
-        place_detail({2.55f, -7.15f}, 12u, 0x820007u, .91f, 1.95f);
-        field_prop({7.45f, 2.10f}, -.53f, 14u, 0x820008u, .92f);
-        field_prop({10.55f, 3.75f}, -.47f, 15u, 0x820009u, .98f);
         place_detail({7.84f, .0f}, 23u, 0x82000au, .78f, -2.64f);
         place_detail({8.85f, 7.61f}, 23u, 0x82000bu, 1.04f, -.44f);
         place_detail({-11.86f, 7.47f}, 7u, 0x82000du, 1.75f, .23f);
@@ -434,9 +401,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({26.3f, -25.1f}, -.7f, 5u, 0x822017u, .90f);
         field_prop({21.6f, -24.5f}, .35f, 4u, 0x822018u, 1.10f);
         field_prop({28.1f, -27.1f}, -.8f, 5u, 0x822019u, .75f);
-        const auto &southwest_hearth = render_data::kMeadowSouthwestHearth;
-        field_prop(Multiply({southwest_hearth[0], southwest_hearth[1]}, landscape_scale),
-                   2.93f, 22u, 0x822020u, 1.05f);
         field_prop({-26.5f, -15.8f}, -.8f, 5u, 0x822028u, .90f);
         field_prop({-28.5f, 27.0f}, -.7f, 5u, 0x822037u, .90f);
         field_prop({-32.5f, 38.8f}, -.8f, 5u, 0x822061u, .95f);
@@ -461,33 +425,35 @@ EnvironmentLayout BuildEnvironmentLayout(
         detail_patch({-6.83f, -2.93f}, 0u, 0x82002bu, .87f, .54f);
         detail_patch({-6.55f, -2.50f}, 1u, 0x82002cu, .76f, -1.48f);
         detail_patch({-7.10f, -3.20f}, 2u, 0x82002du, .72f, .30f);
-        const Float2 rock{-7.85f, -4.85f};
-        add_rock(rock, .6f, .46f, 0xFF8A897Du, 1u, ProvenanceId(9) | 0x200u);
-        prop_footprints.emplace_back(rock, .55f);
-        const Float2 tree{-8.8f, -5.8f};
-        add_tree(tree, 0x51554554u, .65f, ProvenanceId(9) | 0x100u);
-        prop_footprints.emplace_back(tree, 1.1f);
-        grass_exclusions.push_back({.center = tree, .radius = .24f});
-        constexpr std::array<Float2, 6> pine_stands{{
-            {-18.0f, 14.0f}, {-24.5f, 3.5f}, {24.0f, 4.0f},
-            {30.5f, 3.5f}, {32.0f, -10.0f}, {-12.0f, -16.0f}}};
-        constexpr std::array<Float2, 6> birch_stands{{
-            {-20.0f, 31.0f}, {25.0f, 31.0f}, {31.0f, -30.0f},
-            {-28.0f, -31.0f}, {35.0f, 20.0f}, {-18.0f, -2.0f}}};
-        const auto add_species_stand = [&](const auto &stands, std::uint32_t species,
-                                           std::uint32_t id_base, std::uint32_t object_base) {
-            for (std::uint32_t index = 0; index < stands.size(); ++index)
+        std::uint32_t pine_index{}, birch_index{};
+        for (const auto &stand : props.stands)
+        {
+            if (stand.kind == EnvironmentStandKind::Tree)
             {
+                add_tree(stand.position, stand.variation, stand.size, ProvenanceId(9) | 0x100u);
+                prop_footprints.emplace_back(stand.position, 1.1f);
+                grass_exclusions.push_back({.center = stand.position, .radius = stand.collision_radius});
+            }
+            else if (stand.kind == EnvironmentStandKind::Rock)
+            {
+                add_rock(stand.position, stand.yaw, stand.size, 0xFF8A897Du, stand.variant, ProvenanceId(9) | 0x200u);
+                prop_footprints.emplace_back(stand.position, .55f);
+            }
+            else
+            {
+                const bool birch = stand.kind == EnvironmentStandKind::Birch;
+                const std::uint32_t index = birch ? birch_index++ : pine_index++;
+                const std::uint32_t id_base = birch ? 0x42495243u : 0x50494E45u;
+                const std::uint32_t object_base = birch ? 0x900u : 0x300u;
+                const std::uint32_t species = birch ? 4u : 3u;
                 const auto hash = render_data::SeededNoiseHash(index + id_base);
                 const auto bounded_hash = hash & 0x7FFFFFFFu;
                 const auto variation = bounded_hash - bounded_hash % 5u + species;
                 const auto size = .92f + EnvironmentUnit(hash + 1u) * .22f;
-                add_tree(stands[index], variation, tree_size(variation, size),
+                add_tree(stand.position, variation, tree_size(variation, size),
                     ProvenanceId(9) | (object_base + index * 0x100u));
             }
-        };
-        add_species_stand(pine_stands, 3u, 0x50494E45u, 0x300u);
-        add_species_stand(birch_stands, 4u, 0x42495243u, 0x900u);
+        }
         // Behind the north bend, small crowns overlap the boundary trunks in the low view.
         struct VistaTree { Float2 local; std::uint32_t variation; float size; };
         constexpr std::array<VistaTree, 9> north_grove{{

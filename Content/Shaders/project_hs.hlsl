@@ -1,5 +1,6 @@
 #include "render_binding_contract.hlsli"
 #include "environment_wind.hlsli"
+#include "shader_random.hlsli"
 
 #include "frame_constants.hlsli"
 
@@ -1055,7 +1056,7 @@ bool HsTreeCutoutCovered(SceneOutput input)
         if (min_visibility <= 0.001) return false;
     }
     if (min_visibility >= 0.999) return true;
-    const float ign = frac(52.9829189 * frac(dot(floor(input.Position.xy), float2(0.06711056, 0.00583715))));
+    const float ign = HsInterleavedGradientNoise(floor(input.Position.xy));
     return min_visibility > ign;
 #endif
 }
@@ -1556,8 +1557,7 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
     }
     // Hash logical texels so camera snaps and physical atlas moves preserve coverage.
     uint hash = asuint(texel.x) * 0x8da6b343u ^ asuint(texel.y) * 0xd8163841u;
-    hash ^= hash >> 16u; hash *= 0x7feb352du;
-    hash ^= hash >> 15u; hash *= 0x846ca68bu; hash ^= hash >> 16u;
+    hash = HsLowbias32(hash);
     if (opacity <= float(hash >> 8u) * (1.0 / 16777216.0)) discard;
     HsShadowCommit(input.Position.xy, level_depth, input.RasterDrawRecordId);
 }
@@ -1785,29 +1785,8 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
             ? HsDecodeSurfaceNormal(ao_sample.yz * 2.0 - 1.0) : closure.normal;
         const float contact = LightingOptions.y > 0.0 ? SceneContactShadow.Load(int3(surface.pixel, 0)) : 1.0;
         const float3 view = normalize(CameraTime.xyz-world);
-        if ((surface.metadata.y & (HsSurfaceFoliageLeaf | HsSurfaceFoliageGrass)) != 0u && closure.transmission_weight == 0.0)
-        {
-            const float greenness = saturate((closure.base_color.g - max(closure.base_color.r, closure.base_color.b) * 0.85) * 4.5);
-            closure.transmission_weight = 0.30 * greenness;
-            closure.transmission_color = float3(0.78, 1.00, 0.46);
-        }
-        if (HsBsdfThinTransmissionWeight(closure) == 0.0)
-        {
-            if (coherent)
-            {
-                const float n_var = min(dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy), 0.18);
-                closure.roughness = sqrt(saturate(closure.roughness * closure.roughness + n_var * 0.35));
-            }
-            const float film = saturate(material.a);
-            if (film > 0.001) HsApplyLiquidFilm(closure, film);
-        }
-        if (model == HsSurfaceModelEnvironment)
-        {
-            // Fold the visible surface's shading normal toward the camera at grazing angles.
-            const float normal_shift = 0.06 - 2.0 * dot(closure.normal, view);
-            if (normal_shift > 0.0 && HsBsdfThinTransmissionWeight(closure) == 0.0)
-                closure.normal = normalize(closure.normal + normal_shift * view);
-        }
+        const float n_var = coherent ? min(dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy), 0.18) : 0.0;
+        HsConditionDeferredClosure(closure, surface.metadata, saturate(material.a), view, n_var);
         const float effective_contact = lerp(contact, 1.0, HsBsdfThinTransmissionWeight(closure) * 0.55);
         float sun_visibility = 0.0;
         if (effective_contact > 0.0)

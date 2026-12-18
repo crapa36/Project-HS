@@ -21,7 +21,7 @@
 namespace hs::content
 {
 
-inline constexpr std::uint32_t kArenaLayoutPayloadAbi = 2;
+inline constexpr std::uint32_t kArenaLayoutPayloadAbi = 3;
 
 struct ArenaLayoutPayload
 {
@@ -88,10 +88,31 @@ inline Json Parse(std::string_view bytes)
 
 inline void ExactKeys(const Json &value)
 {
-    Require(value.is_object() && value.size() == 6, "invalid payload keys");
+    Require(value.is_object() && value.size() == 8, "invalid payload keys");
     for (const auto key : {"abi", "half_extent_bits", "boundary_bits", "obstacles_bits",
-                           "prop_mesh_scale_bits", "props_bits"})
+                           "prop_mesh_scale_bits", "prop_solid_extents_bits", "stands_bits", "props_bits"})
         Require(value.contains(key), "missing payload key");
+}
+
+inline std::uint32_t StandKind(EnvironmentStandKind kind)
+{
+    switch (kind)
+    {
+    case EnvironmentStandKind::Tree: return 0;
+    case EnvironmentStandKind::Rock: return 1;
+    case EnvironmentStandKind::Pine: return 2;
+    case EnvironmentStandKind::Birch: return 3;
+    }
+    Fail("unknown stand kind");
+}
+
+inline EnvironmentStandKind DecodeStandKind(std::uint32_t kind)
+{
+    if (kind == 0) return EnvironmentStandKind::Tree;
+    if (kind == 1) return EnvironmentStandKind::Rock;
+    if (kind == 2) return EnvironmentStandKind::Pine;
+    if (kind == 3) return EnvironmentStandKind::Birch;
+    Fail("unknown stand kind");
 }
 
 inline std::uint32_t ObstacleKind(ArenaObstacleKind kind)
@@ -148,6 +169,26 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
     Json mesh_scale = Json::array();
     for (const auto scale : payload.props.mesh_scale)
         mesh_scale.push_back(FloatBits(scale, "prop mesh scale must be finite"));
+    Json solid_extents = Json::array();
+    for (const auto &extent : payload.props.solid_extents)
+        solid_extents.push_back(Json::array(
+            {FloatBits(extent.min_x, "solid extent min_x must be finite"),
+             FloatBits(extent.max_x, "solid extent max_x must be finite"),
+             FloatBits(extent.min_z, "solid extent min_z must be finite"),
+             FloatBits(extent.max_z, "solid extent max_z must be finite")}));
+    Json stands = Json::array();
+    for (const auto &stand : payload.props.stands)
+    {
+        Require(stand.size > 0.0f && stand.collision_radius > 0.0f,
+                "stand size and collision radius must be positive");
+        stands.push_back(Json::array(
+            {StandKind(stand.kind), FloatBits(stand.position.x, "stand x must be finite"),
+             FloatBits(stand.position.y, "stand z must be finite"),
+             FloatBits(stand.yaw, "stand yaw must be finite"),
+             FloatBits(stand.size, "stand size must be finite"),
+             stand.variant, stand.variation,
+             FloatBits(stand.collision_radius, "stand collision radius must be finite")}));
+    }
     Json props = Json::array();
     for (const auto &prop : payload.props.placements)
         props.push_back(Json::array({prop.variant, FloatBits(prop.position.x, "prop x must be finite"),
@@ -160,6 +201,8 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
                 {"boundary_bits", std::move(boundary)},
                 {"obstacles_bits", std::move(obstacles)},
                 {"prop_mesh_scale_bits", std::move(mesh_scale)},
+                {"prop_solid_extents_bits", std::move(solid_extents)},
+                {"stands_bits", std::move(stands)},
                 {"props_bits", std::move(props)}}
         .dump();
 }
@@ -226,6 +269,45 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
         payload.props.mesh_scale[i] = DecodeFloat(
             Unsigned(mesh_scale.at(i), "prop mesh scale bits must be a bounded unsigned integer"),
             "prop mesh scale must be finite");
+    const auto &solid_extents = root.at("prop_solid_extents_bits");
+    Require(solid_extents.is_array() && solid_extents.size() == payload.props.solid_extents.size(),
+            "prop solid extents must cover every GroundDetail variant");
+    for (std::size_t i = 0; i < solid_extents.size(); ++i)
+    {
+        const auto &entry = solid_extents.at(i);
+        Require(entry.is_array() && entry.size() == 4, "solid extent must have four bit values");
+        payload.props.solid_extents[i] = {
+            DecodeFloat(Unsigned(entry.at(0), "solid extent bits must be a bounded unsigned integer"),
+                        "solid extent min_x must be finite"),
+            DecodeFloat(Unsigned(entry.at(1), "solid extent bits must be a bounded unsigned integer"),
+                        "solid extent max_x must be finite"),
+            DecodeFloat(Unsigned(entry.at(2), "solid extent bits must be a bounded unsigned integer"),
+                        "solid extent min_z must be finite"),
+            DecodeFloat(Unsigned(entry.at(3), "solid extent bits must be a bounded unsigned integer"),
+                        "solid extent max_z must be finite")};
+    }
+    const auto &stands = root.at("stands_bits");
+    Require(stands.is_array(), "stands must be an array");
+    for (const auto &entry : stands)
+    {
+        Require(entry.is_array() && entry.size() == 8,
+                "stand must have kind, position, yaw, size, variant, variation, and radius bit values");
+        const auto value = [&](std::size_t index) {
+            return DecodeFloat(Unsigned(entry.at(index), "stand bits must be a bounded unsigned integer"),
+                               "stand value must be finite");
+        };
+        EnvironmentStand stand{
+            DecodeStandKind(Unsigned(entry.at(0), "stand kind must be a bounded unsigned integer")),
+            {value(1), value(2)},
+            value(3),
+            value(4),
+            Unsigned(entry.at(5), "stand variant must be a bounded unsigned integer"),
+            Unsigned(entry.at(6), "stand variation must be a bounded unsigned integer"),
+            value(7)};
+        Require(stand.size > 0.0f && stand.collision_radius > 0.0f,
+                "stand size and collision radius must be positive");
+        payload.props.stands.push_back(stand);
+    }
     const auto &props = root.at("props_bits");
     Require(props.is_array(), "props must be an array");
     for (const auto &entry : props)

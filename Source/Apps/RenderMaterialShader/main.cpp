@@ -78,7 +78,7 @@ void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_r
         "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/environment_vertex.hlsli", "Content/Shaders/contact_map.hlsli",
         "Content/Shaders/frame_constants.hlsli", "Content/Shaders/frame_constants_fields.hlsli", "Content/Shaders/gpu_scene_abi.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
         "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli",
-        "Content/Shaders/ground_detail_atlas.hlsli"})
+        "Content/Shaders/ground_detail_atlas.hlsli", "Content/Shaders/shader_random.hlsli"})
         if(std::ranges::none_of(spec.inputs,[&](const auto &input) { return input.logical_id==relative; }))
             spec.inputs.push_back(ap::HashInput(relative,source_root/relative));
 }
@@ -233,6 +233,7 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                      "Content/Shaders/decal_surface_abi.hlsli",
                                      "Content/Shaders/surface_layout.hlsli",
                                      "Content/Shaders/surface_metadata.hlsli",
+                                     "Content/Shaders/shader_random.hlsli",
                                      "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli"})
             spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
         hs::shader_content::AddRenderBindingInputs(spec.inputs, source_root);

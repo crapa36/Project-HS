@@ -11,14 +11,11 @@ RWStructuredBuffer<uint> AliveOutput : register(u3);
 RWStructuredBuffer<uint> DeadIndices : register(u4);
 RWByteAddressBuffer ParticleCounters : register(u5);
 #include "terrain_page_abi.hlsli"
+#include "shader_random.hlsli"
 
 uint ParticleHash(uint value)
 {
-    value ^= value >> 16;
-    value *= 0x7feb352d;
-    value ^= value >> 15;
-    value *= 0x846ca68b;
-    return value ^ (value >> 16);
+    return HsLowbias32(value);
 }
 
 float ParticleRandom(uint seed)

@@ -2,6 +2,7 @@
 #include "light_list.hlsli"
 #include "shadow_data.hlsli"
 #include "local_probe_grid.hlsli"
+#include "shader_random.hlsli"
 
 struct VmVolume
 {
@@ -23,7 +24,7 @@ HS_VM_UAVS(HS_VM_HLSL_UAV)
 
 uint VmHash(uint value)
 {
-    value^=value>>16; value*=0x7feb352du; value^=value>>15; value*=0x846ca68bu; return value^(value>>16);
+    return HsLowbias32(value);
 }
 float VmPixelDepth(int2 pixel)
 {

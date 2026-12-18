@@ -23,6 +23,31 @@ float4 HsDeferredEnvironmentSpecular(float3 ambient_specular)
     return float4(ambient_specular,1.0);
 }
 
+void HsConditionDeferredClosure(inout HsSurfaceClosure closure, uint2 metadata, float liquid_film,
+    float3 view, float normal_variance)
+{
+    if ((metadata.y & (HsSurfaceFoliageLeaf | HsSurfaceFoliageGrass)) != 0u && closure.transmission_weight == 0.0)
+    {
+        const float greenness = saturate((closure.base_color.g - max(closure.base_color.r, closure.base_color.b) * 0.85) * 4.5);
+        closure.transmission_weight = 0.30 * greenness;
+        closure.transmission_color = float3(0.78, 1.00, 0.46);
+    }
+    if (HsBsdfThinTransmissionWeight(closure) == 0.0)
+    {
+        if (normal_variance > 0.0)
+            closure.roughness = sqrt(saturate(closure.roughness * closure.roughness + normal_variance * 0.35));
+        if (liquid_film > 0.001)
+            HsApplyLiquidFilm(closure, liquid_film);
+    }
+    if (HsSurfaceModel(metadata) == HsSurfaceModelEnvironment)
+    {
+        // Fold the visible surface's shading normal toward the camera at grazing angles.
+        const float normal_shift = 0.06 - 2.0 * dot(closure.normal, view);
+        if (normal_shift > 0.0 && HsBsdfThinTransmissionWeight(closure) == 0.0)
+            closure.normal = normalize(closure.normal + normal_shift * view);
+    }
+}
+
 #ifdef HS_GENERATED_DEFERRED_MATERIALS
 HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 packed_normal,float4 material,
     uint4 plane0,uint4 plane1,uint2 activePixel)

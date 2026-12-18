@@ -116,6 +116,10 @@ def build_lods():
                 SC.objects[f'{base.name}_lod{level}'].location = base.location
             continue
         for level,ratio in [(1,.50),(2,.20)]:
+            existing=SC.objects.get(f'{base.name}_lod{level}')
+            if existing is not None:
+                existing.location=base.location
+                continue
             ob=base.copy();ob.data=base.data.copy();ob.name=base.name+'_lod'+str(level);SC.collection.objects.link(ob)
             mod=ob.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True;apply_modifier(ob,mod.name)
     # Conservative simple contact proxies, exported in metres at the same pivots.

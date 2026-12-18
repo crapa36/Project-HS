@@ -678,7 +678,8 @@ set(HS_MATERIAL_SURFACE_LIBRARY
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_parameters.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_sidecar.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_layers.hlsli"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_metallic_roughness.hlsli")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_metallic_roughness.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/shader_random.hlsli")
 
 endif()
 
@@ -1215,6 +1216,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_surface.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_metallic_roughness.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_layers.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/shader_random.hlsli"
         ${HS_DEFERRED_MATERIAL_INPUTS} ${HS_DXC_TOOL_INPUTS}
     ARGS --screen-reflections --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
         --build-root "${CMAKE_CURRENT_BINARY_DIR}" --dxc "${HS_DXC}")

@@ -96,21 +96,26 @@ void Produce(std::string_view mode, const fs::path &source_root,
     ap::ActionSpec spec;
     spec.action_id = "game-data." + std::string(mode);
     spec.recipe_id = "project-hs.game-data." + std::string(mode);
-    spec.recipe_version = mode == "simulation-payload" ? 6 :
-                          mode == "presentation-payload" ? 4 :
+    spec.recipe_version = mode == "simulation-payload" ? 7 :
+                          mode == "presentation-payload" ? 5 :
                           mode == "finalize-simulation" ? 3 :
-                          (mode == "finalize-presentation" || mode == "arena-layout") ? 2 : 1;
+                          mode == "arena-layout" ? 3 :
+                          mode == "finalize-presentation" ? 2 : 1;
     spec.namespace_path = "game-data/" + std::string(mode);
     std::string filename;
     std::string logical_id;
     std::string bytes;
     if (mode == "arena-layout")
     {
-        bytes = hs::content::EncodeArenaLayoutPayload(hs::content::LoadArenaLayout());
+        std::vector<fs::path> mesh_inputs;
+        bytes = hs::content::EncodeArenaLayoutPayload(hs::content::LoadArenaLayout(&mesh_inputs));
         filename = "arena_layout.json";
         logical_id = "game-data/arena-layout";
         spec.inputs.push_back({"level/arena", hs::content::GameDataCategoryPath("level"),
                                ap::Sha256Bytes(Bytes(bytes))});
+        for (const auto &mesh_path : mesh_inputs)
+            spec.inputs.push_back({"environment-mesh/" + mesh_path.stem().string(), mesh_path,
+                                   ap::Sha256File(mesh_path)});
     }
     else if (mode == "simulation-payload" || mode == "presentation-payload")
     {

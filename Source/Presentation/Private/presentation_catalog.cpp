@@ -16,7 +16,7 @@ namespace hs
 
 std::uint64_t PresentationCatalogSchemaHash() noexcept
 {
-    return Fnv1a64("project_hs_presentation_catalog_wire_v4");
+    return Fnv1a64("project_hs_presentation_catalog_wire_v5");
 }
 
 std::vector<std::byte> CanonicalPresentationCatalogBytes(const PresentationCatalog &catalog)
@@ -35,6 +35,13 @@ std::vector<std::byte> CanonicalPresentationCatalogBytes(const PresentationCatal
     });
     const auto &props = catalog.environment_props;
     bytes.Sequence(props.mesh_scale, [](CanonicalBytes &output, float scale) { output.Scalar(scale); });
+    bytes.Sequence(props.solid_extents, [](CanonicalBytes &output, const EnvironmentSolidExtent &extent) {
+        output.Fields(extent.min_x, extent.max_x, extent.min_z, extent.max_z);
+    });
+    bytes.Sequence(props.stands, [](CanonicalBytes &output, const EnvironmentStand &stand) {
+        output.Fields(static_cast<std::uint8_t>(stand.kind), stand.position.x, stand.position.y,
+                      stand.yaw, stand.size, stand.variant, stand.variation, stand.collision_radius);
+    });
     bytes.Sequence(props.placements, [](CanonicalBytes &output, const EnvironmentProp &prop) {
         output.Fields(prop.position.x, prop.position.y, prop.yaw, prop.variant, prop.size);
     });
@@ -80,6 +87,28 @@ Result DecodePresentationCatalog(std::span<const std::byte> bytes, PresentationC
         {
             scale = in.Scalar<float>();
             if (!std::isfinite(scale) || scale <= 0.0f) throw std::runtime_error("Invalid prop mesh scale.");
+        }
+        if (in.Count() != props.solid_extents.size()) throw std::runtime_error("Presentation solid extent count mismatch.");
+        for (auto &extent : props.solid_extents)
+        {
+            in.Fields(extent.min_x, extent.max_x, extent.min_z, extent.max_z);
+            if (!std::isfinite(extent.min_x) || !std::isfinite(extent.max_x) ||
+                !std::isfinite(extent.min_z) || !std::isfinite(extent.max_z) ||
+                extent.min_x > extent.max_x || extent.min_z > extent.max_z)
+                throw std::runtime_error("Invalid prop solid extent.");
+        }
+        props.stands.resize(in.Count(29));
+        for (auto &stand : props.stands)
+        {
+            std::uint8_t kind{};
+            in.Fields(kind, stand.position.x, stand.position.y, stand.yaw, stand.size,
+                      stand.variant, stand.variation, stand.collision_radius);
+            if (kind > static_cast<std::uint8_t>(EnvironmentStandKind::Birch) ||
+                !std::isfinite(stand.position.x) || !std::isfinite(stand.position.y) ||
+                !std::isfinite(stand.yaw) || !std::isfinite(stand.size) || stand.size <= 0.0f ||
+                !std::isfinite(stand.collision_radius) || stand.collision_radius <= 0.0f)
+                throw std::runtime_error("Invalid environment stand.");
+            stand.kind = static_cast<EnvironmentStandKind>(kind);
         }
         props.placements.resize(in.Count(20));
         for (auto &prop : props.placements)

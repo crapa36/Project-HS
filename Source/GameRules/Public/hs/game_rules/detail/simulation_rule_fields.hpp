@@ -41,10 +41,7 @@ void VisitSimulationRuleFields(const SkillDefinition &value, Visitor &&visit)
     visit("projectile_count", value.projectile_count);
     visit("pierce_count", value.pierce_count);
     visit("handler", value.handler);
-    visit("damage_multiplier", value.damage_multiplier);
     visit("fan_angle_degrees", value.fan_angle_degrees);
-    visit("damage_multiplier_per_arrow", value.damage_multiplier_per_arrow);
-    visit("pierce_per_arrow", value.pierce_per_arrow);
     visit("maximum_hits_per_target", value.maximum_hits_per_target);
     visit("maximum_charge_time_ticks", value.maximum_charge_time_ticks);
     visit("minimum_damage_multiplier", value.minimum_damage_multiplier);
@@ -56,12 +53,8 @@ void VisitSimulationRuleFields(const SkillDefinition &value, Visitor &&visit)
     visit("movement_speed_multiplier_while_charging", value.movement_speed_multiplier_while_charging);
     visit("pierce_damage_decay_fraction", value.pierce_damage_decay_fraction);
     visit("minimum_damage_fraction", value.minimum_damage_fraction);
-    visit("explosion_damage_multiplier", value.explosion_damage_multiplier);
-    visit("explosion_radius", value.explosion_radius);
     visit("initial_range", value.initial_range);
     visit("ricochet_search_radius", value.ricochet_search_radius);
-    visit("maximum_ricochets", value.maximum_ricochets);
-    visit("target_range", value.target_range);
     visit("activation_delay_ticks", value.activation_delay_ticks);
     visit("tick_interval_ticks", value.tick_interval_ticks);
     visit("total_damage_ticks", value.total_damage_ticks);
@@ -73,7 +66,6 @@ void VisitSimulationRuleFields(const SkillDefinition &value, Visitor &&visit)
     visit("slow_duration_ticks", value.slow_duration_ticks);
     visit("forced_move_distance", value.forced_move_distance);
     visit("forced_move_duration_ticks", value.forced_move_duration_ticks);
-    visit("projectile_range", value.projectile_range);
     visit("starting_level", value.starting_level);
     visit("maximum_level", value.maximum_level);
     visit("selected_upgrades_per_session", value.selected_upgrades_per_session);

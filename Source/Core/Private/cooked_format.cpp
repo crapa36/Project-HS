@@ -10,18 +10,13 @@ namespace hs
 
 std::uint64_t Fnv1a64(std::span<const std::byte> bytes) noexcept
 {
-    std::uint64_t hash = 14695981039346656037ull;
+    std::uint64_t hash = kFnv1a64Offset;
     for (const auto byte : bytes)
     {
         hash ^= std::to_integer<std::uint8_t>(byte);
-        hash *= 1099511628211ull;
+        hash *= kFnv1a64Prime;
     }
     return hash;
-}
-
-std::uint64_t Fnv1a64(std::string_view text) noexcept
-{
-    return Fnv1a64(std::as_bytes(std::span(text.data(), text.size())));
 }
 
 std::uint32_t Crc32(std::span<const std::byte> bytes) noexcept

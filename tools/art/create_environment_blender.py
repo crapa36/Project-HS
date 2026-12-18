@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from environment_tables import BLADE_SWATCHES, BLADE_V_HALF, ROCK_RADII, painted_swatch
-from environment_mesh_source import group_lods, index_mesh, read_mesh, write_mesh
+from environment_mesh_source import group_lods, index_mesh, write_mesh
 from mathutils import Vector
 ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'ContentSource/Models/Environment'
@@ -442,6 +442,11 @@ def build_rock(variant):
     bpy.context.view_layer.objects.active=obj
     obj.select_set(True);bpy.ops.object.mode_set(mode='EDIT');bpy.ops.mesh.select_all(action='SELECT');bpy.ops.uv.smart_project(island_margin=.015);bpy.ops.object.mode_set(mode='OBJECT')
     ASSETS.append(obj);obj.location=(variant*3,-9,0);obj.select_set(False)
+    for level,ratio in [(1,.50),(2,.20)]:
+        lod=obj.copy();lod.data=obj.data.copy();lod.name=f'{obj.name}_lod{level}';bpy.context.scene.collection.objects.link(lod)
+        mod=lod.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True
+        bpy.context.view_layer.objects.active=lod;lod.select_set(True);bpy.ops.object.modifier_apply(modifier=mod.name);lod.select_set(False)
+        lod.hide_set(True);ASSETS.append(lod)
 
 def export(replace_only=False):
     stats=[];records=[]
@@ -456,8 +461,7 @@ def export(replace_only=False):
         records.append(index_mesh({'name':obj.name,'vertices':vertices}))
         stats.append({'name':obj.name,'triangles':len(vertices)//3,'bounds_blender_m':[list(min(v.co[i] for v in mesh.vertices) for i in range(3)),list(max(v.co[i] for v in mesh.vertices) for i in range(3))],'species':obj.get('species','')})
     for name,lods in group_lods(records).items():
-        # Rocks get their LODs from bake_environment_blender.py and keep the current ones until then.
-        write_mesh(name,lods+read_mesh(name)[len(lods):])
+        write_mesh(name,lods)
     OUT.mkdir(parents=True,exist_ok=True)
     print(json.dumps(stats))
     manifest_path=OUT/'asset_manifest.json'

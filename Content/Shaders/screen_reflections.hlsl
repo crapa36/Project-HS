@@ -8,6 +8,7 @@ cbuffer FrameConstants : register(b0)
     HS_FRAME_CONSTANTS_MATERIAL
 };
 #include "screen_reflections_abi.hlsli"
+#include "shader_random.hlsli"
 
 #include "material_parameters.hlsli"
 #include "material_sidecar.hlsli"
@@ -86,7 +87,7 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
 }
 float SsrRandom(uint2 pixel, uint sample, uint dimension)
 {
-    const float ign = frac(52.9829189 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
+    const float ign = HsInterleavedGradientNoise(float2(pixel));
     // Advance by the per-frame sample count so frames never reuse indices; the
     // floor of 2 keeps the established 1- and 2-sample sequences.
     const float r2 = frac(ign + float(SsrFrameInfo.y * max(SsrBudget.x, 2u) + sample) * (dimension == 0u ? 0.7548776662 : (dimension == 1u ? 0.5698402910 : 0.4301597090)));
@@ -118,14 +119,14 @@ struct SsrGuide
     bool valid;
     HsSurfaceClosure closure; // Decoded once by SsrLoadGuide.
 };
-HsSurfaceClosure SsrLoadClosure(SsrGuide g)
+HsSurfaceClosure SsrLoadClosure(SsrGuide g, float3 view)
 {
     const int3 pixel = int3(g.pixel, 0);
     const float4 material = GBufferMaterial.Load(pixel);
     HsSurfaceClosure closure = HsReflectionLoadClosure(uint2(g.pixel), g.metadata,
         GBufferBase.Load(pixel), GBufferNormal.Load(pixel).xy, material);
-    if (material.a > 0.001 && !closure.unlit && HsBsdfThinTransmissionWeight(closure) <= 0.0)
-        HsApplyLiquidFilm(closure, saturate(material.a));
+    if (!closure.unlit)
+        HsConditionDeferredClosure(closure, g.metadata, saturate(material.a), view, 0.0);
     return closure;
 }
 // Depth/metadata/model validity only; SsrFinishGuide decodes the closure.
@@ -148,9 +149,9 @@ void SsrFinishGuide(inout SsrGuide g)
 {
     if (g.valid)
     {
-        g.closure = SsrLoadClosure(g);
         g.relative = SsrRelativePosition(g.pixel, g.depth);
         g.view_depth = mul(float4(g.relative, 0.0), SsrWorldToView).z;
+        g.closure = SsrLoadClosure(g, normalize(-g.relative));
         g.normal = normalize(g.closure.normal);
         g.roughness = SsrReflectionRoughness(g.closure);
         g.valid = !g.closure.unlit && all(isfinite(g.relative)) && g.view_depth > 0.0;
@@ -387,7 +388,8 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
         all(previousUv >= 0.0) && all(previousUv < 1.0))
     {
         // Keep full precision on the current side of the compatibility thresholds.
-        const HsSurfaceClosure closure = SsrLoadClosure(g);
+        const float3 relative = SsrRelativePosition(g.pixel, SurfaceDepth.Load(int3(g.pixel, 0)));
+        const HsSurfaceClosure closure = SsrLoadClosure(g, normalize(-relative));
         g.normal = normalize(closure.normal);
         g.roughness = SsrReflectionRoughness(closure);
         const uint packedMetadata = selected.z;

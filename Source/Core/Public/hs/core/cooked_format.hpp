@@ -82,8 +82,24 @@ struct CookedHeader
 
 static_assert(sizeof(CookedHeader) == 40);
 
+inline constexpr std::uint64_t kFnv1a64Offset = 14695981039346656037ull;
+inline constexpr std::uint64_t kFnv1a64Prime = 1099511628211ull;
+
+[[nodiscard]] constexpr std::uint64_t Fnv1a64Append(std::uint64_t hash, std::string_view text) noexcept
+{
+    for (const auto character : text)
+    {
+        hash ^= static_cast<std::uint8_t>(character);
+        hash *= kFnv1a64Prime;
+    }
+    return hash;
+}
+
 [[nodiscard]] std::uint64_t Fnv1a64(std::span<const std::byte> bytes) noexcept;
-[[nodiscard]] std::uint64_t Fnv1a64(std::string_view text) noexcept;
+[[nodiscard]] constexpr std::uint64_t Fnv1a64(std::string_view text) noexcept
+{
+    return Fnv1a64Append(kFnv1a64Offset, text);
+}
 [[nodiscard]] std::uint32_t Crc32(std::span<const std::byte> bytes) noexcept;
 [[nodiscard]] AssetId MakeAssetId(std::string_view normalized) noexcept;
 [[nodiscard]] Result ReadCookedHeader(const std::filesystem::path &path,

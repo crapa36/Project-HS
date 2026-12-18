@@ -4,6 +4,7 @@
 #include "surface_metadata.hlsli"
 
 #include "subsurface_abi.hlsli"
+#include "shader_random.hlsli"
 
 struct SssGuide
 {
@@ -86,7 +87,7 @@ float3 SssDiffuse(int2 pixel,SssGuide center,float4 center_ray,float3 center_dif
     const uint max_half_samples=clamp(SssQualityOptions.x,2u,8u);
     const int extent=vertical ? int(SssRenderSize.y) : int(SssRenderSize.x);
     // Channel-independent: per-pixel jitter hash and slab falloff reciprocal.
-    const float pixel_jitter=frac(52.9829189*frac(dot(float2(pixel),float2(0.06711056,0.00583715))))-0.5;
+    const float pixel_jitter=HsInterleavedGradientNoise(float2(pixel))-0.5;
     const float inverse_thickness=1.0/profile.thickness_m;
     float3 result=center_diffuse;
     if(pixel_m<=0.0) return result;

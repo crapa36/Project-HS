@@ -33,6 +33,30 @@ struct EnvironmentProp
     float size{};
 };
 
+struct EnvironmentSolidExtent
+{
+    float min_x{}, max_x{}, min_z{}, max_z{};
+};
+
+enum class EnvironmentStandKind : std::uint8_t
+{
+    Tree,
+    Rock,
+    Pine,
+    Birch,
+};
+
+struct EnvironmentStand
+{
+    EnvironmentStandKind kind{};
+    Float2 position{};
+    float yaw{};
+    float size{};
+    std::uint32_t variant{};
+    std::uint32_t variation{};
+    float collision_radius{};
+};
+
 struct EnvironmentProps
 {
     std::array<float, kGroundDetailVariantCount> mesh_scale = [] {
@@ -40,6 +64,8 @@ struct EnvironmentProps
         unit.fill(1.0f);
         return unit;
     }();
+    std::array<EnvironmentSolidExtent, kGroundDetailVariantCount> solid_extents{};
+    std::vector<EnvironmentStand> stands;
     std::vector<EnvironmentProp> placements;
 };
 

@@ -26,7 +26,7 @@ constexpr std::uint32_t kMagic = 0x4d455348;
 // Little-endian .hsmesh source (tools/art/environment_mesh_source.py): char[4] "HSMS",
 // uint32 version, LOD count, (vertex count, index count) per LOD; then per LOD its
 // 13-float32 vertex records and uint32 indices.
-constexpr std::uint32_t kSourceMagic = 0x534d5348, kSourceVersion = 2, kLodCount = 3;
+constexpr std::uint32_t kSourceMagic = 0x534d5348, kSourceVersion = 2, kLodCount = render_data::kEnvironmentGeometryLodCount;
 struct CanopyGrid
 {
     static constexpr int side = 24;

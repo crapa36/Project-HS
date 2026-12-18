@@ -1,4 +1,5 @@
 #include <hs/render_data/render_snapshot_storage.hpp>
+#include <hs/core/cooked_format.hpp>
 #include <hs/render_data/material_schema.hpp>
 
 #include <bit>
@@ -21,19 +22,12 @@ std::size_t RenderSceneInstanceKeyHash::operator()(
 
 namespace
 {
-constexpr std::uint64_t kFnvOffset = 14695981039346656037ull;
-constexpr std::uint64_t kFnvPrime = 1099511628211ull;
-
 template <typename... Parts>
 constexpr AssetId ProductAssetId(const Parts &...parts) noexcept
 {
-    auto hash = kFnvOffset;
+    auto hash = kFnv1a64Offset;
     for (const std::string_view part : {std::string_view(parts)...})
-        for (const auto character : part)
-        {
-            hash ^= static_cast<std::uint8_t>(character);
-            hash *= kFnvPrime;
-        }
+        hash = Fnv1a64Append(hash, part);
     return {hash};
 }
 
@@ -68,7 +62,7 @@ constexpr auto kEnvironmentMaterialAssets = [] {
 void HashByte(std::uint64_t &hash, std::uint8_t value) noexcept
 {
     hash ^= value;
-    hash *= kFnvPrime;
+    hash *= kFnv1a64Prime;
 }
 
 template <typename T>
@@ -132,19 +126,19 @@ RenderInstance::Revisions DeriveRenderInstanceRevisions(
 {
     RenderInstance::Revisions revisions;
     revisions.pose = DeriveNamedAnimationPoseRevision(instance);
-    revisions.transform = kFnvOffset;
+    revisions.transform = kFnv1a64Offset;
     for (const auto value : {instance.position.x, instance.position.y, instance.position.z,
                              instance.yaw, instance.scale.x, instance.scale.y,
                              instance.scale.z, instance.surface_slope.x,
                              instance.surface_slope.y})
         HashFloat(revisions.transform, value);
 
-    revisions.material = kFnvOffset;
+    revisions.material = kFnv1a64Offset;
     HashUnsigned(revisions.material, instance.material_id.value);
     HashUnsigned(revisions.material, instance.color_rgba);
     HashUnsigned(revisions.material, instance.status_visual_mask);
 
-    revisions.content = kFnvOffset;
+    revisions.content = kFnv1a64Offset;
     HashUnsigned(revisions.content, instance.asset_id.value);
     HashUnsigned(revisions.content, static_cast<std::uint8_t>(instance.mesh));
     HashUnsigned(revisions.content, instance.environment_seed);
@@ -155,7 +149,7 @@ RenderInstance::Revisions DeriveRenderInstanceRevisions(
 
 std::uint64_t DeriveAnimationPoseRevision(const AnimationPoseRef &pose) noexcept
 {
-    auto revision = kFnvOffset;
+    auto revision = kFnv1a64Offset;
     HashUnsigned(revision, static_cast<std::uint8_t>(pose.clip));
     HashFloat(revision, pose.normalized_time);
     HashFloat(revision, pose.playback_rate);
@@ -173,7 +167,7 @@ std::uint64_t DeriveAnimationPoseRevision(const AnimationPoseRef &pose) noexcept
 std::uint64_t DeriveNamedAnimationPoseRevision(const RenderInstance &instance) noexcept
 {
     if (instance.animation_clip_id.value == 0) return 0;
-    auto revision = kFnvOffset;
+    auto revision = kFnv1a64Offset;
     HashUnsigned(revision, instance.animation_clip_id.value);
     HashUnsigned(revision, std::bit_cast<std::uint64_t>(instance.animation_time_seconds));
     HashFloat(revision, instance.animation_playback_rate);

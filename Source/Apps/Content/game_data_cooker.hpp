@@ -6,8 +6,10 @@
 #include <hs/game_rules/simulation_rules.hpp>
 #include <hs/presentation/presentation_catalog.hpp>
 
+#include <filesystem>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace hs::content
 {
@@ -38,8 +40,8 @@ void RequirePositive(Number value, std::string_view file, std::string_view path)
 ContentSources LoadAndValidateGameDataDocuments();
 ContentSources LoadScopedGameDataSources(bool is_simulation, std::vector<asset_pipeline::Input> &inputs);
 hs::PresentationCamera ReadPresentationCamera(const ContentSources &sources);
-ArenaLayoutPayload BuildArenaLayout(const Json &level);
-ArenaLayoutPayload LoadArenaLayout();
+ArenaLayoutPayload BuildArenaLayout(const Json &level, std::vector<std::filesystem::path> *mesh_inputs = nullptr);
+ArenaLayoutPayload LoadArenaLayout(std::vector<std::filesystem::path> *mesh_inputs = nullptr);
 hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera,
                                          const ArenaLayoutPayload &layout);
 hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera,

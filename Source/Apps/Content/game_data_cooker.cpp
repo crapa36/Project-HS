@@ -1,12 +1,14 @@
 #include "game_data_parameters.hpp"
 #include "game_data_numbers.hpp"
 #include "arena_layout_payload.hpp"
+#include "content_paths.hpp"
 #include <hs/render_data/material_schema.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <initializer_list>
 #include <stdexcept>
@@ -212,9 +214,60 @@ void RequireIdAndLogic(const Json &entry, std::string_view file, const std::stri
         ThrowValidationError(file, path, "authored ID or logic order does not match the cooked ABI");
 }
 
+hs::EnvironmentSolidExtent ReadGroundDetailSolidExtent(std::string_view name, std::uint32_t variant,
+    std::vector<std::filesystem::path> *mesh_inputs)
+{
+    const auto path = paths::SourceRoot() / "ContentSource/Models/Environment/Meshes" /
+        (std::string(name) + ".hsmesh");
+    std::ifstream stream(path, std::ios::binary);
+    std::array<std::uint32_t, 3> header{};
+    stream.read(reinterpret_cast<char *>(header.data()), sizeof(header));
+    constexpr std::uint32_t kSourceMagic = 0x534d5348u, kSourceVersion = 2u;
+    if (!stream || header[0] != kSourceMagic || header[1] != kSourceVersion ||
+        header[2] != render_data::kEnvironmentGeometryLodCount)
+        ThrowValidationError("level", "$/entries/0/arena/props",
+            "invalid environment mesh source '" + std::string(name) + "'");
+    std::array<std::array<std::uint32_t, 2>, render_data::kEnvironmentGeometryLodCount> counts{};
+    stream.read(reinterpret_cast<char *>(counts.data()), sizeof(counts));
+    const auto vertex_count = counts[0][0];
+    if (!stream || vertex_count == 0)
+        ThrowValidationError("level", "$/entries/0/arena/props",
+            "empty environment mesh source '" + std::string(name) + "'");
+    std::vector<float> vertices(static_cast<std::size_t>(vertex_count) * 13u);
+    stream.read(reinterpret_cast<char *>(vertices.data()),
+        static_cast<std::streamsize>(vertices.size() * sizeof(float)));
+    if (!stream)
+        ThrowValidationError("level", "$/entries/0/arena/props",
+            "truncated environment mesh source '" + std::string(name) + "'");
+    float max_y = -std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < vertex_count; ++i)
+        max_y = std::max(max_y, vertices[i * 13u + 1u]);
+    const bool foot_only = max_y > 2.0f;
+    const bool stump_body = variant == render_data::GroundDetailVariant("stump_roots");
+    float min_x = std::numeric_limits<float>::infinity(), max_x = -std::numeric_limits<float>::infinity();
+    float min_z = std::numeric_limits<float>::infinity(), max_z = -std::numeric_limits<float>::infinity();
+    for (std::size_t i = 0; i < vertex_count; ++i)
+    {
+        const float x = vertices[i * 13u + 0u];
+        const float y = vertices[i * 13u + 1u];
+        const float z = vertices[i * 13u + 2u];
+        if ((foot_only && y > 0.15f) || (stump_body && y < 0.12f)) continue;
+        min_x = std::min(min_x, x);
+        max_x = std::max(max_x, x);
+        min_z = std::min(min_z, z);
+        max_z = std::max(max_z, z);
+    }
+    if (!std::isfinite(min_x) || !std::isfinite(max_x) || !std::isfinite(min_z) || !std::isfinite(max_z) ||
+        min_x > max_x || min_z > max_z)
+        ThrowValidationError("level", "$/entries/0/arena/props",
+            "unbounded solid extent for '" + std::string(name) + "'");
+    if (mesh_inputs) mesh_inputs->push_back(path);
+    return {min_x, max_x, min_z, max_z};
+}
+
 } // namespace
 
-ArenaLayoutPayload BuildArenaLayout(const Json &level)
+ArenaLayoutPayload BuildArenaLayout(const Json &level, std::vector<std::filesystem::path> *mesh_inputs)
 {
     ArenaLayoutPayload layout{};
     const auto &arena = level["arena"];
@@ -270,11 +323,45 @@ ArenaLayoutPayload BuildArenaLayout(const Json &level)
         ArenaObstacle2D obstacle{};
         if (kind == "tree") obstacle.kind = ArenaObstacleKind::Tree;
         else if (kind == "rock") obstacle.kind = ArenaObstacleKind::Rock;
-        else if (kind == "prop") obstacle.kind = ArenaObstacleKind::Prop;
         else ThrowValidationError("level", path + "/kind", "unknown obstacle kind");
         obstacle.center = point(obstacles[i], path, "center_m");
         obstacle.radius = RequiredFloat(obstacles[i], "level", path, "radius_m");
         add_obstacle(obstacle, path);
+    }
+
+    const auto &stands = RequireArray(arena, "level", "$/entries/0/arena", "stands");
+    for (std::size_t i = 0; i < stands.size(); ++i)
+    {
+        const auto path = "$/entries/0/arena/stands/" + std::to_string(i);
+        const auto &stand_json = stands[i];
+        const auto kind = RequireString(stand_json, "level", path, "kind");
+        EnvironmentStand stand{};
+        if (kind == "tree") stand.kind = EnvironmentStandKind::Tree;
+        else if (kind == "rock") stand.kind = EnvironmentStandKind::Rock;
+        else if (kind == "pine") stand.kind = EnvironmentStandKind::Pine;
+        else if (kind == "birch") stand.kind = EnvironmentStandKind::Birch;
+        else ThrowValidationError("level", path + "/kind", "unknown stand kind");
+        stand.position = point(stand_json, path, "position_m");
+        stand.yaw = stand_json.contains("yaw_rad")
+            ? RequiredFloat(stand_json, "level", path, "yaw_rad") : 0.0f;
+        stand.size = stand_json.contains("size")
+            ? RequiredFloat(stand_json, "level", path, "size") : 1.0f;
+        if (stand.size <= 0.0f) ThrowValidationError("level", path + "/size", "size must be positive");
+        stand.variant = stand_json.contains("variant")
+            ? CheckedInteger<std::uint32_t>(RequireInteger(stand_json, "level", path, "variant"),
+                "level", path + "/variant") : 0u;
+        stand.variation = stand_json.contains("variation")
+            ? CheckedInteger<std::uint32_t>(RequireInteger(stand_json, "level", path, "variation"),
+                "level", path + "/variation") : 0u;
+        const auto &disc = RequireArray(stand_json, "level", path, "collision_m");
+        if (disc.size() != 3 || !disc[2].is_number())
+            ThrowValidationError("level", path + "/collision_m", "disc requires x, z and radius");
+        const Float2 center{
+            CoordinateFloat(disc[0], "level", path + "/collision_m/0"),
+            CoordinateFloat(disc[1], "level", path + "/collision_m/1")};
+        stand.collision_radius = CheckedFloatValue(disc[2].get<double>(), "level", path + "/collision_m/2");
+        add_obstacle({ArenaObstacleKind::Prop, center, stand.collision_radius}, path + "/collision_m");
+        layout.props.stands.push_back(stand);
     }
 
     const auto ground_detail_variant = [](const std::string &name, const std::string &path) {
@@ -317,6 +404,15 @@ ArenaLayoutPayload BuildArenaLayout(const Json &level)
                           CheckedFloatValue(discs[disc][2].get<double>(), "level", disc_path + "/2")},
                          disc_path);
         }
+    }
+    constexpr std::array<std::string_view, 15> kSolidPropVariants{
+        "stump_roots", "crate_intact", "crate_broken", "barrel_intact", "barrel_broken",
+        "cart_broken", "sack_tied", "fallen_log", "rock_mossy", "waypost",
+        "wicker_basket", "haystack", "spent_fire", "log_fresh", "log_rotten"};
+    for (const auto name : kSolidPropVariants)
+    {
+        const auto variant = ground_detail_variant(std::string(name), "$/entries/0/arena/props");
+        layout.props.solid_extents[variant] = ReadGroundDetailSolidExtent(name, variant, mesh_inputs);
     }
     return layout;
 }
@@ -556,15 +652,15 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
         s.selected_upgrades_per_session = upgrades_per_skill;
         const auto n = [&](std::string_view key) { return Number(skill_parameters[index], "skills", path, key); };
         const auto ticks = [&](std::string_view key) { return ToTicks(n(key), "skills", path + "/parameters/" + std::string(key)); };
-        if (index == 0) { s.damage_coefficient = n("damage_multiplier"); s.damage_multiplier = s.damage_coefficient; s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); if (Integer<std::uint8_t>(skill_parameters[index], "skills", path, "starting_level") != acquisition_level || Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_level") != maximum_level || Integer<std::uint8_t>(skill_parameters[index], "skills", path, "selected_upgrades_per_session") != upgrades_per_skill) ThrowValidationError("skills", path + "/parameters", "basic attack level limits must match the skills-wide values"); }
-        if (index == 1) { s.cooldown_ticks = ticks("cooldown"); s.damage_coefficient = n("damage_multiplier"); s.damage_multiplier = s.damage_coefficient; s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); s.pierce_damage_decay_fraction = n("damage_decay_per_pierce"); s.minimum_damage_fraction = n("minimum_damage_fraction"); s.maximum_hits_per_target = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_hits_per_target"); }
-        if (index == 2) { s.cooldown_ticks = ticks("cooldown"); s.fan_angle_degrees = n("fan_angle"); s.projectile_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "projectile_count"); s.damage_coefficient = n("damage_multiplier_per_arrow"); s.damage_multiplier_per_arrow = s.damage_coefficient; s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_per_arrow = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce_per_arrow"); s.pierce_count = s.pierce_per_arrow; s.maximum_hits_per_target = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_hits_per_target"); }
+        if (index == 0) { s.damage_coefficient = n("damage_multiplier"); s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); if (Integer<std::uint8_t>(skill_parameters[index], "skills", path, "starting_level") != acquisition_level || Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_level") != maximum_level || Integer<std::uint8_t>(skill_parameters[index], "skills", path, "selected_upgrades_per_session") != upgrades_per_skill) ThrowValidationError("skills", path + "/parameters", "basic attack level limits must match the skills-wide values"); }
+        if (index == 1) { s.cooldown_ticks = ticks("cooldown"); s.damage_coefficient = n("damage_multiplier"); s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); s.pierce_damage_decay_fraction = n("damage_decay_per_pierce"); s.minimum_damage_fraction = n("minimum_damage_fraction"); s.maximum_hits_per_target = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_hits_per_target"); }
+        if (index == 2) { s.cooldown_ticks = ticks("cooldown"); s.fan_angle_degrees = n("fan_angle"); s.projectile_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "projectile_count"); s.damage_coefficient = n("damage_multiplier_per_arrow"); s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce_per_arrow"); s.maximum_hits_per_target = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_hits_per_target"); }
         if (index == 3) { s.maximum_charge_time_ticks = ticks("maximum_charge_time"); s.duration_ticks = s.maximum_charge_time_ticks; s.minimum_damage_multiplier = n("minimum_damage_multiplier"); s.maximum_damage_multiplier = n("maximum_damage_multiplier"); s.damage_coefficient = s.maximum_damage_multiplier; s.minimum_range = n("minimum_range"); s.maximum_range = n("maximum_range"); s.range = s.maximum_range; s.minimum_collision_radius = n("minimum_collision_radius"); s.maximum_collision_radius = n("maximum_collision_radius"); s.collision_radius = s.maximum_collision_radius; s.projectile_speed = n("projectile_speed"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); s.movement_speed_multiplier_while_charging = n("movement_speed_multiplier_while_charging"); s.cooldown_ticks = ticks("cooldown"); }
-        if (index == 4) { s.cooldown_ticks = ticks("cooldown"); s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.explosion_radius = n("explosion_radius"); s.area_radius = s.explosion_radius; s.explosion_damage_multiplier = n("explosion_damage_multiplier"); s.damage_coefficient = s.explosion_damage_multiplier; }
-        if (index == 5) { s.cooldown_ticks = ticks("cooldown"); s.damage_coefficient = n("damage_multiplier"); s.damage_multiplier = s.damage_coefficient; s.projectile_speed = n("projectile_speed"); s.collision_radius = n("collision_radius"); s.initial_range = n("initial_range"); s.range = s.initial_range; s.ricochet_search_radius = n("ricochet_search_radius"); s.area_radius = s.ricochet_search_radius; s.maximum_ricochets = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_ricochets"); s.pierce_count = s.maximum_ricochets; }
-        if (index == 6) { s.target_range = n("target_range"); s.range = s.target_range; s.cooldown_ticks = ticks("cooldown"); s.activation_delay_ticks = ticks("activation_delay"); s.area_radius = n("radius"); s.duration_ticks = ticks("duration"); s.tick_interval_ticks = ToAreaTickInterval(n("tick_interval"), "skills", path + "/parameters/tick_interval"); s.damage_coefficient = n("damage_multiplier_per_tick"); s.total_damage_ticks = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "total_damage_ticks"); }
-        if (index == 7) { s.forward_roll_distance = n("forward_roll_distance"); s.range = s.forward_roll_distance; s.forward_roll_duration_ticks = ticks("forward_roll_duration"); s.cooldown_ticks = ticks("cooldown"); s.activation_delay_ticks = ticks("activation_delay"); s.active_duration_ticks = ticks("active_duration"); s.duration_ticks = s.active_duration_ticks; s.detection_radius = n("detection_radius"); s.explosion_radius = n("explosion_radius"); s.area_radius = s.explosion_radius; s.damage_coefficient = n("damage_multiplier"); s.slow_fraction = n("slow_fraction"); s.slow_duration_ticks = ticks("slow_duration"); }
-        if (index == 8) { s.forced_move_duration_ticks = ticks("forced_move_duration"); s.duration_ticks = s.forced_move_duration_ticks; s.forced_move_distance = n("forced_move_distance"); s.damage_coefficient = n("damage_multiplier"); s.damage_multiplier = s.damage_coefficient; s.cooldown_ticks = ticks("cooldown"); s.projectile_speed = n("projectile_speed"); s.collision_radius = n("collision_radius"); s.projectile_range = n("projectile_range"); s.range = s.projectile_range; s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); }
+        if (index == 4) { s.cooldown_ticks = ticks("cooldown"); s.projectile_speed = n("projectile_speed"); s.range = n("range"); s.collision_radius = n("collision_radius"); s.area_radius = n("explosion_radius"); s.damage_coefficient = n("explosion_damage_multiplier"); }
+        if (index == 5) { s.cooldown_ticks = ticks("cooldown"); s.damage_coefficient = n("damage_multiplier"); s.projectile_speed = n("projectile_speed"); s.collision_radius = n("collision_radius"); s.initial_range = n("initial_range"); s.range = s.initial_range; s.ricochet_search_radius = n("ricochet_search_radius"); s.area_radius = s.ricochet_search_radius; s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "maximum_ricochets"); }
+        if (index == 6) { s.range = n("target_range"); s.cooldown_ticks = ticks("cooldown"); s.activation_delay_ticks = ticks("activation_delay"); s.area_radius = n("radius"); s.duration_ticks = ticks("duration"); s.tick_interval_ticks = ToAreaTickInterval(n("tick_interval"), "skills", path + "/parameters/tick_interval"); s.damage_coefficient = n("damage_multiplier_per_tick"); s.total_damage_ticks = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "total_damage_ticks"); }
+        if (index == 7) { s.forward_roll_distance = n("forward_roll_distance"); s.range = s.forward_roll_distance; s.forward_roll_duration_ticks = ticks("forward_roll_duration"); s.cooldown_ticks = ticks("cooldown"); s.activation_delay_ticks = ticks("activation_delay"); s.active_duration_ticks = ticks("active_duration"); s.duration_ticks = s.active_duration_ticks; s.detection_radius = n("detection_radius"); s.area_radius = n("explosion_radius"); s.damage_coefficient = n("damage_multiplier"); s.slow_fraction = n("slow_fraction"); s.slow_duration_ticks = ticks("slow_duration"); }
+        if (index == 8) { s.forced_move_duration_ticks = ticks("forced_move_duration"); s.duration_ticks = s.forced_move_duration_ticks; s.forced_move_distance = n("forced_move_distance"); s.damage_coefficient = n("damage_multiplier"); s.cooldown_ticks = ticks("cooldown"); s.projectile_speed = n("projectile_speed"); s.collision_radius = n("collision_radius"); s.range = n("projectile_range"); s.pierce_count = Integer<std::uint8_t>(skill_parameters[index], "skills", path, "pierce"); }
     }
     data.skills[static_cast<std::size_t>(SkillKind::BasicAttack)].projectile_speed =
         PositiveProjectileSpeed(skill_parameters[0], "skills", "$/entries/0");

@@ -121,7 +121,6 @@ void SetSkill(SkillDefinition &skill, AbilityHandlerId handler, Tick cooldown,
     skill.projectile_count = projectiles;
     skill.pierce_count = pierce;
     skill.handler = handler;
-    skill.damage_multiplier = damage;
     skill.starting_level = 1;
     skill.maximum_level = 5;
     skill.selected_upgrades_per_session = 4;
@@ -139,10 +138,7 @@ void HashSkill(CanonicalHash &hash, const SkillDefinition &skill) noexcept
     hash.Add(skill.projectile_count);
     hash.Add(skill.pierce_count);
     hash.Add(skill.handler);
-    hash.Add(skill.damage_multiplier);
     hash.Add(skill.fan_angle_degrees);
-    hash.Add(skill.damage_multiplier_per_arrow);
-    hash.Add(skill.pierce_per_arrow);
     hash.Add(skill.maximum_hits_per_target);
     hash.Add(skill.maximum_charge_time_ticks);
     hash.Add(skill.minimum_damage_multiplier);
@@ -154,12 +150,8 @@ void HashSkill(CanonicalHash &hash, const SkillDefinition &skill) noexcept
     hash.Add(skill.movement_speed_multiplier_while_charging);
     hash.Add(skill.pierce_damage_decay_fraction);
     hash.Add(skill.minimum_damage_fraction);
-    hash.Add(skill.explosion_damage_multiplier);
-    hash.Add(skill.explosion_radius);
     hash.Add(skill.initial_range);
     hash.Add(skill.ricochet_search_radius);
-    hash.Add(skill.maximum_ricochets);
-    hash.Add(skill.target_range);
     hash.Add(skill.activation_delay_ticks);
     hash.Add(skill.tick_interval_ticks);
     hash.Add(skill.total_damage_ticks);
@@ -171,7 +163,6 @@ void HashSkill(CanonicalHash &hash, const SkillDefinition &skill) noexcept
     hash.Add(skill.slow_duration_ticks);
     hash.Add(skill.forced_move_distance);
     hash.Add(skill.forced_move_duration_ticks);
-    hash.Add(skill.projectile_range);
     hash.Add(skill.starting_level);
     hash.Add(skill.maximum_level);
     hash.Add(skill.selected_upgrades_per_session);
@@ -618,8 +609,6 @@ SimulationRules SimulationRules::Defaults() noexcept
     SetSkill(data.skills[2], AbilityHandlerId::UniformFanProjectiles, 330, 1.7f,
              25.0f, 16.0f, 0.36f, 0.0f, 0, 9, 1);
     data.skills[2].fan_angle_degrees = 50.0f;
-    data.skills[2].damage_multiplier_per_arrow = 1.7f;
-    data.skills[2].pierce_per_arrow = 1;
     data.skills[2].maximum_hits_per_target = 2;
     SetSkill(data.skills[3], AbilityHandlerId::HoldReleaseLinearCharge, 240, 5.0f,
              35.0f, 16.8f, 0.88f, 0.0f, 60, 1, 12);
@@ -633,16 +622,12 @@ SimulationRules SimulationRules::Defaults() noexcept
     data.skills[3].movement_speed_multiplier_while_charging = 0.7f;
     SetSkill(data.skills[4], AbilityHandlerId::ProjectileToAreaExplosion, 390, 2.8f,
              22.0f, 18.0f, 0.50f, 3.0f, 0, 1, 0);
-    data.skills[4].explosion_radius = 3.0f;
-    data.skills[4].explosion_damage_multiplier = 2.8f;
     SetSkill(data.skills[5], AbilityHandlerId::NearestUnhitTargetRicochet, 360, 0.8f,
              28.0f, 18.0f, 0.44f, 6.0f, 0, 1, 5);
     data.skills[5].initial_range = 18.0f;
     data.skills[5].ricochet_search_radius = 6.0f;
-    data.skills[5].maximum_ricochets = 5;
     SetSkill(data.skills[6], AbilityHandlerId::TargetedPeriodicArea, 540, 0.7f,
              0.0f, 20.0f, 0.0f, 4.0f, 180, 1, 0);
-    data.skills[6].target_range = 20.0f;
     data.skills[6].activation_delay_ticks = 24;
     data.skills[6].tick_interval_ticks = 30;
     data.skills[6].total_damage_ticks = 6;
@@ -659,7 +644,6 @@ SimulationRules SimulationRules::Defaults() noexcept
              32.0f, 16.0f, 0.44f, 0.0f, 12, 1, 3);
     data.skills[8].forced_move_duration_ticks = 12;
     data.skills[8].forced_move_distance = 5.0f;
-    data.skills[8].projectile_range = 16.0f;
 
     data.enemies = {
         EnemyDefinition{15, 1.445f, 10, 1.0f, 21, 72, 0.0f, 0.0f, 0.45f, 0.0f,
@@ -946,7 +930,7 @@ std::vector<std::byte> CanonicalSimulationRulesBytes(const SimulationRules &rule
 
 std::uint64_t SimulationRulesSchemaHash() noexcept
 {
-    return Fnv1a64("project_hs_simulation_rules_wire_v6");
+    return Fnv1a64("project_hs_simulation_rules_wire_v7");
 }
 
 std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept

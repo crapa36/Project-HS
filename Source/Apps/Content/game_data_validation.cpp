@@ -712,10 +712,10 @@ Json ParseGameDataDocument(std::string_view text, std::string_view name)
 
 } // namespace
 
-ArenaLayoutPayload LoadArenaLayout()
+ArenaLayoutPayload LoadArenaLayout(std::vector<std::filesystem::path> *mesh_inputs)
 {
     const auto level = ParseGameDataDocument(ReadRequiredText(GameDataCategoryPath("level")), "level");
-    return BuildArenaLayout(level.at("entries").at(0));
+    return BuildArenaLayout(level.at("entries").at(0), mesh_inputs);
 }
 
 ContentSources LoadAndValidateGameDataDocuments()

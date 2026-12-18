@@ -73,10 +73,7 @@ struct SkillDefinition
     std::uint8_t pierce_count{};
     AbilityHandlerId handler{};
 
-    float damage_multiplier{};
     float fan_angle_degrees{};
-    float damage_multiplier_per_arrow{};
-    std::uint8_t pierce_per_arrow{};
     std::uint8_t maximum_hits_per_target{};
 
     Tick maximum_charge_time_ticks{};
@@ -90,12 +87,8 @@ struct SkillDefinition
     float pierce_damage_decay_fraction{};
     float minimum_damage_fraction{};
 
-    float explosion_damage_multiplier{};
-    float explosion_radius{};
     float initial_range{};
     float ricochet_search_radius{};
-    std::uint8_t maximum_ricochets{};
-    float target_range{};
     Tick activation_delay_ticks{};
     Tick tick_interval_ticks{};
     std::uint8_t total_damage_ticks{};
@@ -107,7 +100,6 @@ struct SkillDefinition
     Tick slow_duration_ticks{};
     float forced_move_distance{};
     Tick forced_move_duration_ticks{};
-    float projectile_range{};
 
     std::uint8_t starting_level{};
     std::uint8_t maximum_level{};
