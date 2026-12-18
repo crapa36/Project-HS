@@ -287,6 +287,11 @@ add_library(
     hs_gameplay STATIC
     Source/Gameplay/Private/game_simulation.cpp
     Source/Gameplay/Private/simulation_combat.cpp
+    Source/Gameplay/Private/simulation_combat_cast.cpp
+    Source/Gameplay/Private/simulation_combat_movement.cpp
+    Source/Gameplay/Private/simulation_combat_collision.cpp
+    Source/Gameplay/Private/simulation_combat_damage.cpp
+    Source/Gameplay/Private/simulation_combat_rules.cpp
     Source/Gameplay/Private/simulation_progression.cpp
     Source/Gameplay/Private/simulation_tick.cpp
 )
@@ -679,7 +684,13 @@ set(HS_MATERIAL_SURFACE_LIBRARY
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_sidecar.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_layers.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/bsdf_metallic_roughness.hlsli"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/shader_random.hlsli")
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/shader_random.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_scene_geometry.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_scene_surface.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_deferred_lighting.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_vfx_ground.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_vfx_effects.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_post_process.hlsli")
 
 endif()
 
