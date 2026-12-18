@@ -518,6 +518,10 @@ add_library(hs_renderer_d3d12 STATIC ${hs_renderer_composition}
     Source/RendererD3D12/Private/renderer_views.cpp
     Source/RendererD3D12/Private/renderer_local_shadow.cpp
     Source/RendererD3D12/Private/renderer_frame.cpp
+    Source/RendererD3D12/Private/renderer_streaming_demand.cpp
+    Source/RendererD3D12/Private/renderer_archer_palette.cpp
+    Source/RendererD3D12/Private/renderer_vfx_upload.cpp
+    Source/RendererD3D12/Private/renderer_view_bindings.cpp
     Source/RendererD3D12/Private/renderer_texture_feedback.cpp
     Source/RendererD3D12/Private/render_features.cpp
     Source/RendererD3D12/Private/renderer_post_subgraphs.cpp

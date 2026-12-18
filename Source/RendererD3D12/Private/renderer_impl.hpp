@@ -26,6 +26,7 @@
 #include "renderer_grass_benders.hpp"
 #include "renderer_geometry_demand.hpp"
 #include "renderer_skin_ranges.hpp"
+#include "renderer_vfx_candidates.hpp"
 #include "render_graph.hpp"
 #include "render_graph_membership.hpp"
 
@@ -269,6 +270,7 @@ constexpr std::uint32_t kArcherGeometryPage =
     static_cast<std::uint32_t>(kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount);
 constexpr std::uint32_t kMonsterGeometryPage = kArcherGeometryPage + 1;
 constexpr std::size_t kGpuVisibilityBucketCount = kMonsterGeometryPage + 18;
+constexpr std::size_t kGpuVisibilityViewCount = 4; // Camera and three light cascades.
 constexpr std::uint32_t kProjectileGeometryPage = kMonsterGeometryPage + 6;
 constexpr std::uint32_t kProceduralGeometryPage = kProjectileGeometryPage + 1;
 constexpr std::uint32_t kMonsterReducedGeometryPage = kProceduralGeometryPage + 1;
@@ -445,6 +447,10 @@ struct GeometryPageGpu
         submeshes.clear();
         source_asset = {}; source_product.clear(); source_digest = {};
     }
+};
+struct EnvironmentMeshGpu : GeometryPageGpu
+{
+    float bounding_radius{};
 };
 
 struct GeometryPageDescriptorCache
@@ -852,8 +858,14 @@ struct InitialGraphLayout
 
 struct VisibilityGraphLayout
 {
+    struct Outputs
+    {
+        ResourceVersion dynamic_lod{}, static_lod{}, geometry_records{};
+        ResourceVersion static_visible_refs{}, static_draw_args{}, dynamic_visible_refs{}, dynamic_draw_args{};
+        ResourceVersion static_rejected_refs{}, static_rejected_args{};
+    };
     std::uint32_t pass_index{};
-    std::array<ResourceVersion, 9> outputs{};
+    Outputs outputs;
 };
 
 struct RetestGraphLayout
@@ -998,29 +1010,102 @@ struct NativeGraphicsCapabilitySnapshot
     bool dlss_fg_vsync_supported{};
     bool dlss_fg_dynamic_supported{};
 };
+struct ShadowOpacityTexture
+{
+    TextureStreamId id;
+    std::bitset<kAuthoredMaterialNames.size()> materials;
+};
+// Material ordinals whose texture streams form the preferred working set.
+struct PreferredTextureSet
+{
+    std::shared_ptr<const StaticRenderScene> scene;
+    std::array<bool, kEnvironmentMaterialNames.size()> materials{};
+    float foliage_density{};
+    bool initialized{};
+};
+struct PreparedArcherPalette
+{
+    RenderPoseSampleKey key;
+    std::array<DirectX::XMFLOAT4X4, kMaxCharacterBones> bones{};
+};
+struct MonsterProjection
+{
+    MonsterLodProjection projection;
+    double world_scale{};
+    std::size_t source_index{};
+};
+struct GeometryMaterialDomains { bool opaque{true}, translucent{}; std::uint32_t binding_set{}; };
+using ShadowCasterKey = std::tuple<bool, std::uint64_t, std::uint32_t>;
+struct ShadowCasterKeyHash
+{
+    std::size_t operator()(const ShadowCasterKey &key) const noexcept
+    {
+        auto hash = std::hash<std::uint64_t>{}(std::get<1>(key));
+        hash ^= std::hash<std::uint32_t>{}(std::get<2>(key)) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+        return hash ^ (std::get<0>(key) + 0x9e3779b9u + (hash << 6) + (hash >> 2));
+    }
+};
+struct ShadowCasterRecord
+{
+    VirtualShadowCaster caster;
+    std::uint64_t prepared_epoch{};
+};
+using ShadowCasterMap = std::unordered_map<ShadowCasterKey, ShadowCasterRecord, ShadowCasterKeyHash>;
+struct StaticShadowCasterBatch;
+struct InstanceHistory
+{
+    std::uint32_t generation{}, mesh{};
+    Sequence motion_epoch{};
+};
+struct GpuTerrainSection
+{
+    static GpuTerrainSection From(const render_data::TerrainSurfaceSection &, const RenderInstance &);
+#define HS_TERRAIN_F2(name) DirectX::XMFLOAT2 name{};
+#define HS_TERRAIN_U1(name) UINT name{};
+#define HS_TERRAIN_U2(name) std::array<UINT,2> name{};
+    HS_TERRAIN_GPU_SECTION_FIELDS(HS_TERRAIN_F2, HS_TERRAIN_U1, HS_TERRAIN_U2)
+#undef HS_TERRAIN_F2
+#undef HS_TERRAIN_U1
+#undef HS_TERRAIN_U2
+};
+static_assert(sizeof(GpuTerrainSection)==56);
+struct DynamicTerrainSection
+{
+    std::size_t source_index;
+    GpuTerrainSection row;
+};
+// Dynamic section indices follow the static sections; other sources keep their seed.
+[[nodiscard]] UINT DynamicTerrainSectionIndex(std::span<const DynamicTerrainSection> sections,
+    std::size_t static_section_count, std::size_t source_index, const RenderInstance &source);
+struct StaticDrawData
+{
+    struct ShadowBase
+    {
+        DirectX::XMFLOAT4 sphere{};
+        std::uint64_t geometry_revision{};
+        bool valid{};
+    };
+    // The leaf prefix is immutable until foliage density changes; HLOD owns only the tail.
+    std::vector<GpuStaticDrawRef> refs;
+    std::vector<ShadowCasterKey> shadow_keys;
+    // Indexed by the immutable leaf-reference prefix, without frame wind expansion.
+    std::vector<ShadowBase> shadow_bases;
+    std::size_t leaf_count{};
+    std::array<std::pair<std::size_t, std::size_t>, kEnvironmentMaterialNames.size() * 3> ranges{};
+    std::pair<std::size_t, std::size_t> ground_range{};
+    std::array<std::shared_ptr<const std::vector<GpuClusterCandidate>>, kEnvironmentMaterialNames.size()> candidates;
+    std::array<std::array<std::uint32_t, 3>, kEnvironmentMaterialNames.size()> candidate_catalogs{};
+    std::array<bool, kEnvironmentMaterialNames.size()> candidates_valid{};
+    std::array<std::vector<GeometryDemandCell>, kEnvironmentMaterialNames.size()> geometry_demand_cells;
+    float foliage_density{};
+    bool valid{};
+};
 
 struct D3D12Renderer::Impl
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
     RendererStartupTimings startup_timings;
 #endif
-    struct ShadowCasterKeyHash
-    {
-        std::size_t operator()(const std::tuple<bool, std::uint64_t, std::uint32_t> &key) const noexcept
-        {
-            auto hash = std::hash<std::uint64_t>{}(std::get<1>(key));
-            hash ^= std::hash<std::uint32_t>{}(std::get<2>(key)) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
-            return hash ^ (std::get<0>(key) + 0x9e3779b9u + (hash << 6) + (hash >> 2));
-        }
-    };
-    struct ShadowCasterRecord
-    {
-        VirtualShadowCaster caster;
-        std::uint64_t prepared_epoch{};
-    };
-    using ShadowCasterMap = std::unordered_map<std::tuple<bool, std::uint64_t, std::uint32_t>,
-        ShadowCasterRecord, ShadowCasterKeyHash>;
-    struct StaticShadowCasterBatch;
     struct UiResources
     {
         std::array<AllocationResource, kFrameCount> textures;
@@ -1077,11 +1162,6 @@ struct D3D12Renderer::Impl
         }
         return retained;
     }
-    struct InstanceHistory
-    {
-        std::uint32_t generation{}, mesh{};
-        Sequence motion_epoch{};
-    };
     struct SubmittedInstanceFrame
     {
         AllocationResource scene;
@@ -1218,29 +1298,6 @@ struct D3D12Renderer::Impl
         const D3D12MA::ALLOCATION_DESC &, ResidencySegment &) const noexcept;
     void SampleAllocatorBudgetStats(bool local_absorbed, bool nonlocal_absorbed) noexcept;
     [[nodiscard]] ResidencyTicket RegisterNativeAllocation(std::uint64_t bytes, bool pinned, ResidencySegment segment = ResidencySegment::Local);
-    struct StaticDrawData
-    {
-        struct ShadowBase
-        {
-            DirectX::XMFLOAT4 sphere{};
-            std::uint64_t geometry_revision{};
-            bool valid{};
-        };
-        // The leaf prefix is immutable until foliage density changes; HLOD owns only the tail.
-        std::vector<GpuStaticDrawRef> refs;
-        std::vector<ShadowCasterMap::key_type> shadow_keys;
-        // Indexed by the immutable leaf-reference prefix, without frame wind expansion.
-        std::vector<ShadowBase> shadow_bases;
-        std::size_t leaf_count{};
-        std::array<std::pair<std::size_t, std::size_t>, kEnvironmentMaterialNames.size() * 3> ranges{};
-        std::pair<std::size_t, std::size_t> ground_range{};
-        std::array<std::shared_ptr<const std::vector<GpuClusterCandidate>>, kEnvironmentMaterialNames.size()> candidates;
-        std::array<std::array<std::uint32_t, 3>, kEnvironmentMaterialNames.size()> candidate_catalogs{};
-        std::array<bool, kEnvironmentMaterialNames.size()> candidates_valid{};
-        std::array<std::vector<GeometryDemandCell>, kEnvironmentMaterialNames.size()> geometry_demand_cells;
-        float foliage_density{};
-        bool valid{};
-    };
     struct StaticGpuScene
     {
         struct RefTable
@@ -1700,19 +1757,11 @@ struct D3D12Renderer::Impl
     std::vector<AdaptiveShadingMaterialPolicy> adaptive_material_policies;
     TextureStreamingCapabilities texture_streaming_capabilities;
     std::array<TextureStreamId, kEnvironmentTextureCount> environment_texture_stream_ids;
-    struct ShadowOpacityTexture
-    {
-        TextureStreamId id;
-        std::bitset<kAuthoredMaterialNames.size()> materials;
-    };
     std::vector<ShadowOpacityTexture> shadow_opacity_textures;
     std::array<TextureStreamId, kTextureFeedbackBindingCount> material_texture_stream_ids;
     // Material membership is accumulated for the current immutable arena;
     // the referenced stream IDs are rebuilt only when membership changes.
-    std::shared_ptr<const StaticRenderScene> preferred_texture_scene;
-    std::array<bool, kEnvironmentMaterialNames.size()> preferred_texture_materials{};
-    float preferred_texture_foliage_density{};
-    bool preferred_texture_initialized{};
+    PreferredTextureSet preferred_textures;
     ResidencyTicket environment_fallback_residency;
     std::array<EnvironmentGeometryStream, kEnvironmentMaterialNames.size()>
         environment_geometry_streams;
@@ -1790,7 +1839,6 @@ struct D3D12Renderer::Impl
     std::array<render_data::DecalReceiverPolicy, 2> decal_material_policies{};
     std::array<std::uint32_t, 2> decal_parameter_bases{}, decal_parameter_counts{};
     AllocationResource mesh_material_bindings_gpu;
-    struct GeometryMaterialDomains { bool opaque{true}, translucent{}; std::uint32_t binding_set{}; };
     std::array<GeometryMaterialDomains, kGpuVisibilityBucketCount> geometry_material_domains{};
     GeometryMaterialDomains procedural_water_material;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -1813,18 +1861,6 @@ struct D3D12Renderer::Impl
     std::vector<EnvironmentMaterialTextureGpu> environment_material_textures;
     using TerrainSection = render_data::TerrainSurfaceSection;
     static_assert(sizeof(TerrainSection)==32);
-    struct GpuTerrainSection
-    {
-        static GpuTerrainSection From(const TerrainSection &, const RenderInstance &);
-#define HS_TERRAIN_F2(name) DirectX::XMFLOAT2 name{};
-#define HS_TERRAIN_U1(name) UINT name{};
-#define HS_TERRAIN_U2(name) std::array<UINT,2> name{};
-        HS_TERRAIN_GPU_SECTION_FIELDS(HS_TERRAIN_F2, HS_TERRAIN_U1, HS_TERRAIN_U2)
-#undef HS_TERRAIN_F2
-#undef HS_TERRAIN_U1
-#undef HS_TERRAIN_U2
-    };
-    static_assert(sizeof(GpuTerrainSection)==56);
 #if defined(HS_OFFLINE_PROBE_BAKER)
     [[nodiscard]] Result PrepareWorldTransportInstances(
         const std::shared_ptr<const StaticRenderScene> &scene, AllocationResource &instances,
@@ -1840,7 +1876,7 @@ struct D3D12Renderer::Impl
     static_assert(sizeof(GpuTerrainPlaneMip)==12);
     static std::optional<TerrainSection> TerrainSectionFrom(const RenderInstance &);
     [[nodiscard]] Result TerrainPageSourceIdentity(std::array<std::byte,32> &) const;
-    UINT TerrainSectionIndex(bool immutable, std::size_t source_ordinal, const RenderInstance &) const;
+    UINT StaticTerrainSectionIndex(std::size_t source_ordinal, const RenderInstance &) const;
     struct TerrainPagePreparation;
     std::shared_ptr<TerrainPagePreparation> pending_terrain_pages;
 #if defined(HS_OFFLINE_PROBE_BAKER)
@@ -1905,10 +1941,6 @@ struct D3D12Renderer::Impl
     };
     mutable std::array<EnvironmentDescriptorBank, kFrameCount> environment_descriptor_banks;
     std::array<render_data::EnvironmentMaterialVariant, kAuthoredMaterialNames.size()> environment_material_variants;
-    struct EnvironmentMeshGpu : GeometryPageGpu
-    {
-        float bounding_radius{};
-    };
     std::array<EnvironmentMeshGpu, kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount> environment_meshes;
     std::array<EnvironmentClusterCatalog, kEnvironmentMaterialNames.size()> environment_cluster_catalogs;
     std::unique_ptr<ClusterRuntimeState> cluster_runtime;
@@ -1942,11 +1974,6 @@ struct D3D12Renderer::Impl
     struct PreparedScenePackage
     {
         std::vector<RenderInstance> instances;
-        struct DynamicTerrainSection
-        {
-            std::size_t source_index;
-            GpuTerrainSection row;
-        };
         std::vector<DynamicTerrainSection> dynamic_terrain;
         std::size_t additive_flash_count{};
         std::vector<RenderInstance> ordered_instances;
@@ -1955,39 +1982,14 @@ struct D3D12Renderer::Impl
         std::vector<std::uint64_t> skin_attachment_ids;
         std::vector<std::uint32_t> ordered_source_indices, order_scratch;
         std::vector<std::uint16_t> selected_lods, ordered_lods;
-        struct MonsterProjection
-        {
-            MonsterLodProjection projection;
-            double world_scale{};
-            std::size_t source_index{};
-        };
         std::vector<MonsterProjection> monster_projections;
-        struct LightCandidate
-        {
-            const VfxLightInput *light{};
-            float screen_area{};
-        };
-        struct DistortionCandidate
-        {
-            const VfxDistortionInput *source{};
-            float area{};
-        };
-        std::vector<LightCandidate> light_candidates;
-        std::vector<DistortionCandidate> distortion_candidates;
+        std::vector<VfxLightCandidate> light_candidates;
+        std::vector<VfxDistortionCandidate> distortion_candidates;
         std::vector<LightView> view_lights;
         std::vector<std::uint64_t> transient_light_ids;
         std::optional<MonsterLodInstanceOrder> order;
         std::vector<const AnimationPoseRef *> poses_by_source;
         std::vector<std::uint32_t> original_source_ordinals;
-        struct SkinCullView
-        {
-            std::array<double, 3> eye{}, target{}, forward{}, right{}, vertical{};
-            double tangent_x{}, tangent_y{}, side_x{}, side_y{}, near_plane{}, far_plane{};
-            bool valid{};
-        };
-        std::vector<SkinCullView> skin_cull_views;
-        std::array<double, 3> skin_cull_sun_right{}, skin_cull_sun_vertical{};
-        bool skin_cull_views_prepared{}, skin_cull_views_valid{}, skin_cull_sun_valid{};
         EntitySurfaceFrame entity_surfaces;
         std::vector<std::pair<std::uint64_t,std::uint8_t>> vfx_replacements;
         std::vector<MonsterLodPreparedLocalLight> local_shadow_consumers;
@@ -2002,19 +2004,12 @@ struct D3D12Renderer::Impl
             distortion_candidates.clear();
             view_lights.clear();
             transient_light_ids.clear();
-            skin_cull_views.clear();
-            skin_cull_views_prepared = skin_cull_views_valid = skin_cull_sun_valid = false;
             local_shadow_consumers.clear();
             order.reset();
             monster_lod_consumers_valid = false;
             vsm_skin_consumer = false;
         }
     } prepared_scene_package;
-    struct PreparedArcherPalette
-    {
-        RenderPoseSampleKey key;
-        std::array<DirectX::XMFLOAT4X4, kMaxCharacterBones> bones{};
-    };
     std::vector<PreparedArcherPalette> prepared_archer_palettes;
     std::shared_ptr<CanonicalSkinFrame> canonical_skin_current;
     std::shared_ptr<SubmittedInstanceFrame> canonical_instance_current;

@@ -1738,18 +1738,18 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
         auto &view = *renderer.owned_views.at(kMainRenderViewId.value);
         auto &pool = view.targets.transient_pools[0];
         std::uint32_t generation{};
-        std::vector<Impl::GpuTerrainSection> terrain_rows;
+        std::vector<GpuTerrainSection> terrain_rows;
         if (auto prepared = renderer.PrepareWorldTransportInstances(scene,
                 sources->instances, generation, &terrain_rows); !prepared) return prepared;
 
         if (!terrain_rows.empty())
         {
-            const auto terrain_bytes = terrain_rows.size() * sizeof(Impl::GpuTerrainSection);
+            const auto terrain_bytes = terrain_rows.size() * sizeof(GpuTerrainSection);
             D3D12MA::ALLOCATION_DESC terrain_allocation{};
             terrain_allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
             if (auto created = renderer.CreateAllocation(*terrain_source, terrain_allocation,
                     BufferDescription(terrain_bytes), D3D12_RESOURCE_STATE_GENERIC_READ); !created) return created;
-            Impl::GpuTerrainSection *terrain_records{};
+            GpuTerrainSection *terrain_records{};
             D3D12_RANGE no_terrain_read{};
             Native(terrain_source->resource->Map(0, &no_terrain_read,
                 reinterpret_cast<void **>(&terrain_records)), "Map source-only probe terrain sections");
@@ -1763,7 +1763,7 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
             srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             srv.Buffer.NumElements = static_cast<UINT>(terrain_rows.size());
-            srv.Buffer.StructureByteStride = sizeof(Impl::GpuTerrainSection);
+            srv.Buffer.StructureByteStride = sizeof(GpuTerrainSection);
             renderer.device->CreateShaderResourceView(terrain_source->resource.Get(), &srv, handle);
         }
 

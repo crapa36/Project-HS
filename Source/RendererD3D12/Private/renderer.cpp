@@ -233,9 +233,7 @@ Result D3D12Renderer::Impl::PrepareHardwareTextureStreaming()
         if (auto result = register_texture(texture.product_id, texture.description, texture.texture, {},
             textures[kEnvironmentTextureCount + index]); !result) return result;
     }
-    preferred_texture_scene.reset();
-    preferred_texture_materials.fill(false);
-    preferred_texture_initialized = false;
+    preferred_textures = {};
     material_texture_stream_ids = {};
     for (std::size_t material = 0; material < environment_material_bindings.size(); ++material)
         for (std::size_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)

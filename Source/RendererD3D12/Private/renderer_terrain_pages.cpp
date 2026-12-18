@@ -28,20 +28,21 @@ bool FiniteTerrainTransform(const render_data::TerrainSurfaceSection &section, c
 }
 }
 
-UINT D3D12Renderer::Impl::TerrainSectionIndex(bool immutable, std::size_t ordinal, const RenderInstance &r) const
+UINT D3D12Renderer::Impl::StaticTerrainSectionIndex(std::size_t ordinal, const RenderInstance &r) const
 {
-    if(immutable)
-    {
-        if(ordinal>UINT_MAX) return r.environment_seed;
-        const auto found=std::lower_bound(static_terrain_source_indices.begin(),static_terrain_source_indices.end(),
-            static_cast<UINT>(ordinal));
-        return found!=static_terrain_source_indices.end() && *found==static_cast<UINT>(ordinal)
-            ? static_cast<UINT>(found-static_terrain_source_indices.begin()) : r.environment_seed;
-    }
-    const auto &dynamic = prepared_scene_package.dynamic_terrain;
-    const auto found = std::ranges::lower_bound(dynamic, ordinal, {}, &PreparedScenePackage::DynamicTerrainSection::source_index);
-    return found != dynamic.end() && found->source_index == ordinal
-        ? static_cast<UINT>(static_terrain_source_indices.size() + (found - dynamic.begin())) : r.environment_seed;
+    if(ordinal>UINT_MAX) return r.environment_seed;
+    const auto found=std::lower_bound(static_terrain_source_indices.begin(),static_terrain_source_indices.end(),
+        static_cast<UINT>(ordinal));
+    return found!=static_terrain_source_indices.end() && *found==static_cast<UINT>(ordinal)
+        ? static_cast<UINT>(found-static_terrain_source_indices.begin()) : r.environment_seed;
+}
+
+UINT DynamicTerrainSectionIndex(std::span<const DynamicTerrainSection> sections,
+    std::size_t static_section_count, std::size_t source_index, const RenderInstance &source)
+{
+    const auto found = std::ranges::lower_bound(sections, source_index, {}, &DynamicTerrainSection::source_index);
+    return found != sections.end() && found->source_index == source_index
+        ? static_cast<UINT>(static_section_count + (found - sections.begin())) : source.environment_seed;
 }
 
 Result D3D12Renderer::Impl::AppendDynamicTerrainSection(std::size_t source_index, const RenderInstance &source)

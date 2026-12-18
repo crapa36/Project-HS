@@ -94,6 +94,10 @@ template <std::size_t Count>
     throw "unknown name";
 }
 inline constexpr std::uint32_t kEnvironmentGeometryLodCount = 3;
+[[nodiscard]] constexpr std::uint32_t EnvironmentGeometryPage(std::uint32_t ordinal, std::uint32_t lod) noexcept
+{
+    return ordinal * kEnvironmentGeometryLodCount + lod;
+}
 inline constexpr std::uint32_t kGrassMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "grass_0");
 inline constexpr std::uint32_t kTerrainMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "terrain");
 inline constexpr std::uint32_t kGroundDetailMaterialOrdinal = NameOrdinal(kAuthoredMaterialNames, "ground_detail");

@@ -86,7 +86,7 @@ auto D3D12Renderer::Impl::TerrainSectionFrom(const RenderInstance &r) -> std::op
         std::cos(r.yaw),std::sin(r.yaw),static_cast<UINT>(r.mesh),r.environment_seed};
 }
 
-auto D3D12Renderer::Impl::GpuTerrainSection::From(const TerrainSection &section, const RenderInstance &source)
+auto GpuTerrainSection::From(const render_data::TerrainSurfaceSection &section, const RenderInstance &source)
     -> GpuTerrainSection
 {
     return {.center = {section.x, section.z}, .span = {section.span_x, section.span_z},
@@ -641,9 +641,7 @@ void D3D12Renderer::Impl::MarkEnvironmentStreamingUse(
 
 void D3D12Renderer::Impl::ResetEnvironmentStreaming() noexcept
 {
-    preferred_texture_scene.reset();
-    preferred_texture_materials.fill(false);
-    preferred_texture_initialized = false;
+    preferred_textures = {};
     environment_fallback_residency = {};
     for (auto &stream : environment_geometry_streams) stream.ResetRuntime();
     environment_material_textures.clear();

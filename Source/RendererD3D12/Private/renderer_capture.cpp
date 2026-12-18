@@ -504,7 +504,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", std::move(message));
     };
     const auto *captured_frame = impl_->SubmittedFrame(owner);
-    std::vector<Impl::GpuTerrainSection> terrain_sections;
+    std::vector<GpuTerrainSection> terrain_sections;
     std::array<std::uint32_t, HS_TERRAIN_PAGE_TILE_CAPACITY> terrain_request_words{};
     std::span<const TextureStreamId> terrain_feedback_planes;
     std::shared_ptr<Impl::StaticGpuScene> static_scene;
@@ -514,7 +514,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
     {
         const auto &constants = *reinterpret_cast<const FrameConstants *>(captured_frame->mapped);
         const auto count = std::bit_cast<std::uint32_t>(constants.particle_terrain.w);
-        const auto bytes = static_cast<std::uint64_t>(count) * sizeof(Impl::GpuTerrainSection);
+        const auto bytes = static_cast<std::uint64_t>(count) * sizeof(GpuTerrainSection);
         const auto &table = impl_->terrain_frame_sections[owner.last_submitted_frame_slot];
         const auto &bank = impl_->terrain_descriptor_banks[owner.last_submitted_frame_slot];
         terrain_submission_available = bank.descriptors_initialized && bank.section_count == count &&
@@ -1000,7 +1000,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             return unmap_failure("Submitted terrain draw references exceed their retained input ranges.");
         metadata_output << std::format("  \"terrain_submission\": {{\"frame_slot\":{},\"section_stride\":{},"
             "\"static_scene_available\":{},\"dynamic_scene_available\":{},\"sections\":[",
-            owner.last_submitted_frame_slot, sizeof(Impl::GpuTerrainSection), static_available, dynamic_available);
+            owner.last_submitted_frame_slot, sizeof(GpuTerrainSection), static_available, dynamic_available);
         for (std::size_t index = 0; index < terrain_sections.size(); ++index)
         {
             const auto &row = terrain_sections[index];

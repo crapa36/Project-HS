@@ -17,11 +17,13 @@
 #include "vfx_ribbon_resources.hpp"
 #include <DirectXPackedVector.h>
 #include "renderer_post_subgraphs.hpp"
-#include "renderer_named_animation.hpp"
+#include "renderer_archer_palette.hpp"
 #include "renderer_entity_surface.hpp"
 #include "translucency_coverage.hpp"
 #include "renderer_vfx_mesh_batch.hpp"
-#include "renderer_vfx_candidates.hpp"
+#include "renderer_vfx_upload.hpp"
+#include "renderer_streaming_demand.hpp"
+#include "renderer_view_bindings.hpp"
 #include <array>
 #include <bit>
 #include <cassert>
@@ -55,7 +57,7 @@ struct D3D12Renderer::CanonicalFrame
     double native_display_tick{};
 };
 
-struct D3D12Renderer::Impl::StaticShadowCasterBatch
+struct StaticShadowCasterBatch
 {
     static constexpr std::size_t kGeometryCount = kEnvironmentMaterialNames.size() + 1;
     struct Binding
@@ -78,7 +80,7 @@ struct D3D12Renderer::Impl::StaticShadowCasterBatch
     std::shared_ptr<const render_data::AdmittedSceneHlod> receiver_hlod_scene;
     std::vector<VirtualShadowCaster> records;
     std::vector<ShadowSwayCaster> sway_casters;
-    std::vector<ShadowCasterMap::key_type> keys;
+    std::vector<ShadowCasterKey> keys;
     std::vector<Binding> bindings;
     std::bitset<kAuthoredMaterialNames.size()> opacity_materials;
     std::vector<VirtualShadowReceiver> receivers;
@@ -210,6 +212,2435 @@ namespace
 Result FrameViewFailure(std::string_view message)
 {
     return Result::Failure(ErrorCode::InvalidArgument, "hs_render_view", std::string(message));
+}
+
+// Every reading is zero while the timing stream is off.
+struct CpuStageClock
+{
+    using time_point = std::chrono::steady_clock::time_point;
+    bool enabled{};
+    time_point stage_start{Now()};
+
+    [[nodiscard]] time_point Now() const
+    {
+        return enabled ? std::chrono::steady_clock::now() : time_point{};
+    }
+    [[nodiscard]] std::uint64_t Since(time_point begin) const
+    {
+        if (!enabled) return 0;
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - begin).count());
+    }
+    // Microseconds since start; start moves to now.
+    std::uint64_t Lap(time_point &start) const
+    {
+        if (!enabled) return 0;
+        const auto end = std::chrono::steady_clock::now();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
+        start = end;
+        return static_cast<std::uint64_t>(elapsed);
+    }
+    std::uint64_t Stage() { return Lap(stage_start); }
+};
+
+// Kernel plus user time of the calling thread in 100 ns units; GetLastError is preserved.
+bool CurrentThreadCpuTicks(std::uint64_t &ticks) noexcept
+{
+    FILETIME created{}, exited{}, kernel{}, user{};
+    const auto previous_error = GetLastError();
+    const bool available = GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user) != FALSE;
+    SetLastError(previous_error);
+    if (!available) return false;
+    ticks = (static_cast<std::uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) +
+            (static_cast<std::uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime);
+    return true;
+}
+
+struct ViewJitterInputs
+{
+    // Null unless SR reconstruction is active for this view.
+    ReconstructionProvider *provider{};
+    ViewExtent render_active{};
+    std::uint64_t frame_number{};
+    std::uint32_t width{}, render_width{}, render_height{};
+    bool temporal{};
+};
+
+// Clip-space jitter. The phase advances only after a successful render of the
+// view, and history resets keep the same phase convention.
+Result SelectViewJitter(const ViewJitterInputs &inputs, DirectX::XMFLOAT2 &jitter)
+{
+    const auto halton = [](std::uint64_t index, std::uint32_t base) noexcept {
+        float value = 0.0f;
+        float scale = 1.0f / static_cast<float>(base);
+        while (index != 0)
+        {
+            value += static_cast<float>(index % base) * scale;
+            index /= base;
+            scale /= static_cast<float>(base);
+        }
+        return value;
+    };
+    std::uint64_t sequence_length = kNativeJitterPhaseCount;
+    if (inputs.provider && inputs.provider->ProviderId() == "xess")
+    {
+        // Pinned XeSS-SR guide: at least 8 * (targetWidth / inputWidth)^2
+        // samples, derived from the actual active extent rather than a preset.
+        const auto scale = static_cast<double>(inputs.width) / inputs.render_width;
+        sequence_length = static_cast<std::uint64_t>(std::max(8.0, std::ceil(8.0 * scale * scale)));
+    }
+    const auto index = 1u + inputs.frame_number % sequence_length;
+    jitter = {inputs.temporal ? (halton(index, 2) - 0.5f) * 2.0f / static_cast<float>(inputs.render_width) : 0.0f,
+              inputs.temporal ? (0.5f - halton(index, 3)) * 2.0f / static_cast<float>(inputs.render_height) : 0.0f};
+    if (!inputs.provider) return Result::Success();
+    std::optional<DirectX::XMFLOAT2> native_jitter;
+    if (auto queried = inputs.provider->NativeJitter(inputs.render_active, inputs.frame_number, native_jitter);
+        !queried) return queried;
+    if (native_jitter)
+        jitter = {native_jitter->x * 2.0f / inputs.render_width, -native_jitter->y * 2.0f / inputs.render_height};
+    return Result::Success();
+}
+
+struct SdkCameraInputs
+{
+    DirectX::XMMATRIX view, projection;
+    const SdkCamera &previous;
+    DirectX::XMFLOAT4X4 current_unjittered_view_projection{}, previous_unjittered_view_projection{};
+    DirectX::XMFLOAT3 position{};
+    DirectX::XMFLOAT2 jitter_pixels{};
+    float near_plane{}, far_plane{}, vertical_fov_radians{}, delta_seconds{};
+    bool reset_history{};
+};
+
+SdkCamera MakeSdkCamera(const SdkCameraInputs &inputs)
+{
+    SdkCamera camera;
+    DirectX::XMStoreFloat4x4(&camera.view, inputs.view);
+    DirectX::XMStoreFloat4x4(&camera.projection, inputs.projection);
+    DirectX::XMStoreFloat4x4(&camera.inverse_view, DirectX::XMMatrixInverse(nullptr, inputs.view));
+    DirectX::XMStoreFloat4x4(&camera.inverse_projection, DirectX::XMMatrixInverse(nullptr, inputs.projection));
+    camera.current_unjittered_view_projection = inputs.current_unjittered_view_projection;
+    camera.previous_unjittered_view_projection = inputs.previous_unjittered_view_projection;
+    camera.position = inputs.position;
+    camera.right = {camera.view._11, camera.view._21, camera.view._31};
+    camera.up = {camera.view._12, camera.view._22, camera.view._32};
+    camera.forward = {camera.view._13, camera.view._23, camera.view._33};
+    camera.reset_history = inputs.reset_history;
+    camera.previous_view = inputs.reset_history ? camera.view : inputs.previous.view;
+    camera.previous_projection = inputs.reset_history ? camera.projection : inputs.previous.projection;
+    camera.previous_position = inputs.reset_history ? camera.position : inputs.previous.position;
+    camera.near_plane = inputs.near_plane; camera.far_plane = inputs.far_plane;
+    camera.vertical_fov_radians = inputs.vertical_fov_radians;
+    camera.delta_seconds = inputs.delta_seconds;
+    camera.jitter_pixels[0] = inputs.jitter_pixels.x;
+    camera.jitter_pixels[1] = inputs.jitter_pixels.y;
+    camera.reversed_depth = true;
+    return camera;
+}
+
+struct GrassContactInputs
+{
+    // The first ordered Archer, or null without one.
+    const RenderInstance *player{};
+    std::span<const RenderInstance> monsters;
+    const std::array<DirectX::XMFLOAT4, 32> &previous_benders;
+    DirectX::XMFLOAT4 previous_state{};
+    bool previous_reset{};
+    std::span<const WaterRipple> ripples;
+    std::chrono::nanoseconds simulation_time{};
+    std::optional<std::chrono::nanoseconds> contact_time;
+    Float2 contact_position{};
+    float player_ground_offset{};
+    bool new_session{}, main_view{};
+};
+struct GrassContactFrame
+{
+    float visibility_radius{};
+    // The main view stamps the contact map; a restart clears it first.
+    bool advance_contact{}, contact_restart{};
+};
+
+GrassContactFrame WriteGrassContactConstants(const GrassContactInputs &inputs, FrameConstants &constants)
+{
+    const auto grass_benders = SelectGrassBenders(inputs.player, inputs.monsters);
+    const std::uint32_t actor_count = grass_benders.count;
+    for (std::size_t index = 0; index < actor_count; ++index)
+    {
+        const auto &actor = *grass_benders.instances[index];
+        // Grass around a monster lies down a little beyond its body, so it never grows through the rim.
+        const auto radius = (index == 0u ? 0.5f : 0.65f) * std::max(std::abs(actor.scale.x), std::abs(actor.scale.z));
+        const float torso_factor = index == 0u ? 0.95f
+            : (actor.mesh <= RenderMesh::MonsterSuicide ? 0.45f : 0.85f);
+        const float torso_y = actor.position.y + torso_factor * std::max(std::abs(actor.scale.y), 0.5f);
+        constants.grass_benders[index] = {actor.position.x, torso_y, actor.position.z, std::max(radius, 0.1f)};
+    }
+    constants.grass_bender_count = {actor_count, 0, 0, 0};
+    constants.previous_grass_benders = inputs.previous_benders;
+    constants.previous_grass_state = inputs.previous_state;
+    if (inputs.previous_reset) constants.previous_grass_state.z = 0.0f;
+    const auto current_grass_grid = BuildGrassBenderGrid(std::span{constants.grass_benders}.first(actor_count));
+    const auto previous_grass_count = constants.previous_grass_state.z > 0.5f
+        ? std::min(32u, static_cast<std::uint32_t>(constants.previous_grass_state.y)) : 0u;
+    const auto previous_grass_grid = BuildGrassBenderGrid(
+        std::span{constants.previous_grass_benders}.first(previous_grass_count));
+    const auto store_grass_grid = [](const GrassBenderGrid &grid,
+        DirectX::XMFLOAT4 &descriptor, std::array<DirectX::XMUINT4, 16> &masks) {
+        descriptor = {grid.world_to_cell.x, grid.world_to_cell.y, grid.world_to_cell.z, grid.world_to_cell.w};
+        for (std::size_t i = 0; i != masks.size(); ++i)
+            masks[i] = {grid.masks[i][0], grid.masks[i][1], grid.masks[i][2], grid.masks[i][3]};
+    };
+    store_grass_grid(current_grass_grid, constants.grass_bender_grid, constants.grass_bender_masks);
+    store_grass_grid(previous_grass_grid, constants.previous_grass_bender_grid, constants.previous_grass_bender_masks);
+    const auto ripples = CollectRipples(inputs.ripples, inputs.simulation_time);
+    std::ranges::transform(ripples.ripples, constants.ripples.begin(),
+        [](const Float4 &ripple) { return DirectX::XMFLOAT4{ripple.x, ripple.y, ripple.z, ripple.w}; });
+    store_grass_grid(ripples.grid, constants.ripple_grid, constants.ripple_masks);
+    GrassContactFrame frame{
+        .contact_restart = inputs.new_session || !inputs.contact_time || inputs.simulation_time < *inputs.contact_time};
+    frame.advance_contact = inputs.player && inputs.main_view;
+    constants.contact_window = {0, 0, 0, static_cast<std::int32_t>(ripples.count)};
+    if (inputs.player && (inputs.main_view || !frame.contact_restart))
+    {
+        const auto &player = *inputs.player;
+        const float step = frame.contact_restart ? 0.0f : std::min(.1f,
+            std::chrono::duration<float>(inputs.simulation_time - *inputs.contact_time).count());
+        Float2 travel{};
+        if (step > 0.0f)
+        {
+            travel = {player.position.x - inputs.contact_position.x, player.position.z - inputs.contact_position.y};
+            const float distance = std::hypot(travel.x, travel.y);
+            // Grass follows a walking body fully, a shifting one only a little.
+            const float follow = distance > 1e-5f ? std::min(1.0f, distance / step / 1.5f) / distance : 0.0f;
+            travel = {travel.x * follow, travel.y * follow};
+        }
+        constexpr float kGrassCellMetres = .1f;
+        constants.contact_body = {player.position.x, player.position.y, player.position.z, player.yaw};
+        constants.contact_scale = {player.scale.x, player.scale.y, player.scale.z, inputs.player_ground_offset};
+        constants.contact_step = {travel.x, travel.y,
+            std::chrono::duration<float>(inputs.simulation_time).count(), step};
+        constants.contact_window.x = static_cast<std::int32_t>(std::floor(player.position.x / kGrassCellMetres));
+        constants.contact_window.y = static_cast<std::int32_t>(std::floor(player.position.z / kGrassCellMetres));
+        constants.contact_window.z = 1;
+    }
+    // HsDeformGrass lays the tallest blade, .88 m, flat on the ground.
+    const float grass_horizontal_radius = 0.095f * std::sqrt(1.0f + 0.7f * 0.7f) + (actor_count ? 0.84f : 0.0f);
+    frame.visibility_radius = std::hypot(grass_horizontal_radius, 0.25f);
+    return frame;
+}
+
+// Light-space windows of every view's cascades, or none when a view's cascade
+// facts cannot be prepared.
+std::vector<MonsterLodShadowWindow> CollectCsmLodWindows(std::span<const RenderViewSample> views,
+    DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution)
+{
+    std::vector<MonsterLodShadowWindow> windows;
+    for (const auto &view : views)
+    {
+        const DirectX::XMFLOAT3 center{view.camera.target.x, view.camera.target.y, view.camera.target.z};
+        CascadedShadowViewFacts facts;
+        if (!PrepareCascadedShadowViewFacts(sun_direction, center, distance, resolution, facts)) return {};
+        for (std::size_t level = 0; level < 3; ++level)
+        {
+            const auto &m = facts.light_view; const auto &b = facts.bounds[level];
+            const double guard = 2.0 * facts.texels[level];
+            windows.push_back({{m._11, m._21, m._31}, {m._12, m._22, m._32},
+                double(b.x) - m._41 - guard, double(b.y) - m._42 - guard,
+                double(b.z) - m._41 + guard, double(b.w) - m._42 + guard, facts.texels[level]});
+        }
+    }
+    return windows;
+}
+
+// Clipmap windows of every view that owns virtual shadow storage, or none when
+// a view's clipmap facts cannot be prepared.
+template<class VirtualShadowsForView>
+std::vector<MonsterLodShadowWindow> CollectVsmLodWindows(std::span<const RenderViewSample> views,
+    DirectX::XMFLOAT3 sun_direction, float shadow_distance, VirtualShadowsForView virtual_shadows_for)
+{
+    std::vector<MonsterLodShadowWindow> windows;
+    for (const auto &view : views)
+    {
+        const VirtualShadowSystem &shadows = virtual_shadows_for(view.id);
+        if (!shadows.AllocatedBytes()) continue;
+        const DirectX::XMFLOAT3 eye{view.camera.position.x, view.camera.position.y, view.camera.position.z};
+        VirtualShadowViewFacts facts;
+        if (!PrepareVirtualShadowViewFacts(sun_direction, eye,
+                VirtualShadowClipmapExtents(shadow_distance, view.far_plane), shadows.ActiveVirtualSide(), facts))
+            return {};
+        for (std::size_t level = 0; level < kVirtualShadowLevels; ++level)
+        {
+            const auto &window = facts.windows[level]; const auto &clip = facts.clipmaps[level];
+            const double guard = double(kVirtualShadowGuard) * clip.y;
+            windows.push_back({{facts.right.x, facts.right.y, facts.right.z}, {facts.up.x, facts.up.y, facts.up.z},
+                double(window.x) * clip.x - guard, double(window.y) * clip.x - guard,
+                double(window.x + window.z) * clip.x + guard, double(window.y + window.z) * clip.x + guard, clip.y});
+        }
+    }
+    return windows;
+}
+
+bool IsMonsterMesh(RenderMesh mesh) noexcept
+{
+    return mesh >= RenderMesh::MonsterMelee && mesh <= RenderMesh::BossFinal;
+}
+
+struct MonsterProjectionInputs
+{
+    std::span<const RenderInstance> instances;
+    // Poses by original snapshot ordinal, reached through each instance's ordinal.
+    std::span<const AnimationPoseRef *const> poses_by_source;
+    std::span<const std::uint32_t> original_source_ordinals;
+    std::span<const MonsterAsset> assets;
+    const MonsterLodPreparedConsumers &consumers;
+};
+
+// Projections of monsters whose certified clip bounds enclose the sampled pose.
+// Blended, named-clip and uncertified monsters keep LOD 0 and get no entry.
+void CollectMonsterProjections(const MonsterProjectionInputs &inputs, std::vector<MonsterProjection> &projections)
+{
+    projections.clear();
+    for (std::size_t source_index = 0; source_index < inputs.instances.size(); ++source_index)
+    {
+        const auto &source = inputs.instances[source_index];
+        if (!IsMonsterMesh(source.mesh)) continue;
+        const auto &asset = inputs.assets[static_cast<std::size_t>(source.mesh) -
+            static_cast<std::size_t>(RenderMesh::MonsterMelee)];
+        if (asset.geometry_lods.size() < 2 || asset.geometry_lods.size() > 3 ||
+            !asset.interval_lookup_valid ||
+            asset.deformation_flags != render_data::kMonsterBoundsPositionEnclosure) continue;
+        const auto *pose = inputs.poses_by_source[inputs.original_source_ordinals[source_index]];
+        if (source.animation_clip_id.value != 0 ||
+            (pose && (pose->secondary_weight != 0.0f || pose->upper_body_weight != 0.0f)))
+            continue;
+        const auto clip = pose ? pose->clip : CharacterAnimationClip::Idle;
+        const float time = pose ? pose->normalized_time : 0.0f;
+        const auto clip_index = static_cast<std::size_t>(clip);
+        if (clip_index >= asset.clip_meta.size() || !std::isfinite(time) ||
+            !std::isfinite(source.scale.x) || !std::isfinite(source.scale.y) ||
+            !std::isfinite(source.scale.z)) continue;
+        const auto meta = asset.clip_meta[clip_index];
+        if (meta.y == 0 || meta.w != asset.bone_count || asset.bone_count == 0 ||
+            meta.x % asset.bone_count != 0) continue;
+        const auto frame_position = std::clamp(time, 0.0f, 1.0f) * float(meta.y - 1u);
+        const auto frame_index = std::min(static_cast<std::uint32_t>(std::floor(frame_position)), meta.y - 1u);
+        const auto &extent = asset.interval_maximum_extent;
+        const bool bounds_qualified = asset.IntervalBound(0, clip, frame_index) != nullptr;
+        // All certified clip rows enclose the current and last submitted poses.
+        const double world_scale = std::max({std::abs(double(source.scale.x)),
+            std::abs(double(source.scale.y)), std::abs(double(source.scale.z))});
+        const double radius = std::hypot(extent[0] * std::abs(double(source.scale.x)),
+            extent[1] * std::abs(double(source.scale.y)),
+            extent[2] * std::abs(double(source.scale.z))) * 1.0011 + 0.001;
+        const MonsterLodWorldSphere sphere{{source.position.x,
+            source.position.y + ComputeMonsterVerticalOffset(asset, clip, time, source.scale.y),
+            source.position.z}, radius, bounds_qualified};
+        auto projection = PrepareMonsterLodProjection(sphere, inputs.consumers);
+        if (!std::isfinite(world_scale) || world_scale <= 0) projection.valid = false;
+        projections.push_back({projection, world_scale, source_index});
+    }
+}
+
+struct MonsterLodSelectionInputs
+{
+    std::span<const MonsterProjection> projections;
+    std::span<const RenderInstance> instances;
+    std::span<const std::uint32_t> original_source_ordinals;
+    std::span<const MonsterAsset> assets;
+    const std::array<std::array<GeometryPageGpu, 2>, 6> &reduced_geometry;
+    const ResidencyManager &residency;
+    // Skin ranges of the last submitted canonical frame; null before the first.
+    const SkinVertexRanges *previous_skin{};
+};
+
+// Writes the LOD of each projected monster. Only reduced pages resident now
+// are eligible; a coarser LOD than last frame's needs 25% more headroom.
+void SelectMonsterLods(const MonsterLodSelectionInputs &inputs, std::span<std::uint16_t> selected_lods)
+{
+    std::array<std::uint32_t, 6> resident_masks{};
+    for (std::size_t family = 0; family < resident_masks.size(); ++family)
+    {
+        const auto &asset = inputs.assets[family];
+        auto &mask = resident_masks[family];
+        mask = 1u;
+        for (std::size_t lod = 1; lod < asset.geometry_lods.size() && lod <= 2; ++lod)
+        {
+            const auto &page = inputs.reduced_geometry[family][lod - 1u];
+            const auto &expected = asset.geometry_lods[lod];
+            if (page.page_slot == kMonsterReducedGeometryPage + family * 2u + lod - 1u &&
+                page.storage.resource && page.residency && inputs.residency.Contains(page.residency) &&
+                page.generation != 0 && page.metadata.lod == lod &&
+                page.metadata.error_method_abi == expected.error_method_abi &&
+                page.vertex_count == expected.vertex_count && page.index_count == expected.index_count &&
+                page.source_asset.value != 0)
+                mask |= 1u << lod;
+        }
+    }
+    for (const auto &prepared : inputs.projections)
+    {
+        const auto source_index = prepared.source_index;
+        const auto &source = inputs.instances[source_index];
+        const auto family = static_cast<std::size_t>(source.mesh) -
+            static_cast<std::size_t>(RenderMesh::MonsterMelee);
+        const auto &asset = inputs.assets[family];
+        auto projection = prepared.projection;
+        const double world_scale = prepared.world_scale;
+        auto selected = SelectMonsterLod(asset.geometry_lods, resident_masks[family],
+            static_cast<float>(world_scale), projection);
+        const auto key = MakeRenderSceneInstanceKey(source.stable_id, inputs.original_source_ordinals[source_index]);
+        if (selected && inputs.previous_skin)
+        {
+            std::uint16_t previous_lod{};
+            if (const auto *previous = inputs.previous_skin->Find(key))
+                for (std::uint16_t lod = 1; lod < asset.geometry_lods.size(); ++lod)
+                {
+                    const auto &page = inputs.reduced_geometry[family][lod - 1u];
+                    if (previous->geometry_identity == ((std::uint64_t(page.generation) << 32u) | page.page_slot))
+                        previous_lod = lod;
+                }
+            if (selected > previous_lod)
+            {
+                projection.maximum_normalized_projection *= 1.25;
+                selected = SelectMonsterLod(asset.geometry_lods, resident_masks[family],
+                    static_cast<float>(world_scale), projection);
+            }
+        }
+        selected_lods[source_index] = selected;
+    }
+}
+
+#if defined(HS_DEVELOPMENT_TOOLS)
+void CalibrateQueueClocks(const RenderGraphQueueExecutor &executor, bool enabled,
+    std::span<FrameContext::ClockAnchor> clocks)
+{
+    std::ranges::fill(clocks, FrameContext::ClockAnchor{});
+    LARGE_INTEGER frequency{};
+    if (!enabled || !QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0) return;
+    for (std::size_t index = 0; index < clocks.size(); ++index)
+    {
+        const auto hint = static_cast<QueueHint>(index);
+        auto *native = executor.NativeQueue(hint);
+        auto &clock = clocks[index];
+        clock.gpu_frequency = executor.TimestampFrequency(hint);
+        clock.cpu_frequency = static_cast<std::uint64_t>(frequency.QuadPart);
+        clock.valid = native && clock.gpu_frequency && SUCCEEDED(native->GetClockCalibration(&clock.gpu, &clock.cpu));
+    }
+}
+#endif
+
+// Critical timing keeps only the output interval endpoints, pass ids 37 and 38,
+// and records their execution slots in endpoint_positions.
+Result CollectTimestampPasses(const RenderGraphBuilder &graph, const RenderGraphQueueExecutor &executor,
+    bool endpoints_only, std::vector<GpuPassTiming> &passes,
+    std::optional<std::array<std::uint32_t, 2>> &endpoint_positions)
+{
+    if (endpoints_only) endpoint_positions.emplace();
+    for (std::uint32_t slot = 0; slot < graph.PassCount(); ++slot)
+    {
+        const auto pass_id = graph.CompiledPassId(slot);
+        std::string_view name;
+        if (endpoints_only)
+        {
+            if (pass_id != 37 && pass_id != 38) continue;
+            // The graph orders the begin pass before the end pass.
+            const auto pair = passes.size();
+            if (pair >= 2 || pass_id != 37u + pair)
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                                       "Critical timing endpoints are duplicated or out of order.");
+            (*endpoint_positions)[pair] = slot;
+        }
+        else
+        {
+            name = graph.CompiledPassName(slot);
+            if (name.empty())
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                                       "RenderGraph compiled an unnamed diagnostic pass.");
+        }
+        const auto queue = graph.CompiledPassQueue(slot);
+        passes.push_back({pass_id, std::string(name), static_cast<RenderQueue>(queue), 0,
+            executor.TimestampFrequency(queue) != 0});
+    }
+    if (endpoints_only && passes.size() != 2)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                               "Critical timing endpoints are missing from the compiled graph.");
+    return Result::Success();
+}
+
+struct DevToolsDebugCommand
+{
+    std::uint8_t command{};
+    std::uint64_t value{};
+    std::uint32_t secondary{};
+};
+
+#if defined(HS_DEVELOPMENT_TOOLS)
+struct DevToolsPanelInputs
+{
+    const DevToolsFrameData &devtools;
+    // Pass names are the previous frame's compiled plan; this frame is not built yet.
+    const RenderGraphBuilder &graph;
+    D3D12MA::Allocator &allocator;
+    DirectX::XMFLOAT4X4 label_view_projection{};
+    std::uint64_t tick{}, checksum{};
+    std::size_t instance_count{}, ui_model_count{};
+    std::uint32_t particle_count{}, particle_capacity{};
+};
+
+// Records one ImGui frame through ImGui::Render. Returns the simulation command
+// a button requested this frame.
+DevToolsDebugCommand DrawDevToolsPanel(const DevToolsPanelInputs &inputs, PreviewEditValues &preview)
+{
+    const auto &devtools = inputs.devtools;
+    DevToolsDebugCommand debug;
+    ImGui_ImplDX12_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 720.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Project HS DevTools");
+    ImGui::Text("Tick: %llu", static_cast<unsigned long long>(inputs.tick));
+    ImGui::Text("Checksum: %llu", static_cast<unsigned long long>(inputs.checksum));
+    ImGui::Text("Instances: %zu", inputs.instance_count);
+    ImGui::Text("UI models: %zu", inputs.ui_model_count);
+    ImGui::Text("GPU particles: %u / %u", inputs.particle_count, inputs.particle_capacity);
+    D3D12MA::Budget local_budget{};
+    inputs.allocator.GetBudget(&local_budget, nullptr);
+    ImGui::Text("Video memory: %.1f / %.1f MiB",
+                static_cast<double>(local_budget.UsageBytes) / (1024.0 * 1024.0),
+                static_cast<double>(local_budget.BudgetBytes) / (1024.0 * 1024.0));
+    ImGui::Text("Threads: Main / Simulation / Render + %u workers",
+                devtools.worker_count);
+    ImGui::Text("Input / presentation / resize / debug queues: %u/%u/%u/%u",
+                devtools.input_queue_depth, devtools.presentation_queue_depth,
+                devtools.resize_queue_depth, devtools.debug_queue_depth);
+    ImGui::Text("Dropped input / presentation events: %llu/%llu",
+                static_cast<unsigned long long>(devtools.dropped_input),
+                static_cast<unsigned long long>(devtools.dropped_presentation));
+    if (devtools.test_room)
+    {
+        ImGui::SeparatorText("Test room controls");
+        ImGui::TextUnformatted("Right mouse: walk | Wheel: zoom");
+        ImGui::TextUnformatted("Space: freeze exhibits | R: reset view | F12: capture");
+    }
+    else
+    {
+        ImGui::SeparatorText("Character animation inspection");
+        ImGui::Checkbox("Close-up preview", &preview.enabled);
+        if (preview.enabled)
+        {
+            ImGui::SliderFloat("Camera distance", &preview.distance, 1.0f, 40.0f);
+            ImGui::SliderFloat("Camera yaw", &preview.yaw, 0.0f, 360.0f);
+            ImGui::SliderFloat("Camera pitch", &preview.pitch, -20.0f, 60.0f);
+            ImGui::Checkbox("Override pose", &preview.pose_override);
+            if (preview.pose_override)
+            {
+                constexpr const char *clips = "Idle\0Run\0Draw\0Recoil\0Death\0";
+                ImGui::Combo("Base clip", &preview.base_clip, clips);
+                ImGui::SliderFloat("Base time", &preview.base_time, 0.0f, 1.0f);
+                ImGui::Combo("Blend clip", &preview.secondary_clip, clips);
+                ImGui::SliderFloat("Blend time", &preview.secondary_time, 0.0f, 1.0f);
+                ImGui::SliderFloat("Blend weight", &preview.secondary_weight, 0.0f, 1.0f);
+                ImGui::Combo("Upper clip", &preview.upper_clip, clips);
+                ImGui::SliderFloat("Upper time", &preview.upper_time, 0.0f, 1.0f);
+                ImGui::SliderFloat("Upper weight", &preview.upper_weight, 0.0f, 1.0f);
+            }
+        }
+        ImGui::SeparatorText("Simulation");
+        if (ImGui::Button("Start Session")) debug.command = 1;
+        if (ImGui::Button("Pause / Resume")) debug.command = 15;
+        if (ImGui::Button("Grant 100 XP")) debug = {6, 100};
+        if (ImGui::Button("Damage Player 10")) debug = {3, 10};
+        ImGui::SameLine();
+        if (ImGui::Button("Heal Player 10")) debug = {4, 10};
+        if (ImGui::Button("Damage Final Boss 1000")) debug = {5, 1000};
+        if (ImGui::Button("Spawn Melee")) debug = {10, 0};
+        ImGui::SameLine();
+        if (ImGui::Button("Spawn Ranged")) debug = {10, 1};
+        ImGui::SameLine();
+        if (ImGui::Button("Spawn Suicide")) debug = {10, 2};
+        if (ImGui::Button("Growth 5m")) debug = {2, 18'000};
+        ImGui::SameLine();
+        if (ImGui::Button("Growth 10m")) debug = {2, 36'000};
+        ImGui::SameLine();
+        if (ImGui::Button("Growth 15m")) debug = {2, 54'000};
+        if (ImGui::Button("Spawn 5m Boss")) debug = {11, 0};
+        ImGui::SameLine();
+        if (ImGui::Button("Spawn 10m Boss")) debug = {11, 1};
+        ImGui::SameLine();
+        if (ImGui::Button("Spawn Final Boss")) debug = {11, 2};
+
+        static int skill{};
+        static int upgrade{};
+        static int relic{};
+        static int stat{};
+        ImGui::SeparatorText("Build controls");
+        ImGui::Combo("Skill", &skill, kDebugSkillNames.data(),
+                     static_cast<int>(kDebugSkillNames.size()));
+        if (ImGui::Button("Grant Skill")) debug = {7, static_cast<std::uint64_t>(skill + 1)};
+        ImGui::Combo("Upgrade", &upgrade, kDebugUpgradeNames[skill].data(),
+                     static_cast<int>(kDebugUpgradeNames[skill].size()));
+        if (ImGui::Button("Grant Upgrade"))
+            debug = {8, static_cast<std::uint64_t>(skill + 1), static_cast<std::uint32_t>(upgrade)};
+        ImGui::Combo("Relic", &relic, kDebugRelicNames.data(),
+                     static_cast<int>(kDebugRelicNames.size()));
+        if (ImGui::Button("Grant Relic")) debug = {9, static_cast<std::uint64_t>(relic)};
+        ImGui::Combo("Stat", &stat, kDebugStatNames.data(),
+                     static_cast<int>(kDebugStatNames.size()));
+        if (ImGui::Button("Assign Stat")) debug = {13, static_cast<std::uint64_t>(stat)};
+        ImGui::SameLine();
+        if (ImGui::Button("Reroll")) debug.command = 14;
+    }
+    ImGui::SeparatorText("RenderGraph");
+    for (std::uint32_t index = 0; index < inputs.graph.PassCount(); ++index)
+    {
+        const auto pass = inputs.graph.CompiledPassName(index);
+        ImGui::BulletText("%.*s", static_cast<int>(pass.size()), pass.data());
+    }
+    ImGui::End();
+    const auto display = ImGui::GetIO().DisplaySize;
+    auto *const labels = ImGui::GetForegroundDrawList();
+    const auto label_projection = DirectX::XMLoadFloat4x4(&inputs.label_view_projection);
+    for (const auto &label : devtools.station_labels)
+    {
+        const auto point = DirectX::XMVectorSet(
+            label.position.x, label.position.y, label.position.z, 1.0f);
+        DirectX::XMFLOAT4 clip{};
+        DirectX::XMStoreFloat4(&clip, DirectX::XMVector4Transform(point, label_projection));
+        if (clip.w <= 0.0f || clip.z < 0.0f || clip.z > clip.w ||
+            std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w)
+            continue;
+        const ImVec2 position{(clip.x / clip.w * 0.5f + 0.5f) * display.x,
+                              (0.5f - clip.y / clip.w * 0.5f) * display.y};
+        labels->AddText(position, IM_COL32_WHITE, label.text.data(),
+                        label.text.data() + label.text.size());
+    }
+    ImGui::Render();
+    return debug;
+}
+#endif
+
+constexpr std::size_t kEnvironmentVisibilityBucketCount = kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount;
+struct TranslucencyDraw
+{
+    std::size_t bucket, begin, count;
+    bool immutable;
+};
+
+bool IsWaterBucket(std::size_t bucket) noexcept
+{
+    return bucket < kEnvironmentVisibilityBucketCount && bucket / 3 == render_data::kMeadowWaterGeometry;
+}
+
+struct TranslucencyCoverageInputs
+{
+    std::span<const TranslucencyDraw> draws;
+    std::span<const RenderInstance> static_instances;
+    std::span<const GpuStaticDrawRef> static_refs;
+    std::span<const float> environment_radii;
+    std::span<const GpuInstance> dynamic_instances;
+    std::size_t dynamic_instance_count{};
+    std::span<const std::uint8_t> cooked_skin_bounds;
+    const renderer_detail::TranslucencyCoverageProjection &projection;
+    bool projection_valid{};
+    const DirectX::XMMATRIX &view;
+    // Explicit work capture retains its diagnostic phases even for an empty raster domain.
+    bool keep_outside_contributors{};
+};
+
+struct TranslucencyCoverage
+{
+    std::array<std::array<bool, kGpuVisibilityBucketCount>, 2> source_visible;
+    bool has_water{};
+    bool has_slime{};
+};
+
+TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInputs &inputs)
+{
+    TranslucencyCoverage coverage;
+    for (auto &source : coverage.source_visible) source.fill(true);
+    std::size_t water_candidate_count{}, slime_candidate_count{};
+    for (const auto &draw : inputs.draws)
+    {
+        if (draw.bucket >= kEnvironmentVisibilityBucketCount || draw.bucket % 3 == 0)
+        {
+            if (IsWaterBucket(draw.bucket)) water_candidate_count += draw.count;
+            else slime_candidate_count += draw.count;
+        }
+    }
+    bool water_bounds_complete = water_candidate_count != 0 && inputs.projection_valid;
+    bool slime_bounds_complete = slime_candidate_count != 0 && slime_candidate_count <= 8 && inputs.projection_valid;
+    bool water_all_outside = water_bounds_complete;
+    bool slime_all_outside = slime_bounds_complete;
+    for (const auto &draw : inputs.draws)
+    {
+        // Environment LODs share one source range; its first cut supplies coverage.
+        if (draw.bucket < kEnvironmentVisibilityBucketCount && draw.bucket % 3 != 0) continue;
+        const bool is_water = IsWaterBucket(draw.bucket);
+        bool &group_bounds_complete = is_water ? water_bounds_complete : slime_bounds_complete;
+        bool &group_all_outside = is_water ? water_all_outside : slime_all_outside;
+        if (!group_bounds_complete) continue;
+        bool source_outside = true;
+        for (std::size_t index = draw.begin; index < draw.begin + draw.count; ++index)
+        {
+            DirectX::XMFLOAT4 sphere;
+            if (draw.immutable)
+            {
+                if (draw.bucket >= kEnvironmentVisibilityBucketCount)
+                { group_bounds_complete = false; break; }
+                const auto slot = inputs.static_refs[index].instance_index;
+                if (slot >= inputs.static_instances.size())
+                { group_bounds_complete = false; break; }
+                const auto &source = inputs.static_instances[slot];
+                const auto scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
+                sphere = {source.position.x, source.position.y, source.position.z,
+                    inputs.environment_radii[draw.bucket / 3] * scale};
+            }
+            else
+            {
+                if (index >= inputs.dynamic_instance_count ||
+                    (draw.bucket >= kEnvironmentVisibilityBucketCount && !inputs.cooked_skin_bounds[index]))
+                { group_bounds_complete = false; break; }
+                sphere = inputs.dynamic_instances[index].position;
+            }
+            const double position_error = 128.0 * FLT_EPSILON *
+                (std::abs(double(sphere.x)) + std::abs(double(sphere.y)) +
+                 std::abs(double(sphere.z)) + std::abs(double(sphere.w)) + 1.0);
+            const auto eye = DirectX::XMVector3TransformCoord(
+                DirectX::XMVectorSet(sphere.x, sphere.y, sphere.z, 1.0f), inputs.view);
+            const auto projected = renderer_detail::ProjectTranslucencySphere(inputs.projection,
+                DirectX::XMVectorGetX(eye), DirectX::XMVectorGetY(eye), DirectX::XMVectorGetZ(eye),
+                double(sphere.w) + position_error + 0.01);
+            using Kind = renderer_detail::TranslucencyProjectedBounds::Kind;
+            if (projected.kind == Kind::Outside) continue;
+            source_outside = false;
+            group_all_outside = false;
+            if (projected.kind == Kind::Unknown) { group_bounds_complete = false; break; }
+        }
+        coverage.source_visible[draw.immutable][draw.bucket] = !group_bounds_complete || !source_outside;
+    }
+    if (!water_bounds_complete) water_all_outside = false;
+    if (!slime_bounds_complete) slime_all_outside = false;
+    coverage.has_water = water_candidate_count != 0 && (!water_all_outside || inputs.keep_outside_contributors);
+    coverage.has_slime = slime_candidate_count != 0 && (!slime_all_outside || inputs.keep_outside_contributors);
+    return coverage;
+}
+
+struct RibbonDrawPass
+{
+    ID3D12PipelineState *oit_pipeline{};
+    ID3D12PipelineState *additive_pipeline{};
+    ID3D12CommandSignature *signature{};
+    ID3D12Resource *arguments{};
+    D3D12_GPU_VIRTUAL_ADDRESS outputs{};
+    D3D12_GPU_VIRTUAL_ADDRESS previous{};
+    D3D12_GPU_DESCRIPTOR_HANDLE skin_table{};
+    // Additive ribbons precede the first OIT ribbon.
+    std::uint32_t additive_count{};
+    std::uint32_t total_count{};
+};
+
+void DrawRibbons(ID3D12GraphicsCommandList *list, const RibbonDrawPass &pass, bool oit)
+{
+    list->SetPipelineState(oit ? pass.oit_pipeline : pass.additive_pipeline);
+    list->SetGraphicsRootShaderResourceView(18, pass.outputs);
+    list->SetGraphicsRootDescriptorTable(19, pass.skin_table);
+    list->SetGraphicsRootShaderResourceView(20, pass.previous);
+    const auto first = oit ? pass.additive_count : 0u;
+    const auto count = oit ? pass.total_count - first : pass.additive_count;
+    if (count != 0)
+        list->ExecuteIndirect(pass.signature, count, pass.arguments,
+            static_cast<UINT64>(first) * kRibbonArgumentStride, nullptr, 0);
+    list->SetGraphicsRoot32BitConstant(6, 0, 0);
+}
+
+struct LightingReads
+{
+    const LocalShadowOutputs &local_shadows;
+    const LocalProbeOutputs &local_probes;
+    const VirtualShadowOutputs &virtual_shadows;
+    const LightingProbeOutputs &probe;
+    const LightListOutputs &lights;
+};
+
+void ReadLighting(PassBuilder &pass, const LightingReads &reads)
+{
+    if (reads.local_shadows.resources[0])
+        for (const auto version : {reads.local_shadows.metadata, reads.local_shadows.records,
+                reads.local_shadows.static_bank, reads.local_shadows.dynamic_bank, reads.local_shadows.draw_records})
+            pass.Read(version, Access::AllShaderRead);
+    if (reads.local_probes.record_resource)
+        for (const auto version : {reads.local_probes.radiance, reads.local_probes.prefiltered,
+                reads.local_probes.sh, reads.local_probes.records})
+            if (version.resource) pass.Read(version, Access::AllShaderRead);
+    if (reads.virtual_shadows.resources[0])
+        for (const auto version : {reads.virtual_shadows.metadata, reads.virtual_shadows.page_table,
+                reads.virtual_shadows.static_bank, reads.virtual_shadows.dynamic_bank, reads.virtual_shadows.draw_records})
+            pass.Read(version, Access::ShaderRead);
+    pass.Read(reads.probe.radiance, Access::ShaderRead);
+    pass.Read(reads.probe.prefiltered, Access::ShaderRead);
+    pass.Read(reads.probe.irradiance, Access::ShaderRead);
+    pass.Read(reads.lights.lights, Access::ShaderRead);
+    pass.Read(reads.lights.grid, Access::ShaderRead);
+}
+
+// raw_hdr is the HDR input of the volumetric resolve.
+void ReadVolumetrics(PassBuilder &pass, const VolumetricOutputs &volumetrics, ResourceVersion raw_hdr)
+{
+    if (!volumetrics.constant_resource) return;
+    for (const auto version : {volumetrics.constants, volumetrics.filtered_scattering.version,
+            volumetrics.column_depth.version, volumetrics.cumulative_transport.version, raw_hdr})
+        pass.Read(version, Access::AllShaderRead);
+}
+
+struct DeferredLightingPass
+{
+    const ViewRootBindings &bindings;
+    // HDR, then subsurface diffuse and environment specular.
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, 3> targets;
+    std::array<ID3D12Resource *, 2> auxiliary;
+    // Indexed by the present-auxiliary mask.
+    const std::array<ComPtr<ID3D12PipelineState>, 4> &pipelines;
+    bool clear_targets{};
+    AdaptiveShadingSystem &adaptive_shading;
+    const AdaptiveShadingOutputs &adaptive_outputs;
+};
+
+Result RecordDeferredLighting(RenderPassContext &context, const DeferredLightingPass &pass)
+{
+    auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+    BindGraphics(list, pass.bindings);
+    if (pass.clear_targets)
+    {
+        constexpr float clear[] = {0, 0, 0, 0};
+        list->ClearRenderTargetView(pass.targets[0], clear, 0, nullptr);
+        for (std::size_t index = 0; index < pass.auxiliary.size(); ++index)
+            if (pass.auxiliary[index]) list->ClearRenderTargetView(pass.targets[index + 1], clear, 0, nullptr);
+    }
+    list->OMSetRenderTargets(static_cast<UINT>(pass.targets.size()), pass.targets.data(), FALSE, nullptr);
+    const auto auxiliary_mask = static_cast<unsigned>(pass.auxiliary[0] != nullptr) |
+        (static_cast<unsigned>(pass.auxiliary[1] != nullptr) << 1);
+    list->SetPipelineState(pass.pipelines[auxiliary_mask].Get());
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    AdaptiveShadingRasterScope rate_scope;
+    if (auto bound = pass.adaptive_shading.BeginRaster(context, pass.adaptive_outputs, rate_scope); !bound)
+        return bound;
+    list->DrawInstanced(3, 1, 0, 0);
+    return Result::Success();
+}
+
+void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindings,
+    ID3D12PipelineState *pipeline, D3D12_CPU_DESCRIPTOR_HANDLE target, std::uint32_t width, std::uint32_t height)
+{
+    BindGraphics(list, bindings);
+    constexpr float clear[] = {0, 0, 0, 0};
+    list->ClearRenderTargetView(target, clear, 0, nullptr);
+    const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+    DrawFullscreen(list, pipeline, target, bindings.tables.texture);
+}
+
+struct SkinCullInputs
+{
+    std::span<const RenderViewSample> views;
+    Float3 sun_direction{};
+    float shadow_distance{};
+    std::uint32_t csm_resolution{};
+    std::span<const MonsterLodPreparedLocalLight> local_shadow_consumers;
+};
+
+using SkinCullVec = std::array<double, 3>;
+
+double SkinCullDot(SkinCullVec a, SkinCullVec b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+SkinCullVec SkinCullCross(SkinCullVec a, SkinCullVec b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+struct SkinCullView
+{
+    SkinCullVec eye{}, target{}, forward{}, right{}, vertical{};
+    double tangent_x{}, tangent_y{}, side_x{}, side_y{}, near_plane{}, far_plane{};
+    bool valid{};
+};
+
+struct SkinCullViews
+{
+    std::vector<SkinCullView> views;
+    SkinCullVec sun_right{}, sun_vertical{};
+    bool views_valid{}, sun_valid{};
+};
+
+SkinCullViews PrepareSkinCullViews(const SkinCullInputs &inputs)
+{
+    SkinCullViews cull;
+    auto &package_views = cull.views;
+    cull.views_valid = true;
+    package_views.reserve(inputs.views.size());
+    for (const auto &consumer : inputs.views)
+    {
+        auto &basis = package_views.emplace_back();
+        basis.near_plane = consumer.near_plane;
+        basis.far_plane = consumer.far_plane;
+        if (consumer.render_active.width == 0 || consumer.render_active.height == 0 ||
+            !std::isfinite(consumer.near_plane) || !std::isfinite(consumer.far_plane) ||
+            consumer.near_plane <= 0 || consumer.far_plane <= consumer.near_plane)
+        {
+            basis.valid = false;
+            cull.views_valid = false;
+            continue;
+        }
+        basis.eye = {consumer.camera.position.x, consumer.camera.position.y, consumer.camera.position.z};
+        basis.target = {consumer.camera.target.x, consumer.camera.target.y, consumer.camera.target.z};
+        const SkinCullVec up{consumer.camera.up.x, consumer.camera.up.y, consumer.camera.up.z};
+        basis.forward = {basis.target[0] - basis.eye[0], basis.target[1] - basis.eye[1],
+            basis.target[2] - basis.eye[2]};
+        const double forward_length = std::sqrt(SkinCullDot(basis.forward, basis.forward));
+        if (!std::isfinite(forward_length) || forward_length <= 0)
+        {
+            basis.valid = false;
+            cull.views_valid = false;
+            continue;
+        }
+        for (auto &value : basis.forward) value /= forward_length;
+        basis.right = SkinCullCross(up, basis.forward);
+        const double right_length = std::sqrt(SkinCullDot(basis.right, basis.right));
+        if (!std::isfinite(right_length) || right_length <= 0)
+        {
+            basis.valid = false;
+            cull.views_valid = false;
+            continue;
+        }
+        for (auto &value : basis.right) value /= right_length;
+        basis.vertical = SkinCullCross(basis.forward, basis.right);
+        basis.tangent_y = std::tan(double(consumer.camera.vertical_fov_degrees) * std::numbers::pi / 360.0);
+        basis.tangent_x = basis.tangent_y * double(consumer.render_active.width) /
+            double(consumer.render_active.height);
+        basis.valid = std::isfinite(basis.tangent_x) && std::isfinite(basis.tangent_y) &&
+            basis.tangent_x > 0 && basis.tangent_y > 0;
+        basis.side_x = std::hypot(1.0, basis.tangent_x);
+        basis.side_y = std::hypot(1.0, basis.tangent_y);
+        cull.views_valid &= basis.valid;
+    }
+    SkinCullVec sun{inputs.sun_direction.x, inputs.sun_direction.y, inputs.sun_direction.z};
+    const double sun_length = std::sqrt(SkinCullDot(sun, sun));
+    cull.sun_valid = std::isfinite(sun_length) && sun_length > 0;
+    if (cull.sun_valid)
+    {
+        for (auto &value : sun) value /= sun_length;
+        const SkinCullVec sun_up = std::abs(sun[1]) > 0.99 ? SkinCullVec{0, 0, 1} : SkinCullVec{0, 1, 0};
+        cull.sun_right = SkinCullCross(sun_up, sun);
+        const double sun_right_length = std::sqrt(SkinCullDot(cull.sun_right, cull.sun_right));
+        cull.sun_valid = std::isfinite(sun_right_length) && sun_right_length > 0;
+        if (cull.sun_valid)
+        {
+            for (auto &value : cull.sun_right) value /= sun_right_length;
+            cull.sun_vertical = SkinCullCross(sun, cull.sun_right);
+        }
+    }
+    return cull;
+}
+
+bool IntersectsSkinCullViews(const SkinCullInputs &inputs, const SkinCullViews &cull, Float3 center,
+    float vertical_offset, float radius)
+{
+    if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) ||
+        !std::isfinite(radius) || inputs.views.empty() ||
+        !std::isfinite(inputs.shadow_distance) || inputs.shadow_distance <= 0) return true;
+    if (!cull.views_valid) return true;
+    for (const auto &basis : cull.views)
+    {
+        const SkinCullVec point{center.x, double(center.y) + vertical_offset, center.z};
+        const SkinCullVec delta{point[0] - basis.eye[0], point[1] - basis.eye[1], point[2] - basis.eye[2]};
+        const double depth = SkinCullDot(delta, basis.forward);
+        const double x = SkinCullDot(delta, basis.right), y = SkinCullDot(delta, basis.vertical);
+        const double safe_radius = double(radius) + 2.0 + 0.0001 * std::sqrt(SkinCullDot(delta, delta));
+        if (!std::isfinite(safe_radius)) return true;
+        const bool camera_outside = depth + safe_radius < basis.near_plane ||
+            depth - safe_radius > basis.far_plane ||
+            std::abs(x) > depth * basis.tangent_x + safe_radius * basis.side_x ||
+            std::abs(y) > depth * basis.tangent_y + safe_radius * basis.side_y;
+        if (!camera_outside) return true;
+        // Without virtual shadows this view still records three CSM cuts.
+        // Their largest snapped square can admit offscreen casters; ignore
+        // the light-space depth limit here to keep this test conservative.
+        if (!cull.sun_valid) return true;
+        const SkinCullVec shadow_delta{point[0] - basis.target[0], point[1] - basis.target[1],
+            point[2] - basis.target[2]};
+        const double half_extent = double(inputs.shadow_distance) * 0.5 + safe_radius + 2.0 +
+            double(inputs.shadow_distance) / inputs.csm_resolution;
+        if (!std::isfinite(half_extent) || half_extent <= 0 ||
+            (std::abs(SkinCullDot(shadow_delta, cull.sun_right)) <= half_extent &&
+             std::abs(SkinCullDot(shadow_delta, cull.sun_vertical)) <= half_extent))
+            return true;
+    }
+    const SkinCullVec world_center{center.x, double(center.y) + vertical_offset, center.z};
+    for (const auto &light : inputs.local_shadow_consumers)
+    {
+        const double distance = std::hypot(world_center[0] - light.center[0],
+            world_center[1] - light.center[1], world_center[2] - light.center[2]);
+        if (!std::isfinite(distance) || distance <= light.far_plane + radius + light.emitter_bound)
+            return true;
+    }
+    return false;
+}
+
+struct DynamicSkinInputs
+{
+    std::span<const RenderInstance> instances;
+    std::span<const std::uint32_t> ordered_source_indices;
+    std::span<const std::uint32_t> original_source_ordinals;
+    std::span<const std::uint16_t> ordered_lods;
+    std::span<const std::uint64_t> attachment_ids;
+    std::span<const AnimationPoseRef *const> poses_by_source;
+    const ArcherPoseLookup &archer_pose;
+    std::span<const DynamicTerrainSection> terrain_sections;
+    std::size_t static_terrain_section_count{};
+    std::span<const MonsterAsset, 6> monster_assets;
+    std::span<const std::array<GeometryPageGpu, 2>, 6> monster_reduced_geometry;
+    const GeometryPageGpu &archer_geometry;
+    std::span<const float> environment_variant_radii;
+    float archer_ground_offset{};
+    // Null unless the previous deformation frame is a valid history source.
+    const SkinVertexRanges *previous_ranges{};
+    std::uint32_t previous_vertex_stride{};
+    std::uint64_t previous_vertex_bytes{};
+    bool history_reset{};
+    bool non_view_consumer{};
+    const SkinCullInputs &cull;
+};
+
+// Packs every ordered instance and reserves skin cache ranges for the skinned
+// instances some view, shadow or attachment can observe.
+Result PrepareDynamicSkins(const DynamicSkinInputs &inputs, SkinCache &history,
+    DynamicSkinRows &rows, std::span<GpuInstance> gpu_instances, SkinVertexRanges &ranges)
+{
+    history.BeginFrame(inputs.history_reset);
+    static_assert(sizeof(Vertex) == 76 && SkinVertexRanges::kVertexBytes == 36);
+    const auto instance_count = inputs.instances.size();
+    rows.offsets.assign(instance_count, 0);
+    rows.previous_offsets.assign(instance_count, 0);
+    rows.vertex_counts.assign(instance_count, 0);
+    rows.geometry_ids.assign(instance_count, 0);
+    rows.pose_flags.assign(instance_count, 0);
+    rows.pose_times.assign(instance_count, 1.0f);
+    rows.history.assign(instance_count, 0);
+    rows.cooked_bounds.assign(instance_count, 0);
+    rows.needed.assign(instance_count, 0);
+    rows.canonical_inputs.resize(instance_count);
+    rows.slots.assign(instance_count, std::numeric_limits<std::uint32_t>::max());
+    const auto cull_views = PrepareSkinCullViews(inputs.cull);
+    for (std::size_t index = 0; index < instance_count; ++index)
+    {
+        const auto &source = inputs.instances[index];
+        const auto source_index = inputs.ordered_source_indices[index];
+        const bool environment = render_data::IsEnvironmentMesh(source.mesh);
+        auto position = source.position;
+        auto yaw_value = source.yaw;
+        auto vertical_offset = environment ? 0.0f : source.mesh == RenderMesh::Archer
+                                         ? inputs.archer_ground_offset * source.scale.y
+                                         : IsMonsterMesh(source.mesh)
+                                             ? inputs.monster_assets[static_cast<std::size_t>(
+                                                   static_cast<std::uint32_t>(source.mesh) -
+                                                   static_cast<std::uint32_t>(RenderMesh::MonsterMelee))]
+                                                   .ground_offset * source.scale.y
+                                             : source.scale.y * 0.5f;
+        const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
+        float animation_time = UsesTerrainSection(source.mesh)
+            ? std::bit_cast<float>(DynamicTerrainSectionIndex(inputs.terrain_sections,
+                  inputs.static_terrain_section_count, source_index, source))
+            : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
+                          ? PackSurfaceSlope(source.surface_slope) : 0.0f);
+        const AnimationPoseRef *skin_pose = nullptr;
+        RenderPoseKey pose_key{};
+        if (source.mesh == RenderMesh::Archer) skin_pose = &inputs.archer_pose(index);
+        if (IsMonsterMesh(source.mesh))
+            skin_pose = inputs.poses_by_source[inputs.original_source_ordinals[source_index]];
+        float conservative_radius = 1.0f;
+        if (environment)
+        {
+            conservative_radius =
+                inputs.environment_variant_radii[render_data::EnvironmentGeometryOrdinal(
+                    source.mesh, source.environment_variant)] *
+                std::max({std::abs(source.scale.x), std::abs(source.scale.y),
+                          std::abs(source.scale.z)});
+        }
+        else if (source.mesh == RenderMesh::Archer || IsMonsterMesh(source.mesh))
+        {
+            const auto key = MakeRenderSceneInstanceKey(
+                source.stable_id, inputs.original_source_ordinals[source_index]);
+            const auto skin = history.Resolve(
+                key, source, skin_pose,
+                source.mesh == RenderMesh::Archer ? 1.75f : 1.5f);
+            pose_key = skin.current_pose;
+            conservative_radius = skin.conservative_radius;
+            const auto monster_family = static_cast<std::uint32_t>(source.mesh) -
+                static_cast<std::uint32_t>(RenderMesh::MonsterMelee);
+            const auto selected_lod = inputs.ordered_lods[index];
+            const GeometryPageGpu *skin_geometry = source.mesh == RenderMesh::Archer
+                ? &inputs.archer_geometry
+                : selected_lod == 0 ? static_cast<const GeometryPageGpu *>(&inputs.monster_assets[monster_family])
+                : &inputs.monster_reduced_geometry[monster_family][selected_lod - 1u];
+            const auto vertex_count = skin_geometry->vertex_count;
+            const auto geometry_identity = (std::uint64_t(skin_geometry->generation) << 32u) | skin_geometry->page_slot;
+            rows.geometry_ids[index] = geometry_identity;
+            if (IsMonsterMesh(source.mesh))
+            {
+                rows.pose_flags[index] =
+                    static_cast<std::uint32_t>(skin.current_clip) << kInstanceMeshVariantShift;
+                rows.pose_times[index] = skin.current_time;
+                const auto &asset = inputs.monster_assets[monster_family];
+                vertical_offset = ComputeMonsterVerticalOffset(
+                    asset, skin.current_clip, skin.current_time, source.scale.y);
+                const auto clip = static_cast<std::size_t>(skin.current_clip);
+                if (asset.deformation_flags == render_data::kMonsterBoundsPositionEnclosure &&
+                    source.animation_clip_id.value == 0 &&
+                    (!skin_pose || (skin_pose->secondary_weight == 0.0f &&
+                        skin_pose->upper_body_weight == 0.0f)) &&
+                    selected_lod < asset.geometry_lods.size() &&
+                    (asset.geometry_lods[selected_lod].flags & render_data::kGeometryFlagSkinned) != 0 &&
+                    asset.geometry_lods[selected_lod].vertex_count == skin_geometry->vertex_count &&
+                    clip < asset.clip_meta.size() &&
+                    std::isfinite(skin.current_time) &&
+                    std::isfinite(source.scale.x) && std::isfinite(source.scale.y) &&
+                    std::isfinite(source.scale.z))
+                {
+                    const auto meta = asset.clip_meta[clip];
+                    if (meta.y != 0)
+                    {
+                        const auto frame_position = std::clamp(skin.current_time, 0.0f, 1.0f) *
+                            static_cast<float>(meta.y - 1u);
+                        const auto frame_index = std::min(static_cast<std::uint32_t>(std::floor(frame_position)), meta.y - 1u);
+                        const auto *bound = asset.IntervalBound(selected_lod, skin.current_clip, frame_index);
+                        if (bound)
+                        {
+                            std::array<double, 3> extent{};
+                            const std::array<double, 3> scale{source.scale.x, source.scale.y, source.scale.z};
+                            for (std::size_t axis = 0; axis < 3; ++axis)
+                            {
+                                extent[axis] = std::max(std::abs(double(bound->minimum[axis])),
+                                    std::abs(double(bound->maximum[axis]))) *
+                                    std::abs(scale[axis]);
+                            }
+                            const double radius = std::hypot(extent[0], extent[1], extent[2]) * 1.0011 + 0.001;
+                            if (std::isfinite(radius) && radius < FLT_MAX / 2)
+                            {
+                                conservative_radius = std::max(conservative_radius,
+                                    std::nextafter(static_cast<float>(radius), FLT_MAX));
+                                rows.cooked_bounds[index] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+            const bool attached_skin_consumer = source.stable_id != 0 &&
+                std::ranges::binary_search(inputs.attachment_ids, source.stable_id);
+            const bool needed = !rows.cooked_bounds[index] || inputs.non_view_consumer ||
+                attached_skin_consumer ||
+                IntersectsSkinCullViews(inputs.cull, cull_views, position, vertical_offset, conservative_radius);
+#ifndef NDEBUG
+            if (!needed)
+                assert(IsMonsterMesh(source.mesh) && rows.cooked_bounds[index] &&
+                    !inputs.non_view_consumer && !attached_skin_consumer);
+#endif
+            if (needed)
+            {
+                rows.needed[index] = 1;
+                SkinVertexRange range;
+                const bool has_range = ranges.Resolve(key, vertex_count, range, geometry_identity);
+                if (vertex_count >= (1u << 20u))
+                    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                        "Skin cache vertex range exceeds shader addressing.");
+                if (!has_range)
+                    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                        "Skin cache vertex range conflicts with its instance.");
+                rows.offsets[index] = range.offset;
+                rows.vertex_counts[index] = range.count;
+                const auto *previous_range = inputs.previous_ranges ? inputs.previous_ranges->Find(key) : nullptr;
+                rows.history[index] = skin.history_valid && previous_range &&
+                    previous_range->count == vertex_count &&
+                    previous_range->geometry_identity == geometry_identity &&
+                    SkinVertexRangeFits(previous_range->offset, vertex_count, inputs.previous_vertex_stride,
+                        inputs.previous_vertex_bytes) ? 1u : 0u;
+                if (rows.history[index])
+                    rows.previous_offsets[index] = previous_range->offset;
+            }
+        }
+        else pose_key = MakeRenderPoseKey(source, nullptr);
+        gpu_instances[index] = {{position.x, position.y + vertical_offset, position.z,
+                                 conservative_radius},
+                                {source.scale.x, source.scale.y, source.scale.z, 1.0f},
+                                source.color_rgba,
+                                mesh,
+                                yaw_value,
+                                animation_time};
+        rows.canonical_inputs[index] = {
+            pose_key, MakeRenderContentKey(source),
+            rows.geometry_ids[index], source.revisions.transform,
+            source.revisions.material, source.status_visual_mask};
+    }
+    return Result::Success();
+}
+
+struct DynamicSceneReconcileInputs
+{
+    std::span<const RenderInstance> instances;
+    std::span<const GpuInstance> gpu_instances;
+    std::span<const std::uint32_t> ordered_source_indices;
+    std::span<const std::uint32_t> original_source_ordinals;
+    const EntitySurfaceFrame &entity_surfaces;
+    // Empty without a previous instance snapshot.
+    std::span<const InstanceHistory> previous_identities;
+    std::uint32_t previous_skin_vertex_stride{};
+    // Indexed by persistent slot.
+    std::byte *view_skins{};
+    bool new_session{};
+};
+
+struct DynamicSceneReconcile
+{
+    bool have_skinned_instances{};
+    bool reads_previous_instance_scene{};
+};
+
+// Keeps transform, material and deformation payloads in stable GPU slots; draw
+// order, LOD fade and draw flags go to the per-frame draw reference stream.
+Result ReconcileDynamicScene(const DynamicSceneReconcileInputs &inputs, PersistentGpuSceneSlots &slots,
+    DynamicSkinRows &rows, std::span<GpuStaticDrawRef> draw_refs, DynamicSceneReconcile &reconcile)
+{
+    slots.BeginFrame(inputs.new_session);
+    const auto &previous = inputs.previous_identities;
+    for (std::size_t index = 0; index < inputs.instances.size(); ++index)
+    {
+        const auto &source = inputs.instances[index];
+        const auto environment = render_data::IsEnvironmentMesh(source.mesh);
+        const auto monster = IsMonsterMesh(source.mesh);
+        const auto skinned = rows.needed[index] != 0;
+        GpuSceneMetadata scene_metadata{
+            source.asset_id.value,
+            source.material_id.value,
+            std::numeric_limits<std::uint32_t>::max(),
+            skinned ? render_data::kDrawCachedSkin : 0u,
+            0u,
+            inputs.entity_surfaces.InstancePayload(source.stable_id),
+            rows.offsets[index], rows.previous_offsets[index],
+            SkinVertexRanges::kVertexBytes,
+            inputs.previous_skin_vertex_stride};
+        GpuSceneSkinEntry view_skin{
+            scene_metadata.skin_index, scene_metadata.skin_flags,
+            scene_metadata.skin_vertex_offset, scene_metadata.previous_skin_vertex_offset,
+            scene_metadata.skin_vertex_stride, scene_metadata.previous_skin_vertex_stride};
+        scene_metadata.previous_skin_vertex_offset = 0;
+        scene_metadata.previous_skin_vertex_stride = SkinVertexRanges::kVertexBytes;
+        const auto &current_instance = inputs.gpu_instances[index];
+        const auto slot = slots.Upsert(
+            MakeRenderSceneInstanceKey(source.stable_id,
+                inputs.original_source_ordinals[inputs.ordered_source_indices[index]]),
+            current_instance, scene_metadata, rows.canonical_inputs[index]);
+        if (slot.conflict)
+            return Result::Failure(
+                ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "A stable render instance produced conflicting persistent GPU payloads.");
+        view_skin.skin_index = skinned ? slot.index : std::numeric_limits<std::uint32_t>::max();
+        std::memcpy(inputs.view_skins + slot.index * sizeof(GpuSceneSkinEntry), &view_skin, sizeof(view_skin));
+        if (skinned)
+        {
+            rows.slots[index] = slot.index;
+            reconcile.have_skinned_instances = true;
+        }
+        const bool continuous_motion = slot.index < previous.size() &&
+            previous[slot.index].generation == slot.generation &&
+            previous[slot.index].motion_epoch == source.motion_epoch;
+        auto draw_flags = environment ? 0u : rows.pose_flags[index];
+        if (skinned) draw_flags |= render_data::kDrawCachedSkin;
+        if (rows.cooked_bounds[index]) draw_flags |= render_data::kDrawCookedSkinBounds;
+        if (render_data::HasEnvironmentWind(source.mesh, source.environment_variant) && continuous_motion &&
+            previous[slot.index].mesh == current_instance.mesh)
+            draw_flags |= render_data::kDrawWindHistory;
+        if (skinned && rows.history[index] && continuous_motion)
+            draw_flags |= render_data::kDrawCachedSkinHistory;
+        draw_refs[index] = {
+            slot.index,
+            draw_flags,
+            environment ? 1.0f : (monster ? rows.pose_times[index] : 1.0f),
+            slot.generation};
+        reconcile.reads_previous_instance_scene |=
+            (draw_flags & (render_data::kDrawCachedSkinHistory | render_data::kDrawWindHistory)) != 0;
+    }
+    slots.EndFrame();
+    return Result::Success();
+}
+
+struct StaticDrawInputs
+{
+    std::span<const RenderInstance> instances;
+    std::uint32_t generation{};
+    float foliage_density{};
+};
+
+// Leaf references per environment family, then the static ground. All three
+// LOD buckets of a family share its reference range.
+Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws)
+{
+    std::array<std::vector<GpuStaticDrawRef>, kEnvironmentVisibilityBucketCount> static_environment_buckets;
+    std::array<std::vector<GeometryDemandPoint>, kEnvironmentMaterialNames.size()> demand_points;
+    std::vector<GpuStaticDrawRef> static_ground_bucket;
+    for (std::size_t index = 0; index < inputs.instances.size(); ++index)
+    {
+        const auto &source = inputs.instances[index];
+        const auto instance_index = static_cast<std::uint32_t>(index);
+        if (render_data::IsEnvironmentMesh(source.mesh))
+        {
+            if (!RetainDecorativeFoliage(source, index, inputs.foliage_density)) continue;
+            const std::size_t ordinal = render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant);
+            const auto base = ordinal * 3;
+            static_environment_buckets[base].push_back({instance_index, 0, 1.0f, inputs.generation});
+            demand_points[ordinal].push_back({{source.position.x, source.position.y, source.position.z},
+                std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)}),
+                instance_index, render_data::HasEnvironmentWind(source.mesh, source.environment_variant)});
+        }
+        else if (source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch)
+            static_ground_bucket.push_back({instance_index, 0, 1.0f, inputs.generation});
+        else
+            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                                   "Unsupported mesh in static scene.");
+    }
+    for (std::size_t asset = 0; asset < static_environment_buckets.size(); asset += 3)
+    {
+        const auto &bucket = static_environment_buckets[asset];
+        const auto begin = draws.refs.size();
+        draws.refs.insert(draws.refs.end(), bucket.begin(), bucket.end());
+        for (std::size_t lod = 0; lod < 3; ++lod)
+            draws.ranges[asset + lod] = {begin, bucket.size()};
+        draws.geometry_demand_cells[asset / 3] = BuildGeometryDemandCells(demand_points[asset / 3]);
+    }
+    draws.ground_range = {draws.refs.size(), static_ground_bucket.size()};
+    draws.refs.insert(draws.refs.end(), static_ground_bucket.begin(), static_ground_bucket.end());
+    draws.leaf_count = draws.refs.size();
+    draws.shadow_bases.resize(draws.leaf_count);
+    draws.shadow_keys.reserve(draws.leaf_count);
+    for (const auto &reference : draws.refs)
+    {
+        const auto &source = inputs.instances[reference.instance_index];
+        draws.shadow_keys.emplace_back(true, source.stable_id,
+            source.stable_id == 0 ? reference.instance_index + 1u : 0u);
+    }
+    draws.foliage_density = inputs.foliage_density;
+    draws.valid = true;
+    return Result::Success();
+}
+
+constexpr std::size_t kArcherVisibilityBucket = kEnvironmentVisibilityBucketCount;
+constexpr std::size_t kMonsterVisibilityBucketBegin = kArcherVisibilityBucket + 1;
+
+struct VisibilityRangeInputs
+{
+    std::span<const std::pair<std::size_t, std::size_t>> static_environment;
+    std::span<const bool> cluster_active;
+    std::span<const std::pair<std::size_t, std::size_t>> dynamic_environment;
+    std::pair<std::size_t, std::size_t> archer{};
+    std::uint32_t archer_index_count{};
+    // Base LODs of the six families, then each family's two reduced LODs.
+    std::span<const std::pair<std::size_t, std::size_t>, 18> monster_buckets;
+    std::span<const MonsterAsset, 6> monster_assets;
+    std::span<const std::array<GeometryPageGpu, 2>, 6> monster_reduced_geometry;
+    std::span<const GeometryMaterialDomains, kGpuVisibilityBucketCount> material_domains;
+};
+
+// The trailing range of each table is reserved for the HZB metadata record.
+struct VisibilityRanges
+{
+    std::array<GpuStaticVisibilityRange, kGpuVisibilityBucketCount + 1> static_ranges{}, dynamic_ranges{};
+    std::array<std::uint32_t, kGpuVisibilityBucketCount> static_output_begins{}, dynamic_output_begins{};
+    std::size_t visible_ref_count{}, visible_ref_stride{}, visible_ref_capacity{};
+    std::size_t dynamic_visible_ref_stride{}, dynamic_visible_ref_capacity{};
+    std::array<TranslucencyDraw, kGpuVisibilityBucketCount * 2> translucency_storage{};
+    std::size_t translucency_count{};
+};
+
+Result BuildVisibilityRanges(const VisibilityRangeInputs &inputs, VisibilityRanges &ranges)
+{
+    std::size_t static_output_count{};
+    for (std::size_t asset = 0; asset < inputs.static_environment.size(); asset += 3)
+        for (std::size_t lod = 0; lod < 3; ++lod)
+        {
+            ranges.static_output_begins[asset + lod] = static_cast<std::uint32_t>(static_output_count);
+            static_output_count += inputs.static_environment[asset].second;
+        }
+    for (auto &range : ranges.static_ranges)
+        range.argument_stride = static_cast<std::uint32_t>(kGpuVisibilityBucketCount);
+    for (std::size_t asset = 0; asset < inputs.static_environment.size(); ++asset)
+    {
+        const auto [begin, count] = inputs.static_environment[asset];
+        ranges.static_ranges[asset] = {
+            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
+            0,
+            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
+        if (inputs.cluster_active[asset / 3]) ranges.static_ranges[asset].count = 0;
+    }
+    ranges.visible_ref_count = static_output_count;
+    ranges.visible_ref_stride = std::max<std::size_t>(ranges.visible_ref_count, 1);
+    if (ranges.visible_ref_stride > std::numeric_limits<std::uint32_t>::max() / kGpuVisibilityViewCount ||
+        ranges.visible_ref_stride > std::numeric_limits<std::size_t>::max() /
+            (kGpuVisibilityViewCount * sizeof(GpuStaticDrawRef)))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Static visibility output index overflow.");
+    ranges.visible_ref_capacity = ranges.visible_ref_stride * kGpuVisibilityViewCount;
+    for (auto &range : ranges.dynamic_ranges)
+        range.argument_stride = static_cast<std::uint32_t>(kGpuVisibilityBucketCount);
+    std::size_t dynamic_output_count = inputs.dynamic_environment.front().first;
+    for (std::size_t asset = 0; asset < inputs.dynamic_environment.size(); ++asset)
+    {
+        const auto [begin, count] = inputs.dynamic_environment[asset];
+        ranges.dynamic_ranges[asset] = {
+            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
+            0,
+            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
+        ranges.dynamic_output_begins[asset] = static_cast<std::uint32_t>(dynamic_output_count);
+        dynamic_output_count += count;
+    }
+    ranges.dynamic_visible_ref_stride = std::max<std::size_t>(dynamic_output_count, 1);
+    if (ranges.dynamic_visible_ref_stride > std::numeric_limits<std::uint32_t>::max() / kGpuVisibilityViewCount ||
+        ranges.dynamic_visible_ref_stride > std::numeric_limits<std::size_t>::max() /
+            (kGpuVisibilityViewCount * sizeof(GpuStaticDrawRef)))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Dynamic visibility output index overflow.");
+    ranges.dynamic_visible_ref_capacity = ranges.dynamic_visible_ref_stride * kGpuVisibilityViewCount;
+    if (inputs.archer.second != 0)
+    {
+        ranges.dynamic_output_begins[kArcherVisibilityBucket] = static_cast<std::uint32_t>(inputs.archer.first);
+        ranges.dynamic_ranges[kArcherVisibilityBucket] = {
+            static_cast<std::uint32_t>(inputs.archer.first),
+            static_cast<std::uint32_t>(inputs.archer.second),
+            inputs.archer_index_count,
+            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
+    }
+    for (std::size_t asset = 0; asset < inputs.monster_buckets.size(); ++asset)
+    {
+        const auto [begin, count] = inputs.monster_buckets[asset];
+        ranges.dynamic_output_begins[kMonsterVisibilityBucketBegin + asset] = static_cast<std::uint32_t>(begin);
+        if (count == 0) continue;
+        ranges.dynamic_ranges[kMonsterVisibilityBucketBegin + asset] = {
+            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
+            asset < 6 ? inputs.monster_assets[asset].index_count
+                : inputs.monster_reduced_geometry[(asset - 6) / 2][(asset - 6) % 2].index_count,
+            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
+    }
+    for (const bool immutable : {false, true})
+        for (std::size_t order = 0; order < kGpuVisibilityBucketCount; ++order)
+        {
+            const auto bucket = (order + kEnvironmentVisibilityBucketCount) % kGpuVisibilityBucketCount;
+            if (!inputs.material_domains[bucket].translucent) continue;
+            const auto &source = immutable ? ranges.static_ranges[bucket] : ranges.dynamic_ranges[bucket];
+            if (source.count)
+                ranges.translucency_storage[ranges.translucency_count++] =
+                    {bucket, source.begin, source.count, immutable};
+        }
+    return Result::Success();
+}
+
+constexpr std::uint32_t kMaxDistortions = 32;
+constexpr std::uint32_t kMaxDecals = VfxDecalCandidates::kCapacity;
+constexpr std::size_t kMaxFresnelShells = 32;
+
+struct FrameUploadInputs
+{
+    std::size_t instance_count{};
+    std::size_t entity_surface_bytes{};
+    std::size_t particle_spawn_count{};
+    std::span<const VfxGroundSpawnInput> ground_spawns;
+    std::size_t flash_spawn_count{}, owner_mesh_count{};
+    std::size_t ribbon_update_count{}, ribbon_output_count{};
+    std::span<const VfxDistortionInput> distortions;
+    std::size_t fresnel_count{};
+    std::size_t archer_instance_count{};
+    std::uint32_t archer_bone_count{};
+    std::size_t dynamic_slot_count{};
+};
+
+struct FrameUploadLayout
+{
+    std::size_t dynamic_scene_staging_capacity{};
+    std::size_t particle_spawn_data_offset{}, particle_owner_data_offset{};
+    std::size_t ground_ring_data_offset{}, flash_data_offset{}, owner_mesh_data_offset{};
+    std::size_t ribbon_update_offset{}, ribbon_output_offset{};
+    std::size_t ground_gap_offset{}, ground_gap_count{};
+    std::size_t distortion_data_offset{}, decal_data_offset{}, fresnel_data_offset{};
+    std::size_t dynamic_ref_data_offset{};
+    std::size_t visibility_range_offset{}, dynamic_visibility_range_offset{}, retest_visibility_range_offset{};
+    std::size_t archer_palette_data_offset{}, archer_palette_stride{}, archer_palette_bytes{};
+    std::size_t view_skin_data_offset{}, view_skin_slot_capacity{};
+    std::size_t required_upload_size{};
+};
+
+constexpr std::size_t AlignUpload(std::size_t offset)
+{
+    return (offset + 255u) & ~std::size_t{255u};
+}
+
+Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layout)
+{
+    constexpr auto kSizeMax = std::numeric_limits<std::size_t>::max();
+    if (inputs.instance_count >
+        (kSizeMax - kInstanceDataOffset - sizeof(GpuSceneTableHeader) - 255u - inputs.entity_surface_bytes) /
+            kGpuSceneSlotPayloadBytes)
+        return Result::Failure(
+            ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+            "Dynamic split GPU scene staging size overflow.");
+    layout.dynamic_scene_staging_capacity =
+        sizeof(GpuSceneTableHeader) + kGpuSceneSlotPayloadBytes * inputs.instance_count + inputs.entity_surface_bytes;
+    layout.particle_spawn_data_offset = AlignUpload(kInstanceDataOffset + layout.dynamic_scene_staging_capacity);
+    layout.particle_owner_data_offset = AlignUpload(layout.particle_spawn_data_offset +
+        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.particle_spawn_count, 1));
+    layout.ground_ring_data_offset =
+        AlignUpload(layout.particle_owner_data_offset + sizeof(std::uint32_t) * kParticleCount);
+    layout.flash_data_offset = AlignUpload(layout.ground_ring_data_offset +
+        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.ground_spawns.size(), 1));
+    if (inputs.ground_spawns.size() > std::numeric_limits<UINT>::max() ||
+        std::max<std::size_t>(inputs.ground_spawns.size(), 1) >
+            (kSizeMax - layout.ground_ring_data_offset) / sizeof(GpuParticleSpawnCommand))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Too many authored ground rings for frame upload.");
+    if (inputs.flash_spawn_count > std::numeric_limits<UINT>::max() ||
+        std::max<std::size_t>(inputs.flash_spawn_count, 1) >
+            (kSizeMax - layout.flash_data_offset) / sizeof(GpuParticleSpawnCommand))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Too many authored flashes for frame upload.");
+    layout.owner_mesh_data_offset = AlignUpload(layout.flash_data_offset +
+        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.flash_spawn_count, 1));
+    if (inputs.owner_mesh_count > std::numeric_limits<UINT>::max() ||
+        std::max<std::size_t>(inputs.owner_mesh_count, 1) >
+            (kSizeMax - layout.owner_mesh_data_offset) / sizeof(GpuParticleSpawnCommand))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Too many owner mesh commands.");
+    layout.ribbon_update_offset = AlignUpload(layout.owner_mesh_data_offset +
+        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.owner_mesh_count, 1));
+    layout.ribbon_output_offset = AlignUpload(layout.ribbon_update_offset +
+        sizeof(GpuRibbonSourceUpdate) * std::max<std::size_t>(inputs.ribbon_update_count, 1));
+    layout.ground_gap_offset = AlignUpload(layout.ribbon_output_offset +
+        sizeof(GpuRibbonOutput) * std::max<std::size_t>(inputs.ribbon_output_count, 1));
+    auto &gap_count = layout.ground_gap_count;
+    for (const auto &spawn : inputs.ground_spawns)
+    {
+        if (spawn.geometry.GapCount() > std::numeric_limits<UINT>::max() - gap_count)
+            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap index overflow.");
+        gap_count += spawn.geometry.GapCount();
+    }
+    for (const auto &distortion : inputs.distortions)
+    {
+        if (distortion.shape != VfxDistortionShape::GappedAnnulus) continue;
+        if (distortion.GapCount() > std::numeric_limits<UINT>::max() - gap_count)
+            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Distortion gap index overflow.");
+        gap_count += distortion.GapCount();
+    }
+    if (std::max<std::size_t>(gap_count, 1) > (kSizeMax - layout.ground_gap_offset) / sizeof(float))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap upload overflow.");
+    layout.distortion_data_offset =
+        AlignUpload(layout.ground_gap_offset + sizeof(float) * std::max<std::size_t>(gap_count, 1));
+    layout.decal_data_offset = AlignUpload(layout.distortion_data_offset + sizeof(GpuDistortion) * kMaxDistortions);
+    if (inputs.fresnel_count > kMaxFresnelShells)
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Too many Fresnel shell commands.");
+    layout.fresnel_data_offset = AlignUpload(layout.decal_data_offset + sizeof(GpuDecal) * kMaxDecals);
+    layout.dynamic_ref_data_offset =
+        AlignUpload(layout.fresnel_data_offset + sizeof(GpuFresnelShell) * kMaxFresnelShells);
+    if (inputs.instance_count > std::numeric_limits<UINT>::max() ||
+        inputs.instance_count > (kSizeMax - layout.dynamic_ref_data_offset) / sizeof(GpuStaticDrawRef))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Dynamic draw reference overflow.");
+    layout.visibility_range_offset = AlignUpload(layout.dynamic_ref_data_offset +
+        sizeof(GpuStaticDrawRef) * std::max<std::size_t>(inputs.instance_count, 1));
+    layout.dynamic_visibility_range_offset = layout.visibility_range_offset + sizeof(VisibilityRanges::static_ranges);
+    layout.retest_visibility_range_offset =
+        layout.dynamic_visibility_range_offset + sizeof(VisibilityRanges::dynamic_ranges);
+    layout.archer_palette_data_offset =
+        AlignUpload(layout.retest_visibility_range_offset + sizeof(VisibilityRanges::static_ranges));
+    if ((inputs.archer_instance_count != 0 && inputs.archer_bone_count == 0) ||
+        inputs.archer_bone_count > kMaxCharacterBones ||
+        inputs.archer_bone_count > kSizeMax / sizeof(DirectX::XMFLOAT4X4))
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                               "Archer skeleton exceeds the frame palette ABI.");
+    layout.archer_palette_stride =
+        static_cast<std::size_t>(inputs.archer_bone_count) * sizeof(DirectX::XMFLOAT4X4);
+    if (inputs.archer_instance_count > 0 &&
+        layout.archer_palette_stride > kSizeMax / inputs.archer_instance_count)
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Archer palette upload size overflow.");
+    const auto archer_palette_bytes = layout.archer_palette_bytes =
+        layout.archer_palette_stride * inputs.archer_instance_count;
+    if (archer_palette_bytes > kSizeMax - 255u ||
+        layout.archer_palette_data_offset > kSizeMax - archer_palette_bytes - 255u)
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Archer palette upload range overflow.");
+    layout.view_skin_data_offset = AlignUpload(layout.archer_palette_data_offset + archer_palette_bytes);
+    // Slot reconciliation can append at most one slot per instance.
+    layout.view_skin_slot_capacity = std::max<std::size_t>(1, inputs.dynamic_slot_count + inputs.instance_count);
+    if (layout.view_skin_slot_capacity > UINT32_MAX / sizeof(GpuSceneSkinEntry) ||
+        layout.view_skin_data_offset > kSizeMax - layout.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "View skin upload range exceeds its byte-address ABI.");
+    layout.required_upload_size =
+        layout.view_skin_data_offset + layout.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry);
+    return Result::Success();
+}
+
+struct VisibilityPassInputs
+{
+    ResourceVersion dynamic_lod, static_lod, geometry_records, dynamic_instances, skin_bounds,
+        static_instances, static_refs, previous_hzb, static_visible_refs, static_draw_args,
+        dynamic_visible_refs, dynamic_draw_args, static_rejected_refs, static_rejected_args;
+    bool static_lod_state{}, skinned_instances{}, static_instances_buffer{}, static_refs_buffer{};
+};
+
+VisibilityGraphLayout::Outputs DeclareVisibilityPass(PassBuilder &pass, const VisibilityPassInputs &inputs)
+{
+    VisibilityGraphLayout::Outputs outputs;
+    outputs.dynamic_lod = pass.ReadWrite(inputs.dynamic_lod, Access::UnorderedWrite);
+    outputs.static_lod = inputs.static_lod_state
+        ? pass.ReadWrite(inputs.static_lod, Access::UnorderedWrite) : inputs.static_lod;
+    outputs.geometry_records = pass.ReadWrite(inputs.geometry_records, Access::UnorderedWrite);
+    pass.Read(inputs.dynamic_instances, Access::ComputeRead);
+    if (inputs.skinned_instances) pass.Read(inputs.skin_bounds, Access::ComputeRead);
+    if (inputs.static_instances_buffer) pass.Read(inputs.static_instances, Access::ComputeRead);
+    if (inputs.static_refs_buffer) pass.Read(inputs.static_refs, Access::ComputeRead);
+    pass.Read(inputs.previous_hzb, Access::ComputeRead);
+    outputs.static_visible_refs = pass.Write(inputs.static_visible_refs, Access::UnorderedWrite);
+    outputs.static_draw_args = pass.Write(inputs.static_draw_args, Access::UnorderedWrite);
+    outputs.dynamic_visible_refs = pass.Write(inputs.dynamic_visible_refs, Access::UnorderedWrite);
+    outputs.dynamic_draw_args = pass.Write(inputs.dynamic_draw_args, Access::UnorderedWrite);
+    outputs.static_rejected_refs = pass.Write(inputs.static_rejected_refs, Access::UnorderedWrite);
+    outputs.static_rejected_args = pass.Write(inputs.static_rejected_args, Access::UnorderedWrite);
+    return outputs;
+}
+
+struct VisibilityRetestInputs
+{
+    ResourceVersion static_instances, static_refs, static_rejected_refs, static_rejected_args,
+        geometry_records, current_hzb, static_retest_refs, static_retest_args;
+    bool static_instances_buffer{}, static_refs_buffer{};
+};
+
+struct VisibilityRetestVersions
+{
+    ResourceVersion records, refs, args;
+};
+
+VisibilityRetestVersions DeclareVisibilityRetestPass(PassBuilder &pass, const VisibilityRetestInputs &inputs)
+{
+    if (inputs.static_instances_buffer) pass.Read(inputs.static_instances, Access::ComputeRead);
+    if (inputs.static_refs_buffer) pass.Read(inputs.static_refs, Access::ComputeRead);
+    pass.Read(inputs.static_rejected_refs, Access::ComputeRead);
+    pass.Read(inputs.static_rejected_args, Access::UnorderedRead);
+    const auto records = pass.ReadWrite(inputs.geometry_records, Access::UnorderedWrite);
+    pass.Read(inputs.current_hzb, Access::ComputeRead);
+    const auto refs = pass.Write(inputs.static_retest_refs, Access::UnorderedWrite);
+    const auto args = pass.Write(inputs.static_retest_args, Access::UnorderedWrite);
+    return {records, refs, args};
+}
+
+std::uint64_t HashImportName(std::string_view name) noexcept
+{
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
+    return hash;
+}
+
+// Retained frames rebind the recorded slots in declaration order; deduplication
+// is keyed by allocation owner, never by rescanning prior imports.
+struct FrameGraphImports
+{
+    RenderGraphBuilder &graph;
+    ID3D12Device *device{};
+    std::vector<FrameGraphLayout::ImportSlot> &slots;
+    const std::pmr::unordered_map<ID3D12Resource *, ResourceHandle> &canonical_textures;
+    std::pmr::unordered_map<AllocationResource *, ResourceHandle> imported;
+    bool restored{};
+    std::size_t cursor{};
+    bool binding_failed{};
+
+    ResourceHandle Import(AllocationResource &resource, Access initial, std::string_view name, ResourceKind kind)
+    {
+        if (const auto existing = imported.find(&resource); existing != imported.end()) return existing->second;
+        if (resource.allocation)
+            if (auto certified = resource.EnsureNativeContract(device); !certified) binding_failed = true;
+        if (kind == ResourceKind::Texture)
+            if (const auto canonical = canonical_textures.find(resource.resource.Get());
+                canonical != canonical_textures.end())
+            {
+                imported.emplace(&resource, canonical->second);
+                return canonical->second;
+            }
+        const auto access = resource.graph_access == Access::Undefined ? initial : resource.graph_access;
+        const ExternalResource external{resource.resource.Get(), resource.graph_completion, resource.graph_queue, {},
+            resource.NativeContract()};
+        const auto name_hash = HashImportName(name);
+        ResourceHandle handle;
+        if (restored)
+        {
+            if (cursor >= slots.size() || slots[cursor].name_hash != name_hash || slots[cursor].handle.kind != kind)
+                binding_failed = true;
+            else
+            {
+                handle = slots[cursor].handle;
+                binding_failed |= !(kind == ResourceKind::Buffer
+                    ? graph.BindBuffer(handle, external, access) : graph.BindTexture(handle, external, access));
+            }
+            ++cursor;
+        }
+        else
+            handle = kind == ResourceKind::Buffer
+                ? graph.ImportBuffer(external, access, name) : graph.ImportTexture(external, access, name);
+        imported.emplace(&resource, handle);
+        if (!restored) slots.push_back({name_hash, handle});
+        return handle;
+    }
+    BufferHandle Buffer(AllocationResource &resource, Access initial, std::string_view name)
+    {
+        return Import(resource, initial, name, ResourceKind::Buffer);
+    }
+    TextureHandle Texture(AllocationResource &resource, Access initial, std::string_view name)
+    {
+        return Import(resource, initial, name, ResourceKind::Texture);
+    }
+    [[nodiscard]] bool Matched() const noexcept
+    {
+        return !binding_failed && (!restored || cursor == slots.size());
+    }
+};
+
+enum class MaterialSampling { Surface, Opacity };
+
+struct MaterialSamplingReads
+{
+    std::span<const TextureStreamingGraphBinding *const> material_textures, terrain_textures;
+    ResourceVersion terrain_mips, terrain_sections, texture_metadata;
+    ResourceVersion entity_surface_noise, entity_surface_gradient, entity_surface_stbn;
+    ResourceVersion *feedback_requests{};
+};
+
+void DeclareMaterialSampling(PassBuilder &pass, const MaterialSamplingReads &reads, bool feedback_writer,
+    MaterialSampling domain = MaterialSampling::Surface, Access sampling = Access::AllShaderRead)
+{
+    const bool opacity_only = domain == MaterialSampling::Opacity;
+    for (const auto *binding : reads.material_textures)
+        if (!opacity_only || binding->opacity_sampling) pass.Read(binding->sampled, sampling);
+    if (!opacity_only)
+    {
+        for (const auto *binding : reads.terrain_textures) pass.Read(binding->sampled, sampling);
+        if (reads.terrain_mips.resource) pass.Read(reads.terrain_mips, sampling);
+    }
+    if (reads.terrain_sections.resource) pass.Read(reads.terrain_sections, sampling);
+    pass.Read(reads.texture_metadata, sampling);
+    if (!opacity_only && reads.entity_surface_noise.resource)
+    {
+        pass.Read(reads.entity_surface_noise, sampling);
+        pass.Read(reads.entity_surface_gradient, sampling);
+        pass.Read(reads.entity_surface_stbn, sampling);
+    }
+    if (feedback_writer && reads.feedback_requests)
+        RendererTextureFeedback::DeclareSampling(pass, *reads.feedback_requests);
+}
+
+struct GeometryPageGraph
+{
+    const GeometryPageGpu *page{};
+    ResourceVersion version{};
+};
+
+void DeclareGeometryPageReads(PassBuilder &pass, std::span<const GeometryPageGraph> pages, bool skin_only = false)
+{
+    for (const auto &entry : pages)
+    {
+        if (skin_only)
+        {
+            const auto range = GeometryPageRangeOf(entry.page->page_slot);
+            if (range == GeometryPageRange::Archer || range == GeometryPageRange::Monster ||
+                range == GeometryPageRange::MonsterReduced)
+                pass.Read(entry.version, Access::ComputeRead);
+            continue;
+        }
+        pass.Read(entry.version, Access::VertexShaderRead);
+    }
+}
+
+struct SurfaceVersionRefs
+{
+    ResourceVersion &visibility_ids, &visibility_face, &visibility_counts;
+    ResourceVersion &base, &normal, &metadata, &material, &motion, &surface_history, &depth;
+    std::span<ResourceVersion> sidecars;
+};
+
+void CaptureSurfaceVersions(const SurfaceVersionRefs &surface, SurfacePassGraphLayout &layout)
+{
+    layout.versions = {surface.visibility_ids, surface.visibility_face, surface.visibility_counts, surface.base,
+        surface.normal, surface.metadata, surface.material, surface.motion, surface.surface_history, surface.depth};
+    layout.sidecar_count = static_cast<std::uint32_t>(surface.sidecars.size());
+    std::ranges::copy(surface.sidecars, layout.sidecars.begin());
+}
+
+bool RestoreSurfaceVersions(const SurfacePassGraphLayout &layout, const SurfaceVersionRefs &surface)
+{
+    if (layout.sidecar_count != surface.sidecars.size()) return false;
+    surface.visibility_ids = layout.versions[0];
+    surface.visibility_face = layout.versions[1];
+    surface.visibility_counts = layout.versions[2];
+    surface.base = layout.versions[3];
+    surface.normal = layout.versions[4];
+    surface.metadata = layout.versions[5];
+    surface.material = layout.versions[6];
+    surface.motion = layout.versions[7];
+    surface.surface_history = layout.versions[8];
+    surface.depth = layout.versions[9];
+    std::ranges::copy_n(layout.sidecars.begin(), surface.sidecars.size(), surface.sidecars.begin());
+    return true;
+}
+
+void DeclareSurfacePlaneWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, Access access,
+    bool read_previous)
+{
+    const auto write = [&](ResourceVersion &version) {
+        version = read_previous ? pass.ReadWrite(version, access) : pass.Write(version, access);
+    };
+    for (auto *version : {&surface.base, &surface.normal, &surface.metadata, &surface.material, &surface.motion,
+            &surface.surface_history})
+        write(*version);
+    for (auto &sidecar : surface.sidecars) write(sidecar);
+}
+
+void DeclareGBufferTargetWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, bool visibility, bool retest)
+{
+    if (visibility)
+    {
+        surface.visibility_ids = pass.ReadWrite(surface.visibility_ids, Access::RenderTarget);
+        surface.visibility_face = pass.ReadWrite(surface.visibility_face, Access::RenderTarget);
+    }
+    else
+        DeclareSurfacePlaneWrites(pass, surface, Access::RenderTarget, retest);
+    surface.depth = retest ? pass.ReadWrite(surface.depth, Access::DepthWrite)
+        : pass.Write(surface.depth, Access::DepthWrite);
+}
+
+struct CascadedShadowSceneReads
+{
+    ResourceVersion geometry_records, material_parameters, hero_bindings, dynamic_instances, skin_cache,
+        contact_map, static_instances, static_refs, static_visible_refs, static_draw_args,
+        dynamic_visible_refs, dynamic_draw_args;
+    bool skinned_instances{}, static_instances_buffer{}, static_refs_buffer{};
+};
+
+void DeclareCascadedShadowSceneReads(PassBuilder &pass, const CascadedShadowSceneReads &reads)
+{
+    pass.Read(reads.geometry_records, Access::ShaderRead);
+    pass.Read(reads.material_parameters, Access::ShaderRead);
+    pass.Read(reads.hero_bindings, Access::ShaderRead);
+    pass.Read(reads.dynamic_instances, Access::ShaderRead);
+    if (reads.skinned_instances) pass.Read(reads.skin_cache, Access::ShaderRead);
+    pass.Read(reads.contact_map, Access::ShaderRead);
+    if (reads.static_instances_buffer) pass.Read(reads.static_instances, Access::ShaderRead);
+    if (reads.static_refs_buffer) pass.Read(reads.static_refs, Access::ShaderRead);
+    pass.Read(reads.static_visible_refs, Access::ShaderRead);
+    pass.Read(reads.static_draw_args, Access::IndirectArgs);
+    pass.Read(reads.dynamic_visible_refs, Access::ShaderRead);
+    pass.Read(reads.dynamic_draw_args, Access::IndirectArgs);
+}
+
+using GeometryPasses = std::array<std::array<std::uint32_t, 4>, kGpuVisibilityBucketCount>;
+
+struct ShadowBinding
+{
+    const GeometryPageGpu *page{};
+    ID3D12PipelineState *pipeline{};
+    UINT material{};
+    bool immutable{};
+    std::uint32_t source_material{UINT32_MAX};
+};
+
+void NoteShadowMaterial(ShadowBinding &binding, bool environment, UINT ordinal)
+{
+    constexpr auto kNoShadowMaterial = UINT32_MAX;
+    constexpr auto kAmbiguousShadowMaterial = UINT32_MAX - 1u;
+    auto &source_material = binding.source_material;
+    if (!environment) source_material = kAmbiguousShadowMaterial;
+    else if (source_material == kNoShadowMaterial) source_material = ordinal;
+    else if (source_material != ordinal) source_material = kAmbiguousShadowMaterial;
+}
+
+using EnvironmentSurfaceBounds = std::array<std::array<float, 6>, kEnvironmentMaterialNames.size()>;
+
+// Union of the three LOD boxes of each environment family.
+EnvironmentSurfaceBounds MergeEnvironmentSurfaceBounds(std::span<const EnvironmentMeshGpu> meshes)
+{
+    EnvironmentSurfaceBounds merged;
+    for (std::size_t ordinal = 0; ordinal < merged.size(); ++ordinal)
+    {
+        auto &box = merged[ordinal];
+        const auto &first = meshes[ordinal * 3].metadata.bounds;
+        for (unsigned axis = 0; axis < 3; ++axis)
+        { box[axis] = first.minimum[axis]; box[axis + 3] = first.maximum[axis]; }
+        for (unsigned lod = 1; lod < 3; ++lod)
+        {
+            const auto &bounds = meshes[ordinal * 3 + lod].metadata.bounds;
+            for (unsigned axis = 0; axis < 3; ++axis)
+            { box[axis] = std::min(box[axis], bounds.minimum[axis]); box[axis + 3] = std::max(box[axis + 3], bounds.maximum[axis]); }
+        }
+    }
+    return merged;
+}
+
+bool HasTranslucentSurface(std::span<const GeometryMaterialDomains, kGpuVisibilityBucketCount> domains,
+    const RenderInstance &source)
+{
+    if (render_data::IsEnvironmentMesh(source.mesh))
+        return domains[render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant) *
+            render_data::kEnvironmentGeometryLodCount].translucent;
+    if (source.mesh == RenderMesh::Archer)
+        return domains[kArcherVisibilityBucket].translucent;
+    if (IsMonsterMesh(source.mesh))
+        return domains[kMonsterVisibilityBucketBegin +
+            static_cast<std::size_t>(source.mesh) - static_cast<std::size_t>(RenderMesh::MonsterMelee)].translucent;
+    // This existing forward-only draw has no material-table geometry bucket.
+    return source.mesh == RenderMesh::EnemyProjectile;
+}
+
+struct ShadowSurfaceInputs
+{
+    const EnvironmentSurfaceBounds &environment_bounds;
+    std::span<const GeometryMaterialDomains, kGpuVisibilityBucketCount> material_domains;
+    const ArcherPalettes &archer_palettes;
+    std::span<const PreparedArcherPalette> prepared_archer_palettes;
+    const render_data::GeometryBounds &archer_bounds;
+    std::uint32_t archer_bone_count{};
+    std::span<const MonsterAsset, 6> monster_assets;
+    const DynamicSkinRows &dynamic_skin;
+    std::span<const std::uint16_t> ordered_monster_lods;
+    const render_data::GeometryBounds &projectile_bounds;
+    const render_data::GeometryBounds &procedural_bounds;
+    float wind_radius{};
+};
+
+// Camera shadow queries originate at raster surfaces, independently of
+// shadow-caster eligibility.
+Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstance &source, const GpuInstance *draw,
+    std::size_t dynamic_index, std::vector<ShadowSurfaceReceiver> &destination,
+    std::vector<VirtualShadowReceiver> &forward_receivers, const render_data::GeometryBounds *proxy_bounds = nullptr)
+{
+    const bool environment=render_data::IsEnvironmentMesh(source.mesh);
+    const auto scale=draw?draw->scale:DirectX::XMFLOAT4{source.scale.x,source.scale.y,source.scale.z,1};
+    const auto center=draw?draw->position:DirectX::XMFLOAT4{source.position.x,
+        source.position.y+(environment?0.0f:source.scale.y*0.5f),source.position.z,0};
+    const double yaw=draw?draw->yaw:source.yaw;
+    if(!std::isfinite(center.x)||!std::isfinite(center.y)||!std::isfinite(center.z)||
+       !std::isfinite(scale.x)||!std::isfinite(scale.y)||!std::isfinite(scale.z)||!std::isfinite(yaw))
+        return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera shadow receiver transform is nonfinite.");
+    std::array<double,3> lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
+    const auto merge_local=[&](const auto &bounds) {
+        for(unsigned axis=0;axis<3;++axis)
+        { lo[axis]=std::min(lo[axis],double(bounds.minimum[axis]));hi[axis]=std::max(hi[axis],double(bounds.maximum[axis])); }
+    };
+    if(proxy_bounds) merge_local(*proxy_bounds); // HLOD pages contain baked world-space vertices.
+    else if(environment)
+    {
+        const auto &box=inputs.environment_bounds[render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant)];
+        for(unsigned axis=0;axis<3;++axis) { lo[axis]=box[axis];hi[axis]=box[axis+3]; }
+    }
+    else if(source.mesh==RenderMesh::Archer)
+    {
+        // The exact prepared palette is the SkinCache input. Every
+        // nonnegative weighted matrix result is inside this bone/AABB
+        // envelope; the source codec admits weight sums 1 +/- .001.
+        const auto &slots=inputs.archer_palettes.slots;
+        if(dynamic_index>=slots.size()||slots[dynamic_index]==UINT32_MAX)
+        return Result::Success();
+        const auto &bounds=inputs.archer_bounds;
+        const auto &palette=inputs.prepared_archer_palettes[inputs.archer_palettes.sources[slots[dynamic_index]]].bones;
+        lo={0,0,0};hi={0,0,0};std::array<double,3> magnitude{};
+        double source_l1{};
+        for(unsigned column=0;column<3;++column)
+            source_l1+=std::max(std::abs(double(bounds.minimum[column])),std::abs(double(bounds.maximum[column])));
+        for(unsigned bone=0;bone<inputs.archer_bone_count;++bone)
+        {
+            const auto &matrix=palette[bone];
+            for(unsigned axis=0;axis<3;++axis)
+            {
+                double minimum{},maximum{},absolute{};
+                for(unsigned column=0;column<3;++column)
+                {
+                    const double coefficient=matrix.m[axis][column];
+                    const double a=coefficient*bounds.minimum[column],b=coefficient*bounds.maximum[column];
+                    minimum+=std::min(a,b);
+                    maximum+=std::max(a,b);
+                    absolute+=std::max(std::abs(a),std::abs(b));
+                }
+                const double translation=matrix.m[axis][3];
+                lo[axis]=std::min(lo[axis],minimum+translation);
+                hi[axis]=std::max(hi[axis],maximum+translation);
+                magnitude[axis]=std::max(magnitude[axis],absolute+std::abs(translation));
+            }
+        }
+        constexpr double gamma64=(64*0x1p-24)/(1-64*0x1p-24);
+        for(unsigned axis=0;axis<3;++axis)
+        {
+            const double pad=gamma64*magnitude[axis]*1.0011+64*double(FLT_MIN)*(1+source_l1);
+            lo[axis]=lo[axis]*1.0011-pad;hi[axis]=hi[axis]*1.0011+pad;
+        }
+    }
+    else if(IsMonsterMesh(source.mesh))
+    {
+        const auto &asset=inputs.monster_assets[static_cast<UINT>(source.mesh)-static_cast<UINT>(RenderMesh::MonsterMelee)];
+        const auto &skin=inputs.dynamic_skin;
+        if(!(asset.deformation_flags&render_data::kMonsterBoundsPositionEnclosure)||
+           dynamic_index>=skin.pose_times.size())
+        return Result::Success();
+        const auto clip=std::min((skin.pose_flags[dynamic_index]>>kInstanceMeshVariantShift)&0xfu,4u);
+        const auto meta=asset.clip_meta[clip];
+        if(!meta.y) return Result::Success();
+        if(!std::isfinite(skin.pose_times[dynamic_index]))
+            return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera skin receiver time is nonfinite.");
+        const float frame_position=std::clamp(skin.pose_times[dynamic_index],0.0f,1.0f)*float(meta.y-1u);
+        const auto frame0=std::min(static_cast<UINT>(std::floor(frame_position)),meta.y-1u);
+        const auto selected_lod=dynamic_index<inputs.ordered_monster_lods.size()?inputs.ordered_monster_lods[dynamic_index]:0u;
+        const auto *found=asset.IntervalBound(selected_lod,
+            static_cast<CharacterAnimationClip>(clip),frame0);
+        if(!found) return Result::Success();
+        for(unsigned axis=0;axis<3;++axis) { lo[axis]=found->minimum[axis];hi[axis]=found->maximum[axis]; }
+    }
+    else
+    {
+        merge_local(source.mesh==RenderMesh::EnemyProjectile?inputs.projectile_bounds:inputs.procedural_bounds);
+        if(source.mesh==RenderMesh::Area||source.mesh==RenderMesh::Ground) { lo[1]*=.1;hi[1]*=.1; }
+        else if(source.mesh==RenderMesh::DirtPatch) { lo[1]*=.035;hi[1]*=.035; }
+        else if(source.mesh==RenderMesh::PlayerProjectile) { lo[1]*=.55;hi[1]*=.55; }
+        else if(source.mesh==RenderMesh::Pickup)
+        {
+            const double extent=std::max(std::abs(lo[0]),std::abs(hi[0]))+std::max(std::abs(lo[1]),std::abs(hi[1]));
+            lo[0]=lo[1]=-extent;hi[0]=hi[1]=extent;
+        }
+        // Other placeholder operations only shrink the source box.
+    }
+    const double wind=render_data::HasEnvironmentWind(source.mesh,source.environment_variant)?inputs.wind_radius:0;
+    const auto receiver=TransformShadowSurfaceBounds(lo,hi,{scale.x,scale.y,scale.z},
+        {center.x,center.y,center.z},yaw,wind);
+    if(!receiver)
+        return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera shadow receiver bounds are unbounded.");
+    destination.push_back(*receiver);
+    // Translucent surfaces do not appear in opaque-depth page feedback.
+    if (HasTranslucentSurface(inputs.material_domains, source))
+        forward_receivers.push_back({
+            {receiver->minimum.x, receiver->minimum.y, receiver->minimum.z, 0},
+            {receiver->maximum.x, receiver->maximum.y, receiver->maximum.z, 1}});
+    return Result::Success();
+}
+
+struct StaticShadowSurfaceInputs
+{
+    const ShadowSurfaceInputs &surfaces;
+    std::span<const RenderInstance> instances;
+    std::span<const GpuStaticDrawRef> leaf_refs;
+    std::span<const RenderInstance> hlod_instances;
+    // Present with HLOD instances; indexed like them.
+    const std::vector<render_data::SceneHlodProxy> *hlod_proxies{};
+};
+
+// Retains all static draw bounds once in the immutable batch, including
+// shadow-off surfaces and HLOD proxies.
+Result CollectStaticShadowSurfaces(const StaticShadowSurfaceInputs &inputs, StaticShadowCasterBatch &batch)
+{
+    batch.surface_receivers.clear();
+    batch.receivers.clear();
+    batch.surface_aggregate.reset();
+    for (const auto &reference : inputs.leaf_refs)
+        if (auto added = AppendShadowSurface(inputs.surfaces, inputs.instances[reference.instance_index], nullptr,
+                SIZE_MAX, batch.surface_receivers, batch.receivers); !added) return added;
+    for (std::size_t index = 0; index < inputs.hlod_instances.size(); ++index)
+        if (auto added = AppendShadowSurface(inputs.surfaces, inputs.hlod_instances[index], nullptr, SIZE_MAX,
+                batch.surface_receivers, batch.receivers, &inputs.hlod_proxies->at(index).bounds); !added)
+            return added;
+    for (const auto &surface : batch.surface_receivers)
+    {
+        auto &aggregate = batch.surface_aggregate;
+        if (!aggregate) aggregate = surface;
+        else
+        {
+            aggregate->minimum.x = std::min(aggregate->minimum.x, surface.minimum.x);
+            aggregate->minimum.y = std::min(aggregate->minimum.y, surface.minimum.y);
+            aggregate->minimum.z = std::min(aggregate->minimum.z, surface.minimum.z);
+            aggregate->maximum.x = std::max(aggregate->maximum.x, surface.maximum.x);
+            aggregate->maximum.y = std::max(aggregate->maximum.y, surface.maximum.y);
+            aggregate->maximum.z = std::max(aggregate->maximum.z, surface.maximum.z);
+        }
+    }
+    return Result::Success();
+}
+
+struct StaticShadowSignatureInputs
+{
+    std::shared_ptr<const StaticRenderScene> scene;
+    std::uint32_t generation{};
+    std::shared_ptr<const render_data::AdmittedSceneHlod> receiver_hlod_scene;
+    float density{}, wind_radius{};
+    bool mesh_shader{};
+    std::span<const std::pair<std::size_t, std::size_t>> environment_ranges;
+    std::pair<std::size_t, std::size_t> ground_range{};
+    std::span<const GeometryPageGpu *const, kGpuVisibilityBucketCount> pages;
+    const GeometryPasses &static_passes;
+    std::uint32_t ground_pass{};
+    const GeometryPageGpu &procedural;
+    const EnvironmentSurfaceBounds &environment_bounds;
+};
+
+StaticShadowCasterBatch MakeStaticShadowSignature(const StaticShadowSignatureInputs &inputs)
+{
+    StaticShadowCasterBatch signature;
+    signature.source=inputs.scene; signature.generation=inputs.generation;
+    signature.receiver_hlod_scene=inputs.receiver_hlod_scene;
+    signature.density=inputs.density; signature.wind_radius=inputs.wind_radius;
+    signature.mesh_shader=inputs.mesh_shader;
+    for(std::size_t ordinal=0;ordinal<kEnvironmentMaterialNames.size();++ordinal)
+    {
+        const auto bucket=render_data::EnvironmentShadowPage(static_cast<UINT>(ordinal));
+        if (inputs.environment_ranges[bucket].second == 0) continue;
+        const auto *page=inputs.pages[bucket];
+        signature.geometry[ordinal]=page ? (std::uint64_t(page->generation)<<32)|page->page_slot : 0;
+        signature.passes[ordinal]=inputs.static_passes[bucket][1];
+        if (page) signature.caster_spheres[ordinal]=page->metadata.bounds.sphere;
+        signature.receiver_bounds[ordinal]=inputs.environment_bounds[ordinal];
+    }
+    if (inputs.ground_range.second != 0)
+    {
+        signature.geometry.back()=(std::uint64_t(inputs.procedural.generation)<<32)|inputs.procedural.page_slot;
+        signature.passes.back()=inputs.ground_pass;
+        const auto &bounds=inputs.procedural.metadata.bounds;
+        signature.caster_spheres.back()=bounds.sphere;
+        for(unsigned axis=0;axis<3;++axis)
+        { signature.receiver_bounds.back()[axis]=bounds.minimum[axis]; signature.receiver_bounds.back()[axis+3]=bounds.maximum[axis]; }
+    }
+    return signature;
+}
+
+struct ShadowGroupTemplate
+{
+    ID3D12PipelineState *pipeline{};
+    VirtualShadowFrontend frontend{};
+};
+
+struct ShadowCasterGeometryInputs
+{
+    std::span<const GeometryPageGpu *const, kGpuVisibilityBucketCount> pages;
+    // One per visibility bucket, then the procedural page.
+    std::span<const ShadowGroupTemplate, kGpuVisibilityBucketCount + 1> group_templates;
+    const GeometryPasses &static_passes;
+    const GeometryPasses &dynamic_passes;
+    std::uint32_t ground_pass{}, dynamic_terrain_pass{}, procedural_pass{};
+    const GeometryPageGpu &procedural;
+    std::span<const std::uint32_t> material_parameter_bases;
+};
+
+struct ShadowCasterGeometry
+{
+    std::uint32_t bucket{};
+    const GeometryPageGpu *page{};
+    std::uint32_t pass{};
+    UINT ordinal{};
+    UINT material{};
+    bool environment{}, terrain{};
+};
+
+ShadowCasterGeometry ResolveShadowCasterGeometry(const ShadowCasterGeometryInputs &inputs,
+    const RenderInstance &source, bool immutable, std::uint32_t monster_lod)
+{
+    ShadowCasterGeometry geometry;
+    geometry.environment = render_data::IsEnvironmentMesh(source.mesh);
+    geometry.terrain = source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch;
+    const auto monster_family = static_cast<UINT>(source.mesh) - static_cast<UINT>(RenderMesh::MonsterMelee);
+    geometry.bucket = geometry.environment ? render_data::EnvironmentShadowPage(static_cast<UINT>(
+            render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant)))
+        : source.mesh == RenderMesh::Archer ? kArcherVisibilityBucket
+        : IsMonsterMesh(source.mesh) ? kMonsterVisibilityBucketBegin +
+            (monster_lod == 0 ? monster_family : 6u + 2u * monster_family + monster_lod - 1u)
+        : UINT32_MAX;
+    geometry.page = geometry.bucket != UINT32_MAX ? inputs.pages[geometry.bucket] : &inputs.procedural;
+    geometry.pass = geometry.bucket != UINT32_MAX
+        ? (immutable ? inputs.static_passes[geometry.bucket][1] : inputs.dynamic_passes[geometry.bucket][1])
+        : immutable ? inputs.ground_pass : geometry.terrain ? inputs.dynamic_terrain_pass : inputs.procedural_pass;
+    geometry.ordinal = geometry.environment ? render_data::EnvironmentGeometryMaterialOrdinal(geometry.bucket / 3)
+        : geometry.terrain ? kTerrainMaterialOrdinal : UINT32_MAX;
+    geometry.material = geometry.ordinal < kAuthoredMaterialNames.size()
+        ? (inputs.material_parameter_bases[geometry.ordinal] << 1) | 1u : kDefaultSceneDrawMaterial | 1u;
+    return geometry;
+}
+
+struct ShadowGroupTable
+{
+    std::vector<VirtualShadowDrawGroup> &groups;
+    std::vector<ShadowBinding> &bindings;
+    // Dynamic, then immutable group per binding selector.
+    std::array<std::array<UINT, kGpuVisibilityBucketCount + 2>, 2> indices;
+};
+
+std::uint32_t ResolveShadowGroup(ShadowGroupTable &table, const ShadowCasterGeometryInputs &inputs,
+    const ShadowCasterGeometry &geometry, bool immutable)
+{
+    const auto binding_key = (std::uint64_t(geometry.material) << 32) | (immutable ? 0x80000000u : 0u) |
+        geometry.page->page_slot;
+    const auto binding_slot = ShadowCasterGroupSelector(geometry.bucket, kGpuVisibilityBucketCount, geometry.terrain);
+    return ResolveShadowCasterGroup(table.indices[immutable ? 1u : 0u][binding_slot], table.groups, binding_key, [&] {
+        // The pipeline belongs to the draw group, not each static instance.
+        const auto &group = inputs.group_templates[geometry.bucket != UINT32_MAX ? geometry.bucket : kGpuVisibilityBucketCount];
+        table.groups.push_back({binding_key, group.frontend, geometry.page->index_count, 0, 0,
+            geometry.page->meshlet_count});
+        table.bindings.push_back({geometry.page, group.pipeline, geometry.material, immutable});
+    });
+}
+
+DirectX::XMFLOAT4 StaticCasterSphere(const GeometryPageGpu &page, const RenderInstance &source, bool environment)
+{
+    const auto &sphere = page.metadata.bounds.sphere;
+    const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y, sz = sphere[2] * source.scale.z;
+    const float sine = std::sin(source.yaw), cosine = std::cos(source.yaw);
+    const float radius = sphere[3] * std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
+    return {source.position.x + cosine * sx + sine * sz,
+        source.position.y + (environment ? 0.0f : source.scale.y * 0.5f) + sy,
+        source.position.z - sine * sx + cosine * sz, radius};
+}
+
+void InheritShadowCasterHistory(VirtualShadowCaster &caster, const VirtualShadowCaster &old)
+{
+    caster.previous_bounds = old.current_bounds;
+    caster.previous_revisions = old.current_revisions;
+    caster.previous_cut_revision = old.current_cut_revision;
+    caster.previous_generation = old.instance_generation;
+    caster.previous_present = true;
+    caster.previous_immutable_source = old.immutable_source;
+    caster.previous_skin = old.skin;
+}
+
+struct StaticShadowCasterInputs
+{
+    const ShadowCasterGeometryInputs &geometry;
+    std::span<const RenderInstance> instances;
+    std::span<const GpuStaticDrawRef> leaf_refs;
+    std::span<const ShadowCasterKey> keys;
+    // Null for a new session.
+    const StaticShadowCasterBatch *previous{};
+    float wind_radius{};
+};
+
+// Builds the immutable caster membership. Previous members without a current
+// key come back as absent casters in key order.
+Result CollectStaticShadowCasters(const StaticShadowCasterInputs &inputs, std::span<StaticDrawData::ShadowBase> bases,
+    ShadowGroupTable &groups, StaticShadowCasterBatch &batch, std::vector<VirtualShadowCaster> &removed)
+{
+    std::unordered_map<ShadowCasterKey, std::size_t, ShadowCasterKeyHash> previous_indices, indices;
+    indices.reserve(inputs.leaf_refs.size());
+    if (inputs.previous)
+        for (std::size_t i = 0; i < inputs.previous->keys.size(); ++i) previous_indices.emplace(inputs.previous->keys[i], i);
+    for (std::size_t index = 0; index < inputs.leaf_refs.size(); ++index)
+    {
+        const auto &reference = inputs.leaf_refs[index];
+        const auto &source = inputs.instances[reference.instance_index];
+        if (!render_data::IsShadowCasterMesh(source)) continue;
+        const auto geometry = ResolveShadowCasterGeometry(inputs.geometry, source, true, 0);
+        if (!geometry.page || geometry.pass == 0) return Result::Failure(ErrorCode::InvalidState,
+            "hs_renderer_d3d12", "Virtual caster has no complete geometry record.");
+        const auto draw_group = ResolveShadowGroup(groups, inputs.geometry, geometry, true);
+        const auto &key = inputs.keys[index];
+        const VirtualShadowCaster *previous{};
+        if (const auto found = previous_indices.find(key); found != previous_indices.end())
+            previous = &inputs.previous->records[found->second];
+        const auto cut_revision = (std::uint64_t(geometry.page->generation) << 32) | geometry.page->page_slot;
+        VirtualShadowCaster caster;
+        caster.skin = source.mesh == RenderMesh::Archer || IsMonsterMesh(source.mesh);
+        caster.grass = source.mesh == RenderMesh::Grass;
+        caster.wind = render_data::HasEnvironmentWind(source.mesh, source.environment_variant);
+        auto &base = bases[index];
+        if (!base.valid || base.geometry_revision != cut_revision)
+            base = {StaticCasterSphere(*geometry.page, source, geometry.environment), cut_revision, true};
+        caster.current_bounds = base.sphere;
+        if (caster.wind) caster.current_bounds.w += inputs.wind_radius;
+        caster.current_revisions = source.revisions;
+        caster.current_cut_revision = cut_revision;
+        caster.instance_index = reference.instance_index | 0x80000000u;
+        caster.instance_generation = reference.instance_generation;
+        caster.source_ref = static_cast<std::uint32_t>(index);
+        caster.geometry_record = geometry.pass >> 2;
+        caster.draw_group = draw_group;
+        caster.immutable_source = true;
+        if (!indices.emplace(key, batch.records.size()).second) continue;
+        batch.keys.push_back(key);
+        if (previous) InheritShadowCasterHistory(caster, *previous);
+        NoteShadowMaterial(groups.bindings[draw_group], geometry.environment, geometry.ordinal);
+        if (geometry.environment && !caster.grass) batch.opacity_materials[geometry.ordinal] = true;
+        batch.records.push_back(caster);
+    }
+    if (!inputs.previous) return Result::Success();
+    std::vector<std::size_t> removed_indices;
+    for (std::size_t i = 0; i < inputs.previous->keys.size(); ++i)
+        if (!indices.contains(inputs.previous->keys[i])) removed_indices.push_back(i);
+    std::ranges::sort(removed_indices, {}, [&](std::size_t i) { return inputs.previous->keys[i]; });
+    for (const auto i : removed_indices)
+    {
+        auto &caster = removed.emplace_back(inputs.previous->records[i]);
+        AdvanceShadowCasterHistory(caster);
+        caster.present = false;
+    }
+    return Result::Success();
+}
+
+struct StaticShadowRebindInputs
+{
+    const ShadowCasterGeometryInputs &geometry;
+    std::span<const RenderInstance> instances;
+    std::span<const GpuStaticDrawRef> refs;
+    const StaticShadowCasterBatch &previous;
+    float wind_radius{};
+};
+
+// Rebinds the retained membership to current geometry and pipelines.
+Result RebindStaticShadowCasters(const StaticShadowRebindInputs &inputs, std::span<StaticDrawData::ShadowBase> bases,
+    ShadowGroupTable &groups, StaticShadowCasterBatch &batch)
+{
+    for (auto &caster : batch.records)
+    {
+        const auto &source = inputs.instances[inputs.refs[caster.source_ref].instance_index];
+        const auto geometry = ResolveShadowCasterGeometry(inputs.geometry, source, true, 0);
+        if (!geometry.page || geometry.pass == 0)
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Virtual caster has no complete geometry record.");
+        const auto cut_revision = (std::uint64_t(geometry.page->generation) << 32) | geometry.page->page_slot;
+        const auto shape = geometry.environment ? geometry.bucket / 3 : StaticShadowCasterBatch::kGeometryCount - 1;
+        auto &base = bases[caster.source_ref];
+        if (!base.valid || base.geometry_revision != cut_revision ||
+            inputs.previous.caster_spheres[shape] != batch.caster_spheres[shape])
+            base = {StaticCasterSphere(*geometry.page, source, geometry.environment), cut_revision, true};
+        caster.current_bounds = base.sphere;
+        if (caster.wind) caster.current_bounds.w += inputs.wind_radius;
+        caster.current_cut_revision = cut_revision;
+        caster.draw_group = ResolveShadowGroup(groups, inputs.geometry, geometry, true);
+        NoteShadowMaterial(groups.bindings[caster.draw_group], geometry.environment, geometry.ordinal);
+        caster.geometry_record = geometry.pass >> 2;
+        caster.current_revisions.material = source.revisions.material;
+    }
+    return Result::Success();
+}
+
+struct DynamicShadowCasterInputs
+{
+    const ShadowCasterGeometryInputs &geometry;
+    const ShadowSurfaceInputs &surfaces;
+    std::span<const RenderInstance> instances;
+    std::span<const GpuStaticDrawRef> refs;
+    std::span<const GpuInstance> scene_instances;
+    const PersistentGpuSceneSlots &scene_slots;
+    const ShadowCasterMap &previous;
+    std::uint64_t preparation_epoch{};
+    bool new_session{};
+};
+
+struct DynamicShadowCasterOutputs
+{
+    ShadowCasterMap &current;
+    std::vector<VirtualShadowCaster> &casters;
+    std::vector<ShadowSurfaceReceiver> &surface_receivers;
+    std::vector<VirtualShadowReceiver> &receivers;
+    std::bitset<kAuthoredMaterialNames.size()> &opacity_materials;
+};
+
+// Previous casters without a current key come back as absent casters in key order.
+Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, ShadowGroupTable &groups,
+    const DynamicShadowCasterOutputs &outputs)
+{
+    std::size_t matched_previous{}, prepared{};
+    const auto &skin = inputs.surfaces.dynamic_skin;
+    const auto monster_lods = inputs.surfaces.ordered_monster_lods;
+    for (std::size_t index = 0; index < inputs.refs.size(); ++index)
+    {
+        if (skin.cooked_bounds[index] && !skin.needed[index])
+            continue;
+        const auto &source = inputs.instances[index];
+        const auto &reference = inputs.refs[index];
+        const auto &instance = inputs.scene_instances[reference.instance_index];
+        const auto surface_begin = outputs.surface_receivers.size();
+        if (auto added = AppendShadowSurface(inputs.surfaces, source, &instance, index,
+                outputs.surface_receivers, outputs.receivers); !added) return added;
+        if (!render_data::IsShadowCasterMesh(source)) continue;
+        const bool hero = source.mesh == RenderMesh::Archer || IsMonsterMesh(source.mesh);
+        if (IsMonsterMesh(source.mesh) && (index >= monster_lods.size() || monster_lods[index] >= 3u))
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Monster shadow reference has no valid selected LOD.");
+        const auto geometry = ResolveShadowCasterGeometry(inputs.geometry, source, false,
+            IsMonsterMesh(source.mesh) ? monster_lods[index] : 0u);
+        if (!geometry.page || geometry.pass == 0) return Result::Failure(ErrorCode::InvalidState,
+            "hs_renderer_d3d12", "Virtual caster has no complete geometry record.");
+        const auto draw_group = ResolveShadowGroup(groups, inputs.geometry, geometry, false);
+        const ShadowCasterKey key{false, source.stable_id, source.stable_id == 0 ? reference.instance_index + 1u : 0u};
+        const auto found = inputs.previous.find(key);
+        const auto cut_revision = (std::uint64_t(geometry.page->generation) << 32) | geometry.page->page_slot;
+        VirtualShadowCaster caster;
+        caster.skin = hero;
+        caster.grass = source.mesh == RenderMesh::Grass;
+        caster.wind = render_data::HasEnvironmentWind(source.mesh, source.environment_variant);
+        if (hero && outputs.surface_receivers.size() > surface_begin)
+        {
+            const auto sphere = ShadowSurfaceCasterSphere(outputs.surface_receivers.back(), caster.packed_half_extents);
+            if (!sphere)
+                return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Qualified skin shadow radius is unbounded.");
+            caster.current_bounds = {sphere->x, sphere->y, sphere->z, sphere->w};
+        }
+        else
+        {
+            const auto &sphere = geometry.page->metadata.bounds.sphere;
+            const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y, sz = sphere[2] * source.scale.z;
+            const auto center = instance.position;
+            const float radius = sphere[3] * std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
+            if (hero)
+                caster.current_bounds = {center.x, center.y, center.z, std::max(center.w, std::sqrt(sx*sx + sy*sy + sz*sz) + radius)};
+            else
+            {
+                const float sine = std::sin(instance.yaw), cosine = std::cos(instance.yaw);
+                caster.current_bounds = {center.x + cosine * sx + sine * sz, center.y + sy,
+                    center.z - sine * sx + cosine * sz, radius};
+            }
+        }
+        if (caster.wind) caster.current_bounds.w += inputs.surfaces.wind_radius;
+        caster.current_revisions = inputs.scene_slots.Revisions(reference.instance_index);
+        caster.current_cut_revision = cut_revision;
+        caster.instance_index = reference.instance_index;
+        caster.instance_generation = reference.instance_generation;
+        caster.source_ref = static_cast<std::uint32_t>(index);
+        caster.geometry_record = geometry.pass >> 2;
+        caster.draw_group = draw_group;
+        caster.immutable_source = false;
+        auto &current = outputs.current.try_emplace(key).first->second;
+        if (!MarkShadowCasterPrepared(current.prepared_epoch, inputs.preparation_epoch)) continue;
+        ++prepared;
+        if (!inputs.new_session && found != inputs.previous.end())
+        {
+            ++matched_previous;
+            InheritShadowCasterHistory(caster, found->second.caster);
+        }
+        NoteShadowMaterial(groups.bindings[draw_group], geometry.environment, geometry.ordinal);
+        if (geometry.environment && !caster.grass) outputs.opacity_materials[geometry.ordinal] = true;
+        current.caster = caster;
+        outputs.casters.push_back(caster);
+    }
+    PruneShadowCasterStorage(outputs.current, inputs.preparation_epoch, prepared);
+    assert(outputs.current.size() == prepared);
+    // Unique current keys matching every previous key prove that no caster was removed.
+    if (inputs.new_session || matched_previous == inputs.previous.size()) return Result::Success();
+    std::vector<const ShadowCasterMap::value_type *> removed;
+    for (const auto &entry : inputs.previous)
+        if (!outputs.current.contains(entry.first)) removed.push_back(&entry);
+    // Keep the former ordered-map order when removed casters invalidate cached pages.
+    std::ranges::sort(removed, {}, [](const auto *entry) { return entry->first; });
+    for (const auto *entry : removed)
+    {
+        auto &caster = outputs.casters.emplace_back(entry->second.caster);
+        AdvanceShadowCasterHistory(caster);
+        caster.present = false;
+    }
+    return Result::Success();
 }
 }
 
@@ -385,28 +2816,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const bool show_devtools = impl_->config.devtools_visible;
     RendererCpuTimings cpu_timings;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    auto cpu_stage_start = impl_->config.capture_timing_stream ? std::chrono::steady_clock::now()
-                                                             : std::chrono::steady_clock::time_point{};
-    const auto measure_stage = [&] {
-        if (!impl_->config.capture_timing_stream) return std::uint64_t{};
-        const auto end = std::chrono::steady_clock::now();
-        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - cpu_stage_start).count();
-        cpu_stage_start = end;
-        return static_cast<std::uint64_t>(elapsed);
-    };
-    const auto capture_clock = [&] {
-        return impl_->config.capture_timing_stream ? std::chrono::steady_clock::now()
-                                                   : std::chrono::steady_clock::time_point{};
-    };
-    const auto capture_elapsed = [&](std::chrono::steady_clock::time_point begin) -> std::uint64_t {
-        if (!impl_->config.capture_timing_stream) return 0;
-        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - begin).count());
-    };
+    CpuStageClock stage_clock{.enabled = impl_->config.capture_timing_stream};
 #else
-    const auto measure_stage = [] { return std::uint64_t{}; };
-    const auto capture_clock = [] { return std::chrono::steady_clock::time_point{}; };
-    const auto capture_elapsed = [](std::chrono::steady_clock::time_point) { return std::uint64_t{}; };
+    CpuStageClock stage_clock;
 #endif
     const auto near_plane = view_input.near_plane;
     const auto far_plane = view_input.far_plane;
@@ -440,13 +2852,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &pose_by_source = prepared_scene.poses_by_source;
     auto &entity_surface_frame = prepared_scene.entity_surfaces;
     // The package owns this CPU data; no frame slot is touched until the wait below.
-    (void)measure_stage();
+    stage_clock.Stage();
     auto &prepared_instances = prepared_scene.instances;
     pose_by_source.assign(prepared_instances.size(), nullptr);
     for (const auto &pose : snapshots.current.poses)
         if (pose.instance_index < snapshots.current.instances.size())
             pose_by_source[pose.instance_index] = &pose;
-    const auto retained_vfx_start = capture_clock();
+    const auto retained_vfx_start = stage_clock.Now();
     for (std::size_t index = snapshots.current.instances.size(); index < prepared_instances.size(); ++index)
     {
         const auto found = std::ranges::find_if(typed_entity_surfaces, [&](const auto &command) {
@@ -456,7 +2868,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (found != typed_entity_surfaces.end() && found->has_retained_animation_pose)
             pose_by_source[index] = &found->retained_animation_pose;
     }
-    cpu_timings.retained_vfx_us = capture_elapsed(retained_vfx_start);
+    cpu_timings.retained_vfx_us = stage_clock.Since(retained_vfx_start);
     auto &original_ordinals = prepared_scene.original_source_ordinals;
     original_ordinals.resize(prepared_instances.size());
     for (std::size_t index = 0; index < original_ordinals.size(); ++index)
@@ -486,11 +2898,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (candidate.type == LightType::Directional && (candidate.shadow_flags & kLightShadowRequested) != 0 &&
             (!selected_primary_sun || candidate.stable_id < selected_primary_sun->stable_id)) selected_primary_sun = candidate;
     const auto *primary_sun = selected_primary_sun ? std::addressof(*selected_primary_sun) : nullptr;
-    const auto is_monster = [](RenderMesh mesh) {
-        return mesh >= RenderMesh::MonsterMelee && mesh <= RenderMesh::BossFinal;
-    };
-    const auto &projection_instances = prepared_scene.instances;
-    prepared_scene.monster_projections.clear();
     const double lod_shadow_distance = impl_->config.shadow_distance_m;
     const std::array<double, 3> lod_cascade_extents{
         lod_shadow_distance * double(kShadowCascadeExtentRatios[0]),
@@ -503,48 +2910,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const bool local_shadows_active = owned_view.local_shadows.AllocatedBytes() != 0;
     std::vector<MonsterLodShadowWindow> vsm_windows;
     std::vector<MonsterLodShadowWindow> csm_windows;
-    if (primary_sun && !vsm_active)
+    if (primary_sun)
     {
-        const float distance=impl_->config.shadow_distance_m;
-        const auto resolution=CsmShadowResolution(impl_->config.shadow_resolution);
-        for (const auto &view : canonical_frame.views)
-        {
-            const DirectX::XMFLOAT3 center{view.camera.target.x, view.camera.target.y, view.camera.target.z};
-            CascadedShadowViewFacts facts;
-            if (!PrepareCascadedShadowViewFacts({primary_sun->direction.x,primary_sun->direction.y,
-                    primary_sun->direction.z},center,distance,resolution,facts))
-            { csm_windows.clear(); break; }
-            for (std::size_t level=0;level<3;++level)
-            {
-                const auto &m=facts.light_view; const auto &b=facts.bounds[level];
-                const double guard=2.0*facts.texels[level];
-                csm_windows.push_back({{m._11,m._21,m._31},{m._12,m._22,m._32},
-                    double(b.x)-m._41-guard,double(b.y)-m._42-guard,
-                    double(b.z)-m._41+guard,double(b.w)-m._42+guard,facts.texels[level]});
-            }
-        }
-    }
-    if (primary_sun && vsm_active)
-    {
-        for (const auto &view : canonical_frame.views)
-        {
-            const auto &owner=*impl_->owned_views.at(view.id.value);
-            if (!owner.virtual_shadows.AllocatedBytes()) continue;
-            const DirectX::XMFLOAT3 eye{view.camera.position.x, view.camera.position.y, view.camera.position.z};
-            VirtualShadowViewFacts facts;
-            if (!PrepareVirtualShadowViewFacts({primary_sun->direction.x,primary_sun->direction.y,primary_sun->direction.z},
-                    eye,VirtualShadowClipmapExtents(impl_->config.shadow_distance_m,view.far_plane),
-                    owner.virtual_shadows.ActiveVirtualSide(),facts))
-            { vsm_windows.clear(); break; }
-            for (std::size_t level=0;level<kVirtualShadowLevels;++level)
-            {
-                const auto &window=facts.windows[level]; const auto &clip=facts.clipmaps[level];
-                const double guard=double(kVirtualShadowGuard)*clip.y;
-                vsm_windows.push_back({{facts.right.x,facts.right.y,facts.right.z},{facts.up.x,facts.up.y,facts.up.z},
-                    double(window.x)*clip.x-guard,double(window.y)*clip.x-guard,
-                    double(window.x+window.z)*clip.x+guard,double(window.y+window.z)*clip.x+guard,clip.y});
-            }
-        }
+        const DirectX::XMFLOAT3 sun_direction{primary_sun->direction.x, primary_sun->direction.y,
+            primary_sun->direction.z};
+        if (vsm_active)
+            vsm_windows = CollectVsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
+                [&](ViewId id) -> const VirtualShadowSystem & { return impl_->owned_views.at(id.value)->virtual_shadows; });
+        else
+            csm_windows = CollectCsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
+                CsmShadowResolution(impl_->config.shadow_resolution));
     }
     const MonsterLodProjectionInputs monster_projection_inputs{
         canonical_frame.views,
@@ -562,47 +2937,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     prepared_scene.monster_lod_consumers_valid = monster_consumers.baseline.valid;
     prepared_scene.vsm_skin_consumer = vsm_active;
     prepared_scene.local_shadow_consumers = monster_consumers.local_lights;
-    for (std::size_t source_index = 0; source_index < projection_instances.size(); ++source_index)
-    {
-        const auto &source = projection_instances[source_index];
-        if (!is_monster(source.mesh)) continue;
-        const auto family = static_cast<std::size_t>(source.mesh) -
-            static_cast<std::size_t>(RenderMesh::MonsterMelee);
-        const auto &asset = impl_->monster_assets[family];
-        if (asset.geometry_lods.size() < 2 || asset.geometry_lods.size() > 3 ||
-            !asset.interval_lookup_valid ||
-            asset.deformation_flags != render_data::kMonsterBoundsPositionEnclosure) continue;
-        const auto *pose = pose_for_source(source_index);
-        if (source.animation_clip_id.value != 0 ||
-            (pose && (pose->secondary_weight != 0.0f || pose->upper_body_weight != 0.0f)))
-            continue;
-        const auto clip = pose ? pose->clip : CharacterAnimationClip::Idle;
-        const float time = pose ? pose->normalized_time : 0.0f;
-        const auto clip_index = static_cast<std::size_t>(clip);
-        if (clip_index >= asset.clip_meta.size() || !std::isfinite(time) ||
-            !std::isfinite(source.scale.x) || !std::isfinite(source.scale.y) ||
-            !std::isfinite(source.scale.z)) continue;
-        const auto meta = asset.clip_meta[clip_index];
-        if (meta.y == 0 || meta.w != asset.bone_count || asset.bone_count == 0 ||
-            meta.x % asset.bone_count != 0) continue;
-        const auto frame_position = std::clamp(time, 0.0f, 1.0f) * float(meta.y - 1u);
-        const auto frame_index = std::min(static_cast<std::uint32_t>(std::floor(frame_position)), meta.y - 1u);
-        const auto &extent = asset.interval_maximum_extent;
-        const bool bounds_qualified = asset.IntervalBound(0, clip, frame_index) != nullptr;
-        // All certified clip rows enclose the current and last submitted poses.
-        const double world_scale = std::max({std::abs(double(source.scale.x)),
-            std::abs(double(source.scale.y)), std::abs(double(source.scale.z))});
-        const double radius = std::hypot(extent[0] * std::abs(double(source.scale.x)),
-            extent[1] * std::abs(double(source.scale.y)),
-            extent[2] * std::abs(double(source.scale.z))) * 1.0011 + 0.001;
-        const MonsterLodWorldSphere sphere{{source.position.x,
-            source.position.y + ComputeMonsterVerticalOffset(asset, clip, time, source.scale.y),
-            source.position.z}, radius, bounds_qualified};
-        auto projection = PrepareMonsterLodProjection(sphere, monster_consumers);
-        if (!std::isfinite(world_scale) || world_scale <= 0) projection.valid = false;
-        prepared_scene.monster_projections.push_back({projection, world_scale, source_index});
-    }
-    const auto early_scene_prepare_us = measure_stage();
+    CollectMonsterProjections({.instances = prepared_scene.instances, .poses_by_source = pose_by_source,
+        .original_source_ordinals = prepared_scene.original_source_ordinals, .assets = impl_->monster_assets,
+        .consumers = monster_consumers}, prepared_scene.monster_projections);
+    const auto early_scene_prepare_us = stage_clock.Stage();
     impl_->asset_io.SetWaitForReads(wait_for_streaming);
     if (wait_for_streaming)
         if (auto waited = impl_->WaitForGpu(); !waited) return waited;
@@ -617,7 +2955,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &visibility_frame = impl_->visibility_frames[frame_slot];
     const bool use_visibility =
         impl_->config.surface_frontend == SurfaceFrontend::VisibilityBuffer;
-    constexpr UINT kDefaultSceneDrawMaterial = 0u;
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (impl_->config.capture_timing_stream)
         cpu_timings.frame_slot_wait_begin_qpc = RendererDiagnosticsCounter();
@@ -652,7 +2989,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (auto *native = impl_->graph_queue_executor.NativeQueue(hint)) queues.push_back(native);
         if (auto reusable = impl_->sdk_presentation.BeforeReuse(queues); !reusable) return reusable;
     }
-    cpu_timings.wait_us = measure_stage();
+    cpu_timings.wait_us = stage_clock.Stage();
     const auto cpu_recording_start = std::chrono::steady_clock::now();
     if (auto completed = impl_->ReadFrameGpuTimings(frame); completed.valid)
     {
@@ -775,21 +3112,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #endif
 #if defined(HS_DEVELOPMENT_TOOLS)
     frame.texture_upload_timing.recorded = false;
-    const auto capture_clock_before = [&] {
-        frame.timing_clock_before = {};
-        LARGE_INTEGER frequency{};
-        if (full_timing_capture && QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
-            for (std::size_t index = 0; index < frame.timing_clock_before.size(); ++index)
-            {
-                const auto hint = static_cast<QueueHint>(index);
-                auto *native = impl_->graph_queue_executor.NativeQueue(hint);
-                auto &clock = frame.timing_clock_before[index];
-                clock.gpu_frequency = impl_->graph_queue_executor.TimestampFrequency(hint);
-                clock.cpu_frequency = static_cast<std::uint64_t>(frequency.QuadPart);
-                clock.valid = native && clock.gpu_frequency &&
-                    SUCCEEDED(native->GetClockCalibration(&clock.gpu, &clock.cpu));
-            }
-    };
 #endif
 
     struct PendingScenePreparation
@@ -831,7 +3153,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &transient_pool = owned_view.targets.transient_pools[frame_slot];
     transient_pool.ResetCompletedClaims(impl_->graph_queue_executor.Completed());
 
-    cpu_timings.streaming_us = measure_stage();
+    cpu_timings.streaming_us = stage_clock.Stage();
     const auto &snapshot = snapshots.current;
     const auto &world_batch = frame_input.vfx.world_batch;
     const Tick stateful_target = world_batch.stateful_target;
@@ -876,20 +3198,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto camera_up = DirectX::XMVectorSet(view_input.camera.up.x, view_input.camera.up.y, view_input.camera.up.z, 0);
     DirectX::XMFLOAT3 lod_eye{};
     DirectX::XMStoreFloat3(&lod_eye, eye);
-    const auto ribbon_prepare_start = capture_clock();
-    const auto ribbon_thread_cpu = [](std::uint64_t &ticks) noexcept {
-        FILETIME created{}, exited{}, kernel{}, user{};
-        const auto previous_error = GetLastError();
-        const bool available = GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user) != FALSE;
-        SetLastError(previous_error);
-        if (!available) return false;
-        ticks = (static_cast<std::uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) +
-                (static_cast<std::uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime);
-        return true;
-    };
+    const auto ribbon_prepare_start = stage_clock.Now();
     std::uint64_t ribbon_cpu_begin{};
-    const bool ribbon_cpu_available = impl_->config.capture_timing_stream && ribbon_thread_cpu(ribbon_cpu_begin);
-    const auto ribbon_state_start = capture_clock();
+    const bool ribbon_cpu_available = impl_->config.capture_timing_stream && CurrentThreadCpuTicks(ribbon_cpu_begin);
+    const auto ribbon_state_start = stage_clock.Now();
     const Float3 ribbon_eye{lod_eye.x, lod_eye.y, lod_eye.z};
     if (scene_new_session || impl_->rendered_submission_count == 0) impl_->previous_ribbon_eye = ribbon_eye;
     const auto ribbon_sources = typed_ribbons.sources;
@@ -917,7 +3229,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         return reject_ribbon_update(Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", vfx_error));
     const auto ribbon_updates = impl_->ribbon_state.Updates();
     const auto ribbon_outputs = impl_->ribbon_state.Outputs();
-    cpu_timings.ribbon_state_us = capture_elapsed(ribbon_state_start);
+    cpu_timings.ribbon_state_us = stage_clock.Since(ribbon_state_start);
     const auto ribbon_history_bytes = static_cast<UINT64>(impl_->ribbon_state.Capacity()) * kRibbonHistoryStride;
     const auto ribbon_args_bytes = RibbonArgumentBufferBytes(ribbon_buffer_widths[2],
         std::max<std::size_t>(ribbon_outputs.size(), 1) * kRibbonArgumentStride);
@@ -927,12 +3239,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         // Arguments are scratch for this already-completed frame slot; only shared history needs all readers.
         if (ribbon_replacements[0] || ribbon_replacements[1])
         {
-            const auto ribbon_wait_start = capture_clock();
+            const auto ribbon_wait_start = stage_clock.Now();
             const auto waited = impl_->WaitForGpu();
-            cpu_timings.ribbon_wait_us = capture_elapsed(ribbon_wait_start);
+            cpu_timings.ribbon_wait_us = stage_clock.Since(ribbon_wait_start);
             if (!waited) return reject_ribbon_update(waited);
         }
-        const auto ribbon_allocation_start = capture_clock();
+        const auto ribbon_allocation_start = stage_clock.Now();
         D3D12MA::ALLOCATION_DESC allocation{};
         allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         const auto allocate = [&](AllocationResource &resource, UINT64 bytes) {
@@ -948,16 +3260,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 std::array{&impl_->ribbon_history, &impl_->ribbon_previous, &frame.ribbon_arguments},
                 ribbon_replacements, ribbon_history_bytes, ribbon_args_bytes, allocate); !allocated)
             return reject_ribbon_update(allocated);
-        cpu_timings.ribbon_allocation_us = capture_elapsed(ribbon_allocation_start);
+        cpu_timings.ribbon_allocation_us = stage_clock.Since(ribbon_allocation_start);
     }
     ribbon_checkpoint.reset();
     std::uint64_t ribbon_cpu_end{};
-    if (ribbon_cpu_available && ribbon_thread_cpu(ribbon_cpu_end) && ribbon_cpu_end >= ribbon_cpu_begin)
+    if (ribbon_cpu_available && CurrentThreadCpuTicks(ribbon_cpu_end) && ribbon_cpu_end >= ribbon_cpu_begin)
     {
         cpu_timings.ribbon_prepare_thread_cpu_us = (ribbon_cpu_end - ribbon_cpu_begin) / 10;
         cpu_timings.ribbon_prepare_thread_cpu_valid = true;
     }
-    cpu_timings.ribbon_prepare_us = capture_elapsed(ribbon_prepare_start);
+    cpu_timings.ribbon_prepare_us = stage_clock.Since(ribbon_prepare_start);
     const auto is_environment_mesh = [](RenderMesh mesh) {
         return render_data::IsEnvironmentMesh(mesh);
     };
@@ -980,59 +3292,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto foliage_density = impl_->QualityProfileFor(impl_->config.foliage_quality).foliage_density;
     auto &selected_monster_lods = prepared_scene.selected_lods;
     selected_monster_lods.assign(canonical_instances.size(), 0);
-
-    std::array<std::uint32_t, 6> monster_own_resident_masks{};
-    for (std::size_t family = 0; family < monster_own_resident_masks.size(); ++family)
-    {
-        const auto &asset = impl_->monster_assets[family];
-        auto &mask = monster_own_resident_masks[family];
-        mask = 1u;
-        for (std::size_t lod = 1; lod < asset.geometry_lods.size() && lod <= 2; ++lod)
-        {
-            const auto &page = impl_->monster_reduced_geometry[family][lod - 1u];
-            const auto &expected = asset.geometry_lods[lod];
-            if (page.page_slot == kMonsterReducedGeometryPage + family * 2u + lod - 1u &&
-                page.storage.resource && page.residency && impl_->residency.Contains(page.residency) &&
-                page.generation != 0 && page.metadata.lod == lod &&
-                page.metadata.error_method_abi == expected.error_method_abi &&
-                page.vertex_count == expected.vertex_count && page.index_count == expected.index_count &&
-                page.source_asset.value != 0)
-                mask |= 1u << lod;
-        }
-    }
-    for (const auto &prepared : prepared_scene.monster_projections)
-    {
-        const auto source_index = prepared.source_index;
-        const auto &source = canonical_instances[source_index];
-        const auto family = static_cast<std::size_t>(source.mesh) -
-            static_cast<std::size_t>(RenderMesh::MonsterMelee);
-        const auto &asset = impl_->monster_assets[family];
-        auto projection = prepared.projection;
-        const double world_scale = prepared.world_scale;
-        auto selected = SelectMonsterLod(asset.geometry_lods, monster_own_resident_masks[family],
-            static_cast<float>(world_scale), projection);
-        const auto key = MakeRenderSceneInstanceKey(source.stable_id,
-            prepared_scene.original_source_ordinals[source_index]);
-        if (selected && impl_->canonical_skin_current)
-        {
-            std::uint16_t previous_lod{};
-            if (const auto *previous = impl_->canonical_skin_current->vertex_ranges.Find(key))
-                for (std::uint16_t lod = 1; lod < asset.geometry_lods.size(); ++lod)
-                {
-                    const auto &page = impl_->monster_reduced_geometry[family][lod - 1u];
-                    if (previous->geometry_identity ==
-                        ((std::uint64_t(page.generation) << 32u) | page.page_slot))
-                        previous_lod = lod;
-                }
-            if (selected > previous_lod)
-            {
-                projection.maximum_normalized_projection *= 1.25;
-                selected = SelectMonsterLod(asset.geometry_lods, monster_own_resident_masks[family],
-                    static_cast<float>(world_scale), projection);
-            }
-        }
-        selected_monster_lods[source_index] = selected;
-    }
+    SelectMonsterLods({.projections = prepared_scene.monster_projections, .instances = canonical_instances,
+        .original_source_ordinals = prepared_scene.original_source_ordinals, .assets = impl_->monster_assets,
+        .reduced_geometry = impl_->monster_reduced_geometry, .residency = impl_->residency,
+        .previous_skin = impl_->canonical_skin_current ? &impl_->canonical_skin_current->vertex_ranges : nullptr},
+        selected_monster_lods);
     auto &ordered_instances = prepared_scene.ordered_instances;
     auto &ordered_source_indices = prepared_scene.ordered_source_indices;
     ordered_instances.clear();
@@ -1064,9 +3328,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     attachment_ids.erase(std::unique(attachment_ids.begin(), attachment_ids.end()), attachment_ids.end());
     const auto &instance_ranges = prepared_scene.order->ranges;
     const auto &monster_lod_ranges = prepared_scene.order->monster_lod_ranges;
-    constexpr std::size_t kEnvironmentVisibilityBucketCount = kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount;
-    constexpr std::size_t kArcherVisibilityBucket = kEnvironmentVisibilityBucketCount;
-    constexpr std::size_t kMonsterVisibilityBucketBegin = kArcherVisibilityBucket + 1;
     std::array<std::pair<std::size_t, std::size_t>,
                kEnvironmentVisibilityBucketCount> environment_ranges{};
     const auto static_scene = snapshot.static_scene;
@@ -1093,57 +3354,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                    "Static scene instance index overflow.");
         const bool rebuild_draws = replace_static_scene || !impl_->static_gpu_scene->draws.valid ||
             impl_->static_gpu_scene->draws.foliage_density != foliage_density;
-        std::optional<Impl::StaticDrawData> rebuilt_draws;
+        std::optional<StaticDrawData> rebuilt_draws;
         if (rebuild_draws)
-        {
-            auto &next_draws = rebuilt_draws.emplace();
-            std::array<std::vector<GpuStaticDrawRef>, kEnvironmentVisibilityBucketCount>
-                static_environment_buckets;
-            std::array<std::vector<GeometryDemandPoint>, kEnvironmentMaterialNames.size()> demand_points;
-            std::vector<GpuStaticDrawRef> static_ground_bucket;
-            for (std::size_t index = 0; index < static_scene->instances.size(); ++index)
-            {
-                const auto &source = static_scene->instances[index];
-                const auto instance_index = static_cast<std::uint32_t>(index);
-                if (is_environment_mesh(source.mesh))
-                {
-                    if (!RetainDecorativeFoliage(source, index, foliage_density)) continue;
-                    const auto ordinal = environment_mesh_index(source);
-                    const auto base = ordinal * 3;
-                    static_environment_buckets[base].push_back({instance_index, 0, 1.0f, static_generation});
-                    demand_points[ordinal].push_back({{source.position.x, source.position.y, source.position.z},
-                        std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)}),
-                        instance_index, render_data::HasEnvironmentWind(source.mesh, source.environment_variant)});
-                }
-                else if (source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch)
-                    static_ground_bucket.push_back({instance_index, 0, 1.0f, static_generation});
-                else
-                    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                                           "Unsupported mesh in static scene.");
-            }
-            for (std::size_t asset = 0; asset < static_environment_buckets.size(); asset += 3)
-            {
-                const auto &bucket = static_environment_buckets[asset];
-                const auto begin = next_draws.refs.size();
-                next_draws.refs.insert(next_draws.refs.end(), bucket.begin(), bucket.end());
-                for (std::size_t lod = 0; lod < 3; ++lod)
-                    next_draws.ranges[asset + lod] = {begin, bucket.size()};
-                next_draws.geometry_demand_cells[asset / 3] = BuildGeometryDemandCells(demand_points[asset / 3]);
-            }
-            next_draws.ground_range = {next_draws.refs.size(), static_ground_bucket.size()};
-            next_draws.refs.insert(next_draws.refs.end(), static_ground_bucket.begin(), static_ground_bucket.end());
-            next_draws.leaf_count = next_draws.refs.size();
-            next_draws.shadow_bases.resize(next_draws.leaf_count);
-            next_draws.shadow_keys.reserve(next_draws.leaf_count);
-            for (const auto &reference : next_draws.refs)
-            {
-                const auto &source = static_scene->instances[reference.instance_index];
-                next_draws.shadow_keys.emplace_back(true, source.stable_id,
-                    source.stable_id == 0 ? reference.instance_index + 1u : 0u);
-            }
-            next_draws.foliage_density = foliage_density;
-            next_draws.valid = true;
-        }
+            if (auto built = BuildStaticDrawData({.instances = static_scene->instances,
+                    .generation = static_generation, .foliage_density = foliage_density},
+                    rebuilt_draws.emplace()); !built)
+                return built;
         if (!impl_->static_gpu_scene || impl_->static_gpu_scene->source != static_scene)
         {
             // Previous HZB/temporal history belongs to the old immutable static
@@ -1193,7 +3409,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 const float vertical_offset = environment ? 0.0f : source.scale.y * 0.5f;
                 const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
                 const auto seed = UsesTerrainSection(source.mesh)
-                    ? std::bit_cast<float>(impl_->TerrainSectionIndex(true, index, source))
+                    ? std::bit_cast<float>(impl_->StaticTerrainSectionIndex(index, source))
                     : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
                           ? PackSurfaceSlope(source.surface_slope) : 0.0f);
                 const float radius = environment
@@ -1245,7 +3461,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (static_scene && impl_->static_gpu_scene)
         if (auto prepared = impl_->PrepareLodStateBuffer(impl_->static_gpu_scene->lod_states,
                 impl_->static_gpu_scene->layout.header.capacity); !prepared) return prepared;
-    std::optional<Impl::StaticDrawData> empty_static_draws;
+    std::optional<StaticDrawData> empty_static_draws;
     auto &static_draws = static_scene ? impl_->static_gpu_scene->draws : empty_static_draws.emplace();
     auto &static_draw_refs = static_draws.refs;
     // Discard the preceding frame's HLOD tail, including any partially prepared failed frame.
@@ -1253,104 +3469,75 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     std::array<ClusterCutInput, kEnvironmentMaterialNames.size()> cluster_inputs{};
     std::array<bool, kEnvironmentMaterialNames.size()> cluster_active{};
     const auto &static_environment_ranges = static_draws.ranges;
-    std::array<std::uint32_t, kGpuVisibilityBucketCount> static_output_begins{};
-    std::size_t static_output_count{};
     for (std::size_t asset = 0; asset < static_environment_ranges.size(); asset += 3)
     {
         const auto [begin, count] = static_environment_ranges[asset];
         const auto ordinal = asset / 3;
         cluster_active[ordinal] = !impl_->geometry_material_domains[asset].translucent &&
             ordinal < render_data::kMeadowGeometryBegin && impl_->ClusterHierarchyReady(static_cast<std::uint32_t>(ordinal));
-        if (cluster_active[ordinal])
+        if (!cluster_active[ordinal]) continue;
+        const auto &catalog = impl_->cluster_runtime->catalogs[ordinal];
+        const std::array<std::uint32_t, 3> catalog_key{catalog.group_base, catalog.group_count, catalog.first_root};
+        auto &candidates = cluster_candidates[ordinal];
+        if (!static_draws.candidates_valid[ordinal] || static_draws.candidate_catalogs[ordinal] != catalog_key)
         {
-            const auto &catalog = impl_->cluster_runtime->catalogs[ordinal];
-            const std::array<std::uint32_t, 3> catalog_key{catalog.group_base, catalog.group_count, catalog.first_root};
-            auto &candidates = cluster_candidates[ordinal];
-            if (!static_draws.candidates_valid[ordinal] || static_draws.candidate_catalogs[ordinal] != catalog_key)
+            auto next_candidates = std::make_shared<std::vector<GpuClusterCandidate>>();
+            next_candidates->reserve(count);
+            const auto mesh = static_cast<std::uint32_t>(render_data::EnvironmentMeshForOrdinal(static_cast<std::uint32_t>(ordinal)));
+            for (std::size_t index = begin; index < begin + count; ++index)
             {
-                auto next_candidates = std::make_shared<std::vector<GpuClusterCandidate>>();
-                next_candidates->reserve(count);
-                const auto mesh = static_cast<std::uint32_t>(render_data::EnvironmentMeshForOrdinal(static_cast<std::uint32_t>(ordinal)));
-                for (std::size_t index = begin; index < begin + count; ++index)
-                {
-                    const auto &reference = static_draw_refs[index];
-                    next_candidates->push_back({reference.instance_index, reference.instance_generation,
-                        static_cast<std::uint32_t>(ordinal), 15u, catalog.group_base, catalog.group_count,
-                        mesh, 0u, 0.0f, reference.mesh_flags, catalog.first_root, 0u});
-                }
-                candidates = std::move(next_candidates);
-                static_draws.candidate_catalogs[ordinal] = catalog_key;
-                static_draws.candidates_valid[ordinal] = true;
+                const auto &reference = static_draw_refs[index];
+                next_candidates->push_back({reference.instance_index, reference.instance_generation,
+                    static_cast<std::uint32_t>(ordinal), 15u, catalog.group_base, catalog.group_count,
+                    mesh, 0u, 0.0f, reference.mesh_flags, catalog.first_root, 0u});
             }
-            cluster_inputs[ordinal].candidates = candidates;
-            cluster_inputs[ordinal].max_instance_count = static_cast<std::uint32_t>(candidates->size());
-            cluster_inputs[ordinal].constants.raster_record_base = UINT32_MAX;
+            candidates = std::move(next_candidates);
+            static_draws.candidate_catalogs[ordinal] = catalog_key;
+            static_draws.candidates_valid[ordinal] = true;
         }
-        for (std::size_t lod = 0; lod < 3; ++lod)
-        {
-            static_output_begins[asset + lod] = static_cast<std::uint32_t>(static_output_count);
-            static_output_count += count;
-        }
+        cluster_inputs[ordinal].candidates = candidates;
+        cluster_inputs[ordinal].max_instance_count = static_cast<std::uint32_t>(candidates->size());
+        cluster_inputs[ordinal].constants.raster_record_base = UINT32_MAX;
     }
     const auto &static_ground_range = static_draws.ground_range;
-    constexpr std::size_t kGpuVisibilityViewCount = 4; // Camera and three light cascades.
     if (static_draw_refs.size() > std::numeric_limits<std::uint32_t>::max())
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Static draw reference index overflow.");
-    std::array<GpuStaticVisibilityRange, kGpuVisibilityBucketCount + 1> visibility_ranges{};
-    for (auto &range : visibility_ranges)
-        range.argument_stride = static_cast<std::uint32_t>(kGpuVisibilityBucketCount);
-    for (std::size_t asset = 0; asset < static_environment_ranges.size(); ++asset)
-    {
-        const auto [begin, count] = static_environment_ranges[asset];
-        visibility_ranges[asset] = {
-            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
-            0,
-            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
-        if (cluster_active[asset / 3]) visibility_ranges[asset].count = 0;
-    }
-    const auto visible_ref_count = static_output_count;
-    const auto visible_ref_stride = std::max<std::size_t>(visible_ref_count, 1);
-    if (visible_ref_stride > std::numeric_limits<std::uint32_t>::max() /
-                                 kGpuVisibilityViewCount ||
-        visible_ref_stride > std::numeric_limits<std::size_t>::max() /
-                                 (kGpuVisibilityViewCount * sizeof(GpuStaticDrawRef)))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Static visibility output index overflow.");
-    const auto visible_ref_capacity = visible_ref_stride * kGpuVisibilityViewCount;
     for (std::size_t asset = 0; asset < environment_ranges.size(); asset += 3)
     {
         for (std::size_t lod = 0; lod < 3; ++lod)
             environment_ranges[asset + lod] =
                 instance_ranges[kInstanceEnvironmentBucketBegin + asset / 3];
     }
-    std::array<GpuStaticVisibilityRange, kGpuVisibilityBucketCount + 1>
-        dynamic_visibility_ranges{};
-    for (auto &range : dynamic_visibility_ranges)
-        range.argument_stride = static_cast<std::uint32_t>(kGpuVisibilityBucketCount);
-    std::array<std::uint32_t, kGpuVisibilityBucketCount> dynamic_output_begins{};
-    std::size_t dynamic_output_count = environment_ranges.front().first;
-    for (std::size_t asset = 0; asset < environment_ranges.size(); ++asset)
+    const auto actor_range = [&](std::size_t bucket) {
+        return instance_ranges[bucket].second != 0 ? instance_ranges[bucket]
+            : std::pair<std::size_t, std::size_t>{};
+    };
+    const auto archer_range = actor_range(kInstanceArcherBucket);
+    const auto projectile_range = actor_range(kInstanceProjectileBucket);
+    std::array<std::pair<std::size_t, std::size_t>, 18> monster_bucket_ranges{};
+    for (std::size_t asset = 0; asset < 6; ++asset)
     {
-        const auto [begin, count] = environment_ranges[asset];
-        dynamic_visibility_ranges[asset] = {
-            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
-            0,
-            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
-        dynamic_output_begins[asset] = static_cast<std::uint32_t>(dynamic_output_count);
-        dynamic_output_count += count;
+        monster_bucket_ranges[asset] = monster_lod_ranges[asset * 3];
+        monster_bucket_ranges[6 + asset * 2] = monster_lod_ranges[asset * 3 + 1];
+        monster_bucket_ranges[7 + asset * 2] = monster_lod_ranges[asset * 3 + 2];
     }
-    const auto dynamic_visible_ref_stride = std::max<std::size_t>(
-        dynamic_output_count, 1);
-    if (dynamic_visible_ref_stride >
-            std::numeric_limits<std::uint32_t>::max() / kGpuVisibilityViewCount ||
-        dynamic_visible_ref_stride >
-            std::numeric_limits<std::size_t>::max() /
-                (kGpuVisibilityViewCount * sizeof(GpuStaticDrawRef)))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Dynamic visibility output index overflow.");
-    const auto dynamic_visible_ref_capacity =
-        dynamic_visible_ref_stride * kGpuVisibilityViewCount;
+    VisibilityRanges visibility_plan;
+    if (auto built = BuildVisibilityRanges({.static_environment = static_environment_ranges,
+            .cluster_active = cluster_active, .dynamic_environment = environment_ranges,
+            .archer = archer_range, .archer_index_count = impl_->archer_geometry.index_count,
+            .monster_buckets = monster_bucket_ranges, .monster_assets = impl_->monster_assets,
+            .monster_reduced_geometry = impl_->monster_reduced_geometry,
+            .material_domains = impl_->geometry_material_domains}, visibility_plan); !built)
+        return built;
+    auto &visibility_ranges = visibility_plan.static_ranges;
+    auto &dynamic_visibility_ranges = visibility_plan.dynamic_ranges;
+    const auto &static_output_begins = visibility_plan.static_output_begins;
+    const auto &dynamic_output_begins = visibility_plan.dynamic_output_begins;
+    const auto visible_ref_count = visibility_plan.visible_ref_count;
+    const auto visible_ref_stride = visibility_plan.visible_ref_stride;
+    const auto dynamic_visible_ref_stride = visibility_plan.dynamic_visible_ref_stride;
+    const auto translucency_draws = std::span{visibility_plan.translucency_storage}.first(visibility_plan.translucency_count);
     const auto [dynamic_terrain_begin, dynamic_terrain_count] =
         instance_ranges[kInstanceTerrainBucket];
     const auto previous_instance_snapshot = !motion_history_reset && !view_input.camera_cut &&
@@ -1358,61 +3545,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         owned_view.previous_instances->device == impl_->device.Get() &&
         owned_view.previous_instances->scene.resource
             ? owned_view.previous_instances : nullptr;
-    std::array<std::pair<std::size_t, std::size_t>, 6> monster_ranges{};
-    std::array<std::pair<std::size_t, std::size_t>, 18> monster_bucket_ranges{};
-    const auto actor_range = [&](std::size_t bucket) {
-        return instance_ranges[bucket].second != 0 ? instance_ranges[bucket]
-            : std::pair<std::size_t, std::size_t>{};
-    };
-    const auto archer_range = actor_range(kInstanceArcherBucket);
-    const auto projectile_range = actor_range(kInstanceProjectileBucket);
-    for (std::size_t asset = 0; asset < monster_ranges.size(); ++asset)
-    {
-        monster_ranges[asset] = actor_range(kInstanceMonsterBucketBegin + asset);
-        monster_bucket_ranges[asset] = monster_lod_ranges[asset * 3];
-        monster_bucket_ranges[6 + asset * 2] = monster_lod_ranges[asset * 3 + 1];
-        monster_bucket_ranges[7 + asset * 2] = monster_lod_ranges[asset * 3 + 2];
-    }
-    if (archer_range.second != 0)
-    {
-        dynamic_output_begins[kArcherVisibilityBucket] = static_cast<std::uint32_t>(archer_range.first);
-        dynamic_visibility_ranges[kArcherVisibilityBucket] = {
-            static_cast<std::uint32_t>(archer_range.first),
-            static_cast<std::uint32_t>(archer_range.second),
-            impl_->archer_geometry.index_count,
-            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
-    }
-    for (std::size_t asset = 0; asset < monster_bucket_ranges.size(); ++asset)
-    {
-        const auto [begin, count] = monster_bucket_ranges[asset];
-        dynamic_output_begins[kMonsterVisibilityBucketBegin + asset] = static_cast<std::uint32_t>(begin);
-        if (count == 0) continue;
-        dynamic_visibility_ranges[kMonsterVisibilityBucketBegin + asset] = {
-            static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
-            asset < 6 ? impl_->monster_assets[asset].index_count
-                : impl_->monster_reduced_geometry[(asset - 6) / 2][(asset - 6) % 2].index_count,
-            static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
-    }
-    struct TranslucencyDraw
-    {
-        std::size_t bucket, begin, count;
-        bool immutable;
-    };
-    std::array<TranslucencyDraw, kGpuVisibilityBucketCount * 2> translucency_draw_storage;
-    std::size_t translucency_draw_count{};
-    for (const bool immutable : {false, true})
-        for (std::size_t order = 0; order < kGpuVisibilityBucketCount; ++order)
-        {
-            const auto bucket = (order + kEnvironmentVisibilityBucketCount) % kGpuVisibilityBucketCount;
-            if (!impl_->geometry_material_domains[bucket].translucent) continue;
-            const auto &source = immutable ? visibility_ranges[bucket] : dynamic_visibility_ranges[bucket];
-            if (source.count)
-                translucency_draw_storage[translucency_draw_count++] =
-                    {bucket, source.begin, source.count, immutable};
-        }
-    auto translucency_draws = std::span{translucency_draw_storage}.first(translucency_draw_count);
-    std::array<std::array<bool, kGpuVisibilityBucketCount>, 2> translucency_source_visible;
-    for (auto &source : translucency_source_visible) source.fill(true);
     const auto coverage_bucket = [&](std::size_t bucket) {
         return bucket < kEnvironmentVisibilityBucketCount ? bucket - bucket % 3 : bucket;
     };
@@ -1426,7 +3558,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             : (use_visibility ? impl_->EnvironmentVisibilityPipeline(asset / 3, false)
                               : impl_->environment_material_scene_pipelines[material].Get());
     };
-    using GeometryPasses = std::array<std::array<std::uint32_t, 4>, kGpuVisibilityBucketCount>;
     GeometryPasses static_geometry_passes{}, dynamic_geometry_passes{};
     std::array<std::uint32_t, kGpuVisibilityBucketCount> retest_geometry_passes{};
     auto retest_visibility_ranges = visibility_ranges;
@@ -1688,196 +3819,32 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (auto result = EnsureVisibilityBuffers(impl_->device.Get(), impl_->allocator,
                 visibility_frame); !result) return result;
     }
-    const auto particle_spawn_prepare_start = capture_clock();
+    const auto particle_spawn_prepare_start = stage_clock.Now();
     auto &frame_particle_spawns = owned_view.particle_spawn_scratch;
-    frame_particle_spawns.clear();
-    frame_particle_spawns.reserve(particle_spawns.size());
-    for (const auto &spawn : particle_spawns)
-        if (spawn.count != 0) frame_particle_spawns.push_back(spawn);
-    for (const auto &line : effect_lines)
-    {
-        if (std::ranges::any_of(typed_ribbons.sources, [&](const VfxRibbonSourceInput &source) {
-            return source.analytic && source.owner_id == line.sequence;
-        })) continue;
-        const auto dx = line.end.x - line.start.x;
-        const auto dz = line.end.z - line.start.z;
-        const auto length = std::hypot(dx, dz);
-        if (length <= 0.0001f) continue;
-        ParticleSpawnCommand command;
-        command.sequence = line.sequence;
-        command.tick = line.tick;
-        command.position = {(line.start.x + line.end.x) * 0.5f, 0.035f,
-                            (line.start.z + line.end.z) * 0.5f};
-        command.shape = ParticleShape::Line;
-        command.velocity_mode = ParticleVelocity::Direction;
-        command.facing = ParticleFacing::Ground;
-        command.renderer = VfxRenderer::Segment;
-        command.primitive = line.primitive;
-        command.sprite = line.sprite;
-        command.frame_columns = line.frame_columns;
-        command.frame_rows = line.frame_rows;
-        command.shape_extent = {length * 0.5f, 0.0f, 0.0f};
-        command.direction = {dx / length, 0.0f, dz / length};
-        command.speed_min = command.speed_max = 0.001f;
-        command.lifetime_min = command.lifetime_max = line.lifetime;
-        command.start_color = command.end_color = line.color;
-        command.start_size_min = command.start_size_max = line.width * 2.5f;
-        command.end_size_min = command.end_size_max = line.width * 2.5f;
-        command.stretch = length / std::max(line.width * 5.0f, 0.001f);
-        command.rotation_min = command.rotation_max = 0.0f;
-        command.uv_repeat = line.uv_repeat;
-        command.scroll_speed = line.scroll_speed;
-        command.count = 1;
-        command.seed = static_cast<std::uint32_t>(line.sequence);
-        frame_particle_spawns.push_back(command);
-    }
-    cpu_timings.particle_spawn_prepare_us = capture_elapsed(particle_spawn_prepare_start);
-    if (render_instances.size() >
-        (std::numeric_limits<std::size_t>::max() -
-         kInstanceDataOffset - sizeof(GpuSceneTableHeader) - 255u - entity_surface_frame.Bytes().size()) /
-            kGpuSceneSlotPayloadBytes)
-        return Result::Failure(
-            ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-            "Dynamic split GPU scene staging size overflow.");
-    const auto dynamic_scene_staging_capacity =
-        sizeof(GpuSceneTableHeader) +
-        kGpuSceneSlotPayloadBytes * render_instances.size() + entity_surface_frame.Bytes().size();
-    const auto particle_spawn_data_offset =
-        (kInstanceDataOffset + dynamic_scene_staging_capacity + 255u) &
-        ~std::size_t{255u};
-    const auto particle_owner_data_offset =
-        (particle_spawn_data_offset + sizeof(GpuParticleSpawnCommand) *
-             std::max<std::size_t>(frame_particle_spawns.size(), 1) + 255u) & ~std::size_t{255u};
-    const auto ground_ring_data_offset =
-        (particle_owner_data_offset + sizeof(std::uint32_t) * kParticleCount + 255u) &
-        ~std::size_t{255u};
-    const auto flash_data_offset =
-        (ground_ring_data_offset + sizeof(GpuParticleSpawnCommand) *
-             std::max<std::size_t>(typed_ground_spawns.size(), 1) + 255u) &
-        ~std::size_t{255u};
-    if (typed_ground_spawns.size() > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(typed_ground_spawns.size(), 1) >
-            (std::numeric_limits<std::size_t>::max() - ground_ring_data_offset) /
-                sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many authored ground rings for frame upload.");
-    if (typed_flash_spawns.size() > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(typed_flash_spawns.size(), 1) >
-            (std::numeric_limits<std::size_t>::max() - flash_data_offset) /
-                sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many authored flashes for frame upload.");
-    const auto owner_mesh_data_offset = (flash_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(typed_flash_spawns.size(), 1) + 255u) & ~std::size_t{255u};
-    if (typed_mesh_spawns.size() > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(typed_mesh_spawns.size(), 1) >
-            (std::numeric_limits<std::size_t>::max() - owner_mesh_data_offset) / sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Too many owner mesh commands.");
-    const auto ribbon_update_offset = (owner_mesh_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(typed_mesh_spawns.size(), 1) + 255u) & ~std::size_t{255u};
-    const auto ribbon_output_offset = (ribbon_update_offset +
-        sizeof(GpuRibbonSourceUpdate) * std::max<std::size_t>(ribbon_updates.size(), 1) + 255u) & ~std::size_t{255u};
-    const auto ground_gap_offset = (ribbon_output_offset +
-        sizeof(GpuRibbonOutput) * std::max<std::size_t>(ribbon_outputs.size(), 1) + 255u) & ~std::size_t{255u};
-    std::size_t ground_gap_count{};
-    for (const auto &spawn : typed_ground_spawns)
-    {
-        if (spawn.geometry.GapCount() > std::numeric_limits<UINT>::max() - ground_gap_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap index overflow.");
-        ground_gap_count += spawn.geometry.GapCount();
-    }
-    for (const auto &distortion : typed_distortions)
-    {
-        if (distortion.shape != VfxDistortionShape::GappedAnnulus) continue;
-        if (distortion.GapCount() > std::numeric_limits<UINT>::max() - ground_gap_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Distortion gap index overflow.");
-        ground_gap_count += distortion.GapCount();
-    }
-    if (std::max<std::size_t>(ground_gap_count, 1) > (std::numeric_limits<std::size_t>::max() - ground_gap_offset) / sizeof(float))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap upload overflow.");
-    struct alignas(16) GpuDistortion
-    {
-        DirectX::XMFLOAT4 position_radius, direction_strength, phase_alpha_shape_seed, geometry;
-        DirectX::XMUINT4 gap_range;
-    };
-    static_assert(sizeof(GpuDistortion) == 80);
-    constexpr std::uint32_t kMaxDistortions = 32;
-    const auto distortion_data_offset = (ground_gap_offset + sizeof(float) * std::max<std::size_t>(ground_gap_count, 1) + 255u) & ~std::size_t{255u};
-    struct alignas(16) GpuDecal
-    {
-        DirectX::XMFLOAT4 position_radius, axis_alpha_age, color_hdr, fracture, slab;
-        DirectX::XMUINT4 metadata;
-    };
-    static_assert(sizeof(GpuDecal) == 96);
-    constexpr std::uint32_t kMaxDecals = VfxDecalCandidates::kCapacity;
-    const auto decal_data_offset = (distortion_data_offset + sizeof(GpuDistortion) * kMaxDistortions + 255u) & ~std::size_t{255u};
-    constexpr std::size_t kMaxFresnelShells = 32;
-    if (typed_fresnels.size() > kMaxFresnelShells)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many Fresnel shell commands.");
-    const auto fresnel_data_offset =
-        (decal_data_offset + sizeof(GpuDecal) * kMaxDecals + 255u) & ~std::size_t{255u};
-    if (static_draw_refs.size() > std::numeric_limits<UINT>::max() ||
-        static_draw_refs.size() > std::numeric_limits<std::size_t>::max() /
-            sizeof(GpuStaticDrawRef))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Static draw reference overflow.");
-    const auto dynamic_ref_data_offset =
-        (fresnel_data_offset + sizeof(GpuFresnelShell) * kMaxFresnelShells + 255u) &
-        ~std::size_t{255u};
-    if (render_instances.size() > std::numeric_limits<UINT>::max() ||
-        render_instances.size() >
-            (std::numeric_limits<std::size_t>::max() - dynamic_ref_data_offset) /
-                sizeof(GpuStaticDrawRef))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Dynamic draw reference overflow.");
-    const auto visibility_range_offset =
-        (dynamic_ref_data_offset +
-         sizeof(GpuStaticDrawRef) * std::max<std::size_t>(render_instances.size(), 1) +
-         255u) & ~std::size_t{255u};
-    const auto dynamic_visibility_range_offset =
-        visibility_range_offset + sizeof(visibility_ranges);
-    const auto retest_visibility_range_offset =
-        dynamic_visibility_range_offset + sizeof(dynamic_visibility_ranges);
-    const auto archer_palette_data_offset =
-        (retest_visibility_range_offset + sizeof(retest_visibility_ranges) + 255u) &
-        ~std::size_t{255u};
+    CollectParticleSpawns(particle_spawns, effect_lines, typed_ribbons.sources, frame_particle_spawns);
+    cpu_timings.particle_spawn_prepare_us = stage_clock.Since(particle_spawn_prepare_start);
     const auto archer_instance_count = archer_range.second;
-    if ((archer_instance_count != 0 && impl_->archer_bone_count == 0) ||
-        impl_->archer_bone_count > kMaxCharacterBones ||
-        impl_->archer_bone_count > std::numeric_limits<std::size_t>::max() /
-            sizeof(DirectX::XMFLOAT4X4))
-        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                               "Archer skeleton exceeds the frame palette ABI.");
-    const auto archer_palette_stride =
-        static_cast<std::size_t>(impl_->archer_bone_count) * sizeof(DirectX::XMFLOAT4X4);
-    if (archer_instance_count > 0 &&
-        archer_palette_stride > std::numeric_limits<std::size_t>::max() /
-            archer_instance_count)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Archer palette upload size overflow.");
-    const auto archer_palette_bytes = archer_palette_stride * archer_instance_count;
-    if (archer_palette_bytes > std::numeric_limits<std::size_t>::max() - 255u ||
-        archer_palette_data_offset > std::numeric_limits<std::size_t>::max() -
-            archer_palette_bytes - 255u)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Archer palette upload range overflow.");
-    const auto view_skin_data_offset =
-        (archer_palette_data_offset + archer_palette_bytes + 255u) & ~std::size_t{255u};
-    // Slot growth can append at most one slot per input before reconciliation below.
-    const auto view_skin_slot_capacity = std::max<std::size_t>(1,
-        impl_->dynamic_scene_slots.SlotCount() + render_instances.size());
-    if (view_skin_slot_capacity > UINT32_MAX / sizeof(GpuSceneSkinEntry) ||
-        view_skin_data_offset > std::numeric_limits<std::size_t>::max() -
-            view_skin_slot_capacity * sizeof(GpuSceneSkinEntry))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "View skin upload range exceeds its byte-address ABI.");
-    const auto required_upload_size = view_skin_data_offset +
-        view_skin_slot_capacity * sizeof(GpuSceneSkinEntry);
-    if (required_upload_size > frame.upload_size)
+    FrameUploadLayout frame_upload;
+    if (auto planned = PlanFrameUpload({
+            .instance_count = render_instances.size(),
+            .entity_surface_bytes = entity_surface_frame.Bytes().size(),
+            .particle_spawn_count = frame_particle_spawns.size(),
+            .ground_spawns = typed_ground_spawns,
+            .flash_spawn_count = typed_flash_spawns.size(),
+            .owner_mesh_count = typed_mesh_spawns.size(),
+            .ribbon_update_count = ribbon_updates.size(),
+            .ribbon_output_count = ribbon_outputs.size(),
+            .distortions = typed_distortions,
+            .fresnel_count = typed_fresnels.size(),
+            .archer_instance_count = archer_instance_count,
+            .archer_bone_count = impl_->archer_bone_count,
+            .dynamic_slot_count = impl_->dynamic_scene_slots.SlotCount()},
+            frame_upload); !planned)
+        return planned;
+    if (frame_upload.required_upload_size > frame.upload_size)
     {
         std::size_t new_size = frame.upload_size;
-        while (new_size < required_upload_size) new_size *= 2;
+        while (new_size < frame_upload.required_upload_size) new_size *= 2;
         frame.upload.resource->Unmap(0, nullptr);
         frame.mapped = nullptr;
         frame.upload.Reset();
@@ -1896,8 +3863,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (FAILED(mapped)) return HResultFailure("Map grown frame upload", mapped);
         frame.upload_size = new_size;
     }
-    if (!ribbon_updates.empty()) std::memcpy(frame.mapped + ribbon_update_offset, ribbon_updates.data(), ribbon_updates.size_bytes());
-    if (!ribbon_outputs.empty()) std::memcpy(frame.mapped + ribbon_output_offset, ribbon_outputs.data(), ribbon_outputs.size_bytes());
+    if (!ribbon_updates.empty()) std::memcpy(frame.mapped + frame_upload.ribbon_update_offset, ribbon_updates.data(), ribbon_updates.size_bytes());
+    if (!ribbon_outputs.empty()) std::memcpy(frame.mapped + frame_upload.ribbon_output_offset, ribbon_outputs.data(), ribbon_outputs.size_bytes());
     // Trailing metadata record consumed only by HZB lookup. The preceding
     // bucket records and their 32-byte stride remain unchanged. Target/DRS
     // changes invalidate previous HZB before this producer layout is reused.
@@ -1909,23 +3876,23 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     visibility_ranges.back() = hzb_metadata;
     dynamic_visibility_ranges.back() = hzb_metadata;
     retest_visibility_ranges.back() = hzb_metadata;
-    std::memcpy(frame.mapped + visibility_range_offset, visibility_ranges.data(),
+    std::memcpy(frame.mapped + frame_upload.visibility_range_offset, visibility_ranges.data(),
                 sizeof(visibility_ranges));
-    std::memcpy(frame.mapped + dynamic_visibility_range_offset,
+    std::memcpy(frame.mapped + frame_upload.dynamic_visibility_range_offset,
                 dynamic_visibility_ranges.data(),
                 sizeof(dynamic_visibility_ranges));
-    std::memcpy(frame.mapped + retest_visibility_range_offset,
+    std::memcpy(frame.mapped + frame_upload.retest_visibility_range_offset,
                 retest_visibility_ranges.data(), sizeof(retest_visibility_ranges));
 #if defined(HS_DEVELOPMENT_TOOLS)
-    frame.visibility_range_offset = visibility_range_offset;
+    frame.visibility_range_offset = frame_upload.visibility_range_offset;
 #endif
     D3D12MA::ALLOCATION_DESC visibility_allocation{};
     visibility_allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
     if (!frame.static_visible_refs.resource ||
-        frame.static_visible_capacity < visible_ref_capacity)
+        frame.static_visible_capacity < visibility_plan.visible_ref_capacity)
     {
         frame.static_visible_refs.Reset();
-        frame.static_visible_capacity = visible_ref_capacity;
+        frame.static_visible_capacity = visibility_plan.visible_ref_capacity;
         if (auto created = impl_->CreateAllocation(
                 frame.static_visible_refs, visibility_allocation,
                 BufferDescription(frame.static_visible_capacity * sizeof(GpuStaticDrawRef),
@@ -1946,13 +3913,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return created;
     }
     if (!frame.dynamic_visible_refs.resource ||
-        frame.dynamic_visible_capacity < dynamic_visible_ref_capacity)
+        frame.dynamic_visible_capacity < visibility_plan.dynamic_visible_ref_capacity)
     {
         frame.dynamic_visible_refs.Reset();
         // Match the existing heap granularity so one extra ref does not replace the bank or its graph shape.
         constexpr auto refs_per_allocation = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT / sizeof(GpuStaticDrawRef);
         frame.dynamic_visible_capacity = std::min<std::size_t>(UINT32_MAX,
-            (dynamic_visible_ref_capacity + refs_per_allocation - 1) / refs_per_allocation * refs_per_allocation);
+            (visibility_plan.dynamic_visible_ref_capacity + refs_per_allocation - 1) / refs_per_allocation * refs_per_allocation);
         if (auto created = impl_->CreateAllocation(
                 frame.dynamic_visible_refs, visibility_allocation,
                 BufferDescription(
@@ -2031,36 +3998,23 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             !created)
             return created;
     }
-    std::uint8_t debug_command{};
-    std::uint64_t debug_value{};
-    std::uint32_t debug_secondary{};
-    cpu_timings.scene_prepare_us = early_scene_prepare_us + measure_stage();
+    DevToolsDebugCommand devtools_command;
+    cpu_timings.scene_prepare_us = early_scene_prepare_us + stage_clock.Stage();
     const bool redraw_ui = !owned_view.ui_draw_content[frame_slot] ||
         owned_view.ui_draw_content[frame_slot] != frame_input.ui_draw_content;
     if (redraw_ui)
         if (auto result = impl_->PrepareUiDraw(owned_view, frame_slot, frame_input.ui_draw_content); !result)
             return result;
-    cpu_timings.ui_us = measure_stage();
+    cpu_timings.ui_us = stage_clock.Stage();
     const auto instance_count = render_instances.size();
 
     FrameConstants host_constants{};
     auto *constants = &host_constants;
     auto &next_draw_instances = frame.next_draw_instances_scratch;
     next_draw_instances.resize(instance_count);
-    auto *instances = next_draw_instances.data();
-    auto *gpu_particle_spawns =
-        reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + particle_spawn_data_offset);
-    auto *gpu_particle_owners =
-        reinterpret_cast<std::uint32_t *>(frame.mapped + particle_owner_data_offset);
-    const auto typed_vfx_upload_start = capture_clock();
-    auto *gpu_ground_rings_upload = reinterpret_cast<GpuParticleSpawnCommand *>(
-        frame.mapped + ground_ring_data_offset);
+    const auto typed_vfx_upload_start = stage_clock.Now();
     impl_->ground_ring_scratch.resize(typed_ground_spawns.size());
-    auto *gpu_ground_rings = impl_->ground_ring_scratch.data();
-    auto *gpu_flashes = reinterpret_cast<GpuParticleSpawnCommand *>(
-        frame.mapped + flash_data_offset);
-    auto *gpu_owner_meshes = reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + owner_mesh_data_offset);
-    auto *gpu_fresnels = reinterpret_cast<GpuFresnelShell *>(frame.mapped + fresnel_data_offset);
+    auto *gpu_fresnels = reinterpret_cast<GpuFresnelShell *>(frame.mapped + frame_upload.fresnel_data_offset);
     struct FresnelDraw
     {
         std::size_t instance_index{};
@@ -2088,18 +4042,18 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const auto lod = ordered_monster_lods[instance_index];
         const auto asset_index = player ? 0 : static_cast<std::size_t>(match->mesh) -
             static_cast<std::size_t>(RenderMesh::MonsterMelee);
-        auto &target = gpu_fresnels[index];
-        target.current_transform = source.current_transform;
-        target.previous_transform = source.previous_transform;
-        target.color = {recipe.color.x, recipe.color.y, recipe.color.z, recipe.color.w};
-        target.geometry = {source.footprint_radius, source.source_progress,
+        auto &fresnel = gpu_fresnels[index];
+        fresnel.current_transform = source.current_transform;
+        fresnel.previous_transform = source.previous_transform;
+        fresnel.color = {recipe.color.x, recipe.color.y, recipe.color.z, recipe.color.w};
+        fresnel.geometry = {source.footprint_radius, source.source_progress,
                            source.elapsed_seconds, recipe.hdr};
-        target.motion = {recipe.motion_rate_hz, recipe.motion_amplitude,
+        fresnel.motion = {recipe.motion_rate_hz, recipe.motion_amplitude,
                          recipe.motion_inset_fraction, recipe.rotation_hz};
-        target.signature = {recipe.fresnel_power, recipe.noise_amount, 0.0f, 0.0f};
-        target.metadata = {static_cast<std::uint32_t>(recipe.kind), recipe.sector_count,
+        fresnel.signature = {recipe.fresnel_power, recipe.noise_amount, 0.0f, 0.0f};
+        fresnel.metadata = {static_cast<std::uint32_t>(recipe.kind), recipe.sector_count,
                            recipe.end_crack, recipe.gradient_row};
-        target.identity = {static_cast<std::uint32_t>(source.render_instance_id),
+        fresnel.identity = {static_cast<std::uint32_t>(source.render_instance_id),
                            static_cast<std::uint32_t>(source.render_instance_id >> 32),
                            static_cast<std::uint32_t>(source.stable_id),
                            static_cast<std::uint32_t>(source.stable_id >> 32)};
@@ -2115,280 +4069,43 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return result;
         fresnel_draws.push_back({instance_index, asset_index, index, player, lod, geometry_pass});
     }
-    std::uint32_t owner_mesh_count{};
-    for (const auto &source : typed_mesh_spawns)
-        {
-            const auto &recipe = impl_->config.vfx_mesh_recipes.Rows()[source.recipe_index];
-            auto &target_mesh = gpu_owner_meshes[owner_mesh_count++];
-            target_mesh = {};
-            target_mesh.position_lifetime_min = {
-                std::lerp(source.previous_position.x, source.position.x, interpolation),
-                std::lerp(source.previous_position.y, source.position.y, interpolation),
-                std::lerp(source.previous_position.z, source.position.z, interpolation),0};
-            target_mesh.direction_lifetime_max = {source.velocity.x,source.velocity.y,source.velocity.z,0};
-            const float transverse = source.radius / impl_->vfx_mesh_transverse_radii[recipe.mesh_index-1];
-            target_mesh.shape_extent_speed_min = {transverse,transverse,2.0f*source.radius,0};
-            target_mesh.start_color = {recipe.color.x,recipe.color.y,recipe.color.z,recipe.color.w};
-            target_mesh.size_range.y = recipe.hdr;
-            target_mesh.rotation_range.x = recipe.fresnel;
-            target_mesh.rotation_range.y = recipe.head_to_tail_ratio;
-            target_mesh.rotation_range.z = recipe.shell_thickness;
-            const auto bounds = impl_->vfx_mesh_longitudinal_bounds[recipe.mesh_index - 1];
-            if (recipe.head_to_tail_ratio > 0 && (bounds.y <= bounds.x || bounds.y >= bounds.z))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Authored head ratio requires the actual interior widest mesh ring.");
-            target_mesh.end_color = {bounds.x, bounds.y, bounds.z, 0};
-            target_mesh.metadata.x = recipe.mesh_index;
-            target_mesh.metadata.y = recipe.gradient_row;
-        }
     const auto flash_count = static_cast<std::uint32_t>(typed_flash_spawns.size());
     const auto flash_add_count = static_cast<std::uint32_t>(prepared_scene.additive_flash_count);
-    std::array<std::uint32_t, 2> flash_write_indices{0, flash_add_count};
-    for (const auto &source : typed_flash_spawns)
-    {
-        const auto &appearance = source.appearance.get();
-        auto &flash = gpu_flashes[flash_write_indices[appearance.oit ? 1u : 0u]++];
-        flash = {};
-        const float attachment_alpha = source.interpolate_owner_position ? interpolation : 1.0f;
-        // Avoid touching unused burst history (including caller sentinel values).
-        const auto previous_position = source.interpolate_owner_position ? source.previous_position : source.position;
-        flash.position_lifetime_min = {
-            std::lerp(previous_position.x, source.position.x, attachment_alpha),
-            std::lerp(previous_position.y, source.position.y, attachment_alpha),
-            std::lerp(previous_position.z, source.position.z, attachment_alpha),
-            appearance.ground_base_anchor ? 1.0f : 0.0f};
-        flash.start_color = {appearance.color.x, appearance.color.y,
-                             appearance.color.z, appearance.color.w};
-        flash.size_range.x = source.size;
-        flash.size_range.y = appearance.hdr;
-        flash.size_range.z = source.normalized_age;
-        flash.metadata.y = appearance.gradient_row;
-        flash.metadata.x = static_cast<std::uint32_t>(source.shape);
-        flash.metadata.z = source.curve_row;
-        flash.metadata.w = source.mask_slice;
-        flash.direction_lifetime_max = {source.direction.x, source.direction.y, source.direction.z, source.lifetime};
-        flash.shape_extent_speed_min = {appearance.aspect, source.mask_strength, static_cast<float>(source.stable_seed & 65535u), source.opacity_scale};
-        flash.end_color = {source.initial_offset.x, source.initial_offset.y, source.initial_offset.z, source.drag};
-        flash.speed_cone_gravity_stretch = {source.initial_velocity.x, source.initial_velocity.y, source.initial_velocity.z, source.orbit_radius};
-        flash.rotation_range = {source.orbit_phase, source.orbit_rate, appearance.domain_warp,
-            source.shape == VfxImpactShape::Flame ? appearance.procedural_flow_speed : source.motion_strength};
-        flash.modes = {appearance.fbm_octaves, appearance.smoke_first_frame, appearance.smoke_frame_count, std::bit_cast<std::uint32_t>(appearance.smoke_fps)};
-    }
-    std::uint32_t ground_ring_count{};
-    std::uint32_t ground_add_count{};
-    auto *gpu_ground_gaps = reinterpret_cast<float *>(frame.mapped + ground_gap_offset);
-    gpu_ground_gaps[0] = 0.0f;
-    std::uint32_t gap_write_index{};
-    {
-        for (const auto &input : typed_ground_spawns)
-        {
-            const auto &source = input.command;
-            const auto &geometry = input.geometry;
-            const bool line = geometry.shape == VfxGroundShape::LineBorder ||
-                              geometry.shape == VfxGroundShape::LineHatch;
-            const bool cone = geometry.shape == VfxGroundShape::ConeBorder ||
-                              geometry.shape == VfxGroundShape::ConeHatch;
-            const bool safe_sector = geometry.shape == VfxGroundShape::SafeSectorMarker;
-            const bool hex = geometry.shape == VfxGroundShape::HexConstellation;
-            const bool cross_ring = geometry.shape == VfxGroundShape::CrossRing;
-            const bool broken_hex = geometry.shape == VfxGroundShape::BrokenHex;
-            const bool axial_fracture = geometry.shape == VfxGroundShape::AxialFracture;
-            const bool repeating_chevron = geometry.shape == VfxGroundShape::RepeatingChevron;
-            const bool broken_crown = geometry.shape == VfxGroundShape::BrokenCrown;
-            const bool closed_crown = geometry.shape == VfxGroundShape::ClosedCrownRing;
-            const bool state_ring = geometry.shape == VfxGroundShape::StateRing;
-            const bool polar_rune = geometry.shape == VfxGroundShape::PolarRune;
-            const bool authored_additive_shape = cross_ring || broken_hex || axial_fracture ||
-                repeating_chevron || broken_crown || closed_crown;
-            const bool circle_preview = geometry.shape == VfxGroundShape::CirclePreviewBorder || geometry.shape == VfxGroundShape::CirclePreviewTicks;
-            const bool preview = circle_preview || geometry.shape == VfxGroundShape::RingGapsPreviewBorder || geometry.shape == VfxGroundShape::RingGapsTicks;
-            const bool annulus = preview || geometry.shape == VfxGroundShape::RingGapsBorder || geometry.shape == VfxGroundShape::RingGapsFill;
-            const bool boss_signature = input.additive && geometry.animation_phase == 1.0f &&
-                (geometry.shape == VfxGroundShape::Circle ||
-                 geometry.shape == VfxGroundShape::ConeBorder ||
-                 geometry.shape == VfxGroundShape::RingGapsBorder);
-            const float authored_radius = geometry.outer_radius;
-            const float authored_edge = geometry.edge_width;
-            // OIT commands grow from the front; additive rings grow from the
-            // back of the same upload allocation.
-            auto &gpu_ring = input.additive
-                ? gpu_ground_rings[typed_ground_spawns.size() - ++ground_add_count]
-                : gpu_ground_rings[ground_ring_count++];
-            gpu_ring = {};
-            gpu_ring.position_lifetime_min = {source.position.x, source.position.y,
-                                              source.position.z, 0.0f};
-            gpu_ring.speed_cone_gravity_stretch.w = source.stretch;
-            gpu_ring.start_color = {source.start_color.x, source.start_color.y,
-                                    source.start_color.z, source.start_color.w};
-            gpu_ring.size_range.x = source.start_size_min;
-            gpu_ring.size_range.y = input.hdr;
-            gpu_ring.metadata.x = static_cast<std::uint32_t>(source.primitive);
-            gpu_ring.metadata.y = input.gradient_row;
-            gpu_ring.rotation_range = {input.motion.rate_hz, input.motion.amplitude,
-                                       input.motion.inset_fraction, 0.0f};
-            if (line || cone)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.direction_lifetime_max = {geometry.direction.x, 0.0f, geometry.direction.z, 0.0f};
-                gpu_ring.shape_extent_speed_min = {cone ? geometry.range : geometry.half_width,
-                                                  cone ? geometry.half_angle_radians : geometry.half_length,
-                                                  geometry.edge_width, 0.0f};
-                gpu_ring.speed_cone_gravity_stretch = {geometry.spacing, geometry.scroll, 0.0f, 0.0f};
-            }
-            if (safe_sector)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.direction_lifetime_max = {geometry.direction.x, 0, geometry.direction.z, 0};
-                gpu_ring.shape_extent_speed_min = {geometry.inner_radius, geometry.outer_radius, geometry.edge_width, geometry.half_angle_radians};
-                gpu_ring.end_color = {0, geometry.animation_phase, 0, 0};
-                gpu_ring.modes.x = geometry.spokes;
-                gpu_ring.modes.y = geometry.rings;
-            }
-            if (hex)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.shape_extent_speed_min = {0.0f, geometry.outer_radius,
-                                                   geometry.edge_width, geometry.mask_strength};
-                gpu_ring.end_color = {geometry.progress, geometry.animation_phase, 0.0f, 0.0f};
-                gpu_ring.modes.x = geometry.spokes;
-                gpu_ring.modes.y = geometry.mask_slice;
-            }
-            if (state_ring)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.shape_extent_speed_min = {geometry.inner_radius,
-                    geometry.outer_radius, geometry.edge_width, 0.0f};
-                gpu_ring.end_color = {geometry.progress, geometry.animation_phase, 0.0f, 0.0f};
-                gpu_ring.modes.x = geometry.spokes;
-                gpu_ring.modes.y = geometry.rings;
-            }
-            if (polar_rune)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.shape_extent_speed_min = {geometry.inner_radius,
-                    geometry.outer_radius, geometry.edge_width, geometry.mask_strength};
-                gpu_ring.end_color = {geometry.progress, geometry.animation_phase,
-                    geometry.mask_slice == 0xffffffffu ? 0.0f : static_cast<float>(geometry.mask_slice + 1), 0.0f};
-                gpu_ring.modes.x = geometry.spokes;
-                gpu_ring.modes.y = geometry.rings;
-            }
-            if (authored_additive_shape)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.shape_extent_speed_min = {
-                    broken_crown ? geometry.inner_radius :
-                        (axial_fracture ? authored_radius :
-                         repeating_chevron ? geometry.half_width : 0.0f),
-                    axial_fracture ? geometry.range :
-                        (repeating_chevron ? geometry.half_length : authored_radius),
-                    authored_edge,
-                    broken_hex ? geometry.gap_half_angle_radians :
-                        (repeating_chevron ? geometry.spacing : 0.0f)};
-                gpu_ring.end_color = {geometry.progress, geometry.animation_phase, 0.0f, 0.0f};
-                if (axial_fracture || repeating_chevron)
-                    gpu_ring.direction_lifetime_max = {geometry.direction.x, 0.0f,
-                                                         geometry.direction.z, 0.0f};
-                if (repeating_chevron) gpu_ring.modes.x = geometry.spokes;
-            }
-            if (annulus)
-            {
-                gpu_ring.metadata.z = static_cast<std::uint32_t>(geometry.shape);
-                gpu_ring.shape_extent_speed_min = {geometry.inner_radius, geometry.outer_radius,
-                    geometry.edge_width, geometry.gap_half_angle_radians};
-                if (preview) gpu_ring.end_color = {geometry.progress, geometry.animation_phase,
-                    std::bit_cast<float>(geometry.tick_count), 0.0f};
-                gpu_ring.modes.x = gap_write_index;
-                gpu_ring.modes.y = static_cast<std::uint32_t>(geometry.GapCount());
-                for (std::uint32_t index = 0; index < geometry.GapCount(); ++index)
-                    gpu_ground_gaps[gap_write_index++] = geometry.GapAngleRadians(
-                        index, frame_input.vfx.ground_gap_angles);
-            }
-            if (boss_signature)
-            {
-                gpu_ring.end_color = {geometry.progress, 1.0f, 0.0f, 0.0f};
-                if (geometry.shape == VfxGroundShape::Circle)
-                    gpu_ring.speed_cone_gravity_stretch.w =
-                        geometry.outer_radius / source.start_size_min;
-            }
-        }
-    }
-    const auto ground_quad_end = std::partition(gpu_ground_rings, gpu_ground_rings + ground_ring_count,
-        [](const GpuParticleSpawnCommand &command) {
-            return !((command.metadata.z == 5u || command.metadata.z == 6u) &&
-                command.shape_extent_speed_min.x > command.shape_extent_speed_min.y * 0.45f);
-        });
-    const auto ground_quad_count = static_cast<std::uint32_t>(ground_quad_end - gpu_ground_rings);
-    if (!typed_ground_spawns.empty())
-        std::memcpy(gpu_ground_rings_upload, gpu_ground_rings,
-                    typed_ground_spawns.size() * sizeof(GpuParticleSpawnCommand));
+    const std::span ground_gaps{reinterpret_cast<float *>(frame.mapped + frame_upload.ground_gap_offset),
+        std::max<std::size_t>(frame_upload.ground_gap_count, 1)};
+    TypedVfxCounts typed_vfx;
+    if (auto written = WriteTypedVfxCommands({
+            .meshes = typed_mesh_spawns,
+            .mesh_recipes = impl_->config.vfx_mesh_recipes.Rows(),
+            .mesh_transverse_radii = impl_->vfx_mesh_transverse_radii,
+            .mesh_longitudinal_bounds = impl_->vfx_mesh_longitudinal_bounds,
+            .interpolation = interpolation,
+            .flashes = typed_flash_spawns,
+            .additive_flash_count = flash_add_count,
+            .ground = typed_ground_spawns,
+            .ground_gap_angles = frame_input.vfx.ground_gap_angles,
+            .mesh_destination = {reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + frame_upload.owner_mesh_data_offset),
+                typed_mesh_spawns.size()},
+            .flash_destination = {reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + frame_upload.flash_data_offset),
+                typed_flash_spawns.size()},
+            .ground_scratch = impl_->ground_ring_scratch,
+            .ground_destination = {reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + frame_upload.ground_ring_data_offset),
+                typed_ground_spawns.size()},
+            .gaps = ground_gaps,
+        }, typed_vfx); !written)
+        return written;
     constexpr auto particle_capacity = kParticleCount;
-    cpu_timings.typed_vfx_upload_prepare_us = capture_elapsed(typed_vfx_upload_start);
-    const auto particle_upload_start = capture_clock();
-    std::uint32_t gpu_particle_spawn_count{};
-    std::uint32_t total_particles_to_spawn{};
-    for (const auto &source : frame_particle_spawns)
-    {
-        // Public commands were admitted once; local commands keep mesh_index=0 and authored_ballistic=false.
-        if (source.authored_ballistic && (stateful_target < source.authored_birth_tick ||
-            (stateful_target == source.authored_birth_tick && source.authored_birth_fraction > 0))) continue;
-        if (total_particles_to_spawn == particle_capacity)
-        {
-            break;
-        }
-        const auto age = source.authored_ballistic
-            ? (static_cast<float>(stateful_target - source.authored_birth_tick) - source.authored_birth_fraction) / 60.0f
-            : static_cast<float>(std::max(0.0, native_display_tick - static_cast<double>(source.tick)) / 60.0);
-        if (age >= source.lifetime_max || source.count == 0)
-        {
-            continue;
-        }
-        const auto count = std::min(source.count, particle_capacity - total_particles_to_spawn);
-        auto &target_spawn = gpu_particle_spawns[gpu_particle_spawn_count++];
-        target_spawn = {};
-        if (source.authored_ballistic)
-        {
-            target_spawn.current_velocity_drag = {source.authored_initial_velocity.x, source.authored_initial_velocity.y, source.authored_initial_velocity.z, source.authored_drag};
-            target_spawn.collision_material = {source.authored_bounce, source.authored_ground_y, source.authored_collision_radius, source.authored_hdr};
-            target_spawn.authored = {1u, std::bit_cast<std::uint32_t>(source.authored_birth_fraction), static_cast<std::uint32_t>(source.authored_birth_tick), source.authored_gradient_row};
-        }
-        target_spawn.position_lifetime_min = {source.position.x, source.position.y,
-                                              source.position.z, source.lifetime_min};
-        target_spawn.direction_lifetime_max = {source.direction.x, source.direction.y,
-                                               source.direction.z, source.lifetime_max};
-        target_spawn.shape_extent_speed_min = {source.shape_extent.x, source.shape_extent.y,
-                                               source.shape_extent.z, source.speed_min};
-        target_spawn.speed_cone_gravity_stretch = {source.speed_max, source.cone_radians,
-                                                   source.gravity, source.stretch};
-        target_spawn.start_color = {source.start_color.x, source.start_color.y,
-                                    source.start_color.z, source.start_color.w};
-        target_spawn.end_color = {source.end_color.x, source.end_color.y,
-                                  source.end_color.z, source.end_color.w};
-        target_spawn.size_range = {source.start_size_min, source.start_size_max,
-                                   source.end_size_min, source.end_size_max};
-        target_spawn.rotation_range = source.renderer == VfxRenderer::Segment
-            ? DirectX::XMFLOAT4{source.uv_repeat, source.uv_repeat,
-                                source.scroll_speed, source.scroll_speed}
-            : DirectX::XMFLOAT4{source.rotation_min, source.rotation_max,
-                                source.angular_velocity_min,
-                                source.angular_velocity_max};
-        const auto sprite_metadata = static_cast<std::uint32_t>(source.sprite) |
-                                     (static_cast<std::uint32_t>(source.frame_columns) << 16u) |
-                                     (static_cast<std::uint32_t>(source.frame_rows) << 24u);
-        const auto visual_metadata = static_cast<std::uint32_t>(source.facing) |
-                                     (static_cast<std::uint32_t>(source.renderer) << 8u) |
-                                     (static_cast<std::uint32_t>(source.primitive) << 16u) |
-                                     (static_cast<std::uint32_t>(source.mesh_index) << 24u);
-        target_spawn.modes = {static_cast<std::uint32_t>(source.shape),
-                              static_cast<std::uint32_t>(source.velocity_mode),
-                              visual_metadata,
-                              sprite_metadata};
-        target_spawn.metadata = {count, source.seed, total_particles_to_spawn,
-                                 std::bit_cast<std::uint32_t>(age)};
-        std::fill_n(gpu_particle_owners + total_particles_to_spawn, count,
-                    gpu_particle_spawn_count - 1);
-        total_particles_to_spawn += count;
-    }
-    cpu_timings.particle_upload_prepare_us = capture_elapsed(particle_upload_start);
+    cpu_timings.typed_vfx_upload_prepare_us = stage_clock.Since(typed_vfx_upload_start);
+    const auto particle_upload_start = stage_clock.Now();
+    const auto particle_upload = PackParticleSpawns({
+        .spawns = frame_particle_spawns,
+        .stateful_target = stateful_target,
+        .native_display_tick = native_display_tick,
+        .destination = {reinterpret_cast<GpuParticleSpawnCommand *>(frame.mapped + frame_upload.particle_spawn_data_offset),
+            std::max<std::size_t>(frame_particle_spawns.size(), 1)},
+        .owners = {reinterpret_cast<std::uint32_t *>(frame.mapped + frame_upload.particle_owner_data_offset), particle_capacity},
+    });
+    cpu_timings.particle_upload_prepare_us = stage_clock.Since(particle_upload_start);
     const auto particle_delta_ticks =
         impl_->particles_initialized && stateful_target > impl_->last_particle_tick
             ? stateful_target - impl_->last_particle_tick
@@ -2406,185 +4123,29 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         vertical_fov_radians,
         static_cast<float>(owned_view.render_width) / static_cast<float>(owned_view.render_height), far_plane,
         near_plane);
-    const auto halton = [](std::uint64_t index, std::uint32_t base) noexcept {
-        float value = 0.0f;
-        float scale = 1.0f / static_cast<float>(base);
-        while (index != 0)
-        {
-            value += static_cast<float>(index % base) * scale;
-            index /= base;
-            scale /= static_cast<float>(base);
-        }
-        return value;
-    };
-    std::uint64_t jitter_sequence_length = kNativeJitterPhaseCount;
-    if (use_sr_reconstruction && owned_view.reconstruction_provider->ProviderId() == "xess")
-    {
-        // Pinned XeSS-SR guide: at least 8 * (targetWidth / inputWidth)^2
-        // samples, derived from the actual active extent rather than a preset.
-        const auto scale = static_cast<double>(owned_view.width) / owned_view.render_width;
-        jitter_sequence_length = static_cast<std::uint64_t>(std::max(8.0, std::ceil(8.0 * scale * scale)));
-    }
-    // The view advances only after its successful real render/presentation. History resets
-    // keep the same sampling phase convention and reset the native history.
-    const auto jitter_index = 1u + owned_view.frame_number % jitter_sequence_length;
-    auto jitter_x = temporal_enabled
-        ? (halton(jitter_index, 2) - 0.5f) * 2.0f /
-              static_cast<float>(owned_view.render_width)
-        : 0.0f;
-    auto jitter_y = temporal_enabled
-        ? (0.5f - halton(jitter_index, 3)) * 2.0f /
-              static_cast<float>(owned_view.render_height)
-        : 0.0f;
-    if (use_sr_reconstruction)
-    {
-        std::optional<DirectX::XMFLOAT2> native_jitter;
-        if (auto queried = owned_view.reconstruction_provider->NativeJitter(owned_view.state.render_active,
-                owned_view.frame_number, native_jitter); !queried) return queried;
-        if (native_jitter)
-        {
-            jitter_x = native_jitter->x * 2.0f / owned_view.render_width;
-            jitter_y = -native_jitter->y * 2.0f / owned_view.render_height;
-        }
-    }
-    const auto jitter_translation = DirectX::XMMatrixTranslation(jitter_x, jitter_y, 0.0f);
+    DirectX::XMFLOAT2 jitter{};
+    if (auto selected = SelectViewJitter({
+            .provider = use_sr_reconstruction ? owned_view.reconstruction_provider.get() : nullptr,
+            .render_active = owned_view.state.render_active, .frame_number = owned_view.frame_number,
+            .width = owned_view.width, .render_width = owned_view.render_width,
+            .render_height = owned_view.render_height, .temporal = temporal_enabled}, jitter); !selected)
+        return selected;
+    const auto jitter_translation = DirectX::XMMatrixTranslation(jitter.x, jitter.y, 0.0f);
     const auto clip_matrix = view * projection * jitter_translation;
     const auto camera_relative_view = DirectX::XMMatrixTranslationFromVector(eye) * view;
     const auto camera_relative_clip = DirectX::XMMatrixTranslationFromVector(eye) * clip_matrix;
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (show_devtools)
     {
-    ImGui_ImplDX12_NewFrame();
-    ImGui_ImplWin32_NewFrame();
-    ImGui::NewFrame();
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 720.0f), ImGuiCond_FirstUseEver);
-    ImGui::Begin("Project HS DevTools");
-    ImGui::Text("Tick: %llu", static_cast<unsigned long long>(snapshot.header.tick));
-    ImGui::Text("Checksum: %llu",
-                static_cast<unsigned long long>(snapshot.header.checksum));
-    ImGui::Text("Instances: %zu", snapshot.instances.size());
-    ImGui::Text("UI models: %zu", frame_input.ui_draw_content->models.size());
-    ImGui::Text("GPU particles: %u / %u", impl_->last_particle_count,
-                kParticleCount * std::clamp(impl_->config.particle_percentage, 50u, 100u) /
-                    100u);
-    D3D12MA::Budget local_budget{};
-    impl_->allocator->GetBudget(&local_budget, nullptr);
-    ImGui::Text("Video memory: %.1f / %.1f MiB",
-                static_cast<double>(local_budget.UsageBytes) / (1024.0 * 1024.0),
-                static_cast<double>(local_budget.BudgetBytes) / (1024.0 * 1024.0));
-    ImGui::Text("Threads: Main / Simulation / Render + %u workers",
-                devtools.worker_count);
-    ImGui::Text("Input / presentation / resize / debug queues: %u/%u/%u/%u",
-                devtools.input_queue_depth, devtools.presentation_queue_depth,
-                devtools.resize_queue_depth, devtools.debug_queue_depth);
-    ImGui::Text("Dropped input / presentation events: %llu/%llu",
-                static_cast<unsigned long long>(devtools.dropped_input),
-                static_cast<unsigned long long>(devtools.dropped_presentation));
-    if (devtools.test_room)
-    {
-        ImGui::SeparatorText("Test room controls");
-        ImGui::TextUnformatted("Right mouse: walk | Wheel: zoom");
-        ImGui::TextUnformatted("Space: freeze exhibits | R: reset view | F12: capture");
+        DevToolsPanelInputs panel{.devtools = devtools, .graph = impl_->graph, .allocator = *impl_->allocator,
+            .tick = snapshot.header.tick, .checksum = snapshot.header.checksum,
+            .instance_count = snapshot.instances.size(),
+            .ui_model_count = frame_input.ui_draw_content->models.size(),
+            .particle_count = impl_->last_particle_count,
+            .particle_capacity = kParticleCount * std::clamp(impl_->config.particle_percentage, 50u, 100u) / 100u};
+        DirectX::XMStoreFloat4x4(&panel.label_view_projection, view * projection);
+        devtools_command = DrawDevToolsPanel(panel, preview_edit);
     }
-    else
-    {
-    ImGui::SeparatorText("Character animation inspection");
-    ImGui::Checkbox("Close-up preview", &preview_edit.enabled);
-    if (preview_edit.enabled)
-    {
-        ImGui::SliderFloat("Camera distance", &preview_edit.distance, 1.0f, 40.0f);
-        ImGui::SliderFloat("Camera yaw", &preview_edit.yaw, 0.0f, 360.0f);
-        ImGui::SliderFloat("Camera pitch", &preview_edit.pitch, -20.0f, 60.0f);
-        ImGui::Checkbox("Override pose", &preview_edit.pose_override);
-        if (preview_edit.pose_override)
-        {
-            constexpr const char *clips = "Idle\0Run\0Draw\0Recoil\0Death\0";
-            ImGui::Combo("Base clip", &preview_edit.base_clip, clips);
-            ImGui::SliderFloat("Base time", &preview_edit.base_time, 0.0f, 1.0f);
-            ImGui::Combo("Blend clip", &preview_edit.secondary_clip, clips);
-            ImGui::SliderFloat("Blend time", &preview_edit.secondary_time, 0.0f, 1.0f);
-            ImGui::SliderFloat("Blend weight", &preview_edit.secondary_weight, 0.0f, 1.0f);
-            ImGui::Combo("Upper clip", &preview_edit.upper_clip, clips);
-            ImGui::SliderFloat("Upper time", &preview_edit.upper_time, 0.0f, 1.0f);
-            ImGui::SliderFloat("Upper weight", &preview_edit.upper_weight, 0.0f, 1.0f);
-        }
-    }
-    ImGui::SeparatorText("Simulation");
-    if (ImGui::Button("Start Session")) debug_command = 1;
-    if (ImGui::Button("Pause / Resume")) debug_command = 15;
-    if (ImGui::Button("Grant 100 XP")) { debug_command = 6; debug_value = 100; }
-    if (ImGui::Button("Damage Player 10")) { debug_command = 3; debug_value = 10; }
-    ImGui::SameLine();
-    if (ImGui::Button("Heal Player 10")) { debug_command = 4; debug_value = 10; }
-    if (ImGui::Button("Damage Final Boss 1000")) { debug_command = 5; debug_value = 1000; }
-    if (ImGui::Button("Spawn Melee")) { debug_command = 10; debug_value = 0; }
-    ImGui::SameLine();
-    if (ImGui::Button("Spawn Ranged")) { debug_command = 10; debug_value = 1; }
-    ImGui::SameLine();
-    if (ImGui::Button("Spawn Suicide")) { debug_command = 10; debug_value = 2; }
-    if (ImGui::Button("Growth 5m")) { debug_command = 2; debug_value = 18'000; }
-    ImGui::SameLine();
-    if (ImGui::Button("Growth 10m")) { debug_command = 2; debug_value = 36'000; }
-    ImGui::SameLine();
-    if (ImGui::Button("Growth 15m")) { debug_command = 2; debug_value = 54'000; }
-    if (ImGui::Button("Spawn 5m Boss")) { debug_command = 11; debug_value = 0; }
-    ImGui::SameLine();
-    if (ImGui::Button("Spawn 10m Boss")) { debug_command = 11; debug_value = 1; }
-    ImGui::SameLine();
-    if (ImGui::Button("Spawn Final Boss")) { debug_command = 11; debug_value = 2; }
-
-    static int skill{};
-    static int upgrade{};
-    static int relic{};
-    static int stat{};
-    ImGui::SeparatorText("Build controls");
-    ImGui::Combo("Skill", &skill, kDebugSkillNames.data(),
-                 static_cast<int>(kDebugSkillNames.size()));
-    if (ImGui::Button("Grant Skill")) { debug_command = 7; debug_value = skill + 1; }
-    ImGui::Combo("Upgrade", &upgrade, kDebugUpgradeNames[skill].data(),
-                 static_cast<int>(kDebugUpgradeNames[skill].size()));
-    if (ImGui::Button("Grant Upgrade")) {
-        debug_command = 8;
-        debug_value = skill + 1;
-        debug_secondary = static_cast<std::uint32_t>(upgrade);
-    }
-    ImGui::Combo("Relic", &relic, kDebugRelicNames.data(),
-                 static_cast<int>(kDebugRelicNames.size()));
-    if (ImGui::Button("Grant Relic")) { debug_command = 9; debug_value = relic; }
-    ImGui::Combo("Stat", &stat, kDebugStatNames.data(),
-                 static_cast<int>(kDebugStatNames.size()));
-    if (ImGui::Button("Assign Stat")) { debug_command = 13; debug_value = stat; }
-    ImGui::SameLine();
-    if (ImGui::Button("Reroll")) debug_command = 14;
-    }
-    ImGui::SeparatorText("RenderGraph");
-    for (std::uint32_t index = 0; index < impl_->graph.PassCount(); ++index)
-    {
-        const auto pass = impl_->graph.CompiledPassName(index);
-        ImGui::BulletText("%.*s", static_cast<int>(pass.size()), pass.data());
-    }
-    ImGui::End();
-    const auto display = ImGui::GetIO().DisplaySize;
-    auto *const labels = ImGui::GetForegroundDrawList();
-    const auto label_projection = view * projection;
-    for (const auto &label : devtools.station_labels)
-    {
-        const auto point = DirectX::XMVectorSet(
-            label.position.x, label.position.y, label.position.z, 1.0f);
-        DirectX::XMFLOAT4 clip{};
-        DirectX::XMStoreFloat4(&clip, DirectX::XMVector4Transform(point, label_projection));
-        if (clip.w <= 0.0f || clip.z < 0.0f || clip.z > clip.w ||
-            std::abs(clip.x) > clip.w || std::abs(clip.y) > clip.w)
-            continue;
-        const ImVec2 position{(clip.x / clip.w * 0.5f + 0.5f) * display.x,
-                              (0.5f - clip.y / clip.w * 0.5f) * display.y};
-        labels->AddText(position, IM_COL32_WHITE, label.text.data(),
-                        label.text.data() + label.text.size());
-    }
-    ImGui::Render();
-    }
-#endif
-#if defined(HS_DEVELOPMENT_TOOLS)
     auto *const imgui_draw_data = show_devtools ? ImGui::GetDrawData() : nullptr;
 #endif
     DirectX::XMStoreFloat4x4(&constants->view_projection,
@@ -2618,9 +4179,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ? owned_view.previous_unjittered_view_projection : constants->current_unjittered_view_projection;
     constants->surface_view_origin = {current_temporal_eye.x, current_temporal_eye.y,
         current_temporal_eye.z, (owned_view.temporal_history_valid || owned_view.hzb_history_valid) ? 1.0f : 0.0f};
-    constants->surface_jitter_uv = {jitter_x * 0.5f, -jitter_y * 0.5f,
-        owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.x : jitter_x * 0.5f,
-        owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.y : -jitter_y * 0.5f};
+    constants->surface_jitter_uv = {jitter.x * 0.5f, -jitter.y * 0.5f,
+        owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.x : jitter.x * 0.5f,
+        owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.y : -jitter.y * 0.5f};
     // LOD is measured in output pixels, independent of temporal jitter and
     // internal render scale. View columns provide the world-to-view basis.
     DirectX::XMFLOAT4X4 lod_view{}, lod_projection{};
@@ -2659,28 +4220,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #endif
     DirectX::XMStoreFloat4x4(&constants->inverse_unjittered_view_projection,
                             DirectX::XMMatrixInverse(nullptr, view * projection));
-    const auto previous_sdk_camera = owned_view.sdk_camera;
-    auto &sdk_camera = owned_view.sdk_camera;
-    DirectX::XMStoreFloat4x4(&sdk_camera.view, view);
-    DirectX::XMStoreFloat4x4(&sdk_camera.projection, projection);
-    DirectX::XMStoreFloat4x4(&sdk_camera.inverse_view, DirectX::XMMatrixInverse(nullptr, view));
-    DirectX::XMStoreFloat4x4(&sdk_camera.inverse_projection, DirectX::XMMatrixInverse(nullptr, projection));
-    sdk_camera.current_unjittered_view_projection = constants->current_unjittered_view_projection;
-    sdk_camera.previous_unjittered_view_projection = constants->previous_unjittered_view_projection;
-    sdk_camera.position = current_temporal_eye;
-    sdk_camera.right = {lod_view._11, lod_view._21, lod_view._31};
-    sdk_camera.up = {lod_view._12, lod_view._22, lod_view._32};
-    sdk_camera.forward = {lod_view._13, lod_view._23, lod_view._33};
-    sdk_camera.reset_history = !owned_view.temporal_history_valid || new_session;
-    sdk_camera.previous_view = sdk_camera.reset_history ? sdk_camera.view : previous_sdk_camera.view;
-    sdk_camera.previous_projection = sdk_camera.reset_history ? sdk_camera.projection : previous_sdk_camera.projection;
-    sdk_camera.previous_position = sdk_camera.reset_history ? sdk_camera.position : previous_sdk_camera.position;
-    sdk_camera.near_plane = near_plane; sdk_camera.far_plane = far_plane;
-    sdk_camera.vertical_fov_radians = vertical_fov_radians;
-    sdk_camera.delta_seconds = view_delta_seconds;
-    sdk_camera.jitter_pixels[0] = constants->surface_jitter_uv.x * owned_view.render_width;
-    sdk_camera.jitter_pixels[1] = constants->surface_jitter_uv.y * owned_view.render_height;
-    sdk_camera.reversed_depth = true;
+    owned_view.sdk_camera = MakeSdkCamera({.view = view, .projection = projection, .previous = owned_view.sdk_camera,
+        .current_unjittered_view_projection = constants->current_unjittered_view_projection,
+        .previous_unjittered_view_projection = constants->previous_unjittered_view_projection,
+        .position = current_temporal_eye,
+        .jitter_pixels = {constants->surface_jitter_uv.x * owned_view.render_width,
+                          constants->surface_jitter_uv.y * owned_view.render_height},
+        .near_plane = near_plane, .far_plane = far_plane, .vertical_fov_radians = vertical_fov_radians,
+        .delta_seconds = view_delta_seconds, .reset_history = !owned_view.temporal_history_valid || new_session});
     if (impl_->native_input_phase == NativeInputPhase::Idle)
         owned_view.sdk_frame_identity = {impl_->active_render_package_id, impl_->active_render_package_id, 0};
     DirectX::XMStoreFloat4(&constants->camera_time, eye);
@@ -2700,7 +4247,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                                           camera_forward.z, 0.35f};
     // Numeric VFX budgets use the current four-tier graphics intent. Individual
     // output min-quality admission remains in the typed command adapters.
-    const auto local_vfx_prepare_start = capture_clock();
+    const auto local_vfx_prepare_start = stage_clock.Now();
     const auto vfx_graphics_quality = impl_->last_applied_graphics_request_available
         ? impl_->last_applied_graphics_request.particle_quality : impl_->config.requested_graphics
             ? impl_->config.requested_graphics->particle_quality : impl_->config.vfx_quality == VfxQuality::Low
@@ -2709,139 +4256,40 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto &vfx_quality_profile = impl_->QualityProfileFor(vfx_graphics_quality);
     const float vfx_tangent_y = std::tan(vertical_fov_radians * .5f);
     const float vfx_tangent_x = vfx_tangent_y * static_cast<float>(owned_view.render_width) / owned_view.render_height;
-    const float vfx_plane_x_scale = std::sqrt(1.0f + vfx_tangent_x * vfx_tangent_x);
-    const float vfx_plane_y_scale = std::sqrt(1.0f + vfx_tangent_y * vfx_tangent_y);
-    const auto vfx_light_limit = static_cast<UINT>(std::floor(impl_->config.vfx_light_count *
-        vfx_quality_profile.vfx_light_fraction));
-    const auto vfx_distortion_limit = static_cast<UINT>(std::floor(kMaxDistortions *
-        vfx_quality_profile.vfx_distortion_fraction));
-    const auto vfx_distortion_coverage_limit = impl_->config.distortion_coverage *
-        vfx_quality_profile.vfx_distortion_fraction;
-    const auto vfx_decal_limit = static_cast<UINT>(std::floor(kMaxDecals *
-        vfx_quality_profile.vfx_decal_fraction));
-    auto &light_candidates = prepared_scene.light_candidates;
-    light_candidates.clear();
-    for (const auto &source : typed_lights)
-    {
-        if (vfx_light_limit == 0 || source.intensity == 0) continue;
-        const auto world = DirectX::XMVectorSet(source.position.x, source.position.y, source.position.z, 1);
-        DirectX::XMFLOAT3 view_position;
-        DirectX::XMStoreFloat3(&view_position, DirectX::XMVector3TransformCoord(world, view));
-        bool on_screen = view_position.z + source.radius > near_plane && view_position.z - source.radius < far_plane;
-        const float distance = std::max(view_position.z, near_plane);
-        // Sphere distance to each slanted frustum plane, not a box at center depth.
-        if (std::abs(view_position.x) - view_position.z * vfx_tangent_x > source.radius * vfx_plane_x_scale ||
-            std::abs(view_position.y) - view_position.z * vfx_tangent_y > source.radius * vfx_plane_y_scale) on_screen = false;
-        light_candidates.push_back({&source, on_screen ? std::min(1.0f, source.radius * source.radius / (distance * distance)) : 0.0f});
-    }
-    const auto light_prefix = light_candidates.begin() + static_cast<std::ptrdiff_t>(
-        std::min<std::size_t>(light_candidates.size(), vfx_light_limit));
-    std::partial_sort(light_candidates.begin(), light_prefix, light_candidates.end(), [](const auto &a, const auto &b) {
-        if (a.light->importance != b.light->importance) return a.light->importance > b.light->importance;
-        if (a.screen_area != b.screen_area) return a.screen_area > b.screen_area;
-        return a.light->stable_id < b.light->stable_id;
-    });
-    for (const auto &candidate : light_candidates)
-    {
-        const auto &source = *candidate.light;
-        if (transient_light_ids.size() >= vfx_light_limit) break;
-        LightView point;
-        constexpr char prefix[] = "vfx/light/";
-        std::array<char, 30> stable_id_text{};
-        std::copy_n(prefix, sizeof(prefix) - 1, stable_id_text.begin());
-        const auto converted = std::to_chars(stable_id_text.data() + sizeof(prefix) - 1,
-            stable_id_text.data() + stable_id_text.size(), source.stable_id);
-        point.stable_id = MakeAssetId(std::string_view(stable_id_text.data(),
-            static_cast<std::size_t>(converted.ptr - stable_id_text.data()))).value;
-        point.type = LightType::Point;
-        point.unit = LightUnit::RadiantIntensity;
-        point.position = source.position;
-        point.range = source.radius;
-        point.color = source.linear_rgb;
-        point.quantity = source.intensity;
-        point.legacy_attenuation = true;
-        point.revision = owned_view.frame_number + 1;
-        if (owned_frame_lights.empty())
-            owned_frame_lights.assign(frame_lights.begin(), frame_lights.end());
-        transient_light_ids.push_back(point.stable_id);
-        owned_frame_lights.push_back(point);
-    }
+    const VfxViewCull vfx_cull{
+        .view = view,
+        .near_plane = near_plane,
+        .far_plane = far_plane,
+        .tangent_x = vfx_tangent_x,
+        .tangent_y = vfx_tangent_y,
+        .plane_x_scale = std::sqrt(1.0f + vfx_tangent_x * vfx_tangent_x),
+        .plane_y_scale = std::sqrt(1.0f + vfx_tangent_y * vfx_tangent_y),
+    };
+    AppendVfxLights({
+            .cull = vfx_cull,
+            .sources = typed_lights,
+            .scene_lights = frame_lights,
+            .limit = static_cast<UINT>(std::floor(impl_->config.vfx_light_count *
+                vfx_quality_profile.vfx_light_fraction)),
+            .revision = owned_view.frame_number + 1,
+        }, prepared_scene.light_candidates, owned_frame_lights, transient_light_ids);
     if (!owned_frame_lights.empty()) frame_lights = owned_frame_lights;
-    auto &distortion_candidates = prepared_scene.distortion_candidates;
-    distortion_candidates.clear();
-    for (const auto &source : typed_distortions)
-    {
-        if (vfx_distortion_limit == 0 || source.alpha == 0 || source.strength == 0) continue;
-        DirectX::XMFLOAT3 center;
-        DirectX::XMStoreFloat3(&center, DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(source.position.x,source.position.y,source.position.z,1),view));
-        const float radius = source.radius;
-        if (center.z + radius <= near_plane || center.z - radius >= far_plane) continue;
-        if (std::abs(center.x) - center.z * vfx_tangent_x > radius * vfx_plane_x_scale ||
-            std::abs(center.y) - center.z * vfx_tangent_y > radius * vfx_plane_y_scale) continue;
-        const float distance = std::max(center.z - radius,near_plane);
-        const float area = std::min(1.0f, 3.14159265f * radius * radius / (4 * distance * distance * vfx_tangent_x * vfx_tangent_y));
-        if (area > vfx_distortion_coverage_limit) continue;
-        distortion_candidates.push_back({&source,area});
-    }
-    std::stable_sort(distortion_candidates.begin(), distortion_candidates.end(), [](const auto &a, const auto &b) {
-        if (a.source->importance != b.source->importance) return a.source->importance > b.source->importance;
-        if (a.area != b.area) return a.area > b.area;
-        if (a.source->stable_id != b.source->stable_id) return a.source->stable_id < b.source->stable_id;
-        return a.source->stable_seed < b.source->stable_seed;
-    });
-    auto *gpu_distortions = reinterpret_cast<GpuDistortion *>(frame.mapped + distortion_data_offset);
-    std::uint32_t distortion_count{};
-    float distortion_area{};
-    for (const auto &candidate : distortion_candidates)
-    {
-        if (distortion_count >= vfx_distortion_limit) break;
-        const auto &source = *candidate.source;
-        if (distortion_area + candidate.area > vfx_distortion_coverage_limit) continue;
-        auto &gpu = gpu_distortions[distortion_count++];
-        gpu.position_radius = {source.position.x,source.position.y,source.position.z,source.radius};
-        gpu.direction_strength = {source.direction.x,source.direction.y,source.direction.z,source.strength};
-        gpu.phase_alpha_shape_seed = {source.normalized_age,source.alpha,static_cast<float>(source.shape),static_cast<float>(source.stable_seed & 0xffffu)};
-        gpu.geometry = {source.inner_radius,
-                        DirectX::XMConvertToRadians(source.half_angle_degrees),
-                        DirectX::XMConvertToRadians(source.gap_half_width_degrees),0.0f};
-        gpu.gap_range = {gap_write_index,static_cast<UINT>(source.GapCount()),0,0};
-        for (std::uint32_t index = 0; index < source.GapCount(); ++index)
-            gpu_ground_gaps[gap_write_index++] = DirectX::XMConvertToRadians(
-                source.GapAngleDegrees(index, frame_input.vfx.distortion_gap_angles));
-        distortion_area += candidate.area;
-    }
-    VfxDecalCandidates decal_candidates(vfx_decal_limit);
-    for (const auto &source : typed_decals)
-    {
-        if (vfx_decal_limit == 0 || source.alpha == 0) continue;
-        // Ground-only projector slab follows its source anchor, including elevated death events.
-        DirectX::XMFLOAT3 center;
-        DirectX::XMStoreFloat3(&center,DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(source.position.x,source.position.y-.375f,source.position.z,1),view));
-        const float radius = std::hypot(source.radius,1.625f);
-        if (center.z+radius <= near_plane || center.z-radius >= far_plane ||
-            std::abs(center.x)-center.z*vfx_tangent_x > radius*vfx_plane_x_scale ||
-            std::abs(center.y)-center.z*vfx_tangent_y > radius*vfx_plane_y_scale) continue;
-        const float distance = std::max(center.z,near_plane);
-        decal_candidates.Add({&source,std::min(1.0f,source.radius*source.radius/(distance*distance))});
-    }
-    const auto selected_decals = decal_candidates.Sorted();
-    auto *gpu_decals = reinterpret_cast<GpuDecal *>(frame.mapped+decal_data_offset);
-    constants->vfx_decal_count = {};
-    for(const auto &candidate:selected_decals)
-    {
-        const auto &source=*candidate.source;
-        if(constants->vfx_decal_count.x>=vfx_decal_limit) break;
-        auto &gpu=gpu_decals[constants->vfx_decal_count.x++];
-        std::uint32_t hash=source.stable_seed*747796405u+2891336453u; hash=(hash^(hash>>16))*2246822519u;
-        const float angle=std::atan2(source.direction.z,source.direction.x)+static_cast<float>(hash&0x00ffffffu)*(6.283185307f/16777216.0f);
-        gpu.position_radius={source.position.x,source.position.y,source.position.z,source.radius};
-        gpu.axis_alpha_age={std::cos(angle),std::sin(angle),source.alpha,source.normalized_age};
-        gpu.color_hdr={source.linear_rgb.x,source.linear_rgb.y,source.linear_rgb.z,source.hdr};
-        gpu.fracture={source.edge_glow,static_cast<float>(source.voronoi_cells),0,0};
-        gpu.slab={source.position.y-2.0f,source.position.y+1.25f,0,0};
-        gpu.metadata={source.gradient_row,source.texture_slice,static_cast<std::uint32_t>(source.kind),source.stable_seed};
-    }
-    cpu_timings.local_vfx_prepare_us = capture_elapsed(local_vfx_prepare_start);
+    const auto distortion_count = WriteVfxDistortions({
+            .cull = vfx_cull,
+            .sources = typed_distortions,
+            .gap_angles = frame_input.vfx.distortion_gap_angles,
+            .limit = static_cast<UINT>(std::floor(kMaxDistortions * vfx_quality_profile.vfx_distortion_fraction)),
+            .coverage_limit = impl_->config.distortion_coverage * vfx_quality_profile.vfx_distortion_fraction,
+            .destination = {reinterpret_cast<GpuDistortion *>(frame.mapped + frame_upload.distortion_data_offset), kMaxDistortions},
+            .gaps = ground_gaps,
+        }, prepared_scene.distortion_candidates, typed_vfx.gap_write_index);
+    constants->vfx_decal_count = {WriteVfxDecals({
+            .cull = vfx_cull,
+            .sources = typed_decals,
+            .limit = static_cast<UINT>(std::floor(kMaxDecals * vfx_quality_profile.vfx_decal_fraction)),
+            .destination = {reinterpret_cast<GpuDecal *>(frame.mapped + frame_upload.decal_data_offset), kMaxDecals},
+        }), 0, 0, 0};
+    cpu_timings.local_vfx_prepare_us = stage_clock.Since(local_vfx_prepare_start);
     bool cascades_prepared = false;
     const auto prepare_cascades = [&] {
         if (cascades_prepared) return;
@@ -2866,686 +4314,117 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         for (std::size_t clip = 0; clip < monster.clip_meta.size(); ++clip)
             constants->monster_clip_meta[asset][clip] = monster.clip_meta[clip];
     }
-    AnimationPoseRef pose{};
+    ArcherPoseLookup archer_pose{.ordered_source_indices = ordered_source_indices,
+        .original_source_ordinals = prepared_scene.original_source_ordinals, .poses_by_source = pose_by_source};
     if (const auto source = std::ranges::find(snapshot.instances, RenderMesh::Archer,
                                              &RenderInstance::mesh);
         source != snapshot.instances.end())
     {
         const auto source_index = static_cast<std::uint32_t>(source - snapshot.instances.begin());
-        if (const auto *selected = pose_by_source[source_index]) pose = *selected;
+        if (const auto *selected = pose_by_source[source_index]) archer_pose.fallback = *selected;
     }
-    const auto eased_weight = [](float weight) {
-        const auto clamped = std::clamp(weight, 0.0f, 1.0f);
-        return clamped * clamped * (3.0f - 2.0f * clamped);
-    };
-    const auto blend_transform = [](const CharacterLocalTransform &first,
-                                    const CharacterLocalTransform &second,
-                                    float weight) {
-        CharacterLocalTransform output;
-        for (std::size_t axis = 0; axis < 3; ++axis)
-        {
-            output.translation[axis] = std::lerp(first.translation[axis],
-                                                 second.translation[axis], weight);
-            output.scale[axis] = std::lerp(first.scale[axis], second.scale[axis], weight);
-        }
-        auto first_rotation = DirectX::XMQuaternionNormalize(DirectX::XMVectorSet(
-            first.rotation[0], first.rotation[1], first.rotation[2], first.rotation[3]));
-        auto second_rotation = DirectX::XMQuaternionNormalize(DirectX::XMVectorSet(
-            second.rotation[0], second.rotation[1], second.rotation[2], second.rotation[3]));
-        if (DirectX::XMVectorGetX(
-                DirectX::XMQuaternionDot(first_rotation, second_rotation)) < 0.0f)
-        {
-            second_rotation = DirectX::XMVectorNegate(second_rotation);
-        }
-        DirectX::XMFLOAT4 rotation;
-        DirectX::XMStoreFloat4(
-            &rotation, DirectX::XMQuaternionNormalize(DirectX::XMQuaternionSlerp(
-                           first_rotation, second_rotation, weight)));
-        output.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
-        return output;
-    };
-    struct PreparedLegacyClip
-    {
-        std::uint32_t first_transform_base;
-        std::uint32_t second_transform_base;
-        float fraction;
-    };
-    const auto prepare_clip = [&](CharacterAnimationClip clip, float time,
-                                  PreparedLegacyClip &prepared) {
-        const auto found = std::ranges::find(impl_->archer_clips, clip,
-                                              &CharacterClipHeader::clip);
-        if (found == impl_->archer_clips.end()) return false;
-        const auto normalized = found->looping ? time - std::floor(time)
-                                               : std::clamp(time, 0.0f, 1.0f);
-        const auto frame_position = normalized * static_cast<float>(found->frame_count - 1);
-        const auto first_frame = static_cast<std::uint32_t>(frame_position);
-        const auto second_frame = std::min(first_frame + 1, found->frame_count - 1);
-        prepared = {found->first_transform + first_frame * impl_->archer_bone_count,
-                    found->first_transform + second_frame * impl_->archer_bone_count,
-                    frame_position - static_cast<float>(first_frame)};
-        return true;
-    };
-    const auto sample = [&](const PreparedLegacyClip &prepared, std::uint32_t bone_index) {
-        const auto first_index = prepared.first_transform_base + bone_index;
-        const auto second_index = prepared.second_transform_base + bone_index;
-        const auto first = impl_->archer_packed_transforms.empty() ? impl_->archer_transforms[first_index]
-            : impl_->archer_packed_transforms[first_index].Value();
-        const auto second = impl_->archer_packed_transforms.empty() ? impl_->archer_transforms[second_index]
-            : impl_->archer_packed_transforms[second_index].Value();
-        return blend_transform(first, second, prepared.fraction);
-    };
-    const auto pose_for_archer = [&](const RenderInstance &instance) -> const AnimationPoseRef & {
-        const auto ordered = static_cast<std::size_t>(&instance - render_instances.data());
-        if (const auto *candidate = pose_for_source(ordered_source_indices[ordered]))
-            return *candidate;
-        return pose;
-    };
-    const auto sample_legacy_pose = [&](const AnimationPoseRef &pose_ref,
-                                        std::span<DirectX::XMFLOAT4X4> output) -> Result {
-        if (output.size() < impl_->archer_bone_count)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Legacy Archer palette destination is too small.");
-        PreparedLegacyClip base_clip{}, secondary_clip{};
-        if (impl_->archer_bone_count != 0 &&
-            (!prepare_clip(pose_ref.clip,
-                           pose_ref.normalized_time * std::max(0.0f, pose_ref.playback_rate),
-                           base_clip) ||
-             !prepare_clip(pose_ref.secondary_clip,
-                           pose_ref.secondary_normalized_time *
-                               std::max(0.0f, pose_ref.secondary_playback_rate),
-                           secondary_clip)))
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Cooked animation transform cannot be blended.");
-        const auto secondary_weight = eased_weight(pose_ref.secondary_weight);
-        const auto upper_body_weight = eased_weight(pose_ref.upper_body_weight);
-        std::optional<PreparedLegacyClip> upper_clip;
-        std::array<DirectX::XMFLOAT4X4, kMaxCharacterBones> global_transforms{};
-        for (std::uint32_t bone_index = 0; bone_index < impl_->archer_bone_count; ++bone_index)
-        {
-            auto base = sample(base_clip, bone_index);
-            const auto secondary = sample(secondary_clip, bone_index);
-            base = blend_transform(base, secondary, secondary_weight);
-            const auto upper_weight = upper_body_weight * impl_->archer_upper_body_weights[bone_index];
-            if (upper_weight > 0.0f)
-            {
-                if (!upper_clip)
-                {
-                    PreparedLegacyClip prepared{};
-                    if (!prepare_clip(pose_ref.upper_body_clip,
-                                      pose_ref.upper_body_normalized_time *
-                                          std::max(0.0f, pose_ref.upper_body_playback_rate),
-                                      prepared))
-                        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                               "Cooked upper-body animation cannot be blended.");
-                    upper_clip = prepared;
-                }
-                base = blend_transform(base, sample(*upper_clip, bone_index), upper_weight);
-            }
-            const auto local =
-                DirectX::XMMatrixScaling(base.scale[0], base.scale[1], base.scale[2]) *
-                DirectX::XMMatrixRotationQuaternion(DirectX::XMVectorSet(
-                    base.rotation[0], base.rotation[1], base.rotation[2], base.rotation[3])) *
-                DirectX::XMMatrixTranslation(base.translation[0], base.translation[1],
-                                             base.translation[2]);
-            const auto parent = impl_->archer_parents[bone_index];
-            const auto global = parent == std::numeric_limits<std::uint16_t>::max()
-                                    ? local
-                                    : local * DirectX::XMLoadFloat4x4(
-                                                  &global_transforms[parent]);
-            DirectX::XMStoreFloat4x4(&global_transforms[bone_index], global);
-            DirectX::XMFLOAT4X4 inverse_bind;
-            std::memcpy(&inverse_bind,
-                        impl_->archer_inverse_bind_matrices[bone_index].data(),
-                        sizeof(inverse_bind));
-            const auto skin = DirectX::XMMatrixTranspose(
-                                  DirectX::XMLoadFloat4x4(&inverse_bind)) * global;
-            const auto determinant = DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(skin));
-            if (!std::isfinite(determinant) || std::abs(determinant) <= 0.0001f ||
-                DirectX::XMMatrixIsNaN(skin) || DirectX::XMMatrixIsInfinite(skin))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                       "Blended animation produced an invalid skin pose.");
-            DirectX::XMStoreFloat4x4(&output[bone_index],
-                                     DirectX::XMMatrixTranspose(skin));
-        }
-        // Local-TRS blending changes foot height even when both clips are grounded.
-        // Correct the final skin pose before the instance ground offset. Death uses
-        // the cooker's whole-body grounding instead of the standing support surface.
-        if (pose_ref.clip != CharacterAnimationClip::Death &&
-            !impl_->archer_support_vertices.empty())
-        {
-            float support_y = std::numeric_limits<float>::max();
-            for (const auto &vertex : impl_->archer_support_vertices)
-            {
-                float y = 0.0f;
-                for (std::size_t influence = 0; influence < vertex.bone_weights.size(); ++influence)
-                {
-                    const auto &skin = output[vertex.bone_indices[influence]];
-                    y += vertex.bone_weights[influence] *
-                         (skin._21 * vertex.position[0] + skin._22 * vertex.position[1] +
-                          skin._23 * vertex.position[2] + skin._24);
-                }
-                support_y = std::min(support_y, y);
-            }
-            float correction = -impl_->archer_ground_offset - support_y;
-            // The run leaves the ground between strides.
-            if (correction < 0.0f && pose_ref.secondary_clip == CharacterAnimationClip::Run)
-                correction *= 1.0f - eased_weight(pose_ref.secondary_weight);
-            for (std::uint32_t bone = 0; bone < impl_->archer_bone_count; ++bone)
-                output[bone]._24 += correction;
-        }
-        return Result::Success();
-    };
-    const auto palette_prepare_start = capture_clock();
-    std::vector<std::size_t> palette_sources;
-    palette_sources.reserve(archer_instance_count);
-    const auto archer_end = archer_range.first + archer_instance_count;
-    std::vector<std::uint32_t> archer_palette_slots(archer_end,
-                                                     std::numeric_limits<std::uint32_t>::max());
-    for (std::size_t index = archer_range.first; index < archer_end; ++index)
-    {
-        const auto &instance = render_instances[index];
-        const auto *instance_pose = instance.animation_clip_id.value ? nullptr : &pose_for_archer(instance);
-        const auto key = MakeRenderPoseSampleKey(instance, instance_pose);
-        const auto found = std::ranges::find_if(palette_sources,
-            [&](std::size_t source) { return impl_->prepared_archer_palettes[source].key == key; });
-        if (found != palette_sources.end())
-        {
-            archer_palette_slots[index] = static_cast<std::uint32_t>(found - palette_sources.begin());
-            continue;
-        }
-        const auto slot = palette_sources.size();
-        auto prepared = std::ranges::find_if(impl_->prepared_archer_palettes,
-            [&](const auto &entry) { return entry.key == key; });
-        if (prepared == impl_->prepared_archer_palettes.end())
-        {
-            auto &next = impl_->prepared_archer_palettes.emplace_back();
-            next.key = key;
-            const auto output = std::span(next.bones.data(), impl_->archer_bone_count);
-            if (instance.animation_clip_id.value != 0)
-            {
-                const auto sampled = impl_->archer_compiled_animation
-                    ? SampleNamedCharacterAnimation(*impl_->archer_compiled_animation,
-                        impl_->archer_named_packed_transforms, instance, output)
-                    : SampleNamedCharacterAnimation(impl_->archer_named_animations, instance, output);
-                if (!sampled) return sampled;
-            }
-            else if (auto sampled = sample_legacy_pose(*instance_pose, output); !sampled)
-                return sampled;
-            prepared = std::prev(impl_->prepared_archer_palettes.end());
-        }
-        std::memcpy(frame.mapped + archer_palette_data_offset + slot * archer_palette_stride,
-                    prepared->bones.data(), archer_palette_stride);
-        palette_sources.push_back(static_cast<std::size_t>(prepared - impl_->prepared_archer_palettes.begin()));
-        archer_palette_slots[index] = static_cast<std::uint32_t>(slot);
-    }
-    cpu_timings.palette_prepare_us = capture_elapsed(palette_prepare_start);
+    const auto palette_prepare_start = stage_clock.Now();
+    ArcherPalettes archer_palettes;
+    if (auto prepared = PrepareArcherPalettes({
+            .clips = impl_->archer_clips, .transforms = impl_->archer_transforms,
+            .packed_transforms = impl_->archer_packed_transforms, .parents = impl_->archer_parents,
+            .inverse_bind_matrices = impl_->archer_inverse_bind_matrices,
+            .upper_body_weights = impl_->archer_upper_body_weights,
+            .support_vertices = impl_->archer_support_vertices,
+            .compiled_animation = impl_->archer_compiled_animation,
+            .named_packed_transforms = impl_->archer_named_packed_transforms,
+            .named_animations = impl_->archer_named_animations,
+            .bone_count = impl_->archer_bone_count, .ground_offset = impl_->archer_ground_offset,
+            .poses = archer_pose, .instances = render_instances,
+            .first = archer_range.first, .count = archer_instance_count,
+            .destination = {frame.mapped + frame_upload.archer_palette_data_offset, frame_upload.archer_palette_bytes}},
+            impl_->prepared_archer_palettes, archer_palettes); !prepared)
+        return prepared;
+    cpu_timings.palette_prepare_us = stage_clock.Since(palette_prepare_start);
     constants->render_options = {
         static_cast<float>(particle_capacity), impl_->config.bloom ? 1.0f : 0.0f,
         0.0f,
         static_cast<float>(particle_delta_ticks) / 60.0f};
     constants->authored_particle_clock = {static_cast<std::uint32_t>(stateful_target), 0, 0, 0};
-    constants->particle_options = {particle_capacity, gpu_particle_spawn_count,
-                                   total_particles_to_spawn,
+    constants->particle_options = {particle_capacity, particle_upload.spawn_count,
+                                   particle_upload.particle_count,
                                    impl_->archer_material_count};
     constants->particle_terrain = {std::max(0.0f, impl_->terrain_frame_meadow_upper[frame_slot]), 0.0f, 0.0f,
         std::bit_cast<float>(impl_->terrain_frame_has_meadow[frame_slot] ? impl_->terrain_frame_section_counts[frame_slot] : 0u)};
     const auto monster_begin = instance_ranges[kInstanceMonsterBucketBegin].first;
-    const auto monsters = std::span(render_instances).subspan(monster_begin,
-        instance_ranges[kInstanceProjectileBucket].first - monster_begin);
-    const auto grass_benders = SelectGrassBenders(
-        archer_instance_count ? &render_instances[archer_range.first] : nullptr, monsters);
-    const std::uint32_t actor_count = grass_benders.count;
-    for (std::size_t index = 0; index < actor_count; ++index)
-    {
-        const auto &actor = *grass_benders.instances[index];
-        // Grass around a monster lies down a little beyond its body, so it never grows through the rim.
-        const auto radius = (index == 0u ? 0.5f : 0.65f) * std::max(std::abs(actor.scale.x), std::abs(actor.scale.z));
-        const float torso_factor = index == 0u ? 0.95f
-            : (actor.mesh <= RenderMesh::MonsterSuicide ? 0.45f : 0.85f);
-        const float torso_y = actor.position.y + torso_factor * std::max(std::abs(actor.scale.y), 0.5f);
-        constants->grass_benders[index] = {actor.position.x, torso_y, actor.position.z,
-                                           std::max(radius, 0.1f)};
-    }
-    constants->grass_bender_count = {actor_count, 0, 0, 0};
-    constants->previous_grass_benders = owned_view.previous_grass_benders;
-    constants->previous_grass_state = owned_view.previous_grass_state;
-    if (new_session || view_input.camera_cut || !previous_instance_snapshot ||
-        constants->surface_view_origin.w < 0.5f ||
-        (static_scene && scene_lease_changed))
-        constants->previous_grass_state.z = 0.0f;
-    const auto current_grass_grid = BuildGrassBenderGrid(
-        std::span{constants->grass_benders}.first(actor_count));
-    const auto previous_grass_count = constants->previous_grass_state.z > 0.5f
-        ? std::min(32u, static_cast<std::uint32_t>(constants->previous_grass_state.y)) : 0u;
-    const auto previous_grass_grid = BuildGrassBenderGrid(
-        std::span{constants->previous_grass_benders}.first(previous_grass_count));
-    const auto store_grass_grid = [](const GrassBenderGrid &grid,
-        DirectX::XMFLOAT4 &descriptor, std::array<DirectX::XMUINT4, 16> &masks) {
-        descriptor = {grid.world_to_cell.x, grid.world_to_cell.y,
-            grid.world_to_cell.z, grid.world_to_cell.w};
-        for (std::size_t i = 0; i != masks.size(); ++i)
-            masks[i] = {grid.masks[i][0], grid.masks[i][1], grid.masks[i][2], grid.masks[i][3]};
-    };
-    store_grass_grid(current_grass_grid, constants->grass_bender_grid, constants->grass_bender_masks);
-    store_grass_grid(previous_grass_grid, constants->previous_grass_bender_grid, constants->previous_grass_bender_masks);
-    const auto ripples = CollectRipples(snapshot.ripples, snapshot.header.simulation_time);
-    std::ranges::transform(ripples.ripples, constants->ripples.begin(),
-        [](const Float4 &ripple) { return DirectX::XMFLOAT4{ripple.x, ripple.y, ripple.z, ripple.w}; });
-    store_grass_grid(ripples.grid, constants->ripple_grid, constants->ripple_masks);
-    const bool contact_restart = scene_new_session || !impl_->contact_time ||
-        snapshot.header.simulation_time < *impl_->contact_time;
-    const bool advance_contact = archer_instance_count != 0 && view_input.id == kMainRenderViewId;
-    constants->contact_window = {0, 0, 0, static_cast<std::int32_t>(ripples.count)};
-    if (advance_contact || (archer_instance_count != 0 && !contact_restart))
-    {
-        const auto &player = render_instances[archer_range.first];
-        const float step = contact_restart ? 0.0f : std::min(.1f,
-            std::chrono::duration<float>(snapshot.header.simulation_time - *impl_->contact_time).count());
-        Float2 travel{};
-        if (step > 0.0f)
-        {
-            travel = {player.position.x - impl_->contact_position.x, player.position.z - impl_->contact_position.y};
-            const float distance = std::hypot(travel.x, travel.y);
-            // Grass follows a walking body fully, a shifting one only a little.
-            const float follow = distance > 1e-5f ? std::min(1.0f, distance / step / 1.5f) / distance : 0.0f;
-            travel = {travel.x * follow, travel.y * follow};
-        }
-        constexpr float kGrassCellMetres = .1f;
-        constants->contact_body = {player.position.x, player.position.y, player.position.z, player.yaw};
-        constants->contact_scale = {player.scale.x, player.scale.y, player.scale.z, impl_->archer_ground_offset};
-        constants->contact_step = {travel.x, travel.y,
-            std::chrono::duration<float>(snapshot.header.simulation_time).count(), step};
-        constants->contact_window.x = static_cast<std::int32_t>(std::floor(player.position.x / kGrassCellMetres));
-        constants->contact_window.y = static_cast<std::int32_t>(std::floor(player.position.z / kGrassCellMetres));
-        constants->contact_window.z = 1;
-    }
-    // HsDeformGrass lays the tallest blade, .88 m, flat on the ground.
-    const float grass_horizontal_radius = 0.095f * std::sqrt(1.0f + 0.7f * 0.7f) +
-        (actor_count ? 0.84f : 0.0f);
-    const float grass_visibility_radius = std::hypot(grass_horizontal_radius, 0.25f);
-    const auto skin_prepare_start = capture_clock();
-    owned_view.skin_history.BeginFrame(motion_history_reset);
-    static_assert(sizeof(Vertex) == 76 && SkinVertexRanges::kVertexBytes == 36);
+    const auto grass_contact = WriteGrassContactConstants({
+        .player = archer_instance_count ? &render_instances[archer_range.first] : nullptr,
+        .monsters = std::span(render_instances).subspan(monster_begin,
+            instance_ranges[kInstanceProjectileBucket].first - monster_begin),
+        .previous_benders = owned_view.previous_grass_benders, .previous_state = owned_view.previous_grass_state,
+        .previous_reset = new_session || view_input.camera_cut || !previous_instance_snapshot ||
+            constants->surface_view_origin.w < 0.5f || (static_scene && scene_lease_changed),
+        .ripples = snapshot.ripples, .simulation_time = snapshot.header.simulation_time,
+        .contact_time = impl_->contact_time, .contact_position = impl_->contact_position,
+        .player_ground_offset = impl_->archer_ground_offset,
+        .new_session = scene_new_session, .main_view = view_input.id == kMainRenderViewId}, *constants);
+    const auto skin_prepare_start = stage_clock.Now();
     constants->skin_cache_options = {};
     SkinVertexRanges skin_vertex_ranges;
-    auto &dynamic_skin_offsets = frame.dynamic_skin_offsets_scratch;
-    auto &dynamic_previous_skin_offsets = frame.dynamic_previous_skin_offsets_scratch;
-    auto &dynamic_skin_vertex_counts = frame.dynamic_skin_vertex_counts_scratch;
-    auto &dynamic_skin_geometry_ids = frame.dynamic_skin_geometry_ids_scratch;
-    dynamic_skin_offsets.assign(instance_count, 0);
-    dynamic_previous_skin_offsets.assign(instance_count, 0);
-    dynamic_skin_vertex_counts.assign(instance_count, 0);
-    dynamic_skin_geometry_ids.assign(instance_count, 0);
     auto *previous_skin_frame = !motion_history_reset && !view_input.camera_cut
         ? owned_view.previous_skin_deformation.get() : nullptr;
     const bool previous_skin_frame_valid = previous_skin_frame && previous_skin_frame->skin_cache_valid &&
         previous_skin_frame->skin_cache_vertices.resource;
-    auto &dynamic_pose_flags = frame.dynamic_pose_flags_scratch;
-    auto &dynamic_pose_times = frame.dynamic_pose_times_scratch;
-    auto &dynamic_skin_history = frame.dynamic_skin_history_scratch;
-    auto &dynamic_cooked_skin_bounds = frame.dynamic_cooked_skin_bounds_scratch;
-    auto &dynamic_skin_needed = frame.dynamic_skin_needed_scratch;
-    auto &dynamic_canonical_inputs = frame.dynamic_canonical_inputs_scratch;
-    auto &dynamic_skin_slots = frame.dynamic_skin_slots_scratch;
-    dynamic_pose_flags.assign(instance_count, 0);
-    dynamic_pose_times.assign(instance_count, 1.0f);
-    dynamic_skin_history.assign(instance_count, 0);
-    dynamic_cooked_skin_bounds.assign(instance_count, 0);
-    dynamic_skin_needed.assign(instance_count, 0);
-    dynamic_canonical_inputs.resize(instance_count);
-    dynamic_skin_slots.assign(instance_count, std::numeric_limits<std::uint32_t>::max());
-    const bool non_view_skin_consumer =
-        !active_hero_volumes.empty() ||
-        !prepared_scene.monster_lod_consumers_valid || prepared_scene.vsm_skin_consumer;
-    using SkinCullVec = std::array<double, 3>;
-    const auto skin_cull_dot = [](SkinCullVec a, SkinCullVec b) {
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    };
-    const auto skin_cull_cross = [](SkinCullVec a, SkinCullVec b) -> SkinCullVec {
-        return {a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-    };
-    const auto prepare_skin_cull_views = [&] {
-        auto &package_views = prepared_scene.skin_cull_views;
-        package_views.clear();
-        prepared_scene.skin_cull_views_valid = true;
-        package_views.reserve(canonical_frame.views.size());
-        for (const auto &consumer : canonical_frame.views)
-        {
-            auto &basis = package_views.emplace_back();
-            basis.near_plane = consumer.near_plane;
-            basis.far_plane = consumer.far_plane;
-            if (consumer.render_active.width == 0 || consumer.render_active.height == 0 ||
-                !std::isfinite(consumer.near_plane) || !std::isfinite(consumer.far_plane) ||
-                consumer.near_plane <= 0 || consumer.far_plane <= consumer.near_plane)
-            {
-                basis.valid = false;
-                prepared_scene.skin_cull_views_valid = false;
-                continue;
-            }
-            basis.eye = {consumer.camera.position.x, consumer.camera.position.y,
-                consumer.camera.position.z};
-            basis.target = {consumer.camera.target.x, consumer.camera.target.y,
-                consumer.camera.target.z};
-            const SkinCullVec up{consumer.camera.up.x, consumer.camera.up.y,
-                consumer.camera.up.z};
-            basis.forward = {basis.target[0] - basis.eye[0], basis.target[1] - basis.eye[1],
-                basis.target[2] - basis.eye[2]};
-            const double forward_length = std::sqrt(skin_cull_dot(basis.forward, basis.forward));
-            if (!std::isfinite(forward_length) || forward_length <= 0)
-            {
-                basis.valid = false;
-                prepared_scene.skin_cull_views_valid = false;
-                continue;
-            }
-            for (auto &value : basis.forward) value /= forward_length;
-            basis.right = skin_cull_cross(up, basis.forward);
-            const double right_length = std::sqrt(skin_cull_dot(basis.right, basis.right));
-            if (!std::isfinite(right_length) || right_length <= 0)
-            {
-                basis.valid = false;
-                prepared_scene.skin_cull_views_valid = false;
-                continue;
-            }
-            for (auto &value : basis.right) value /= right_length;
-            basis.vertical = skin_cull_cross(basis.forward, basis.right);
-            basis.tangent_y = std::tan(double(consumer.camera.vertical_fov_degrees) *
-                std::numbers::pi / 360.0);
-            basis.tangent_x = basis.tangent_y * double(consumer.render_active.width) /
-                double(consumer.render_active.height);
-            basis.valid = std::isfinite(basis.tangent_x) && std::isfinite(basis.tangent_y) &&
-                basis.tangent_x > 0 && basis.tangent_y > 0;
-            basis.side_x = std::hypot(1.0, basis.tangent_x);
-            basis.side_y = std::hypot(1.0, basis.tangent_y);
-            prepared_scene.skin_cull_views_valid &= basis.valid;
-        }
-        SkinCullVec sun{light.direction.x, light.direction.y, light.direction.z};
-        const double sun_length = std::sqrt(skin_cull_dot(sun, sun));
-        prepared_scene.skin_cull_sun_valid = std::isfinite(sun_length) && sun_length > 0;
-        if (prepared_scene.skin_cull_sun_valid)
-        {
-            for (auto &value : sun) value /= sun_length;
-            const SkinCullVec sun_up = std::abs(sun[1]) > 0.99 ? SkinCullVec{0, 0, 1} : SkinCullVec{0, 1, 0};
-            auto &sun_right = prepared_scene.skin_cull_sun_right;
-            sun_right = skin_cull_cross(sun_up, sun);
-            const double sun_right_length = std::sqrt(skin_cull_dot(sun_right, sun_right));
-            prepared_scene.skin_cull_sun_valid = std::isfinite(sun_right_length) && sun_right_length > 0;
-            if (prepared_scene.skin_cull_sun_valid)
-            {
-                for (auto &value : sun_right) value /= sun_right_length;
-                prepared_scene.skin_cull_sun_vertical = skin_cull_cross(sun, sun_right);
-            }
-        }
-        prepared_scene.skin_cull_views_prepared = true;
-    };
-    const auto intersects_package_view = [&](Float3 center, float vertical_offset, float radius) {
-        if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) ||
-            !std::isfinite(radius) || canonical_frame.views.empty() ||
-            !std::isfinite(shadow_distance) || shadow_distance <= 0) return true;
-        if (!prepared_scene.skin_cull_views_prepared) prepare_skin_cull_views();
-        if (!prepared_scene.skin_cull_views_valid) return true;
-        for (const auto &basis : prepared_scene.skin_cull_views)
-        {
-            const SkinCullVec point{center.x, double(center.y) + vertical_offset, center.z};
-            const SkinCullVec delta{point[0] - basis.eye[0], point[1] - basis.eye[1], point[2] - basis.eye[2]};
-            const double depth = skin_cull_dot(delta, basis.forward);
-            const double x = skin_cull_dot(delta, basis.right), y = skin_cull_dot(delta, basis.vertical);
-            const double safe_radius = double(radius) + 2.0 +
-                0.0001 * std::sqrt(skin_cull_dot(delta, delta));
-            if (!std::isfinite(safe_radius)) return true;
-            const bool camera_outside = depth + safe_radius < basis.near_plane ||
-                depth - safe_radius > basis.far_plane ||
-                std::abs(x) > depth * basis.tangent_x + safe_radius * basis.side_x ||
-                std::abs(y) > depth * basis.tangent_y + safe_radius * basis.side_y;
-            if (!camera_outside) return true;
-            // Without virtual shadows this view still records three CSM cuts.
-            // Their largest snapped square can admit offscreen casters; ignore
-            // the light-space depth limit here to keep this test conservative.
-            if (!prepared_scene.skin_cull_sun_valid) return true;
-            const SkinCullVec shadow_delta{point[0] - basis.target[0], point[1] - basis.target[1],
-                point[2] - basis.target[2]};
-            const double half_extent = double(shadow_distance) * 0.5 + safe_radius + 2.0 +
-                double(shadow_distance) / CsmShadowResolution(impl_->config.shadow_resolution);
-            if (!std::isfinite(half_extent) || half_extent <= 0 ||
-                (std::abs(skin_cull_dot(shadow_delta, prepared_scene.skin_cull_sun_right)) <= half_extent &&
-                 std::abs(skin_cull_dot(shadow_delta, prepared_scene.skin_cull_sun_vertical)) <= half_extent))
-                return true;
-        }
-        const std::array<double, 3> world_center{center.x, double(center.y) + vertical_offset, center.z};
-        for (const auto &light : prepared_scene.local_shadow_consumers)
-        {
-            const double distance = std::hypot(world_center[0] - light.center[0],
-                world_center[1] - light.center[1], world_center[2] - light.center[2]);
-            if (!std::isfinite(distance) || distance <= light.far_plane + radius + light.emitter_bound)
-                return true;
-        }
-        return false;
-    };
-    for (std::size_t index = 0; index < instance_count; ++index)
-    {
-        const auto &source = render_instances[index];
-        auto position = source.position;
-        auto yaw_value = source.yaw;
-        auto vertical_offset = is_environment_mesh(source.mesh) ? 0.0f : source.mesh == RenderMesh::Archer
-                                         ? impl_->archer_ground_offset * source.scale.y
-                                         : is_monster(source.mesh)
-                                             ? impl_->monster_assets[static_cast<std::size_t>(
-                                                   static_cast<std::uint32_t>(source.mesh) -
-                                                   static_cast<std::uint32_t>(RenderMesh::MonsterMelee))]
-                                                   .ground_offset * source.scale.y
-                                             : source.scale.y * 0.5f;
-        const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
-        float animation_time = UsesTerrainSection(source.mesh)
-            ? std::bit_cast<float>(impl_->TerrainSectionIndex(false, ordered_source_indices[index], source))
-            : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
-                          ? PackSurfaceSlope(source.surface_slope) : 0.0f);
-        const AnimationPoseRef *skin_pose = nullptr;
-        RenderPoseKey pose_key{};
-        if (source.mesh == RenderMesh::Archer) skin_pose = &pose_for_archer(source);
-        if (is_monster(source.mesh))
-            skin_pose = pose_for_source(ordered_source_indices[index]);
-        float conservative_radius = 1.0f;
-        if (is_environment_mesh(source.mesh))
-        {
-            conservative_radius =
-                impl_->environment_variant_radii[environment_mesh_index(source)] *
-                std::max({std::abs(source.scale.x), std::abs(source.scale.y),
-                          std::abs(source.scale.z)});
-        }
-        else if (source.mesh == RenderMesh::Archer || is_monster(source.mesh))
-        {
-            const auto key = MakeRenderSceneInstanceKey(
-                source.stable_id, prepared_scene.original_source_ordinals[ordered_source_indices[index]]);
-            const auto skin = owned_view.skin_history.Resolve(
-                key, source, skin_pose,
-                source.mesh == RenderMesh::Archer ? 1.75f : 1.5f);
-            pose_key = skin.current_pose;
-            conservative_radius = skin.conservative_radius;
-            const auto monster_family = static_cast<std::uint32_t>(source.mesh) -
-                static_cast<std::uint32_t>(RenderMesh::MonsterMelee);
-            const auto selected_lod = ordered_monster_lods[index];
-            const GeometryPageGpu *skin_geometry = source.mesh == RenderMesh::Archer
-                ? &impl_->archer_geometry
-                : selected_lod == 0 ? static_cast<const GeometryPageGpu *>(&impl_->monster_assets[monster_family])
-                : &impl_->monster_reduced_geometry[monster_family][selected_lod - 1u];
-            const auto vertex_count = skin_geometry->vertex_count;
-            const auto geometry_identity = (std::uint64_t(skin_geometry->generation) << 32u) | skin_geometry->page_slot;
-            dynamic_skin_geometry_ids[index] = geometry_identity;
-            if (is_monster(source.mesh))
-            {
-                dynamic_pose_flags[index] =
-                    static_cast<std::uint32_t>(skin.current_clip) << kInstanceMeshVariantShift;
-                dynamic_pose_times[index] = skin.current_time;
-                const auto &asset = impl_->monster_assets[static_cast<std::uint32_t>(source.mesh) -
-                    static_cast<std::uint32_t>(RenderMesh::MonsterMelee)];
-                vertical_offset = ComputeMonsterVerticalOffset(
-                    asset, skin.current_clip, skin.current_time, source.scale.y);
-                const auto clip = static_cast<std::size_t>(skin.current_clip);
-                if (asset.deformation_flags == render_data::kMonsterBoundsPositionEnclosure &&
-                    source.animation_clip_id.value == 0 &&
-                    (!skin_pose || (skin_pose->secondary_weight == 0.0f &&
-                        skin_pose->upper_body_weight == 0.0f)) &&
-                    selected_lod < asset.geometry_lods.size() &&
-                    (asset.geometry_lods[selected_lod].flags & render_data::kGeometryFlagSkinned) != 0 &&
-                    asset.geometry_lods[selected_lod].vertex_count == skin_geometry->vertex_count &&
-                    clip < asset.clip_meta.size() &&
-                    std::isfinite(skin.current_time) &&
-                    std::isfinite(source.scale.x) && std::isfinite(source.scale.y) &&
-                    std::isfinite(source.scale.z))
-                {
-                    const auto meta = asset.clip_meta[clip];
-                    if (meta.y != 0)
-                    {
-                        const auto frame_position = std::clamp(skin.current_time, 0.0f, 1.0f) *
-                            static_cast<float>(meta.y - 1u);
-                        const auto frame_index = std::min(static_cast<std::uint32_t>(std::floor(frame_position)), meta.y - 1u);
-                        const auto *bound = asset.IntervalBound(selected_lod, skin.current_clip, frame_index);
-                        if (bound)
-                        {
-                            std::array<double, 3> extent{};
-                            const std::array<double, 3> scale{source.scale.x, source.scale.y, source.scale.z};
-                            for (std::size_t axis = 0; axis < 3; ++axis)
-                            {
-                                extent[axis] = std::max(std::abs(double(bound->minimum[axis])),
-                                    std::abs(double(bound->maximum[axis]))) *
-                                    std::abs(scale[axis]);
-                            }
-                            const double radius = std::hypot(extent[0], extent[1], extent[2]) * 1.0011 + 0.001;
-                            if (std::isfinite(radius) && radius < FLT_MAX / 2)
-                            {
-                                conservative_radius = std::max(conservative_radius,
-                                    std::nextafter(static_cast<float>(radius), FLT_MAX));
-                                dynamic_cooked_skin_bounds[index] = 1;
-                            }
-                        }
-                    }
-                }
-            }
-            const bool attached_skin_consumer = source.stable_id != 0 &&
-                std::ranges::binary_search(prepared_scene.skin_attachment_ids, source.stable_id);
-            const bool needed = !dynamic_cooked_skin_bounds[index] || non_view_skin_consumer ||
-                attached_skin_consumer ||
-                intersects_package_view(position, vertical_offset, conservative_radius);
-#ifndef NDEBUG
-            if (!needed)
-                assert(is_monster(source.mesh) && dynamic_cooked_skin_bounds[index] &&
-                    !non_view_skin_consumer && !attached_skin_consumer);
-#endif
-            if (needed)
-            {
-                dynamic_skin_needed[index] = 1;
-                SkinVertexRange range;
-                const bool has_range = skin_vertex_ranges.Resolve(key, vertex_count, range, geometry_identity);
-                if (vertex_count >= (1u << 20u))
-                    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                        "Skin cache vertex range exceeds shader addressing.");
-                if (!has_range)
-                    return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                        "Skin cache vertex range conflicts with its instance.");
-                dynamic_skin_offsets[index] = range.offset;
-                dynamic_skin_vertex_counts[index] = range.count;
-                const auto *previous_range = previous_skin_frame_valid
-                    ? previous_skin_frame->vertex_ranges.Find(key) : nullptr;
-                dynamic_skin_history[index] = skin.history_valid && previous_range &&
-                    previous_range->count == vertex_count &&
-                    previous_range->geometry_identity == geometry_identity &&
-                    SkinVertexRangeFits(previous_range->offset, vertex_count, previous_skin_frame->vertex_stride,
-                        ResourceWidth(previous_skin_frame->skin_cache_vertices)) ? 1u : 0u;
-                if (dynamic_skin_history[index])
-                    dynamic_previous_skin_offsets[index] = previous_range->offset;
-            }
-        }
-        else pose_key = MakeRenderPoseKey(source, nullptr);
-        instances[index] = {{position.x, position.y + vertical_offset, position.z,
-                             conservative_radius},
-                            {source.scale.x, source.scale.y, source.scale.z, 1.0f},
-                            source.color_rgba,
-                            mesh,
-                            yaw_value,
-                            animation_time};
-        dynamic_canonical_inputs[index] = {
-            pose_key, MakeRenderContentKey(source),
-            dynamic_skin_geometry_ids[index], source.revisions.transform,
-            source.revisions.material, source.status_visual_mask};
-    }
-    cpu_timings.skin_prepare_us = capture_elapsed(skin_prepare_start);
+    const auto previous_skin_vertex_stride = previous_skin_frame_valid
+        ? previous_skin_frame->vertex_stride : SkinVertexRanges::kVertexBytes;
+    auto &dynamic_skin = frame.dynamic_skin_scratch;
+    const SkinCullInputs skin_cull{.views = canonical_frame.views, .sun_direction = light.direction,
+        .shadow_distance = shadow_distance,
+        .csm_resolution = CsmShadowResolution(impl_->config.shadow_resolution),
+        .local_shadow_consumers = prepared_scene.local_shadow_consumers};
+    if (auto prepared = PrepareDynamicSkins({
+            .instances = render_instances, .ordered_source_indices = ordered_source_indices,
+            .original_source_ordinals = prepared_scene.original_source_ordinals,
+            .ordered_lods = ordered_monster_lods, .attachment_ids = prepared_scene.skin_attachment_ids,
+            .poses_by_source = pose_by_source, .archer_pose = archer_pose,
+            .terrain_sections = prepared_scene.dynamic_terrain,
+            .static_terrain_section_count = impl_->static_terrain_source_indices.size(),
+            .monster_assets = impl_->monster_assets, .monster_reduced_geometry = impl_->monster_reduced_geometry,
+            .archer_geometry = impl_->archer_geometry,
+            .environment_variant_radii = impl_->environment_variant_radii,
+            .archer_ground_offset = impl_->archer_ground_offset,
+            .previous_ranges = previous_skin_frame_valid ? &previous_skin_frame->vertex_ranges : nullptr,
+            .previous_vertex_stride = previous_skin_vertex_stride,
+            .previous_vertex_bytes = previous_skin_frame_valid
+                ? ResourceWidth(previous_skin_frame->skin_cache_vertices) : 0u,
+            .history_reset = motion_history_reset,
+            .non_view_consumer = !active_hero_volumes.empty() ||
+                !prepared_scene.monster_lod_consumers_valid || prepared_scene.vsm_skin_consumer,
+            .cull = skin_cull},
+            owned_view.skin_history, dynamic_skin, next_draw_instances,
+            skin_vertex_ranges); !prepared)
+        return prepared;
+    cpu_timings.skin_prepare_us = stage_clock.Since(skin_prepare_start);
 
-    // Keep transform/material/deformation payloads in stable GPU slots. Draw order,
-    // LOD fade and draw flags live in a compact per-frame
-    // indirection stream instead of forcing the instance table to be reordered.
-    const auto scene_reconcile_start = capture_clock();
-    impl_->dynamic_scene_slots.BeginFrame(scene_new_session);
+    const auto scene_reconcile_start = stage_clock.Now();
     auto &dynamic_draw_refs = frame.dynamic_draw_refs_scratch;
     dynamic_draw_refs.resize(instance_count);
-    bool reads_previous_instance_scene = false;
-    bool have_skinned_instances = false;
     frame.static_input_refs = static_scene && impl_->static_gpu_scene && impl_->static_gpu_scene->refs
         ? impl_->static_gpu_scene->refs->cpu : nullptr;
-    frame.dynamic_input_ref_offset = dynamic_ref_data_offset;
+    frame.dynamic_input_ref_offset = frame_upload.dynamic_ref_data_offset;
     frame.static_input_ref_count = static_cast<std::uint32_t>(static_draw_refs.size());
     frame.dynamic_input_ref_count = static_cast<std::uint32_t>(dynamic_draw_refs.size());
-    for (std::size_t index = 0; index < instance_count; ++index)
-    {
-        const auto &source = render_instances[index];
-        const auto environment = is_environment_mesh(source.mesh);
-        const auto monster = is_monster(source.mesh);
-        const auto skinned = dynamic_skin_needed[index] != 0;
-        GpuSceneMetadata scene_metadata{
-            source.asset_id.value,
-            source.material_id.value,
-            std::numeric_limits<std::uint32_t>::max(),
-            skinned ? render_data::kDrawCachedSkin : 0u,
-            0u,
-            entity_surface_frame.InstancePayload(source.stable_id),
-            dynamic_skin_offsets[index], dynamic_previous_skin_offsets[index],
-            SkinVertexRanges::kVertexBytes,
-            previous_skin_frame_valid ? previous_skin_frame->vertex_stride : SkinVertexRanges::kVertexBytes};
-        GpuSceneSkinEntry view_skin{
-            scene_metadata.skin_index, scene_metadata.skin_flags,
-            scene_metadata.skin_vertex_offset, scene_metadata.previous_skin_vertex_offset,
-            scene_metadata.skin_vertex_stride, scene_metadata.previous_skin_vertex_stride};
-        scene_metadata.previous_skin_vertex_offset = 0;
-        scene_metadata.previous_skin_vertex_stride = SkinVertexRanges::kVertexBytes;
-        const auto &current_instance = next_draw_instances[index];
-        const auto slot = impl_->dynamic_scene_slots.Upsert(
-            MakeRenderSceneInstanceKey(source.stable_id,
-                prepared_scene.original_source_ordinals[ordered_source_indices[index]]),
-            current_instance, scene_metadata, dynamic_canonical_inputs[index]);
-        if (slot.conflict)
-            return Result::Failure(
-                ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "A stable render instance produced conflicting persistent GPU payloads.");
-        view_skin.skin_index = skinned ? slot.index : std::numeric_limits<std::uint32_t>::max();
-        std::memcpy(frame.mapped + view_skin_data_offset + slot.index * sizeof(GpuSceneSkinEntry),
-                    &view_skin, sizeof(view_skin));
-        if (skinned)
-        {
-            dynamic_skin_slots[index] = slot.index;
-            have_skinned_instances = true;
-        }
-        const bool previous_slot_valid = previous_instance_snapshot &&
-            slot.index < previous_instance_snapshot->identities.size() &&
-            previous_instance_snapshot->identities[slot.index].generation == slot.generation;
-        const bool continuous_motion = previous_slot_valid &&
-            slot.index < previous_instance_snapshot->identities.size() &&
-            previous_instance_snapshot->identities[slot.index].motion_epoch == source.motion_epoch;
-        auto draw_flags = environment ? 0u : dynamic_pose_flags[index];
-        if (skinned) draw_flags |= render_data::kDrawCachedSkin;
-        if (dynamic_cooked_skin_bounds[index]) draw_flags |= render_data::kDrawCookedSkinBounds;
-        if (render_data::HasEnvironmentWind(source.mesh, source.environment_variant) && continuous_motion &&
-            previous_instance_snapshot->identities[slot.index].mesh == current_instance.mesh)
-            draw_flags |= render_data::kDrawWindHistory;
-        if (skinned && dynamic_skin_history[index] && continuous_motion)
-            draw_flags |= render_data::kDrawCachedSkinHistory;
-        dynamic_draw_refs[index] = {
-            slot.index,
-            draw_flags,
-            environment ? 1.0f : (monster ? dynamic_pose_times[index] : 1.0f),
-            slot.generation};
-        reads_previous_instance_scene |= previous_instance_snapshot &&
-            (draw_flags & (render_data::kDrawCachedSkinHistory | render_data::kDrawWindHistory)) != 0;
-    }
-    impl_->dynamic_scene_slots.EndFrame();
+    DynamicSceneReconcile reconcile;
+    if (auto reconciled = ReconcileDynamicScene({
+            .instances = render_instances, .gpu_instances = next_draw_instances,
+            .ordered_source_indices = ordered_source_indices,
+            .original_source_ordinals = prepared_scene.original_source_ordinals,
+            .entity_surfaces = entity_surface_frame,
+            .previous_identities = previous_instance_snapshot
+                ? std::span<const InstanceHistory>(previous_instance_snapshot->identities)
+                : std::span<const InstanceHistory>{},
+            .previous_skin_vertex_stride = previous_skin_vertex_stride,
+            .view_skins = frame.mapped + frame_upload.view_skin_data_offset,
+            .new_session = scene_new_session},
+            impl_->dynamic_scene_slots, dynamic_skin, dynamic_draw_refs, reconcile); !reconciled)
+        return reconciled;
+    const bool have_skinned_instances = reconcile.have_skinned_instances;
+    const bool reads_previous_instance_scene = reconcile.reads_previous_instance_scene;
     std::shared_ptr<Impl::SubmittedInstanceFrame> current_instance_snapshot;
     const auto current_scene_instances = impl_->dynamic_scene_slots.Instances();
     const auto current_scene_metadata = impl_->dynamic_scene_slots.Metadata();
@@ -3572,17 +4451,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &dynamic_scene = current_instance_snapshot->scene;
     const bool separate_previous_instance_scene = reads_previous_instance_scene &&
         previous_instance_snapshot != current_instance_snapshot;
-    cpu_timings.scene_reconcile_us = capture_elapsed(scene_reconcile_start);
+    cpu_timings.scene_reconcile_us = stage_clock.Since(scene_reconcile_start);
 
-    const auto scene_gpu_prepare_start = capture_clock();
+    const auto scene_gpu_prepare_start = stage_clock.Now();
     auto scene_substage_start = scene_gpu_prepare_start;
-    const auto record_scene_substage = [&](std::uint64_t &duration) {
-        if (!impl_->config.capture_timing_stream) return;
-        const auto end = std::chrono::steady_clock::now();
-        duration = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-            end - scene_substage_start).count());
-        scene_substage_start = end;
-    };
     const auto required_slots = impl_->dynamic_scene_slots.SlotCount();
     constexpr std::size_t kSkinBoundStride = sizeof(float) * 4;
     const auto completed_skin = impl_->graph_queue_executor.Completed();
@@ -3713,32 +4585,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto persistent_instances = impl_->dynamic_scene_slots.Instances();
     const auto persistent_metadata = impl_->dynamic_scene_slots.Metadata();
     // Plan shadows from all current casters before demand and graph imports.
-    record_scene_substage(cpu_timings.scene_skin_prepare_us);
+    cpu_timings.scene_skin_prepare_us = stage_clock.Lap(scene_substage_start);
     VirtualShadowOutputs virtual_shadow_outputs;
     owned_view.virtual_shadows.BeginFramePolicy();
     LocalShadowOutputs local_shadow_outputs;
     decltype(owned_view.previous_shadow_casters) current_shadow_casters;
-    std::shared_ptr<Impl::StaticShadowCasterBatch> static_shadow_batch;
+    std::shared_ptr<StaticShadowCasterBatch> static_shadow_batch;
 #if defined(HS_DEVELOPMENT_TOOLS)
     bool static_membership_build_pending{}, static_binding_rebind_pending{};
 #endif
-    struct ShadowBinding
-    {
-        const GeometryPageGpu *page{};
-        ID3D12PipelineState *pipeline{};
-        UINT material{};
-        bool immutable{};
-        std::uint32_t source_material{UINT32_MAX};
-    };
-    constexpr auto no_shadow_material = UINT32_MAX;
-    constexpr auto ambiguous_shadow_material = UINT32_MAX - 1u;
     std::bitset<kAuthoredMaterialNames.size()> shadow_opacity_materials;
-    const auto note_shadow_material = [&](ShadowBinding &binding, bool environment, UINT ordinal) {
-        auto &source_material = binding.source_material;
-        if (!environment) source_material = ambiguous_shadow_material;
-        else if (source_material == no_shadow_material) source_material = ordinal;
-        else if (source_material != ordinal) source_material = ambiguous_shadow_material;
-    };
     std::vector<ShadowBinding> bindings;
     auto &groups = owned_view.scratch_shadow_groups;
     auto &casters = owned_view.scratch_shadow_caster_rows;
@@ -3747,7 +4603,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &reads = owned_view.scratch_shadow_reads;
     groups.clear(); casters.clear(); receivers.clear();
     dynamic_surface_receivers.clear(); reads.clear();
-    VirtualShadowInputs inputs;
+    VirtualShadowInputs virtual_shadow_inputs;
     VirtualShadowFramePlan shadow_plan;
     bool csm_required = primary_sun != nullptr;
     if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
@@ -3757,11 +4613,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         current_shadow_casters = std::move(owned_view.scratch_shadow_casters);
         const auto static_caster_generation = impl_->static_gpu_scene ? impl_->static_gpu_scene->instance_generation : 0u;
         // Static groups occupy the retained prefix; dynamic bindings are resolved per frame.
-        std::array<std::array<UINT, kGpuVisibilityBucketCount + 2>, 2> shadow_group_indices;
-        for (auto &indices : shadow_group_indices) indices.fill(UINT32_MAX);
-        std::vector<std::size_t> removed_static_indices;
-        std::size_t matched_previous_casters{};
-        std::size_t prepared_casters{};
+        ShadowGroupTable shadow_groups{.groups = groups, .bindings = bindings};
+        for (auto &indices : shadow_groups.indices) indices.fill(UINT32_MAX);
         current_shadow_casters.reserve(dynamic_draw_refs.size());
         casters.reserve(dynamic_draw_refs.size());
         if (!active_hero_volumes.empty())
@@ -3788,49 +4641,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 receivers.insert(receivers.end(), volumetric_data->receiver_bounds.begin(), volumetric_data->receiver_bounds.end());
         }
         const auto previous_static_batch=owned_view.static_shadow_casters;
-        std::array<std::array<float, 6>, kEnvironmentMaterialNames.size()> surface_bounds{};
-        std::array<bool, kEnvironmentMaterialNames.size()> surface_bounds_ready{};
-        const auto environment_surface_bounds = [&](std::size_t ordinal) -> const std::array<float, 6> & {
-            auto &box = surface_bounds[ordinal];
-            if (!surface_bounds_ready[ordinal])
-            {
-                const auto &first = impl_->environment_meshes[ordinal * 3].metadata.bounds;
-                for (unsigned axis = 0; axis < 3; ++axis)
-                { box[axis] = first.minimum[axis]; box[axis + 3] = first.maximum[axis]; }
-                for (unsigned lod = 1; lod < 3; ++lod)
-                {
-                    const auto &bounds = impl_->environment_meshes[ordinal * 3 + lod].metadata.bounds;
-                    for (unsigned axis = 0; axis < 3; ++axis)
-                    { box[axis] = std::min(box[axis], bounds.minimum[axis]); box[axis + 3] = std::max(box[axis + 3], bounds.maximum[axis]); }
-                }
-                surface_bounds_ready[ordinal] = true;
-            }
-            return box;
-        };
-        Impl::StaticShadowCasterBatch signature;
-        signature.source=static_scene; signature.generation=static_caster_generation;
-        if (!hlod_static_instances.empty()) signature.receiver_hlod_scene=impl_->hlod_runtime->scene;
-        signature.density=static_draws.foliage_density; signature.wind_radius=grass_visibility_radius;
-        signature.mesh_shader=impl_->mesh_shader_enabled;
-        for(std::size_t ordinal=0;ordinal<kEnvironmentMaterialNames.size();++ordinal)
-        {
-            const auto bucket=render_data::EnvironmentShadowPage(static_cast<UINT>(ordinal));
-            if (static_environment_ranges[bucket].second == 0) continue;
-            const auto *page=bucket_pages[bucket];
-            signature.geometry[ordinal]=page ? (std::uint64_t(page->generation)<<32)|page->page_slot : 0;
-            signature.passes[ordinal]=static_geometry_passes[bucket][1];
-            if (page) signature.caster_spheres[ordinal]=page->metadata.bounds.sphere;
-            signature.receiver_bounds[ordinal]=environment_surface_bounds(ordinal);
-        }
-        if (static_ground_range.second != 0)
-        {
-            signature.geometry.back()=(std::uint64_t(impl_->procedural_geometry.generation)<<32)|impl_->procedural_geometry.page_slot;
-            signature.passes.back()=ground_geometry_passes[1];
-            const auto &bounds=impl_->procedural_geometry.metadata.bounds;
-            signature.caster_spheres.back()=bounds.sphere;
-            for(unsigned axis=0;axis<3;++axis)
-            { signature.receiver_bounds.back()[axis]=bounds.minimum[axis]; signature.receiver_bounds.back()[axis+3]=bounds.maximum[axis]; }
-        }
+        const auto environment_surface_bounds = MergeEnvironmentSurfaceBounds(impl_->environment_meshes);
+        auto signature = MakeStaticShadowSignature({
+            .scene = static_scene, .generation = static_caster_generation,
+            .receiver_hlod_scene = hlod_static_instances.empty() ? nullptr : impl_->hlod_runtime->scene,
+            .density = static_draws.foliage_density, .wind_radius = grass_contact.visibility_radius,
+            .mesh_shader = impl_->mesh_shader_enabled,
+            .environment_ranges = static_environment_ranges, .ground_range = static_ground_range,
+            .pages = bucket_pages, .static_passes = static_geometry_passes, .ground_pass = ground_geometry_passes[1],
+            .procedural = impl_->procedural_geometry, .environment_bounds = environment_surface_bounds});
         const bool static_same_members=!new_session && previous_static_batch &&
             previous_static_batch->source==signature.source && previous_static_batch->generation==signature.generation &&
             previous_static_batch->density==signature.density;
@@ -3845,14 +4664,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             previous_static_batch->geometry==signature.geometry &&
             previous_static_batch->passes==signature.passes;
         const bool static_rebind=static_same_members && !static_warm;
-        std::unordered_map<Impl::ShadowCasterMap::key_type,std::size_t,Impl::ShadowCasterKeyHash> old_static_indices,static_indices;
         if(static_warm) static_shadow_batch=previous_static_batch;
         else if (static_rebind)
         {
 #if defined(HS_DEVELOPMENT_TOOLS)
             static_binding_rebind_pending = true;
 #endif
-            static_shadow_batch=std::make_shared<Impl::StaticShadowCasterBatch>(*previous_static_batch);
+            static_shadow_batch=std::make_shared<StaticShadowCasterBatch>(*previous_static_batch);
             static_shadow_batch->mesh_shader=signature.mesh_shader;
             static_shadow_batch->geometry=signature.geometry;
             static_shadow_batch->caster_spheres=signature.caster_spheres;
@@ -3870,303 +4688,45 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
             static_membership_build_pending = true;
 #endif
-            static_shadow_batch=std::make_shared<Impl::StaticShadowCasterBatch>(std::move(signature));
+            static_shadow_batch=std::make_shared<StaticShadowCasterBatch>(std::move(signature));
             if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
             static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
-            static_indices.reserve(static_leaf_ref_count);
-            if(!new_session && previous_static_batch)
-                for(std::size_t i=0;i<previous_static_batch->keys.size();++i) old_static_indices.emplace(previous_static_batch->keys[i],i);
         }
-        const auto has_translucent_surface = [&](const RenderInstance &source) {
-            if (is_environment_mesh(source.mesh))
-                return impl_->geometry_material_domains[environment_mesh_index(source) *
-                    render_data::kEnvironmentGeometryLodCount].translucent;
-            if (source.mesh == RenderMesh::Archer)
-                return impl_->geometry_material_domains[kArcherVisibilityBucket].translucent;
-            if (is_monster(source.mesh))
-                return impl_->geometry_material_domains[kMonsterVisibilityBucketBegin +
-                    static_cast<std::size_t>(source.mesh) - static_cast<std::size_t>(RenderMesh::MonsterMelee)].translucent;
-            // This existing forward-only draw has no material-table geometry bucket.
-            return source.mesh == RenderMesh::EnemyProjectile;
-        };
-        // Camera shadow queries originate at raster surfaces, independently of
-        // shadow-caster eligibility. Retain all static draw bounds once in the
-        // existing immutable batch, including shadow-off surfaces and HLOD proxies.
-        const auto append_surface=[&](const RenderInstance &source,const GpuInstance *draw,
-            std::size_t dynamic_index,std::vector<ShadowSurfaceReceiver> &destination,
-            std::vector<VirtualShadowReceiver> &forward_receivers,
-            const render_data::GeometryBounds *proxy_bounds=nullptr) -> Result {
-            const bool environment=is_environment_mesh(source.mesh);
-            const auto scale=draw?draw->scale:DirectX::XMFLOAT4{source.scale.x,source.scale.y,source.scale.z,1};
-            const auto center=draw?draw->position:DirectX::XMFLOAT4{source.position.x,
-                source.position.y+(environment?0.0f:source.scale.y*0.5f),source.position.z,0};
-            const double yaw=draw?draw->yaw:source.yaw;
-            if(!std::isfinite(center.x)||!std::isfinite(center.y)||!std::isfinite(center.z)||
-               !std::isfinite(scale.x)||!std::isfinite(scale.y)||!std::isfinite(scale.z)||!std::isfinite(yaw))
-                return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera shadow receiver transform is nonfinite.");
-            std::array<double,3> lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
-            const auto merge_local=[&](const auto &bounds) {
-                for(unsigned axis=0;axis<3;++axis)
-                { lo[axis]=std::min(lo[axis],double(bounds.minimum[axis]));hi[axis]=std::max(hi[axis],double(bounds.maximum[axis])); }
-            };
-            if(proxy_bounds) merge_local(*proxy_bounds); // HLOD pages contain baked world-space vertices.
-            else if(environment)
+        std::array<ShadowGroupTemplate, kGpuVisibilityBucketCount + 1> shadow_group_templates{};
+        for (std::size_t bucket = 0; bucket < kGpuVisibilityBucketCount; ++bucket)
+            if (const auto *page = bucket_pages[bucket])
             {
-                const auto &box=environment_surface_bounds(environment_mesh_index(source));
-                for(unsigned axis=0;axis<3;++axis) { lo[axis]=box[axis];hi[axis]=box[axis+3]; }
+                auto *pipeline = bucket < kEnvironmentVisibilityBucketCount
+                    ? environment_pipeline(bucket, true) : impl_->hero_shadow_pipeline.Get();
+                shadow_group_templates[bucket] = {pipeline, impl_->GeometryUsesMesh(pipeline, *page, 1)
+                    ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
             }
-            else if(source.mesh==RenderMesh::Archer)
-            {
-                // The exact prepared palette is the SkinCache input. Every
-                // nonnegative weighted matrix result is inside this bone/AABB
-                // envelope; the source codec admits weight sums 1 +/- .001.
-                if(dynamic_index>=archer_palette_slots.size()||archer_palette_slots[dynamic_index]==UINT32_MAX)
-                return Result::Success();
-                const auto &bounds=impl_->archer_geometry.metadata.bounds;
-                const auto &palette=impl_->prepared_archer_palettes[
-                    palette_sources[archer_palette_slots[dynamic_index]]].bones;
-                lo={0,0,0};hi={0,0,0};std::array<double,3> magnitude{};
-                double source_l1{};
-                for(unsigned column=0;column<3;++column)
-                    source_l1+=std::max(std::abs(double(bounds.minimum[column])),std::abs(double(bounds.maximum[column])));
-                for(unsigned bone=0;bone<impl_->archer_bone_count;++bone)
-                {
-                    const auto &matrix=palette[bone];
-                    for(unsigned axis=0;axis<3;++axis)
-                    {
-                        double minimum{},maximum{},absolute{};
-                        for(unsigned column=0;column<3;++column)
-                        {
-                            const double coefficient=matrix.m[axis][column];
-                            const double a=coefficient*bounds.minimum[column],b=coefficient*bounds.maximum[column];
-                            minimum+=std::min(a,b);
-                            maximum+=std::max(a,b);
-                            absolute+=std::max(std::abs(a),std::abs(b));
-                        }
-                        const double translation=matrix.m[axis][3];
-                        lo[axis]=std::min(lo[axis],minimum+translation);
-                        hi[axis]=std::max(hi[axis],maximum+translation);
-                        magnitude[axis]=std::max(magnitude[axis],absolute+std::abs(translation));
-                    }
-                }
-                constexpr double gamma64=(64*0x1p-24)/(1-64*0x1p-24);
-                for(unsigned axis=0;axis<3;++axis)
-                {
-                    const double pad=gamma64*magnitude[axis]*1.0011+64*double(FLT_MIN)*(1+source_l1);
-                    lo[axis]=lo[axis]*1.0011-pad;hi[axis]=hi[axis]*1.0011+pad;
-                }
-            }
-            else if(is_monster(source.mesh))
-            {
-                const auto &asset=impl_->monster_assets[static_cast<UINT>(source.mesh)-static_cast<UINT>(RenderMesh::MonsterMelee)];
-                if(!(asset.deformation_flags&render_data::kMonsterBoundsPositionEnclosure)||
-                   dynamic_index>=dynamic_pose_times.size())
-                return Result::Success();
-                const auto clip=std::min((dynamic_pose_flags[dynamic_index]>>kInstanceMeshVariantShift)&0xfu,4u);
-                const auto meta=asset.clip_meta[clip];
-                if(!meta.y) return Result::Success();
-                if(!std::isfinite(dynamic_pose_times[dynamic_index]))
-                    return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera skin receiver time is nonfinite.");
-                const float frame_position=std::clamp(dynamic_pose_times[dynamic_index],0.0f,1.0f)*float(meta.y-1u);
-                const auto frame0=std::min(static_cast<UINT>(std::floor(frame_position)),meta.y-1u);
-                const auto selected_lod=dynamic_index<ordered_monster_lods.size()?ordered_monster_lods[dynamic_index]:0u;
-                const auto *found=asset.IntervalBound(selected_lod,
-                    static_cast<CharacterAnimationClip>(clip),frame0);
-                if(!found) return Result::Success();
-                for(unsigned axis=0;axis<3;++axis) { lo[axis]=found->minimum[axis];hi[axis]=found->maximum[axis]; }
-            }
-            else
-            {
-                merge_local(source.mesh==RenderMesh::EnemyProjectile?impl_->gel_projectile_geometry.metadata.bounds:
-                    impl_->procedural_geometry.metadata.bounds);
-                if(source.mesh==RenderMesh::Area||source.mesh==RenderMesh::Ground) { lo[1]*=.1;hi[1]*=.1; }
-                else if(source.mesh==RenderMesh::DirtPatch) { lo[1]*=.035;hi[1]*=.035; }
-                else if(source.mesh==RenderMesh::PlayerProjectile) { lo[1]*=.55;hi[1]*=.55; }
-                else if(source.mesh==RenderMesh::Pickup)
-                {
-                    const double extent=std::max(std::abs(lo[0]),std::abs(hi[0]))+std::max(std::abs(lo[1]),std::abs(hi[1]));
-                    lo[0]=lo[1]=-extent;hi[0]=hi[1]=extent;
-                }
-                // Other placeholder operations only shrink the source box.
-            }
-            const double wind=render_data::HasEnvironmentWind(source.mesh,source.environment_variant)?grass_visibility_radius:0;
-            const auto receiver=TransformShadowSurfaceBounds(lo,hi,{scale.x,scale.y,scale.z},
-                {center.x,center.y,center.z},yaw,wind);
-            if(!receiver)
-                return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera shadow receiver bounds are unbounded.");
-            destination.push_back(*receiver);
-            // Translucent surfaces do not appear in opaque-depth page feedback.
-            if (has_translucent_surface(source))
-                forward_receivers.push_back({
-                    {receiver->minimum.x, receiver->minimum.y, receiver->minimum.z, 0},
-                    {receiver->maximum.x, receiver->maximum.y, receiver->maximum.z, 1}});
-            return Result::Success();
-        };
-        const auto append_caster = [&](const RenderInstance &source, const GpuStaticDrawRef &reference,
-                std::uint32_t ref_index, bool immutable, const GpuInstance *instance,
-                const ShadowSurfaceReceiver *qualified_surface=nullptr) -> Result {
-            if (!render_data::IsShadowCasterMesh(source)) return Result::Success();
-            const bool environment = is_environment_mesh(source.mesh);
-            const bool terrain = source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch;
-            const bool hero = source.mesh == RenderMesh::Archer || is_monster(source.mesh);
-            if (!immutable && is_monster(source.mesh) &&
-                (ref_index >= ordered_monster_lods.size() || ordered_monster_lods[ref_index] >= 3u))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Monster shadow reference has no valid selected LOD.");
-            const auto monster_lod = !immutable && is_monster(source.mesh)
-                ? ordered_monster_lods[ref_index] : 0u;
-            const auto monster_family = static_cast<UINT>(source.mesh) - static_cast<UINT>(RenderMesh::MonsterMelee);
-            const std::uint32_t bucket = environment ? render_data::EnvironmentShadowPage(static_cast<UINT>(environment_mesh_index(source)))
-                : source.mesh == RenderMesh::Archer ? kArcherVisibilityBucket
-                : is_monster(source.mesh) ? kMonsterVisibilityBucketBegin +
-                    (monster_lod == 0 ? monster_family : 6u + 2u * monster_family + monster_lod - 1u)
-                : UINT32_MAX;
-            const auto *page = bucket != UINT32_MAX ? bucket_pages[bucket] : &impl_->procedural_geometry;
-            const auto pass = bucket != UINT32_MAX
-                ? (immutable ? static_geometry_passes[bucket][1] : dynamic_geometry_passes[bucket][1])
-                : immutable ? ground_geometry_passes[1] : terrain ? dynamic_terrain_geometry_passes[1] : procedural_geometry_passes[1];
-            if (!page || pass == 0) return Result::Failure(ErrorCode::InvalidState,
-                "hs_renderer_d3d12", "Virtual caster has no complete geometry record.");
-            const UINT ordinal = environment ? render_data::EnvironmentGeometryMaterialOrdinal(bucket / 3) : terrain ? kTerrainMaterialOrdinal : UINT32_MAX;
-            const UINT material = ordinal < kAuthoredMaterialNames.size()
-                ? (impl_->material_parameter_bases[ordinal] << 1) | 1u : kDefaultSceneDrawMaterial | 1u;
-            const auto binding_key = (std::uint64_t(material) << 32) | (immutable ? 0x80000000u : 0u) | page->page_slot;
-            const auto binding_slot = ShadowCasterGroupSelector(bucket, kGpuVisibilityBucketCount, terrain);
-            const auto draw_group = ResolveShadowCasterGroup(
-                shadow_group_indices[immutable ? 1u : 0u][binding_slot], groups, binding_key, [&] {
-                    // The pipeline belongs to the draw group, not each static instance.
-                    auto *pipeline = environment ? environment_pipeline(bucket, true)
-                        : hero ? impl_->hero_shadow_pipeline.Get() : impl_->shadow_pipeline.Get();
-                    groups.push_back({binding_key, impl_->GeometryUsesMesh(pipeline, *page, 1)
-                        ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed,
-                        page->index_count,0,0,page->meshlet_count});
-                    bindings.push_back({page, pipeline, material, immutable});
-                });
-            VirtualShadowCaster caster;
-            const auto key = immutable ? static_draws.shadow_keys[ref_index]
-                : Impl::ShadowCasterMap::key_type{false, source.stable_id,
-                    source.stable_id == 0 ? reference.instance_index + 1u : 0u};
-            Impl::ShadowCasterRecord previous_static_record;
-            const Impl::ShadowCasterRecord *previous{};
-            if(immutable)
-            {
-                if(const auto found=old_static_indices.find(key);found!=old_static_indices.end())
-                { previous_static_record.caster=previous_static_batch->records[found->second]; previous=&previous_static_record; }
-            }
-            else if(const auto found=owned_view.previous_shadow_casters.find(key);found!=owned_view.previous_shadow_casters.end()) previous=&found->second;
-            const auto cut_revision = (std::uint64_t(page->generation) << 32) | page->page_slot;
-            const auto instance_index = reference.instance_index | (immutable ? 0x80000000u : 0u);
-            caster.skin = hero;
-            caster.grass = source.mesh == RenderMesh::Grass;
-            caster.wind = render_data::HasEnvironmentWind(source.mesh, source.environment_variant);
-            auto *base = immutable ? &static_draws.shadow_bases[ref_index] : nullptr;
-            if (hero && qualified_surface)
-            {
-                const auto sphere = ShadowSurfaceCasterSphere(*qualified_surface, caster.packed_half_extents);
-                if (!sphere)
-                    return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Qualified skin shadow radius is unbounded.");
-                caster.current_bounds = {sphere->x, sphere->y, sphere->z, sphere->w};
-            }
-            else if (base && base->valid && base->geometry_revision == cut_revision)
-            {
-                caster.current_bounds = base->sphere;
-            }
-            else
-            {
-                const auto &sphere = page->metadata.bounds.sphere;
-                const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y, sz = sphere[2] * source.scale.z;
-                const auto center = instance ? instance->position : DirectX::XMFLOAT4{
-                    source.position.x, source.position.y + (environment ? 0.0f : source.scale.y * 0.5f), source.position.z, 0};
-                const float radius = sphere[3] * std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
-                if (hero && instance)
-                    caster.current_bounds = {center.x, center.y, center.z, std::max(center.w, std::sqrt(sx*sx + sy*sy + sz*sz) + radius)};
-                else
-                {
-                    const auto yaw = instance ? instance->yaw : source.yaw;
-                    const float sine = std::sin(yaw), cosine = std::cos(yaw);
-                    caster.current_bounds = {center.x + cosine * sx + sine * sz, center.y + sy,
-                        center.z - sine * sx + cosine * sz, radius};
-                    if (base) *base = {caster.current_bounds, cut_revision, true};
-                }
-            }
-            if (caster.wind) caster.current_bounds.w += grass_visibility_radius;
-            caster.current_revisions = immutable ? source.revisions
-                : impl_->dynamic_scene_slots.Revisions(reference.instance_index);
-            caster.current_cut_revision = cut_revision;
-            caster.instance_index = instance_index;
-            caster.instance_generation = reference.instance_generation;
-            caster.source_ref = ref_index;
-            caster.geometry_record = pass >> 2;
-            caster.draw_group = draw_group;
-            caster.immutable_source = immutable;
-            Impl::ShadowCasterRecord *current{};
-            if(immutable)
-            {
-                if(!static_indices.emplace(key,static_shadow_batch->records.size()).second) return Result::Success();
-                static_shadow_batch->keys.push_back(key);
-            }
-            else
-            {
-                current=&current_shadow_casters.try_emplace(key).first->second;
-                const bool inserted=MarkShadowCasterPrepared(current->prepared_epoch,caster_preparation_epoch);
-                if(!inserted) return Result::Success();
-                ++prepared_casters;
-            }
-            if (!new_session && previous)
-            {
-                if(!immutable) ++matched_previous_casters;
-                const auto &old = previous->caster;
-                caster.previous_bounds = old.current_bounds;
-                caster.previous_revisions = old.current_revisions;
-                caster.previous_cut_revision = old.current_cut_revision;
-                caster.previous_generation = old.instance_generation;
-                caster.previous_present = true;
-                caster.previous_immutable_source = old.immutable_source;
-                caster.previous_skin = old.skin;
-            }
-            note_shadow_material(bindings[draw_group], environment, ordinal);
-            if (environment && !caster.grass)
-            {
-                if (immutable) static_shadow_batch->opacity_materials[ordinal] = true;
-                else shadow_opacity_materials[ordinal] = true;
-            }
-            if(immutable)
-            {
-                static_shadow_batch->records.push_back(caster);
-            }
-            else { current->caster=caster; casters.push_back(caster); }
-            return Result::Success();
-        };
-        const auto prepare_static_surfaces = [&]() -> Result {
-            static_shadow_batch->surface_receivers.clear();
-            static_shadow_batch->receivers.clear();
-            static_shadow_batch->surface_aggregate.reset();
-            if (static_scene && impl_->static_gpu_scene)
-                for (std::size_t index = 0; index < static_leaf_ref_count; ++index)
-                    if (auto added = append_surface(static_scene->instances[static_draw_refs[index].instance_index],
-                            nullptr, SIZE_MAX, static_shadow_batch->surface_receivers,
-                            static_shadow_batch->receivers); !added) return added;
-            for (std::size_t index = 0; index < hlod_static_instances.size(); ++index)
-                if (auto added = append_surface(hlod_static_instances[index], nullptr, SIZE_MAX,
-                        static_shadow_batch->surface_receivers, static_shadow_batch->receivers,
-                        &impl_->hlod_runtime->scene->Value().proxies.at(index).bounds); !added)
-                    return added;
-            for (const auto &surface : static_shadow_batch->surface_receivers)
-            {
-                auto &aggregate = static_shadow_batch->surface_aggregate;
-                if (!aggregate) aggregate = surface;
-                else
-                {
-                    aggregate->minimum.x = std::min(aggregate->minimum.x, surface.minimum.x);
-                    aggregate->minimum.y = std::min(aggregate->minimum.y, surface.minimum.y);
-                    aggregate->minimum.z = std::min(aggregate->minimum.z, surface.minimum.z);
-                    aggregate->maximum.x = std::max(aggregate->maximum.x, surface.maximum.x);
-                    aggregate->maximum.y = std::max(aggregate->maximum.y, surface.maximum.y);
-                    aggregate->maximum.z = std::max(aggregate->maximum.z, surface.maximum.z);
-                }
-            }
-            return Result::Success();
-        };
+        shadow_group_templates.back() = {impl_->shadow_pipeline.Get(),
+            impl_->GeometryUsesMesh(impl_->shadow_pipeline.Get(), impl_->procedural_geometry, 1)
+                ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
+        const ShadowCasterGeometryInputs caster_geometry{
+            .pages = bucket_pages, .group_templates = shadow_group_templates,
+            .static_passes = static_geometry_passes, .dynamic_passes = dynamic_geometry_passes,
+            .ground_pass = ground_geometry_passes[1], .dynamic_terrain_pass = dynamic_terrain_geometry_passes[1],
+            .procedural_pass = procedural_geometry_passes[1], .procedural = impl_->procedural_geometry,
+            .material_parameter_bases = impl_->material_parameter_bases};
+        const ShadowSurfaceInputs shadow_surfaces{
+            .environment_bounds = environment_surface_bounds, .material_domains = impl_->geometry_material_domains,
+            .archer_palettes = archer_palettes, .prepared_archer_palettes = impl_->prepared_archer_palettes,
+            .archer_bounds = impl_->archer_geometry.metadata.bounds, .archer_bone_count = impl_->archer_bone_count,
+            .monster_assets = impl_->monster_assets, .dynamic_skin = dynamic_skin,
+            .ordered_monster_lods = ordered_monster_lods,
+            .projectile_bounds = impl_->gel_projectile_geometry.metadata.bounds,
+            .procedural_bounds = impl_->procedural_geometry.metadata.bounds,
+            .wind_radius = grass_contact.visibility_radius};
+        const auto static_instances = static_scene ? std::span<const RenderInstance>(static_scene->instances)
+            : std::span<const RenderInstance>{};
+        const auto static_leaf_refs = std::span<const GpuStaticDrawRef>(static_draw_refs).first(static_leaf_ref_count);
+        const StaticShadowSurfaceInputs static_surfaces{
+            .surfaces = shadow_surfaces, .instances = static_instances, .leaf_refs = static_leaf_refs,
+            .hlod_instances = hlod_static_instances,
+            .hlod_proxies = hlod_static_instances.empty() ? nullptr : &impl_->hlod_runtime->scene->Value().proxies};
+        std::vector<VirtualShadowCaster> removed_static_casters;
         // Static groups form a stable prefix; fluctuating enemy families cannot renumber them.
         if(static_warm)
         {
@@ -4179,82 +4739,29 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         else if (static_rebind)
         {
-            // Rebind the retained membership to current geometry and pipelines.
             // Native allocation changes do not change the receiver enclosure.
             if (!static_same_receiver_bounds)
-                if (auto prepared = prepare_static_surfaces(); !prepared) return prepared;
-            for (auto &caster : static_shadow_batch->records)
-            {
-                const auto &reference = static_draw_refs[caster.source_ref];
-                const auto &source = static_scene->instances[reference.instance_index];
-                const bool environment = is_environment_mesh(source.mesh);
-                const auto bucket = environment
-                    ? render_data::EnvironmentShadowPage(static_cast<UINT>(environment_mesh_index(source))) : UINT32_MAX;
-                const auto *page = environment ? bucket_pages[bucket] : &impl_->procedural_geometry;
-                const auto pass = environment ? static_geometry_passes[bucket][1] : ground_geometry_passes[1];
-                if (!page || pass == 0)
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                        "Virtual caster has no complete geometry record.");
-                const auto cut_revision = (std::uint64_t(page->generation) << 32) | page->page_slot;
-                const auto shape = environment ? bucket / 3 : Impl::StaticShadowCasterBatch::kGeometryCount - 1;
-                auto &base = static_draws.shadow_bases[caster.source_ref];
-                if (!base.valid || base.geometry_revision != cut_revision ||
-                    previous_static_batch->caster_spheres[shape] != static_shadow_batch->caster_spheres[shape])
-                {
-                    const auto &sphere = page->metadata.bounds.sphere;
-                    const float sx = sphere[0] * source.scale.x, sy = sphere[1] * source.scale.y;
-                    const float sz = sphere[2] * source.scale.z;
-                    const float sine = std::sin(source.yaw), cosine = std::cos(source.yaw);
-                    const float maximum_scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
-                    base = {{source.position.x + cosine * sx + sine * sz,
-                        source.position.y + (environment ? 0.0f : source.scale.y * 0.5f) + sy,
-                        source.position.z - sine * sx + cosine * sz, sphere[3] * maximum_scale}, cut_revision, true};
-                }
-                caster.current_bounds = base.sphere;
-                if (caster.wind) caster.current_bounds.w += grass_visibility_radius;
-                caster.current_cut_revision = cut_revision;
-                const bool terrain = source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch;
-                const UINT ordinal = environment ? render_data::EnvironmentGeometryMaterialOrdinal(bucket / 3)
-                    : terrain ? kTerrainMaterialOrdinal : UINT32_MAX;
-                const UINT material = ordinal < kAuthoredMaterialNames.size()
-                    ? (impl_->material_parameter_bases[ordinal] << 1) | 1u : kDefaultSceneDrawMaterial | 1u;
-                const auto binding_key = (std::uint64_t(material) << 32) | 0x80000000u | page->page_slot;
-                const auto binding_slot = ShadowCasterGroupSelector(bucket, kGpuVisibilityBucketCount, terrain);
-                caster.draw_group = ResolveShadowCasterGroup(
-                    shadow_group_indices[1][binding_slot], groups, binding_key, [&] {
-                        auto *pipeline = environment ? environment_pipeline(bucket, true) : impl_->shadow_pipeline.Get();
-                        groups.push_back({binding_key, impl_->GeometryUsesMesh(pipeline, *page, 1)
-                            ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed,
-                            page->index_count, 0, 0, page->meshlet_count});
-                        bindings.push_back({page, pipeline, material, true});
-                    });
-                note_shadow_material(bindings[caster.draw_group], environment, ordinal);
-                caster.geometry_record = pass >> 2;
-                caster.current_revisions.material = source.revisions.material;
-            }
-            for (std::size_t i = 0; i < bindings.size(); ++i)
-                static_shadow_batch->bindings.push_back({bindings[i].page, bindings[i].pipeline, bindings[i].material,
-                    groups[i].frontend, groups[i].binding_key, bindings[i].source_material});
+                if (auto prepared = CollectStaticShadowSurfaces(static_surfaces, *static_shadow_batch); !prepared) return prepared;
+            if (auto rebound = RebindStaticShadowCasters({.geometry = caster_geometry, .instances = static_instances,
+                    .refs = static_draw_refs, .previous = *previous_static_batch,
+                    .wind_radius = grass_contact.visibility_radius},
+                    static_draws.shadow_bases, shadow_groups, *static_shadow_batch); !rebound) return rebound;
         }
         else
         {
-            if (auto prepared = prepare_static_surfaces(); !prepared) return prepared;
-            if(static_scene && impl_->static_gpu_scene)
-                for(std::size_t index=0;index<static_leaf_ref_count;++index)
-                {
-                    if(auto added=append_caster(static_scene->instances[static_draw_refs[index].instance_index],
-                        static_draw_refs[index],static_cast<UINT>(index),true,nullptr);!added) return added;
-                }
-            for(std::size_t i=0;i<bindings.size();++i)
-                static_shadow_batch->bindings.push_back({bindings[i].page,bindings[i].pipeline,bindings[i].material,
-                    groups[i].frontend,groups[i].binding_key,bindings[i].source_material});
-            if(!new_session && previous_static_batch)
-                for(std::size_t i=0;i<previous_static_batch->keys.size();++i)
-                    if(!static_indices.contains(previous_static_batch->keys[i])) removed_static_indices.push_back(i);
-
+            if (auto prepared = CollectStaticShadowSurfaces(static_surfaces, *static_shadow_batch); !prepared) return prepared;
+            if (auto collected = CollectStaticShadowCasters({.geometry = caster_geometry, .instances = static_instances,
+                    .leaf_refs = static_leaf_refs, .keys = static_draws.shadow_keys,
+                    .previous = new_session ? nullptr : previous_static_batch.get(),
+                    .wind_radius = grass_contact.visibility_radius},
+                    static_draws.shadow_bases, shadow_groups, *static_shadow_batch, removed_static_casters); !collected)
+                return collected;
         }
         if (!static_warm)
         {
+            for (std::size_t i = 0; i < bindings.size(); ++i)
+                static_shadow_batch->bindings.push_back({bindings[i].page, bindings[i].pipeline, bindings[i].material,
+                    groups[i].frontend, groups[i].binding_key, bindings[i].source_material});
             auto &sway_casters = static_shadow_batch->sway_casters;
             sway_casters.clear();
             for (std::size_t index = 0; index < static_shadow_batch->records.size(); ++index)
@@ -4270,458 +4777,99 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto &last = owned_view.shadow_sway;
             const float mx = center.x - last.x, mz = center.z - last.y;
             const bool moved = mx * mx + mz * mz >= 1.0f || last.z != cover_radius || last.w != grass_radius;
-            inputs.sway = moved ? DirectX::XMFLOAT4{center.x, center.z, cover_radius, grass_radius} : last;
+            virtual_shadow_inputs.sway = moved ? DirectX::XMFLOAT4{center.x, center.z, cover_radius, grass_radius} : last;
             if (moved || !static_warm)
             {
-                PrepareShadowSway(static_shadow_batch->sway_casters, last, inputs.sway,
+                PrepareShadowSway(static_shadow_batch->sway_casters, last, virtual_shadow_inputs.sway,
                     owned_view.swaying_casters, owned_view.scratch_sway_changes);
-                inputs.sway_changed = owned_view.scratch_sway_changes;
+                virtual_shadow_inputs.sway_changed = owned_view.scratch_sway_changes;
             }
-            inputs.swaying = owned_view.swaying_casters;
+            virtual_shadow_inputs.swaying = owned_view.swaying_casters;
         }
         receivers.insert(receivers.end(), static_shadow_batch->receivers.begin(), static_shadow_batch->receivers.end());
         shadow_opacity_materials |= static_shadow_batch->opacity_materials;
         dynamic_surface_receivers.reserve(dynamic_draw_refs.size());
-        for (std::size_t index = 0; index < dynamic_draw_refs.size(); ++index)
-        {
-            if (dynamic_cooked_skin_bounds[index] && !dynamic_skin_needed[index])
-                continue;
-            const auto surface_begin=dynamic_surface_receivers.size();
-            if(auto added=append_surface(render_instances[index],&persistent_instances[dynamic_draw_refs[index].instance_index],
-                index,dynamic_surface_receivers,receivers);!added)return added;
-            const auto *qualified_surface=dynamic_surface_receivers.size()>surface_begin?&dynamic_surface_receivers.back():nullptr;
-            if (auto added = append_caster(render_instances[index], dynamic_draw_refs[index], static_cast<UINT>(index),
-                    false, &persistent_instances[dynamic_draw_refs[index].instance_index],qualified_surface); !added) return added;
-        }
-        PruneShadowCasterStorage(current_shadow_casters, caster_preparation_epoch, prepared_casters);
-        assert(current_shadow_casters.size() == prepared_casters);
-        // Unique current keys matching every previous key prove that no caster was removed.
-        if (!new_session && matched_previous_casters != owned_view.previous_shadow_casters.size())
-        {
-            std::vector<const Impl::ShadowCasterMap::value_type *> removed_casters;
-            for (const auto &entry : owned_view.previous_shadow_casters)
-                if (!current_shadow_casters.contains(entry.first)) removed_casters.push_back(&entry);
-            // Keep the former ordered-map order when removed casters invalidate cached pages.
-            std::ranges::sort(removed_casters, {}, [](const auto *entry) { return entry->first; });
-            for (const auto *entry : removed_casters)
-            {
-                const auto &old = entry->second.caster;
-                auto removed = old;
-                removed.present = false;
-                removed.previous_present = true;
-                removed.previous_bounds = old.current_bounds;
-                removed.previous_revisions = old.current_revisions;
-                removed.previous_cut_revision = old.current_cut_revision;
-                removed.previous_generation = old.instance_generation;
-                removed.previous_immutable_source = old.immutable_source;
-                removed.previous_skin = old.skin;
-                casters.push_back(removed);
-            }
-        }
-        std::ranges::sort(removed_static_indices,{},[&](std::size_t index) { return previous_static_batch->keys[index]; });
-        for(const auto index:removed_static_indices)
-        {
-            auto removed=previous_static_batch->records[index];
-            AdvanceShadowCasterHistory(removed); removed.present=false;
-            casters.push_back(removed);
-        }
-        inputs.view_id = view_input.id;
-        inputs.surface_receivers={static_shadow_batch->surface_receivers,dynamic_surface_receivers,
+        if (auto collected = CollectDynamicShadowCasters({.geometry = caster_geometry, .surfaces = shadow_surfaces,
+                .instances = render_instances, .refs = dynamic_draw_refs, .scene_instances = persistent_instances,
+                .scene_slots = impl_->dynamic_scene_slots, .previous = owned_view.previous_shadow_casters,
+                .preparation_epoch = caster_preparation_epoch, .new_session = new_session},
+                shadow_groups, {.current = current_shadow_casters, .casters = casters,
+                .surface_receivers = dynamic_surface_receivers, .receivers = receivers,
+                .opacity_materials = shadow_opacity_materials}); !collected)
+            return collected;
+        casters.insert(casters.end(), removed_static_casters.begin(), removed_static_casters.end());
+        virtual_shadow_inputs.view_id = view_input.id;
+        virtual_shadow_inputs.surface_receivers={static_shadow_batch->surface_receivers,dynamic_surface_receivers,
             static_shadow_batch->surface_aggregate?std::span<const ShadowSurfaceReceiver>(&*static_shadow_batch->surface_aggregate,1):
                 std::span<const ShadowSurfaceReceiver>{}};
-        if (primary_sun) inputs.light = *primary_sun;
-        inputs.view_origin = lod_eye;
-        inputs.inverse_view_projection = camera_relative_inverse_view_projection;
-        inputs.coverage_extents = VirtualShadowClipmapExtents(shadow_distance, far_plane);
-        inputs.depth_span = inputs.coverage_extents.back() * 2;
-        inputs.render_active = owned_view.state.render_active;
-        inputs.frame_slot = frame_slot;
-        inputs.rendered_frame_id = owned_view.frame_number;
-        inputs.completed = impl_->graph_queue_executor.Completed();
-        inputs.casters = ShadowCasterRange{static_shadow_batch->records,casters};
-        inputs.stable_caster_revision=static_shadow_batch->revision;
-        inputs.stable_draw_group_count=static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
-        inputs.receivers = receivers; inputs.draw_groups = groups;
+        if (primary_sun) virtual_shadow_inputs.light = *primary_sun;
+        virtual_shadow_inputs.view_origin = lod_eye;
+        virtual_shadow_inputs.inverse_view_projection = camera_relative_inverse_view_projection;
+        virtual_shadow_inputs.coverage_extents = VirtualShadowClipmapExtents(shadow_distance, far_plane);
+        virtual_shadow_inputs.depth_span = virtual_shadow_inputs.coverage_extents.back() * 2;
+        virtual_shadow_inputs.render_active = owned_view.state.render_active;
+        virtual_shadow_inputs.frame_slot = frame_slot;
+        virtual_shadow_inputs.rendered_frame_id = owned_view.frame_number;
+        virtual_shadow_inputs.completed = impl_->graph_queue_executor.Completed();
+        virtual_shadow_inputs.casters = ShadowCasterRange{static_shadow_batch->records,casters};
+        virtual_shadow_inputs.stable_caster_revision=static_shadow_batch->revision;
+        virtual_shadow_inputs.stable_draw_group_count=static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
+        virtual_shadow_inputs.receivers = receivers; virtual_shadow_inputs.draw_groups = groups;
         if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0)
         {
-            if (auto prepared = owned_view.virtual_shadows.PrepareFrame(inputs, shadow_plan); !prepared) return prepared;
+            if (auto prepared = owned_view.virtual_shadows.PrepareFrame(virtual_shadow_inputs, shadow_plan); !prepared) return prepared;
             csm_required = false;
         }
     }
     if (csm_required) prepare_cascades();
-    const UINT active_view_mask = csm_required ? 15u : 1u;
-    const UINT active_view_count = csm_required ? kGpuVisibilityViewCount : 1u;
+    cpu_timings.scene_shadow_prepare_us = stage_clock.Lap(scene_substage_start);
+    StreamingDemandViews demand_views;
+    if (auto built = BuildStreamingDemandViews(*constants, view * projection, lod_view,
+            csm_required ? kGpuVisibilityViewCount : 1u, demand_views); !built) return built;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    frame.visibility_active_views = active_view_count;
+    frame.visibility_active_views = demand_views.count;
 #endif
-    record_scene_substage(cpu_timings.scene_shadow_prepare_us);
-    // Software streaming demand is independent of GPU draw compaction. Merge
-    // camera and cascade error before requesting a family's finer resident page.
-    std::array<std::array<DirectX::XMFLOAT4, 6>, 4> demand_planes{};
-    const auto make_demand_planes = [&](std::size_t index, DirectX::CXMMATRIX matrix) {
-        const auto columns = DirectX::XMMatrixTranspose(matrix);
-        const DirectX::XMVECTOR planes[]{
-            DirectX::XMVectorAdd(columns.r[3], columns.r[0]),
-            DirectX::XMVectorSubtract(columns.r[3], columns.r[0]),
-            DirectX::XMVectorAdd(columns.r[3], columns.r[1]),
-            DirectX::XMVectorSubtract(columns.r[3], columns.r[1]),
-            columns.r[2], DirectX::XMVectorSubtract(columns.r[3], columns.r[2])};
-        for (std::size_t plane = 0; plane < 6; ++plane)
-            DirectX::XMStoreFloat4(&demand_planes[index][plane],
-                                  DirectX::XMPlaneNormalize(planes[plane]));
-        // Reverse-Z near plane: directional caster demand extends toward the light.
-        if (index != 0) demand_planes[index][5] = {0, 0, 0, 1};
-    };
-    make_demand_planes(0, view * projection);
-    for (std::size_t cascade = 0; cascade + 1 < active_view_count; ++cascade)
-        make_demand_planes(cascade + 1, DirectX::XMMatrixTranspose(
-            DirectX::XMLoadFloat4x4(&constants->shadow_view_projection[cascade])));
-    std::array<GeometryDemandView, 4> demand_views{};
-    for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-        demand_views[consumer] = PrepareGeometryDemandView(demand_planes[consumer], lod_view.m,
-            constants->lod_projection.x, constants->lod_options.z);
-    std::array<std::array<float, 4>, 6> demand_plane_lengths{};
-    for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-        for (std::size_t plane = 0; plane < 6; ++plane)
-        {
-            const auto &p = demand_planes[consumer][plane];
-            const float length = std::sqrt((p.x * p.x + p.y * p.y) + p.z * p.z);
-            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
-                !std::isfinite(p.w) || !std::isfinite(length))
-                return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                    "Cluster refinement requires finite active frustum planes.");
-            demand_plane_lengths[plane][consumer] = length;
-        }
-    for (std::size_t ordinal = 0; ordinal < cluster_inputs.size(); ++ordinal)
     {
-        auto &cut = cluster_inputs[ordinal].constants;
-        cut.camera_origin_near = {constants->camera_time.x, constants->camera_time.y,
-            constants->camera_time.z, constants->lod_options.z};
-        cut.view_right = {constants->lod_view_right.x, constants->lod_view_right.y, constants->lod_view_right.z, 0};
-        cut.view_up = {constants->lod_view_up.x, constants->lod_view_up.y, constants->lod_view_up.z, 0};
-        cut.view_forward = {constants->lod_view_forward.x, constants->lod_view_forward.y,
-            constants->lod_view_forward.z, 0};
-        cut.projection_scale = {constants->lod_projection.x, constants->lod_projection.y,
-            constants->lod_projection.z, constants->lod_projection.w};
-        cut.error_tolerance.fill(constants->lod_options.x);
-        cut.geometry_frontend_flags = impl_->mesh_shader_enabled ? render_data::kGeometryMeshEligible : 0u;
-        cut.material_word = (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)] << 1u) | 1u;
-        for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-            for (std::size_t plane = 0; plane < 6; ++plane)
-            {
-                const auto &p = demand_planes[consumer][plane];
-                cut.frustum_planes[consumer][plane] = {p.x, p.y, p.z, p.w};
-                cut.frustum_plane_lengths[plane][consumer] = demand_plane_lengths[plane][consumer];
-            }
+        auto *hlod_view = impl_->ActiveHlodView();
+        WriteClusterDemandViews(demand_views, *constants, impl_->material_parameter_bases,
+            impl_->mesh_shader_enabled, cluster_inputs,
+            hlod_view && hlod_view->frames[frame_slot].enabled
+                ? std::span<GpuHlodView>(hlod_view->frames[frame_slot].views) : std::span<GpuHlodView>{});
     }
-    if (auto *hlod_view = impl_->ActiveHlodView(); hlod_view && hlod_view->frames[frame_slot].enabled)
-    {
-        auto &hlod_views = hlod_view->frames[frame_slot].views;
-        for (std::size_t index = 0; index < active_view_count; ++index)
-        {
-            auto &hlod_constants = hlod_views[index];
-            hlod_constants.origin_near = {constants->camera_time.x, constants->camera_time.y,
-                constants->camera_time.z, constants->lod_options.z};
-            hlod_constants.forward = constants->lod_view_forward;
-            for (std::size_t plane = 0; plane < 6; ++plane)
-                hlod_constants.frustum_planes[plane] = demand_planes[index][plane];
-            const float projection_scale = index == 0 ? constants->lod_projection.x
-                : index == 1 ? constants->lod_projection.y : index == 2 ? constants->lod_projection.z : constants->lod_projection.w;
-            hlod_constants.error_policy = {projection_scale, constants->lod_options.x, 0.15f, index == 0 ? 0.0f : 1.0f};
-        }
-    }
-    for (auto &input : cluster_inputs) input.constants.active_view_mask = active_view_mask;
     if (auto prepared = impl_->PrepareClusterFrame(owned_view, frame_slot, *constants, cluster_inputs); !prepared) return prepared;
-    record_scene_substage(cpu_timings.scene_cluster_prepare_us);
-    std::array<float, kEnvironmentMaterialNames.size()> geometry_demand{};
-    const float shadow_demand_projection[]{constants->lod_projection.y,
-        constants->lod_projection.z, constants->lod_projection.w};
-    const auto accumulate_geometry_demand_values = [&](std::size_t ordinal, float center_x, float center_y,
-        float center_z, float scale, bool wind, float variant_radius, float coarse_error,
-        std::uint32_t consumers, std::uint32_t inside_consumers) {
-        const auto deformation = wind ? grass_visibility_radius : 0.0f;
-        const auto radius = variant_radius * scale + deformation;
-        const auto error = coarse_error * scale + 2.0f * deformation;
-        for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-        {
-            if ((consumers & (1u << consumer)) == 0) continue;
-            const float shadow_error = consumer == 0 ? 0.0f
-                : error * shadow_demand_projection[consumer - 1];
-            // A shadow view cannot raise the per-catalog maximum after a
-            // larger visible instance/view has already supplied its demand.
-            if (consumer != 0 && shadow_error <= geometry_demand[ordinal]) continue;
-            bool visible = true;
-            if ((inside_consumers & (1u << consumer)) == 0)
-                for (const auto &plane : demand_planes[consumer])
-                    visible = visible && center_x * plane.x + center_y * plane.y +
-                        center_z * plane.z + plane.w >= -radius;
-            if (!visible) continue;
-            float projected_error{};
-            if (consumer == 0)
-            {
-                DirectX::XMFLOAT3 view_center{};
-                DirectX::XMStoreFloat3(&view_center, DirectX::XMVector3Transform(
-                    DirectX::XMVectorSet(center_x, center_y, center_z, 1), view));
-                const auto distance = view_center.z - radius - error;
-                if (distance <= constants->lod_options.z)
-                    projected_error = constants->lod_options.x * 2.0f;
-                else
-                {
-                    const auto safe_distance = std::max(distance, constants->lod_options.z);
-                    const auto rho = std::hypot(std::abs(view_center.x) + radius + error,
-                                                std::abs(view_center.y) + radius + error) / safe_distance;
-                    projected_error = error * constants->lod_projection.x *
-                        std::sqrt(1.0f + rho * rho) / safe_distance;
-                }
-            }
-            else
-            {
-                projected_error = shadow_error;
-            }
-            geometry_demand[ordinal] = std::max(geometry_demand[ordinal], projected_error);
-        }
-    };
-    bool preferred_textures_changed = !impl_->preferred_texture_initialized ||
-        impl_->preferred_texture_scene != static_scene ||
-        (static_scene && impl_->preferred_texture_foliage_density != static_draws.foliage_density);
-    if (preferred_textures_changed)
-    {
-        impl_->preferred_texture_scene = static_scene;
-        impl_->preferred_texture_foliage_density = static_draws.foliage_density;
-        impl_->preferred_texture_materials.fill(false);
-        impl_->preferred_texture_materials[kTerrainMaterialOrdinal] =
-            static_scene && static_draws.ground_range.second != 0;
-        if (static_scene)
-            for (std::size_t ordinal = 0; ordinal < impl_->preferred_texture_materials.size(); ++ordinal)
-                if (static_environment_ranges[ordinal * 3].second != 0)
-                    impl_->preferred_texture_materials[render_data::EnvironmentGeometryMaterialOrdinal(ordinal)] = true;
-        impl_->preferred_texture_initialized = true;
-    }
-    const auto accumulate_dynamic_geometry_demand = [&](const auto &source, std::uint32_t consumers,
-                                                        std::uint32_t inside_consumers) {
-        if ((source.mesh == RenderMesh::Ground || source.mesh == RenderMesh::DirtPatch) &&
-            !impl_->preferred_texture_materials[kTerrainMaterialOrdinal])
-        {
-            impl_->preferred_texture_materials[kTerrainMaterialOrdinal] = true;
-            preferred_textures_changed = true;
-        }
-        if (!is_environment_mesh(source.mesh)) return;
-        const auto ordinal = environment_mesh_index(source);
-        const auto material = render_data::EnvironmentGeometryMaterialOrdinal(ordinal);
-        if (!impl_->preferred_texture_materials[material])
-        {
-            impl_->preferred_texture_materials[material] = true;
-            preferred_textures_changed = true;
-        }
-        const auto scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y),
-                                     std::abs(source.scale.z)});
-        accumulate_geometry_demand_values(ordinal, source.position.x, source.position.y,
-            source.position.z, scale,
-            render_data::HasEnvironmentWind(source.mesh, source.environment_variant),
-            impl_->environment_variant_radii[ordinal],
-            impl_->environment_meshes[ordinal * 3 + 1].metadata.geometric_error,
-            consumers, inside_consumers);
-    };
-    const auto all_demand_consumers = (1u << active_view_count) - 1u;
-    for (const auto &source : render_instances) accumulate_dynamic_geometry_demand(source, all_demand_consumers, 0);
-    if (preferred_textures_changed)
-    {
-        std::vector<TextureStreamId> preferred_ids;
-        const auto append_material = [&](std::uint32_t material) {
-            for (std::uint32_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)
-            {
-                const auto id = impl_->material_texture_stream_ids[material * render_data::kMaterialTextureSlots + slot];
-                if (id) preferred_ids.push_back(id);
-            }
-        };
-        for (std::size_t material = 0; material < impl_->preferred_texture_materials.size(); ++material)
-            if (impl_->preferred_texture_materials[material]) append_material(static_cast<std::uint32_t>(material));
-        if (auto updated = impl_->texture_streaming.SetPreferredWorkingSet(preferred_ids); !updated)
-        {
-            impl_->preferred_texture_initialized = false;
-            return updated;
-        }
-    }
-    if (static_scene)
-        for (std::size_t ordinal = 0; ordinal < cluster_active.size(); ++ordinal)
-        {
-            if (cluster_active[ordinal]) continue;
-            const auto variant_radius = impl_->environment_variant_radii[ordinal];
-            const auto coarse_error = impl_->environment_meshes[ordinal * 3 + 1].metadata.geometric_error;
-            for (const auto &cell : static_draws.geometry_demand_cells[ordinal])
-            {
-                const float deformation = cell.any_wind ? grass_visibility_radius : 0.0f;
-                const float radius = variant_radius * cell.max_scale + deformation;
-                const float error = coarse_error * cell.max_scale + 2.0f * deformation;
-                std::uint32_t consumers{}, inside_consumers{};
-                for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-                {
-                    const double upper = consumer == 0
-                        ? GeometryDemandCellErrorUpperBound(cell, radius, error, demand_views[consumer])
-                        : error * shadow_demand_projection[consumer - 1];
-                    if (upper <= geometry_demand[ordinal]) continue;
-                    const auto visibility = ClassifyGeometryDemandCell(cell, radius, demand_views[consumer]);
-                    if (visibility == GeometryDemandCellVisibility::Outside) continue;
-                    consumers |= 1u << consumer;
-                    if (visibility == GeometryDemandCellVisibility::Inside) inside_consumers |= 1u << consumer;
-                }
-                if (!consumers) continue;
-                // Cells only prune work; the original float calculation still chooses the exact priority.
-                for (const auto &point : cell.points)
-                    accumulate_geometry_demand_values(ordinal, point.position[0], point.position[1],
-                        point.position[2], point.scale, point.wind,
-                        variant_radius, coarse_error, consumers, inside_consumers);
-            }
-        }
-    std::array<bool, kEnvironmentMaterialNames.size()> virtual_shadow_page_demand{};
-    if (static_scene && primary_sun && !csm_required)
-        for (std::uint32_t ordinal = 0; ordinal < geometry_demand.size(); ++ordinal)
-        {
-            if (render_data::EnvironmentShadowPage(ordinal) != ordinal * 3u ||
-                static_environment_ranges[ordinal * 3u].second == 0) continue;
-            virtual_shadow_page_demand[ordinal] = true;
-            const auto coarse_error = impl_->environment_meshes[ordinal * 3 + 1].metadata.geometric_error;
-            for (const auto &cell : static_draws.geometry_demand_cells[ordinal])
-                geometry_demand[ordinal] = std::max(geometry_demand[ordinal],
-                    (coarse_error * cell.max_scale + (cell.any_wind ? 2.0f * grass_visibility_radius : 0.0f)) *
-                        shadow_demand_projection[0]);
-        }
-    for (std::uint32_t ordinal = 0; ordinal < geometry_demand.size(); ++ordinal)
-        if (geometry_demand[ordinal] > constants->lod_options.x || virtual_shadow_page_demand[ordinal])
+    cpu_timings.scene_cluster_prepare_us = stage_clock.Lap(scene_substage_start);
+    const StaticStreamingSource static_source{
+        .instances = static_scene ? static_scene->instances : std::span<const RenderInstance>{},
+        .cells = static_draws.geometry_demand_cells, .environment_ranges = static_draws.ranges,
+        .foliage_density = static_draws.foliage_density, .ground_present = static_draws.ground_range.second != 0};
+    if (auto updated = UpdatePreferredTextures(impl_->preferred_textures, static_scene, static_source, render_instances,
+            impl_->material_texture_stream_ids, impl_->texture_streaming); !updated) return updated;
+    const auto geometry_demand = AccumulateEnvironmentGeometryDemand({
+        .views = demand_views, .constants = *constants, .camera_view = lod_view, .instances = render_instances,
+        .static_source = static_source, .cluster_active = cluster_active,
+        .variant_radii = impl_->environment_variant_radii, .meshes = impl_->environment_meshes,
+        .wind_radius = grass_contact.visibility_radius, .virtual_shadow_pages = primary_sun && !csm_required});
+    for (std::uint32_t ordinal = 0; ordinal < geometry_demand.error.size(); ++ordinal)
+        if (geometry_demand.error[ordinal] > constants->lod_options.x || geometry_demand.shadow_page[ordinal])
             if (auto requested = impl_->DemandEnvironmentGeometry(ordinal,
                     HsEncodeStreamingPriority(HS_STREAMING_PRIORITY_REFINEMENT,
-                        geometry_demand[ordinal] / constants->lod_options.x));
+                        geometry_demand.error[ordinal] / constants->lod_options.x));
                 !requested) return requested;
-    record_scene_substage(cpu_timings.scene_geometry_demand_us);
-    const auto material_needs_demand = [&](std::uint32_t material) {
-        for (std::uint32_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)
-            if (impl_->texture_streaming.NeedsCpuDemand(
-                    impl_->material_texture_stream_ids[material * render_data::kMaterialTextureSlots + slot])) return true;
-        return false;
-    };
-    const bool terrain_needs_demand = material_needs_demand(kTerrainMaterialOrdinal);
-    // Bound the minor ground-space pixel footprint through the unjittered view.
-    float terrain_footprint = std::numeric_limits<float>::infinity();
-    if (terrain_needs_demand && !impl_->config.grid_floor_probe && impl_->environment_textures[0].resource)
-    {
-        const auto inverse = DirectX::XMLoadFloat4x4(&constants->inverse_unjittered_view_projection);
-        const float camera_height = static_cast<float>(view_input.camera.position.y);
-        const auto ground_point = [&](float u, float v, DirectX::XMFLOAT3 &point) {
-            const auto near_point = DirectX::XMVector3TransformCoord(
-                DirectX::XMVectorSet(u * 2 - 1, 1 - v * 2, 1, 1), inverse);
-            DirectX::XMFLOAT3 direction{};
-            DirectX::XMStoreFloat3(&direction, DirectX::XMVectorSubtract(near_point, eye));
-            if (direction.y >= 0.0f || camera_height <= 0.0f) return false;
-            const auto scale = -camera_height / direction.y;
-            point = {direction.x * scale, 0, direction.z * scale};
-            return std::isfinite(point.x) && std::isfinite(point.z) &&
-                   std::hypot(point.x, point.z) <= 500.0f;
-        };
-        for (const auto v : {0.1f, 0.5f, 0.9f})
-            for (const auto u : {0.1f, 0.5f, 0.9f})
-            {
-                DirectX::XMFLOAT3 p{}, dx{}, dy{};
-                if (!ground_point(u, v, p) || !ground_point(u + 1.0f / owned_view.render_width, v, dx) ||
-                    !ground_point(u, v + 1.0f / owned_view.render_height, dy)) continue;
-                const auto footprint = ConservativeGroundTextureFootprint(
-                    double(dx.x)-p.x,double(dx.z)-p.z,double(dy.x)-p.x,double(dy.z)-p.z);
-                terrain_footprint = std::min(terrain_footprint, footprint);
-            }
-    }
-    const auto demand_material = [&](std::uint32_t material, std::uint32_t priority) {
-        for (std::uint32_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)
-        {
-            const auto id = impl_->material_texture_stream_ids[material * render_data::kMaterialTextureSlots + slot];
-            if (impl_->texture_streaming.NeedsCpuDemand(id))
-                impl_->texture_streaming.Demand(id, 0, priority, impl_->active_render_package_id);
-        }
-    };
-    std::array<bool, kEnvironmentMaterialNames.size()> environment_material_requested{};
-    for (std::size_t material = 0; material < environment_material_requested.size(); ++material)
-        environment_material_requested[material] = !material_needs_demand(
-            render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(material)));
-    const auto demand_environment_material = [&](const RenderInstance &source, bool visible) {
-        if (!is_environment_mesh(source.mesh)) return;
-        const auto material = static_cast<std::uint32_t>(environment_mesh_index(source));
-        if (environment_material_requested[material]) return;
-        const auto radius = impl_->environment_variant_radii[material] *
-            std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)}) +
-            (render_data::HasEnvironmentWind(source.mesh, source.environment_variant) ? grass_visibility_radius : 0.0f);
-        for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-        {
-            if (visible) break;
-            bool in_view = true;
-            for (const auto &plane : demand_planes[consumer])
-                in_view = in_view && source.position.x * plane.x + source.position.y * plane.y +
-                    source.position.z * plane.z + plane.w >= -radius;
-            visible = visible || in_view;
-        }
-        if (!visible) return;
-        environment_material_requested[material] = true;
-        // Geometry has no authored UV density. Software conservatively requests
-        // the finest allowed mip for actual visible owners; raster hardware
-        // demand comes from real samples.
-        demand_material(render_data::EnvironmentGeometryMaterialOrdinal(material),
-            std::bit_cast<UINT>(std::max(geometry_demand[material], 1.0f)));
-    };
-    for (const auto &source : render_instances) demand_environment_material(source, false);
-    if (static_scene)
-    {
-        for (std::size_t ordinal = 0; ordinal < environment_material_requested.size(); ++ordinal)
-        {
-            for (const auto &cell : static_draws.geometry_demand_cells[ordinal])
-            {
-                if (environment_material_requested[ordinal]) break;
-                bool inside = false, partial = false;
-                const float radius = impl_->environment_variant_radii[ordinal] * cell.max_scale +
-                    (cell.any_wind ? grass_visibility_radius : 0.0f);
-                for (std::size_t consumer = 0; consumer < active_view_count; ++consumer)
-                {
-                    const auto visibility = ClassifyGeometryDemandCell(cell, radius, demand_views[consumer]);
-                    inside |= visibility == GeometryDemandCellVisibility::Inside;
-                    partial |= visibility == GeometryDemandCellVisibility::Partial;
-                    if (inside) break;
-                }
-                if (inside)
-                    demand_environment_material(static_scene->instances[cell.points.front().instance], true);
-                else if (partial)
-                    for (const auto &point : cell.points)
-                    {
-                        demand_environment_material(static_scene->instances[point.instance], false);
-                        if (environment_material_requested[ordinal]) break;
-                    }
-            }
-        }
-    }
-    // Shadow casters can be outside the active camera/CSM views. Their opacity
-    // textures still have real VSM/local-shadow consumers even with CSM disabled.
-    for (const auto &texture : impl_->shadow_opacity_textures)
-    {
-        if ((texture.materials & shadow_opacity_materials).none()) continue;
-        if (impl_->texture_streaming.NeedsCpuDemand(texture.id))
-            impl_->texture_streaming.Demand(texture.id, 0, std::bit_cast<UINT>(1.0f), impl_->active_render_package_id);
-    }
-    if (!impl_->config.grid_floor_probe && std::isfinite(terrain_footprint) && terrain_footprint>0.0f)
-    {
-        constexpr auto smallest_tile=*std::min_element(render_data::kTerrainSourceMetersPerTile.begin(),
-            render_data::kTerrainSourceMetersPerTile.end());
-        const auto priority=static_cast<float>(std::min(1.0/double(terrain_footprint),
-            double(std::numeric_limits<float>::max())));
-        for (std::uint32_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)
-        {
-            const auto id = impl_->material_texture_stream_ids[kTerrainMaterialOrdinal * render_data::kMaterialTextureSlots + slot];
-            if (!impl_->texture_streaming.NeedsCpuDemand(id)) continue;
-            const auto logical = impl_->texture_streaming.View(id).logical_description;
-            const auto rho = std::max(static_cast<float>(logical.width) * terrain_footprint / smallest_tile, 1.0f);
-            impl_->texture_streaming.Demand(id, static_cast<std::uint32_t>(std::floor(std::log2(rho))),
-                std::bit_cast<UINT>(priority), impl_->active_render_package_id);
-        }
-    }
-    else if (!impl_->config.grid_floor_probe && terrain_needs_demand &&
-             impl_->preferred_texture_materials[kTerrainMaterialOrdinal])
-        // Sparse probe rays can all miss a narrow visible ground strip.
-        // Without a measured footprint retain the conservative source demand.
-        demand_material(kTerrainMaterialOrdinal, std::bit_cast<UINT>(1.0f));
+    cpu_timings.scene_geometry_demand_us = stage_clock.Lap(scene_substage_start);
+    DirectX::XMFLOAT3 eye_position{};
+    DirectX::XMStoreFloat3(&eye_position, eye);
+    DemandMaterialTextures({
+        .views = demand_views, .geometry = geometry_demand, .constants = *constants, .instances = render_instances,
+        .static_source = static_source, .variant_radii = impl_->environment_variant_radii,
+        .material_texture_ids = impl_->material_texture_stream_ids,
+        .shadow_opacity_textures = impl_->shadow_opacity_textures,
+        .shadow_opacity_materials = shadow_opacity_materials, .eye = eye_position,
+        .render_width = owned_view.render_width, .render_height = owned_view.render_height,
+        .package = impl_->active_render_package_id, .wind_radius = grass_contact.visibility_radius,
+        .grid_floor_probe = impl_->config.grid_floor_probe,
+        .environment_textures_ready = impl_->environment_textures[0].resource != nullptr,
+        .terrain_preferred = impl_->preferred_textures.materials[kTerrainMaterialOrdinal]},
+        impl_->texture_streaming);
     impl_->DemandTerrainPages(canonical_frame.views, impl_->active_render_package_id);
     if (auto result = impl_->texture_streaming.Pump(impl_->active_render_package_id, completed_streaming,
             impl_->asset_io, impl_->streaming, impl_->residency); !result) return result;
@@ -4743,7 +4891,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (full_timing_capture)
         {
-            capture_clock_before();
+            CalibrateQueueClocks(impl_->graph_queue_executor, full_timing_capture, frame.timing_clock_before);
             auto &timing = frame.texture_upload_timing;
             const auto frequency = impl_->graph_queue_executor.TimestampFrequency(QueueHint::Copy);
             timing.count = uploads.PassCount();
@@ -4807,7 +4955,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         kTerrainPageDescriptorOffset + HS_TERRAIN_REQUEST_DESCRIPTOR) * impl_->srv_stride;
     if (auto result = impl_->texture_feedback.WriteDescriptors(frame_slot, impl_->srv_heap.Get(),
             feedback_cpu, feedback_gpu, terrain_feedback_cpu, impl_->srv_stride); !result) return result;
-    record_scene_substage(cpu_timings.scene_texture_prepare_us);
+    cpu_timings.scene_texture_prepare_us = stage_clock.Lap(scene_substage_start);
     const bool upload_dynamic_header =
         !current_instance_snapshot->initialized ||
         required_slots != current_instance_snapshot->slot_count;
@@ -4880,16 +5028,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             {dynamic_scene_layout.entity_surface_offset, bytes.size(), dynamic_scene_staging_bytes});
         dynamic_scene_staging_bytes += bytes.size();
     }
-    if (dynamic_scene_staging_bytes > dynamic_scene_staging_capacity)
+    if (dynamic_scene_staging_bytes > frame_upload.dynamic_scene_staging_capacity)
         return Result::Failure(
             ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Dynamic split GPU scene staging exceeded its reserved frame-upload range.");
     if (!dynamic_draw_refs.empty())
-        std::memcpy(frame.mapped + dynamic_ref_data_offset, dynamic_draw_refs.data(),
+        std::memcpy(frame.mapped + frame_upload.dynamic_ref_data_offset, dynamic_draw_refs.data(),
                     dynamic_draw_refs.size() * sizeof(GpuStaticDrawRef));
 
-    record_scene_substage(cpu_timings.scene_upload_plan_us);
-    cpu_timings.scene_gpu_prepare_us = capture_elapsed(scene_gpu_prepare_start);
+    cpu_timings.scene_upload_plan_us = stage_clock.Lap(scene_substage_start);
+    cpu_timings.scene_gpu_prepare_us = stage_clock.Since(scene_gpu_prepare_start);
     const bool upload_static_scene = static_scene && impl_->static_gpu_scene &&
                                       !impl_->static_gpu_scene->submitted;
     const bool upload_static_refs = static_scene && impl_->static_gpu_scene &&
@@ -4942,180 +5090,62 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto temporal_write_index = temporal_read_index ^ 1u;
     const auto temporal_write_rtv = rtv_at(kTemporalRtvOffset + temporal_write_index);
     impl_->WriteViewDescriptors(owned_view, frame_slot, temporal_read_index);
+    const ViewDescriptorHeaps view_heaps{
+        .device = impl_->device.Get(),
+        .srv_heap = impl_->srv_heap.Get(),
+        .srv_cpu_heap = impl_->srv_cpu_heap.Get(),
+        .sampler_heap = impl_->sampler_heap.Get(),
+        .srv_stride = impl_->srv_stride,
+        .sampler_stride = impl_->sampler_stride,
+        .frame_slot = frame_slot,
+    };
     static_assert(kDisabledVolumetricConstantsOffset >= sizeof(FrameConstants));
     static_assert(kDisabledVolumetricConstantsOffset + kDisabledVolumetricConstantsSize <= kInstanceDataOffset);
     std::memset(frame.mapped + kDisabledVolumetricConstantsOffset, 0, kDisabledVolumetricConstantsSize);
+    const auto upload_address = frame.upload.resource->GetGPUVirtualAddress();
     const D3D12_CONSTANT_BUFFER_VIEW_DESC disabled_volumetric_cbv{
-        frame.upload.resource->GetGPUVirtualAddress() + kDisabledVolumetricConstantsOffset,
+        upload_address + kDisabledVolumetricConstantsOffset,
         kDisabledVolumetricConstantsSize};
-    auto volumetric_cbv = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    volumetric_cbv.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kVolumetricDescriptorOffset) * impl_->srv_stride;
+    const auto volumetric_cbv = FrameCpuDescriptor(view_heaps, kVolumetricDescriptorOffset);
     impl_->device->CreateConstantBufferView(&disabled_volumetric_cbv, volumetric_cbv);
     const bool initialize_temporal_targets = owned_view.targets.temporal_history[0].resource &&
         !owned_view.temporal_targets_initialized;
     auto dsv = owned_view.depth_heap->GetCPUDescriptorHandleForHeapStart();
     auto readonly_dsv = dsv;
     readonly_dsv.ptr += 2 * impl_->dsv_stride;
-    ID3D12DescriptorHeap *descriptor_heaps[] = {impl_->srv_heap.Get(), impl_->sampler_heap.Get()};
-    auto sampler_table = impl_->sampler_heap->GetGPUDescriptorHandleForHeapStart();
-    sampler_table.ptr += static_cast<UINT64>(frame_slot) * 2 * impl_->sampler_stride;
-    auto texture_table = impl_->srv_heap->GetGPUDescriptorHandleForHeapStart();
-    texture_table.ptr += static_cast<UINT64>(frame_slot) *
-                         kTextureDescriptorCount * impl_->srv_stride;
-    auto scene_skin_table = texture_table;
-    scene_skin_table.ptr += static_cast<UINT64>(kViewSkinDescriptorOffset) * impl_->srv_stride;
-    auto ribbon_skin_table = scene_skin_table;
-    ribbon_skin_table.ptr += 3u * impl_->srv_stride;
-    auto view_skin_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    view_skin_cpu.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kViewSkinDescriptorOffset) * impl_->srv_stride;
-    const auto write_view_skin_srv = [&](std::uint32_t entry, ID3D12Resource *resource,
-                                         std::uint64_t offset, std::uint64_t bytes) {
-        D3D12_SHADER_RESOURCE_VIEW_DESC descriptor{};
-        descriptor.Format = DXGI_FORMAT_R32_TYPELESS;
-        descriptor.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        descriptor.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        descriptor.Buffer.FirstElement = offset / 4u;
-        descriptor.Buffer.NumElements = static_cast<UINT>(bytes / 4u);
-        descriptor.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-        auto destination = view_skin_cpu;
-        destination.ptr += entry * impl_->srv_stride;
-        impl_->device->CreateShaderResourceView(resource, &descriptor, destination);
-    };
     const auto &previous_scene = reads_previous_instance_scene
         ? previous_instance_snapshot->scene : dynamic_scene;
-    write_view_skin_srv(0, previous_scene.resource.Get(), 0, ResourceWidth(previous_scene));
-    write_view_skin_srv(1, frame.upload.resource.Get(), view_skin_data_offset,
-        view_skin_slot_capacity * sizeof(GpuSceneSkinEntry));
-    write_view_skin_srv(2, impl_->contact_map.resource.Get(), 0, ResourceWidth(impl_->contact_map));
-    write_view_skin_srv(3, impl_->ribbon_history.resource.Get(), 0,
-        impl_->ribbon_history.resource ? ResourceWidth(impl_->ribbon_history) : 4u);
-    auto view_skin_source = view_skin_cpu;
-    view_skin_source.ptr += impl_->srv_stride;
-    auto ribbon_skin_destination = view_skin_cpu;
-    ribbon_skin_destination.ptr += 4u * impl_->srv_stride;
-    impl_->device->CopyDescriptorsSimple(2, ribbon_skin_destination, view_skin_source,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    auto distortion_table = texture_table;
-    // Share the frame-transient SRV layout used by descriptor creation. The
-    // preceding environment table can grow without shifting this binding.
-    distortion_table.ptr += static_cast<UINT64>(kVfxDistortionDescriptorOffset) * impl_->srv_stride;
-    auto decal_table = texture_table;
-    decal_table.ptr += static_cast<UINT64>(kVfxDistortionDescriptorOffset + 3u) * impl_->srv_stride;
-    auto bloom_table = texture_table;
-    bloom_table.ptr += static_cast<UINT64>(kBloomTextureDescriptorOffset) * impl_->srv_stride;
-    auto temporal_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    temporal_cpu.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-                         kTemporalTextureDescriptorOffset) * impl_->srv_stride;
-    D3D12_SHADER_RESOURCE_VIEW_DESC temporal_view{};
-    temporal_view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    temporal_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    temporal_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    temporal_view.Texture2D.MipLevels = 1;
-    impl_->device->CreateShaderResourceView(
-        owned_view.temporal_history_valid
-            ? owned_view.targets.temporal_history[temporal_read_index].resource.Get() : nullptr, &temporal_view,
-        temporal_cpu);
-    temporal_cpu.ptr += impl_->srv_stride;
-    impl_->device->CreateShaderResourceView(
-        owned_view.targets.temporal_history[temporal_write_index].resource.Get(), &temporal_view,
-        temporal_cpu);
-    auto temporal_table = texture_table;
-    temporal_table.ptr += static_cast<UINT64>(kTemporalTextureDescriptorOffset) *
-                          impl_->srv_stride;
-    temporal_table.ptr += impl_->srv_stride;
-    const auto alternate_texture_table = [&](std::uint32_t offset,
-                                              ID3D12Resource *input) {
-        auto destination = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        destination.ptr += (static_cast<SIZE_T>(frame_slot) *
-                            kTextureDescriptorCount + offset) * impl_->srv_stride;
-        destination.ptr += 8 * impl_->srv_stride; // t10 (PostB) in the t2..t11 table.
-        impl_->device->CreateShaderResourceView(input, &temporal_view, destination);
-        auto table = texture_table;
-        table.ptr += static_cast<UINT64>(offset) * impl_->srv_stride;
-        return table;
+    const ViewRootBindings view_bindings{
+        .root_signature = impl_->root_signature.Get(),
+        .tables = WriteViewDescriptorTables(view_heaps, {
+            .previous_scene = {previous_scene.resource.Get(), 0, ResourceWidth(previous_scene)},
+            .view_skins = {frame.upload.resource.Get(), frame_upload.view_skin_data_offset,
+                frame_upload.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry)},
+            .contact_map = {impl_->contact_map.resource.Get(), 0, ResourceWidth(impl_->contact_map)},
+            .ribbon_history = {impl_->ribbon_history.resource.Get(), 0,
+                impl_->ribbon_history.resource ? ResourceWidth(impl_->ribbon_history) : 4u},
+            .temporal_read = owned_view.temporal_history_valid
+                ? owned_view.targets.temporal_history[temporal_read_index].resource.Get() : nullptr,
+            .temporal_write = owned_view.targets.temporal_history[temporal_write_index].resource.Get(),
+        }),
+        .frame_constants = upload_address,
+        .ground_gaps = upload_address + frame_upload.ground_gap_offset,
+        .decals = upload_address + frame_upload.decal_data_offset,
+        .rest_vertices = impl_->archer_geometry.storage.resource->GetGPUVirtualAddress(),
+        .previous_skin_vertices = previous_skin_frame_valid
+            ? previous_skin_frame->skin_cache_vertices.resource->GetGPUVirtualAddress() : 0,
+        .skin_vertices = have_skinned_instances
+            ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress() : 0,
+        .viewport = viewport,
+        .scissor = scissor,
     };
+    const auto &texture_table = view_bindings.tables.texture;
     auto tone_map_input = texture_table;
     if (!impl_->config.bloom)
-        tone_map_input = alternate_texture_table(
-            kToneMapInputDescriptorOffset,
+        tone_map_input = WriteAlternateTextureTable(view_heaps, kToneMapInputDescriptorOffset,
             owned_view.targets.temporal_history[temporal_write_index].resource.Get());
-    auto fxaa_input = alternate_texture_table(kFxaaInputDescriptorOffset,
-                                               owned_view.targets.post_a.resource.Get());
-    auto character_table = texture_table;
-    character_table.ptr += static_cast<UINT64>(kPostTextureDescriptorCount) *
-                           impl_->srv_stride;
-    auto curve_table = character_table;
-    curve_table.ptr += static_cast<UINT64>(kCharacterDescriptorCount + kMonsterPbrDescriptorCount +
-        kEnvironmentDescriptorCount + kVfxGradientDescriptorCount + 3) * impl_->srv_stride;
-    const auto bind_graphics_roots = [&](ID3D12GraphicsCommandList *list) {
-        list->SetGraphicsRootSignature(impl_->root_signature.Get());
-        list->SetDescriptorHeaps(static_cast<UINT>(std::size(descriptor_heaps)), descriptor_heaps);
-        list->SetGraphicsRootDescriptorTable(0, sampler_table);
-        const std::array<UINT, 2> draw_defaults{0u, kDefaultSceneDrawMaterial};
-        list->SetGraphicsRoot32BitConstants(6, 2, draw_defaults.data(), 0);
-        list->SetGraphicsRootDescriptorTable(5, texture_table);
-        list->SetGraphicsRootDescriptorTable(13, character_table);
-        list->SetGraphicsRootDescriptorTable(19, scene_skin_table);
-        list->SetGraphicsRootDescriptorTable(24, curve_table);
-        list->SetGraphicsRootDescriptorTable(26, distortion_table);
-        list->SetGraphicsRootDescriptorTable(29, decal_table);
-        list->SetGraphicsRootDescriptorTable(30, bloom_table);
-        auto history_table = texture_table;
-        history_table.ptr += static_cast<UINT64>(kTemporalTextureDescriptorOffset) * impl_->srv_stride;
-        list->SetGraphicsRootDescriptorTable(32, history_table);
-        history_table.ptr += impl_->srv_stride;
-        list->SetGraphicsRootDescriptorTable(33, history_table);
-        auto hero_table = texture_table;
-        hero_table.ptr += static_cast<UINT64>(kLayeredTranslucencyDescriptorOffset) * impl_->srv_stride;
-        list->SetGraphicsRootDescriptorTable(36, hero_table);
-        list->SetGraphicsRootConstantBufferView(15, frame.upload.resource->GetGPUVirtualAddress());
-        list->SetGraphicsRootShaderResourceView(25, frame.upload.resource->GetGPUVirtualAddress() + ground_gap_offset);
-        list->SetGraphicsRootShaderResourceView(28, frame.upload.resource->GetGPUVirtualAddress() + decal_data_offset);
-    };
-    const auto bind_graphics = [&](ID3D12GraphicsCommandList *list) {
-        bind_graphics_roots(list);
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    };
-    const auto bind_compute = [&](ID3D12GraphicsCommandList *list) {
-        list->SetComputeRootSignature(impl_->root_signature.Get());
-        list->SetComputeRootConstantBufferView(15, frame.upload.resource->GetGPUVirtualAddress());
-        list->SetDescriptorHeaps(static_cast<UINT>(std::size(descriptor_heaps)), descriptor_heaps);
-        list->SetComputeRootDescriptorTable(0, sampler_table);
-        list->SetComputeRootDescriptorTable(19, scene_skin_table);
-        auto history_table = texture_table;
-        history_table.ptr += static_cast<UINT64>(kTemporalTextureDescriptorOffset) * impl_->srv_stride;
-        list->SetComputeRootDescriptorTable(32, history_table);
-        const std::array<UINT, 2> defaults{};
-        list->SetComputeRoot32BitConstants(6, 2, defaults.data(), 0);
-    };
-    const auto bind_surface_compute = [&](ID3D12GraphicsCommandList *list) {
-        bind_compute(list);
-        list->SetComputeRootDescriptorTable(13, character_table);
-        list->SetComputeRootDescriptorTable(26, distortion_table);
-        list->SetComputeRootShaderResourceView(18, previous_skin_frame_valid
-            ? previous_skin_frame->skin_cache_vertices.resource->GetGPUVirtualAddress()
-            : frame.upload.resource->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(20, have_skinned_instances
-            ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress()
-            : frame.upload.resource->GetGPUVirtualAddress());
-    };
-    const auto draw_fullscreen_with_table =
-        [&](ID3D12GraphicsCommandList *list, ID3D12PipelineState *pipeline, D3D12_CPU_DESCRIPTOR_HANDLE target,
-            D3D12_GPU_DESCRIPTOR_HANDLE input_table) {
-            list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-            list->SetPipelineState(pipeline);
-            list->SetGraphicsRootDescriptorTable(5, input_table);
-            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            list->DrawInstanced(3, 1, 0, 0);
-        };
-    const auto draw_fullscreen =
-        [&](ID3D12GraphicsCommandList *list, ID3D12PipelineState *pipeline, D3D12_CPU_DESCRIPTOR_HANDLE target) {
-            draw_fullscreen_with_table(list, pipeline, target, texture_table);
-        };
+    const auto fxaa_input = WriteAlternateTextureTable(view_heaps, kFxaaInputDescriptorOffset,
+        owned_view.targets.post_a.resource.Get());
 
     ID3D12Resource *static_ref_resource = static_scene && impl_->static_gpu_scene &&
         impl_->static_gpu_scene->refs
@@ -5126,38 +5156,43 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     ? impl_->static_gpu_scene->instances.resource.Get()
                     : dynamic_scene.resource.Get(),
                 dynamic_scene.resource.Get(), static_ref_resource, 0,
-                static_cast<std::uint32_t>(static_draw_refs.size()), dynamic_ref_data_offset,
+                static_cast<std::uint32_t>(static_draw_refs.size()), frame_upload.dynamic_ref_data_offset,
                 static_cast<std::uint32_t>(dynamic_draw_refs.size())); !result) return result;
-    cpu_timings.prepare_render_data_us = measure_stage();
-    auto graph_substage_start = capture_clock();
-    const auto record_graph_substage = [&](std::uint64_t &duration) {
-        if (!impl_->config.capture_timing_stream) return;
-        const auto end = std::chrono::steady_clock::now();
-        duration = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-            end - graph_substage_start).count());
-        graph_substage_start = end;
-    };
-    auto graph_resource_detail_start = capture_clock();
-    const auto record_graph_resource_detail = [&](std::uint64_t &duration) {
-        duration += capture_elapsed(graph_resource_detail_start);
-        graph_resource_detail_start = capture_clock();
-    };
-    const auto is_water_bucket = [](std::size_t bucket) {
-        return bucket < kEnvironmentVisibilityBucketCount &&
-               bucket / 3 == render_data::kMeadowWaterGeometry;
-    };
+    cpu_timings.prepare_render_data_us = stage_clock.Stage();
+    auto graph_substage_start = stage_clock.Now();
+    auto graph_resource_detail_start = stage_clock.Now();
+    const auto hero_active = owned_view.state.render_active;
+    const renderer_detail::TranslucencyCoverageProjection hero_projection{hero_active.width, hero_active.height,
+        lod_projection._11, lod_projection._22, jitter.x, jitter.y, near_plane, far_plane};
+#if defined(HS_DEVELOPMENT_TOOLS)
+    const bool capture_translucency_diagnostics = impl_->config.capture_translucency_diagnostics;
+#else
+    constexpr bool capture_translucency_diagnostics = false;
+#endif
+    const auto translucency_coverage = ResolveTranslucencyCoverage({
+        .draws = translucency_draws,
+        .static_instances = static_scene ? static_scene->instances : std::span<const RenderInstance>{},
+        .static_refs = static_draw_refs,
+        .environment_radii = impl_->environment_variant_radii,
+        .dynamic_instances = next_draw_instances,
+        .dynamic_instance_count = render_instances.size(),
+        .cooked_skin_bounds = dynamic_skin.cooked_bounds,
+        .projection = hero_projection,
+        .projection_valid = hero_active.width == owned_view.render_width &&
+            hero_active.height == owned_view.render_height && hero_projection.Valid(),
+        .view = view,
+        .keep_outside_contributors = capture_translucency_diagnostics,
+    });
+    const bool has_water_contributors = translucency_coverage.has_water;
+    const bool has_slime_contributors = translucency_coverage.has_slime;
     const auto draw_translucency_geometry = [&](ID3D12GraphicsCommandList *list, ID3D12PipelineState *pipeline,
             bool filter_water, bool want_water) {
         int bound_source = -1;
         for (const auto &draw : translucency_draws)
         {
-            if (filter_water && is_water_bucket(draw.bucket) != want_water) continue;
-#if defined(HS_DEVELOPMENT_TOOLS)
-            if (!translucency_source_visible[draw.immutable][coverage_bucket(draw.bucket)] &&
-                !impl_->config.capture_translucency_diagnostics) continue;
-#else
-            if (!translucency_source_visible[draw.immutable][coverage_bucket(draw.bucket)]) continue;
-#endif
+            if (filter_water && IsWaterBucket(draw.bucket) != want_water) continue;
+            if (!translucency_coverage.source_visible[draw.immutable][coverage_bucket(draw.bucket)] &&
+                !capture_translucency_diagnostics) continue;
             const auto &passes = draw.immutable ? static_geometry_passes : dynamic_geometry_passes;
             const auto &arguments = draw.immutable ? frame.static_draw_args : frame.dynamic_draw_args;
             if (filter_water && !want_water)
@@ -5183,86 +5218,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 throw std::runtime_error(std::string(drawn.Message()));
         }
     };
-    std::size_t water_candidate_count{}, slime_candidate_count{};
-    for (const auto &draw : translucency_draws)
-    {
-        if (draw.bucket >= kEnvironmentVisibilityBucketCount || draw.bucket % 3 == 0)
-        {
-            if (is_water_bucket(draw.bucket)) water_candidate_count += draw.count;
-            else slime_candidate_count += draw.count;
-        }
-    }
-    const auto hero_active = owned_view.state.render_active;
-    const renderer_detail::TranslucencyCoverageProjection hero_projection{hero_active.width, hero_active.height,
-        lod_projection._11, lod_projection._22, jitter_x, jitter_y, near_plane, far_plane};
-    const bool hero_projection_valid = hero_active.width == owned_view.render_width &&
-        hero_active.height == owned_view.render_height && hero_projection.Valid();
-    bool water_bounds_complete = water_candidate_count != 0 && hero_projection_valid;
-    bool slime_bounds_complete = slime_candidate_count != 0 && slime_candidate_count <= 8 && hero_projection_valid;
-    bool water_all_outside = water_bounds_complete;
-    bool slime_all_outside = slime_bounds_complete;
-    const auto project_translucency_sphere = [&](DirectX::XMFLOAT4 sphere) {
-        const double position_error = 128.0 * FLT_EPSILON *
-            (std::abs(double(sphere.x)) + std::abs(double(sphere.y)) +
-             std::abs(double(sphere.z)) + std::abs(double(sphere.w)) + 1.0);
-        const auto eye = DirectX::XMVector3TransformCoord(
-            DirectX::XMVectorSet(sphere.x, sphere.y, sphere.z, 1.0f), view);
-        return renderer_detail::ProjectTranslucencySphere(hero_projection,
-            DirectX::XMVectorGetX(eye), DirectX::XMVectorGetY(eye), DirectX::XMVectorGetZ(eye),
-            double(sphere.w) + position_error + 0.01);
-    };
-    for (auto &draw : translucency_draws)
-    {
-        // Environment LODs share one source range; its first cut supplies coverage.
-        if (draw.bucket < kEnvironmentVisibilityBucketCount && draw.bucket % 3 != 0) continue;
-        const bool is_water = is_water_bucket(draw.bucket);
-        bool &group_bounds_complete = is_water ? water_bounds_complete : slime_bounds_complete;
-        bool &group_all_outside = is_water ? water_all_outside : slime_all_outside;
-        if (!group_bounds_complete) continue;
-        bool source_outside = true;
-        for (std::size_t index = draw.begin; index < draw.begin + draw.count; ++index)
-        {
-            DirectX::XMFLOAT4 sphere;
-            if (draw.immutable)
-            {
-                if (draw.bucket >= kEnvironmentVisibilityBucketCount)
-                { group_bounds_complete = false; break; }
-                const auto slot = static_draw_refs[index].instance_index;
-                if (!static_scene || slot >= static_scene->instances.size())
-                { group_bounds_complete = false; break; }
-                const auto &source = static_scene->instances[slot];
-                const auto scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
-                sphere = {source.position.x, source.position.y, source.position.z,
-                    impl_->environment_variant_radii[draw.bucket / 3] * scale};
-            }
-            else
-            {
-                if (index >= render_instances.size() ||
-                    (draw.bucket >= kEnvironmentVisibilityBucketCount && !dynamic_cooked_skin_bounds[index]))
-                { group_bounds_complete = false; break; }
-                sphere = next_draw_instances[index].position;
-            }
-            const auto projected = project_translucency_sphere(sphere);
-            using Kind = renderer_detail::TranslucencyProjectedBounds::Kind;
-            if (projected.kind == Kind::Outside) continue;
-            source_outside = false;
-            group_all_outside = false;
-            if (projected.kind == Kind::Unknown) { group_bounds_complete = false; break; }
-        }
-        translucency_source_visible[draw.immutable][draw.bucket] = !group_bounds_complete || !source_outside;
-    }
-    if (!water_bounds_complete) water_all_outside = false;
-    if (!slime_bounds_complete) slime_all_outside = false;
-    // Explicit work capture retains its diagnostic phases even for an empty raster domain.
-#if defined(HS_DEVELOPMENT_TOOLS)
-    const bool capture_translucency_diagnostics = impl_->config.capture_translucency_diagnostics;
-#else
-    constexpr bool capture_translucency_diagnostics = false;
-#endif
-    const bool has_water_contributors = water_candidate_count != 0 &&
-        (!water_all_outside || capture_translucency_diagnostics);
-    const bool has_slime_contributors = slime_candidate_count != 0 &&
-        (!slime_all_outside || capture_translucency_diagnostics);
     const bool have_hero_contributors = has_water_contributors || has_slime_contributors;
     const bool has_distortion = distortion_count != 0;
     const auto translucency_diagnostics_contributor_count = capture_translucency_diagnostics
@@ -5274,7 +5229,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto source = draw.bucket * 2 + draw.immutable;
             translucency_diagnostics_sources[source / 64] |= std::uint64_t{1} << (source % 64);
         }
-    const bool composite_gradient_read = flash_add_count || ground_add_count ||
+    const bool composite_gradient_read = flash_add_count || typed_vfx.ground_add_count ||
         std::ranges::any_of(ribbon_outputs, [](const GpuRibbonOutput &output) {
             return (output.metadata[3] & 1u) == 0;
         });
@@ -5324,7 +5279,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
     devtools_ui_hook = imgui_draw_data && !impl_->sdk_presentation.IsEnabled();
 #endif
-    record_graph_resource_detail(cpu_timings.graph_resource_pre_shadow_us);
+    cpu_timings.graph_resource_pre_shadow_us += stage_clock.Lap(graph_resource_detail_start);
     LocalShadowFramePlan local_shadow_plan;
     const bool local_shadow_planned = owned_view.local_shadows.AllocatedBytes() != 0;
     const bool output_dependency_interval = dynamic_resolution_active && !full_timing_capture;
@@ -5396,9 +5351,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             for (const auto &texture : impl_->shadow_opacity_textures)
             {
                 if ((texture.materials & shadow_opacity_materials).none()) continue;
-                const auto view = impl_->texture_streaming.View(texture.id);
-                local_shadow_input.opacity_bindings.push_back({view.resource, view.revision, texture.id.value,
-                    view.first_mip, view.resident_min_mip});
+                const auto opacity_view = impl_->texture_streaming.View(texture.id);
+                local_shadow_input.opacity_bindings.push_back({opacity_view.resource, opacity_view.revision, texture.id.value,
+                    opacity_view.first_mip, opacity_view.resident_min_mip});
             }
             local_shadow_input.temporal_opacity_groups.reserve(bindings.size());
             for (const auto &binding : bindings)
@@ -5420,7 +5375,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         local_shadow_prepare_result = owned_view.local_shadows.PrepareFrameRecordData(
             std::move(local_shadow_input), local_shadow_plan);
     }
-    record_graph_resource_detail(cpu_timings.graph_local_shadow_prepare_us);
+    cpu_timings.graph_local_shadow_prepare_us += stage_clock.Lap(graph_resource_detail_start);
     if (!local_shadow_prepare_result)
         return local_shadow_prepare_result;
     bool direct_contract_failed{};
@@ -5514,6 +5469,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     };
     // A value-only first gate precedes the stateful GI and probe record
     // preparation. Later guide and import checks must also qualify a restore.
+    const bool previous_view_valid = owned_view.temporal_history_valid || owned_view.hzb_history_valid;
     AmbientOcclusionConstants ambient_constants;
     DirectX::XMStoreFloat4x4(&ambient_constants.world_to_view,
         camera_relative_view);
@@ -5526,6 +5482,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ao_inverse_projection._41, ao_inverse_projection._42};
     ambient_constants.view_depth = {ao_inverse_projection._33, ao_inverse_projection._43,
         ao_inverse_projection._34, ao_inverse_projection._44};
+    ambient_constants.previous_depth_parameters = previous_view_valid
+        ? owned_view.previous_projection_depth
+        : DirectX::XMFLOAT4{lod_projection._33, lod_projection._34, lod_projection._43, lod_projection._44};
+    ambient_constants.jitter_uv = constants->surface_jitter_uv;
+    ambient_constants.toward_light = primary_sun
+        ? DirectX::XMFLOAT4{-primary_sun->direction.x, -primary_sun->direction.y, -primary_sun->direction.z, 0}
+        : DirectX::XMFLOAT4{0, 0, 0, 0};
     const auto matches_target_shapes = [&](const FrameGraphLayout &saved) {
         if (!owned_view.adaptive_shading.MatchesShape(saved.adaptive)) return false;
         if (!owned_view.ambient_occlusion.MatchesShape(saved.ambient,
@@ -5603,7 +5566,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     if (auto prepared = impl_->local_probes.PrepareFrameRecordData(
             local_probe_inputs, local_probe_plan); !prepared) return prepared;
-    const bool previous_view_valid = owned_view.temporal_history_valid || owned_view.hzb_history_valid;
     const bool volumetric_reset_history = !previous_view_valid || new_session;
     VolumetricCamera retained_volumetric_camera;
     retained_volumetric_camera.inverse_view_projection = camera_relative_inverse_view_projection;
@@ -5755,7 +5717,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     HlodRuntimeFrameRecordData hlod_record;
     if (auto prepared = impl_->PrepareHlodFrameRecordData(view_input, frame_slot,
-            active_view_mask,
+            demand_views.ActiveMask(),
             source_candidate ? source_candidate->hlod_input_geometry_records : ResourceVersion{},
             source_candidate ? source_candidate->hlod_input_static_instances : ResourceVersion{},
             source_candidate ? source_candidate->hlod.selection.guides[2] : ResourceVersion{},
@@ -5764,7 +5726,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         source_candidate = nullptr;
     }
-    record_graph_resource_detail(cpu_timings.graph_resource_scene_hlod_us);
+    cpu_timings.graph_resource_scene_hlod_us += stage_clock.Lap(graph_resource_detail_start);
     if (source_candidate)
     {
         local_probe_inputs.completed = impl_->graph_queue_executor.Completed();
@@ -5853,8 +5815,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto clear_feedback = impl_->texture_feedback.AddClearPass(impl_->graph, frame_slot,
         feedback_layout, restored_graph, feedback_requests);
     if (!clear_feedback) return clear_feedback;
-    ResourceVersion entity_surface_noise_version, entity_surface_gradient_version, entity_surface_stbn_version;
-    ResourceVersion terrain_mip_version, terrain_section_version;
+    ResourceVersion terrain_section_version;
     std::vector<const TextureStreamingGraphBinding *> material_texture_bindings, terrain_texture_bindings;
     material_texture_bindings.reserve(texture_bindings.size());
     terrain_texture_bindings.reserve(impl_->terrain_plane_stream_ids.size());
@@ -5871,153 +5832,50 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         else if (domain == 2u)
             terrain_texture_bindings.push_back(&binding);
     }
-    enum class MaterialSampling { Surface, Opacity };
-    const auto read_material_sampling = [&](PassBuilder &pass, bool feedback_writer,
-                                           MaterialSampling domain = MaterialSampling::Surface,
-                                           Access sampling = Access::AllShaderRead) {
-        const bool opacity_only = domain == MaterialSampling::Opacity;
-        for (const auto *binding : material_texture_bindings)
-            if (!opacity_only || binding->opacity_sampling) pass.Read(binding->sampled, sampling);
-        if (!opacity_only)
-        {
-            for (const auto *binding : terrain_texture_bindings) pass.Read(binding->sampled, sampling);
-            if (terrain_mip_version.resource) pass.Read(terrain_mip_version, sampling);
-        }
-        if (terrain_section_version.resource) pass.Read(terrain_section_version, sampling);
-        pass.Read(texture_metadata, sampling);
-        if (!opacity_only && entity_surface_noise_version.resource)
-        {
-            pass.Read(entity_surface_noise_version, sampling);
-            pass.Read(entity_surface_gradient_version, sampling);
-            pass.Read(entity_surface_stbn_version, sampling);
-        }
-        if (feedback_writer && !restored_graph)
-            RendererTextureFeedback::DeclareSampling(pass, feedback_requests);
-    };
-    // Keep deduplication local to this frame and indexed by the allocation
-    // owner; do not rescan all prior imports on each declaration request.
-    std::pmr::unordered_map<AllocationResource *, ResourceHandle> imported_resources{
-        &graph_resource_arena};
-    imported_resources.reserve(128);
-    std::size_t import_cursor{};
-    bool import_binding_failed{};
-    const auto hash_import_name = [](std::string_view name) noexcept {
-        std::uint64_t hash = 14695981039346656037ull;
-        for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
-        return hash;
-    };
-    const auto import_buffer = [&](AllocationResource &resource, Access initial,
-                                   std::string_view name) {
-        if (const auto existing = imported_resources.find(&resource); existing != imported_resources.end())
-            return existing->second;
-        if (resource.allocation)
-            if (auto certified = resource.EnsureNativeContract(impl_->device.Get()); !certified)
-                import_binding_failed = true;
-        const auto access = resource.graph_access == Access::Undefined
-            ? initial : resource.graph_access;
-        const auto name_hash = hash_import_name(name);
-        ResourceHandle handle;
-        if (restored_graph)
-        {
-            if (import_cursor >= pending_graph_layout.imports.size() ||
-                pending_graph_layout.imports[import_cursor].name_hash != name_hash ||
-                pending_graph_layout.imports[import_cursor].handle.kind != ResourceKind::Buffer)
-                import_binding_failed = true;
-            else
-            {
-                handle = pending_graph_layout.imports[import_cursor].handle;
-                import_binding_failed |= !impl_->graph.BindBuffer(handle,
-                    {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {},
-                     resource.NativeContract()}, access);
-            }
-            ++import_cursor;
-        }
-        else
-            handle = impl_->graph.ImportBuffer(
-                {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {},
-                 resource.NativeContract()}, access, name);
-        imported_resources.emplace(&resource, handle);
-        if (!restored_graph)
-            pending_graph_layout.imports.push_back({name_hash, handle});
-        return handle;
-    };
-    const auto import_texture = [&](AllocationResource &resource, Access initial,
-                                    std::string_view name) {
-        if (const auto existing = imported_resources.find(&resource); existing != imported_resources.end())
-            return existing->second;
-        if (resource.allocation)
-            if (auto certified = resource.EnsureNativeContract(impl_->device.Get()); !certified)
-                import_binding_failed = true;
-        if (const auto existing = canonical_textures.find(resource.resource.Get()); existing != canonical_textures.end())
-        {
-            imported_resources.emplace(&resource, existing->second);
-            return existing->second;
-        }
-        const auto access = resource.graph_access == Access::Undefined
-            ? initial : resource.graph_access;
-        const auto name_hash = hash_import_name(name);
-        ResourceHandle handle;
-        if (restored_graph)
-        {
-            if (import_cursor >= pending_graph_layout.imports.size() ||
-                pending_graph_layout.imports[import_cursor].name_hash != name_hash ||
-                pending_graph_layout.imports[import_cursor].handle.kind != ResourceKind::Texture)
-                import_binding_failed = true;
-            else
-            {
-                handle = pending_graph_layout.imports[import_cursor].handle;
-                import_binding_failed |= !impl_->graph.BindTexture(handle,
-                    {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {},
-                     resource.NativeContract()}, access);
-            }
-            ++import_cursor;
-        }
-        else
-            handle = impl_->graph.ImportTexture(
-                {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {},
-                 resource.NativeContract()}, access, name);
-        imported_resources.emplace(&resource, handle);
-        if (!restored_graph)
-            pending_graph_layout.imports.push_back({name_hash, handle});
-        return handle;
-    };
+    FrameGraphImports imports{.graph = impl_->graph, .device = impl_->device.Get(),
+        .slots = pending_graph_layout.imports, .canonical_textures = canonical_textures,
+        .imported = decltype(FrameGraphImports::imported){&graph_resource_arena}, .restored = restored_graph};
+    imports.imported.reserve(128);
     if (impl_->terrain_frame_sections[frame_slot].resource)
-        terrain_section_version = impl_->graph.Version(import_buffer(impl_->terrain_frame_sections[frame_slot],
+        terrain_section_version = impl_->graph.Version(imports.Buffer(impl_->terrain_frame_sections[frame_slot],
             Access::ShaderRead, "TerrainSurfaceSections"));
+    MaterialSamplingReads material_sampling{.material_textures = material_texture_bindings,
+        .terrain_textures = terrain_texture_bindings, .terrain_sections = terrain_section_version,
+        .texture_metadata = texture_metadata, .feedback_requests = restored_graph ? nullptr : &feedback_requests};
     if (impl_->terrain_frame_mips[frame_slot].resource)
-        terrain_mip_version = impl_->graph.Version(import_buffer(impl_->terrain_frame_mips[frame_slot],
+        material_sampling.terrain_mips = impl_->graph.Version(imports.Buffer(impl_->terrain_frame_mips[frame_slot],
             Access::ShaderRead, "TerrainSurfaceMipMetadata"));
-    const auto environment_brdf_lut = import_texture(
+    const auto environment_brdf_lut = imports.Texture(
         impl_->environment_brdf_lut, Access::ShaderRead, "EnvironmentBrdfLut");
-    const auto material_parameter_buffer = import_buffer(
+    const auto material_parameter_buffer = imports.Buffer(
         impl_->material_parameters, Access::ShaderRead, "MaterialParameters");
     const auto material_parameter_version = impl_->graph.Version(material_parameter_buffer);
-    const auto hero_binding_buffer = import_buffer(impl_->mesh_material_bindings_gpu, Access::AllShaderRead,
+    const auto hero_binding_buffer = imports.Buffer(impl_->mesh_material_bindings_gpu, Access::AllShaderRead,
         "MeshMaterialBindings");
     const auto hero_binding_version = impl_->graph.Version(hero_binding_buffer);
     if (!entity_surface_frame.Bytes().empty())
     {
-        entity_surface_noise_version = impl_->graph.Version(import_texture(
+        material_sampling.entity_surface_noise = impl_->graph.Version(imports.Texture(
             impl_->vfx_noise_volume, Access::AllShaderRead, "EntitySurfaceNoiseVolume"));
-        entity_surface_gradient_version = impl_->graph.Version(import_texture(
+        material_sampling.entity_surface_gradient = impl_->graph.Version(imports.Texture(
             impl_->vfx_gradient, Access::AllShaderRead, "EntitySurfaceGradient"));
-        entity_surface_stbn_version = impl_->graph.Version(import_texture(
+        material_sampling.entity_surface_stbn = impl_->graph.Version(imports.Texture(
             impl_->vfx_stbn_scalar, Access::AllShaderRead, "EntitySurfaceStbn"));
     }
     auto &dynamic_lod_state = owned_view.dynamic_lod_states;
     auto *static_lod_state = static_scene && impl_->static_gpu_scene
         ? &impl_->static_gpu_scene->lod_states : nullptr;
-    const auto dynamic_lod_buffer = import_buffer(dynamic_lod_state.states,
+    const auto dynamic_lod_buffer = imports.Buffer(dynamic_lod_state.states,
         dynamic_lod_state.initialized ? Access::UnorderedWrite : Access::CopyDest, "DynamicLodStates");
     BufferHandle static_lod_buffer{}, dynamic_lod_prefix{}, static_lod_prefix{};
     if (static_lod_state)
-        static_lod_buffer = import_buffer(static_lod_state->states,
+        static_lod_buffer = imports.Buffer(static_lod_state->states,
             static_lod_state->initialized ? Access::UnorderedWrite : Access::CopyDest, "StaticLodStates");
     if (dynamic_lod_state.prefix_source.resource)
-        dynamic_lod_prefix = import_buffer(dynamic_lod_state.prefix_source, Access::UnorderedWrite,
+        dynamic_lod_prefix = imports.Buffer(dynamic_lod_state.prefix_source, Access::UnorderedWrite,
             "DynamicLodPrefix");
     if (static_lod_state && static_lod_state->prefix_source.resource)
-        static_lod_prefix = import_buffer(static_lod_state->prefix_source, Access::UnorderedWrite,
+        static_lod_prefix = imports.Buffer(static_lod_state->prefix_source, Access::UnorderedWrite,
             "StaticLodPrefix");
     auto dynamic_lod_version = impl_->graph.Version(dynamic_lod_buffer);
     auto static_lod_version = impl_->graph.Version(static_lod_buffer);
@@ -6035,7 +5893,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!stream.upload_pending) continue;
         GeometryStreamUploadGraph upload{&stream};
         auto &candidate = stream.candidate;
-        upload.buffer = import_buffer(candidate.storage, Access::CopyDest, "GeometryStreamPage");
+        upload.buffer = imports.Buffer(candidate.storage, Access::CopyDest, "GeometryStreamPage");
         upload.version = impl_->graph.Version(upload.buffer);
         environment_geometry_uploads.push_back(upload);
     }
@@ -6045,51 +5903,43 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET}, "VFX Distortion Vectors"))
         : TextureHandle{};
     if (!restored_graph) pending_graph_layout.distortion = distortion_vectors;
-    const auto ribbon_history = import_buffer(impl_->ribbon_history, Access::UnorderedWrite, "RibbonHistory");
-    const auto ribbon_previous = import_buffer(impl_->ribbon_previous, Access::UnorderedWrite, "RibbonPrevious");
-    const auto ribbon_arguments = import_buffer(frame.ribbon_arguments, Access::UnorderedWrite, "RibbonArguments");
-    const auto contact_map = import_buffer(impl_->contact_map, Access::UnorderedWrite, "ContactMap");
-    const auto draw_ribbons = [&](ID3D12GraphicsCommandList *list, bool oit) {
-        list->SetPipelineState(oit ? impl_->ribbon_oit_pipeline.Get() : impl_->ribbon_add_pipeline.Get());
-        list->SetGraphicsRootShaderResourceView(18, frame.upload.resource->GetGPUVirtualAddress() + ribbon_output_offset);
-        list->SetGraphicsRootDescriptorTable(19, ribbon_skin_table);
-        list->SetGraphicsRootShaderResourceView(20, impl_->ribbon_previous.resource->GetGPUVirtualAddress());
-        const auto split = std::ranges::find_if(ribbon_outputs, [](const GpuRibbonOutput &output) {
-            return (output.metadata[3] & 1u) != 0;
-        });
-        const auto first = oit ? static_cast<std::size_t>(split - ribbon_outputs.begin()) : 0;
-        const auto count = oit ? ribbon_outputs.size() - first : static_cast<std::size_t>(split - ribbon_outputs.begin());
-        if (count != 0)
-            list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), static_cast<UINT>(count),
-                frame.ribbon_arguments.resource.Get(), first * kRibbonArgumentStride, nullptr, 0);
-        list->SetGraphicsRoot32BitConstant(6, 0, 0);
+    const auto ribbon_history = imports.Buffer(impl_->ribbon_history, Access::UnorderedWrite, "RibbonHistory");
+    const auto ribbon_previous = imports.Buffer(impl_->ribbon_previous, Access::UnorderedWrite, "RibbonPrevious");
+    const auto ribbon_arguments = imports.Buffer(frame.ribbon_arguments, Access::UnorderedWrite, "RibbonArguments");
+    const auto contact_map = imports.Buffer(impl_->contact_map, Access::UnorderedWrite, "ContactMap");
+    const RibbonDrawPass ribbon_draws{
+        .oit_pipeline = impl_->ribbon_oit_pipeline.Get(),
+        .additive_pipeline = impl_->ribbon_add_pipeline.Get(),
+        .signature = impl_->ribbon_draw_signature.Get(),
+        .arguments = frame.ribbon_arguments.resource.Get(),
+        .outputs = upload_address + frame_upload.ribbon_output_offset,
+        .previous = impl_->ribbon_previous.resource->GetGPUVirtualAddress(),
+        .skin_table = view_bindings.tables.ribbon_skin,
+        .additive_count = static_cast<std::uint32_t>(std::ranges::find_if(ribbon_outputs,
+            [](const GpuRibbonOutput &output) { return (output.metadata[3] & 1u) != 0; }) - ribbon_outputs.begin()),
+        .total_count = static_cast<std::uint32_t>(ribbon_outputs.size()),
     };
-    const auto particles = import_buffer(impl_->particles, Access::UnorderedWrite, "Particles");
+    const auto particles = imports.Buffer(impl_->particles, Access::UnorderedWrite, "Particles");
     const auto particle_input_index = impl_->particle_input_is_a ? 0u : 1u;
     const auto particle_output_index = particle_input_index ^ 1u;
-    const auto particle_alive_input = import_buffer(impl_->particle_alive[particle_input_index], Access::UnorderedWrite, "ParticleAliveInput");
-    const auto particle_alive_output = import_buffer(impl_->particle_alive[particle_output_index], Access::UnorderedWrite, "ParticleAliveOutput");
-    const auto particle_dead = import_buffer(impl_->particle_dead, Access::UnorderedWrite, "ParticleDead");
-    const auto particle_counters = import_buffer(impl_->particle_counters, Access::UnorderedWrite, "ParticleCounters");
-    const auto indirect_arguments = import_buffer(impl_->indirect_arguments, Access::UnorderedWrite, "IndirectArguments");
-    const auto dynamic_instances_buffer = import_buffer(dynamic_scene,
+    const auto particle_alive_input = imports.Buffer(impl_->particle_alive[particle_input_index], Access::UnorderedWrite, "ParticleAliveInput");
+    const auto particle_alive_output = imports.Buffer(impl_->particle_alive[particle_output_index], Access::UnorderedWrite, "ParticleAliveOutput");
+    const auto particle_dead = imports.Buffer(impl_->particle_dead, Access::UnorderedWrite, "ParticleDead");
+    const auto particle_counters = imports.Buffer(impl_->particle_counters, Access::UnorderedWrite, "ParticleCounters");
+    const auto indirect_arguments = imports.Buffer(impl_->indirect_arguments, Access::UnorderedWrite, "IndirectArguments");
+    const auto dynamic_instances_buffer = imports.Buffer(dynamic_scene,
         current_instance_snapshot->initialized ? Access::ShaderRead : Access::CopyDest,
         "DynamicSceneInstances");
     BufferHandle previous_instance_snapshot_buffer{};
     ResourceVersion previous_instance_snapshot_version{};
     if (separate_previous_instance_scene)
     {
-        previous_instance_snapshot_buffer = import_buffer(previous_instance_snapshot->scene,
+        previous_instance_snapshot_buffer = imports.Buffer(previous_instance_snapshot->scene,
             Access::CopyDest, "PreviousInstanceSnapshot");
         previous_instance_snapshot_version = impl_->graph.Version(previous_instance_snapshot_buffer);
     }
-    const auto geometry_records = import_buffer(frame.geometry_draw_records, Access::CopyDest,
+    const auto geometry_records = imports.Buffer(frame.geometry_draw_records, Access::CopyDest,
                                                 "GeometryDrawRecords");
-    struct GeometryPageGraph
-    {
-        const GeometryPageGpu *page{};
-        ResourceVersion version{};
-    };
     std::vector<GeometryPageGraph> geometry_pages;
     geometry_pages.reserve(geometry_page_slots.size());
     for (const auto page_slot : geometry_page_slots)
@@ -6099,74 +5949,60 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                    "Geometry graph has no page for a prepared draw record.");
         GeometryPageGraph entry{page};
-        entry.version = impl_->graph.Version(import_buffer(
+        entry.version = impl_->graph.Version(imports.Buffer(
             const_cast<AllocationResource &>(page->storage), Access::VertexShaderRead, "GeometryPage"));
         geometry_pages.push_back(entry);
     }
-    const auto read_geometry_pages = [&](auto &pass, bool skin_only = false) {
-        for (const auto &entry : geometry_pages)
-        {
-            if (skin_only)
-            {
-                const auto range = GeometryPageRangeOf(entry.page->page_slot);
-                if (range == GeometryPageRange::Archer || range == GeometryPageRange::Monster ||
-                    range == GeometryPageRange::MonsterReduced)
-                    pass.Read(entry.version, Access::ComputeRead);
-                continue;
-            }
-            pass.Read(entry.version, Access::VertexShaderRead);
-        }
-    };
     BufferHandle skin_cache_buffer{};
     if (have_skinned_instances)
-        skin_cache_buffer = import_buffer(frame.skin_cache_vertices, frame.skin_cache_vertex_read ? Access::ShaderRead : Access::UnorderedWrite, "SkinCacheVertices");
+        skin_cache_buffer = imports.Buffer(frame.skin_cache_vertices, frame.skin_cache_vertex_read ? Access::ShaderRead : Access::UnorderedWrite, "SkinCacheVertices");
     BufferHandle skin_bounds_buffer{};
     if (have_skinned_instances)
-        skin_bounds_buffer = import_buffer(frame.skin_cache_bounds,
+        skin_bounds_buffer = imports.Buffer(frame.skin_cache_bounds,
             frame.skin_cache_bounds_read ? Access::ShaderRead : Access::UnorderedWrite,
             "SkinCacheBounds");
     BufferHandle previous_skin_cache_buffer{};
     if (have_skinned_instances && previous_skin_frame_valid)
-        previous_skin_cache_buffer = import_buffer(previous_skin_frame->skin_cache_vertices, Access::ShaderRead, "PreviousSkinCacheVertices");
+        previous_skin_cache_buffer = imports.Buffer(previous_skin_frame->skin_cache_vertices, Access::ShaderRead, "PreviousSkinCacheVertices");
     BufferHandle static_instances_buffer{};
     if (static_scene && impl_->static_gpu_scene)
-        static_instances_buffer = import_buffer(impl_->static_gpu_scene->instances, impl_->static_gpu_scene->submitted ? Access::ShaderRead : Access::CopyDest, "StaticSceneInstances");
+        static_instances_buffer = imports.Buffer(impl_->static_gpu_scene->instances, impl_->static_gpu_scene->submitted ? Access::ShaderRead : Access::CopyDest, "StaticSceneInstances");
     BufferHandle static_refs_buffer{};
     if (static_scene && impl_->static_gpu_scene && impl_->static_gpu_scene->refs)
-        static_refs_buffer = import_buffer(impl_->static_gpu_scene->refs->storage,
+        static_refs_buffer = imports.Buffer(impl_->static_gpu_scene->refs->storage,
             upload_static_refs ? Access::CopyDest : Access::AllShaderRead, "StaticSceneDrawRefs");
-    const auto static_visible_refs = import_buffer(frame.static_visible_refs, Access::UnorderedWrite, "StaticVisibleRefs");
-    const auto static_draw_args = import_buffer(frame.static_draw_args, Access::UnorderedWrite, "StaticDrawArguments");
-    const auto dynamic_visible_refs = import_buffer(frame.dynamic_visible_refs, Access::UnorderedWrite, "DynamicVisibleRefs");
-    const auto dynamic_draw_args = import_buffer(frame.dynamic_draw_args, Access::UnorderedWrite, "DynamicDrawArguments");
-    const auto static_rejected_refs = import_buffer(frame.static_rejected_refs, Access::UnorderedWrite, "StaticRejectedRefs");
-    const auto static_rejected_args = import_buffer(frame.static_rejected_args, Access::UnorderedWrite, "StaticRejectedArguments");
-    const auto static_retest_refs = import_buffer(frame.static_retest_refs, Access::UnorderedWrite, "StaticRetestRefs");
-    const auto static_retest_args = import_buffer(frame.static_retest_args, Access::UnorderedWrite, "StaticRetestArguments");
+    const auto static_visible_refs = imports.Buffer(frame.static_visible_refs, Access::UnorderedWrite, "StaticVisibleRefs");
+    const auto static_draw_args = imports.Buffer(frame.static_draw_args, Access::UnorderedWrite, "StaticDrawArguments");
+    const auto dynamic_visible_refs = imports.Buffer(frame.dynamic_visible_refs, Access::UnorderedWrite, "DynamicVisibleRefs");
+    const auto dynamic_draw_args = imports.Buffer(frame.dynamic_draw_args, Access::UnorderedWrite, "DynamicDrawArguments");
+    const auto static_rejected_refs = imports.Buffer(frame.static_rejected_refs, Access::UnorderedWrite, "StaticRejectedRefs");
+    const auto static_rejected_args = imports.Buffer(frame.static_rejected_args, Access::UnorderedWrite, "StaticRejectedArguments");
+    const auto static_retest_refs = imports.Buffer(frame.static_retest_refs, Access::UnorderedWrite, "StaticRetestRefs");
+    const auto static_retest_args = imports.Buffer(frame.static_retest_args, Access::UnorderedWrite, "StaticRetestArguments");
     const auto hzb_write_index = owned_view.hzb_read_index ^ 1u;
-    const auto previous_hzb = import_buffer(owned_view.targets.hzb_history[owned_view.hzb_read_index], Access::ComputeRead, "PreviousHZB");
-    const auto current_hzb = import_buffer(owned_view.targets.hzb_history[hzb_write_index], Access::ComputeRead, "CurrentHZB");
+    const auto previous_hzb = imports.Buffer(owned_view.targets.hzb_history[owned_view.hzb_read_index], Access::ComputeRead, "PreviousHZB");
+    const auto current_hzb = imports.Buffer(owned_view.targets.hzb_history[hzb_write_index], Access::ComputeRead, "CurrentHZB");
     const auto initial_depth_access =
         owned_view.transient_textures_common ? Access::Common : Access::DepthWrite;
     const auto initial_color_access =
         owned_view.transient_textures_common ? Access::Common : Access::ShaderRead;
     TextureHandle shadow{};
     const auto depth =
-        import_texture(owned_view.targets.depth, initial_depth_access, "Depth");
-    const auto gbuffer_base = import_texture(owned_view.targets.gbuffer_base, initial_color_access, "GBufferBase");
-    const auto gbuffer_normal = import_texture(owned_view.targets.gbuffer_normal, initial_color_access, "GBufferNormal");
-    const auto gbuffer_metadata = import_texture(owned_view.targets.gbuffer_metadata, initial_color_access, "GBufferMetadata");
-    const auto hdr = import_texture(owned_view.targets.hdr_color, initial_color_access, "HdrColor");
+        imports.Texture(owned_view.targets.depth, initial_depth_access, "Depth");
+    const auto gbuffer_base = imports.Texture(owned_view.targets.gbuffer_base, initial_color_access, "GBufferBase");
+    const auto gbuffer_normal = imports.Texture(owned_view.targets.gbuffer_normal, initial_color_access, "GBufferNormal");
+    const auto gbuffer_metadata = imports.Texture(owned_view.targets.gbuffer_metadata, initial_color_access, "GBufferMetadata");
+    const auto hdr = imports.Texture(owned_view.targets.hdr_color, initial_color_access, "HdrColor");
     const auto subsurface_diffuse = owned_view.targets.subsurface_diffuse.resource
-        ? import_texture(owned_view.targets.subsurface_diffuse, initial_color_access, "SubsurfaceDiffuse") : TextureHandle{};
+        ? imports.Texture(owned_view.targets.subsurface_diffuse, initial_color_access, "SubsurfaceDiffuse") : TextureHandle{};
     const auto environment_specular = owned_view.targets.environment_specular.resource
-        ? import_texture(owned_view.targets.environment_specular, initial_color_access, "EnvironmentSpecular") : TextureHandle{};
-    const auto oit_accumulation = import_texture(owned_view.targets.oit_accumulation, initial_color_access, "OitAccumulation");
-    const auto oit_revealage = import_texture(owned_view.targets.oit_revealage, initial_color_access, "OitRevealage");
-    const auto post_a = import_texture(owned_view.targets.post_a, initial_color_access, "PostA");
-    const auto gbuffer_material = import_texture(owned_view.targets.gbuffer_material, initial_color_access, "GBufferMaterial");
-    const auto gbuffer_motion = import_texture(owned_view.targets.gbuffer_motion, initial_color_access, "GBufferMotion");
-    const auto gbuffer_surface_history = import_texture(owned_view.targets.gbuffer_surface_history,
+        ? imports.Texture(owned_view.targets.environment_specular, initial_color_access, "EnvironmentSpecular") : TextureHandle{};
+    const auto oit_accumulation = imports.Texture(owned_view.targets.oit_accumulation, initial_color_access, "OitAccumulation");
+    const auto oit_revealage = imports.Texture(owned_view.targets.oit_revealage, initial_color_access, "OitRevealage");
+    const auto post_a = imports.Texture(owned_view.targets.post_a, initial_color_access, "PostA");
+    const auto gbuffer_material = imports.Texture(owned_view.targets.gbuffer_material, initial_color_access, "GBufferMaterial");
+    const auto gbuffer_motion = imports.Texture(owned_view.targets.gbuffer_motion, initial_color_access, "GBufferMotion");
+    const auto gbuffer_surface_history = imports.Texture(owned_view.targets.gbuffer_surface_history,
         initial_color_access, "SurfaceHistory");
     std::array<ResourceVersion, 2> material_sidecar_versions{};
     constexpr std::array<std::string_view, 2> kSidecarNames{"MaterialSidecar0", "MaterialSidecar1"};
@@ -6174,26 +6010,26 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         const auto access = !owned_view.material_sidecars_initialized && impl_->enhanced
             ? Access::Common : Access::ShaderRead;
-        const auto handle = import_texture(owned_view.targets.material_sidecars[plane], access,
+        const auto handle = imports.Texture(owned_view.targets.material_sidecars[plane], access,
                                            kSidecarNames[plane]);
         material_sidecar_versions[plane] = impl_->graph.Version(handle);
     }
     const auto post_b = owned_view.targets.post_b.resource
-        ? import_texture(owned_view.targets.post_b, initial_color_access, "PostB") : TextureHandle{};
+        ? imports.Texture(owned_view.targets.post_b, initial_color_access, "PostB") : TextureHandle{};
     const auto temporal_initial_access = owned_view.temporal_targets_initialized
         ? Access::ShaderRead
         : (impl_->enhanced ? Access::Common : Access::ShaderRead);
-    const auto temporal_read = owned_view.targets.temporal_history[temporal_read_index].resource ? import_texture(
+    const auto temporal_read = owned_view.targets.temporal_history[temporal_read_index].resource ? imports.Texture(
         owned_view.targets.temporal_history[temporal_read_index], temporal_initial_access,
         "TemporalHistoryRead") : TextureHandle{};
-    const auto temporal_write = owned_view.targets.temporal_history[temporal_write_index].resource ? import_texture(
+    const auto temporal_write = owned_view.targets.temporal_history[temporal_write_index].resource ? imports.Texture(
         owned_view.targets.temporal_history[temporal_write_index], temporal_initial_access,
         "TemporalHistoryWrite") : TextureHandle{};
     const auto view_initial_access = !owned_view.view_targets_initialized && impl_->enhanced
         ? Access::Common : Access::ShaderRead;
-    const auto display_linear = import_texture(owned_view.targets.display_linear, view_initial_access, "DisplayLinear");
-    const auto composite_hdr = import_texture(owned_view.targets.composite_hdr, view_initial_access, "CompositeHdr");
-    const auto exposure_read = import_buffer(owned_view.exposure_value,
+    const auto display_linear = imports.Texture(owned_view.targets.display_linear, view_initial_access, "DisplayLinear");
+    const auto composite_hdr = imports.Texture(owned_view.targets.composite_hdr, view_initial_access, "CompositeHdr");
+    const auto exposure_read = imports.Buffer(owned_view.exposure_value,
         owned_view.exposure_initialized ? Access::AllShaderRead : Access::CopyDest, "ExposureCurrent");
     TextureHandle bloom_half{};
     TextureHandle bloom_quarter{};
@@ -6225,14 +6061,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         pending_graph_layout.bloom_quarter = bloom_quarter;
         pending_graph_layout.bloom_combined = bloom_half_combined;
     }
-    const auto ui = import_texture(ui_texture,
+    const auto ui = imports.Texture(ui_texture,
         owned_view.ui_draw_content[frame_slot] ? Access::ShaderRead : Access::Common, "UiTexture");
     const auto back_buffer = restored_graph ? pending_graph_layout.back_buffer : impl_->graph.ImportTexture(
         {frame_output.Get(),
          output_completion, QueueHint::Direct, {},
          &back_buffer_contract}, Access::Present, "BackBuffer");
     if (restored_graph)
-        import_binding_failed |= !impl_->graph.BindTexture(back_buffer,
+        imports.binding_failed |= !impl_->graph.BindTexture(back_buffer,
             {frame_output.Get(),
              output_completion, QueueHint::Direct, {},
              &back_buffer_contract}, Access::Present);
@@ -6286,12 +6122,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     ResourceVersion visibility_pixels_version{}, visibility_counts_version{}, visibility_args_version{};
     if (use_visibility)
     {
-        visibility_ids = import_texture(owned_view.targets.visibility_ids, Access::UnorderedWrite, "VisibilityIds");
-        visibility_front_face = import_texture(owned_view.targets.visibility_front_face, Access::UnorderedWrite, "VisibilityFrontFace");
-        raster_records = import_buffer(visibility_frame.raster_records, Access::CopyDest, "RasterDrawRecords");
-        visibility_pixels = import_buffer(owned_view.targets.visibility_pixels, Access::CopyDest, "ClassifiedPixels");
-        visibility_counts = import_buffer(owned_view.targets.visibility_counts, Access::CopyDest, "MaterialVariantCounts");
-        visibility_args = import_buffer(owned_view.targets.visibility_dispatch_args, Access::CopyDest, "MaterialDispatchArgs");
+        visibility_ids = imports.Texture(owned_view.targets.visibility_ids, Access::UnorderedWrite, "VisibilityIds");
+        visibility_front_face = imports.Texture(owned_view.targets.visibility_front_face, Access::UnorderedWrite, "VisibilityFrontFace");
+        raster_records = imports.Buffer(visibility_frame.raster_records, Access::CopyDest, "RasterDrawRecords");
+        visibility_pixels = imports.Buffer(owned_view.targets.visibility_pixels, Access::CopyDest, "ClassifiedPixels");
+        visibility_counts = imports.Buffer(owned_view.targets.visibility_counts, Access::CopyDest, "MaterialVariantCounts");
+        visibility_args = imports.Buffer(owned_view.targets.visibility_dispatch_args, Access::CopyDest, "MaterialDispatchArgs");
         visibility_ids_version = impl_->graph.Version(visibility_ids);
         visibility_face_version = impl_->graph.Version(visibility_front_face);
         raster_records_version = impl_->graph.Version(raster_records);
@@ -6320,53 +6156,29 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto ui_version = impl_->graph.Version(ui);
     auto back_buffer_version = impl_->graph.Version(back_buffer);
 
-    const auto capture_surface_versions = [&](SurfacePassGraphLayout &layout) {
-        layout.versions = {visibility_ids_version, visibility_face_version, visibility_counts_version,
-            gbuffer_base_version, gbuffer_normal_version, gbuffer_metadata_version,
-            gbuffer_material_version, gbuffer_motion_version, gbuffer_surface_history_version, depth_version};
-        layout.sidecar_count = impl_->material_sidecar_layout.plane_count;
-        for (std::uint32_t plane = 0; plane < layout.sidecar_count; ++plane)
-            layout.sidecars[plane] = material_sidecar_versions[plane];
-    };
-    const auto restore_surface_versions = [&](const SurfacePassGraphLayout &layout) {
-        if (layout.sidecar_count != impl_->material_sidecar_layout.plane_count) return false;
-        visibility_ids_version = layout.versions[0];
-        visibility_face_version = layout.versions[1];
-        visibility_counts_version = layout.versions[2];
-        gbuffer_base_version = layout.versions[3];
-        gbuffer_normal_version = layout.versions[4];
-        gbuffer_metadata_version = layout.versions[5];
-        gbuffer_material_version = layout.versions[6];
-        gbuffer_motion_version = layout.versions[7];
-        gbuffer_surface_history_version = layout.versions[8];
-        depth_version = layout.versions[9];
-        for (std::uint32_t plane = 0; plane < layout.sidecar_count; ++plane)
-            material_sidecar_versions[plane] = layout.sidecars[plane];
-        return true;
-    };
+    const SurfaceVersionRefs surface_versions{.visibility_ids = visibility_ids_version,
+        .visibility_face = visibility_face_version, .visibility_counts = visibility_counts_version,
+        .base = gbuffer_base_version, .normal = gbuffer_normal_version, .metadata = gbuffer_metadata_version,
+        .material = gbuffer_material_version, .motion = gbuffer_motion_version,
+        .surface_history = gbuffer_surface_history_version, .depth = depth_version,
+        .sidecars = std::span(material_sidecar_versions).first(impl_->material_sidecar_layout.plane_count)};
 
-    record_graph_resource_detail(cpu_timings.graph_resource_layout_remainder_us);
-    record_graph_substage(cpu_timings.graph_resources_us);
+    cpu_timings.graph_resource_layout_remainder_us += stage_clock.Lap(graph_resource_detail_start);
+    cpu_timings.graph_resources_us = stage_clock.Lap(graph_substage_start);
     if (!owned_view.exposure_initialized)
     {
-        const auto exposure_upload = import_buffer(owned_view.initial_exposure, Access::CopySource, "InitialExposure");
+        const auto exposure_upload = imports.Buffer(owned_view.initial_exposure, Access::CopySource, "InitialExposure");
         auto &layout = pending_graph_layout.initial.exposure;
-        std::optional<PassBuilder> initialize;
-        if (restored_graph)
+        auto initialize = FramePass(impl_->graph, restored_graph, layout.pass_index, 32, "ExposureInitialization",
+            QueueHint::Copy);
+        if (!initialize) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Exposure initialization does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            initialize = impl_->graph.BindPass(layout.pass_index, 32);
-            if (!initialize) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Exposure initialization does not match the retained graph plan.");
-            exposure_read_version = layout.output;
-        }
-        else
-        {
-            layout.pass_index = impl_->graph.PassCount();
-            initialize = impl_->graph.AddPass(32, "ExposureInitialization", QueueHint::Copy);
             initialize->Read(impl_->graph.Version(exposure_upload), Access::CopySource);
-            exposure_read_version = initialize->Write(exposure_read_version, Access::CopyDest);
-            layout.output = exposure_read_version;
+            layout.output = initialize->Write(exposure_read_version, Access::CopyDest);
         }
+        exposure_read_version = layout.output;
         initialize->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             list->CopyBufferRegion(owned_view.exposure_value.resource.Get(), 0, owned_view.initial_exposure.resource.Get(), 0, 2 * sizeof(float));
@@ -6375,27 +6187,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 
     if (redraw_ui)
     {
-        const auto geometry = import_buffer(frame.ui_upload, Access::ShaderRead, "UiQuads");
+        const auto geometry = imports.Buffer(frame.ui_upload, Access::ShaderRead, "UiQuads");
         auto &layout = pending_graph_layout.initial.ui;
-        std::optional<PassBuilder> draw;
-        if (restored_graph)
+        auto draw = FramePass(impl_->graph, restored_graph, layout.pass_index, 23, kRenderPassNames[23],
+            QueueHint::Direct);
+        if (!draw) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "UI draw does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            draw = impl_->graph.BindPass(layout.pass_index, 23);
-            if (!draw) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "UI draw does not match the retained graph plan.");
-            ui_version = layout.output;
-        }
-        else
-        {
-            layout.pass_index = impl_->graph.PassCount();
-            draw = impl_->graph.AddPass(23, kRenderPassNames[23], QueueHint::Direct);
             draw->Read(impl_->graph.Version(geometry), Access::ShaderRead);
-            ui_version = draw->Write(ui_version, Access::RenderTarget);
-            layout.output = ui_version;
+            layout.output = draw->Write(ui_version, Access::RenderTarget);
         }
+        ui_version = layout.output;
         for (auto &page : owned_view.ui.atlas)
         {
-            const auto buffer = import_buffer(page.buffer, Access::ShaderRead, "UiGlyphAtlas");
+            const auto buffer = imports.Buffer(page.buffer, Access::ShaderRead, "UiGlyphAtlas");
             if (!restored_graph) draw->Read(impl_->graph.Version(buffer), Access::ShaderRead);
         }
         const auto ui_rtv = rtv_at(kUiRtvOffset);
@@ -6428,23 +6234,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (initialize_temporal_targets)
     {
         auto &layout = pending_graph_layout.initial;
-        std::optional<PassBuilder> initialize_pass;
-        if (restored_graph)
-        {
-            initialize_pass = impl_->graph.BindPass(layout.temporal_pass_index, 24);
-            if (!initialize_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Temporal initialization does not match the retained graph plan.");
-            temporal_read_version = layout.temporal[0];
-            temporal_write_version = layout.temporal[1];
-        }
-        else
-        {
-            layout.temporal_pass_index = impl_->graph.PassCount();
-            initialize_pass = impl_->graph.AddPass(24, kRenderPassNames[24], QueueHint::Direct);
-            temporal_read_version = initialize_pass->Write(temporal_read_version, Access::RenderTarget);
-            temporal_write_version = initialize_pass->Write(temporal_write_version, Access::RenderTarget);
-            layout.temporal = {temporal_read_version, temporal_write_version};
-        }
+        auto initialize_pass = FramePass(impl_->graph, restored_graph, layout.temporal_pass_index, 24,
+            kRenderPassNames[24], QueueHint::Direct);
+        if (!initialize_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Temporal initialization does not match the retained graph plan.");
+        if (!restored_graph)
+            layout.temporal = {initialize_pass->Write(temporal_read_version, Access::RenderTarget),
+                initialize_pass->Write(temporal_write_version, Access::RenderTarget)};
+        temporal_read_version = layout.temporal[0];
+        temporal_write_version = layout.temporal[1];
         initialize_pass->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             // Discard initializes newly allocated render-target metadata after
@@ -6464,14 +6262,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         dynamic_lod_prefix || static_lod_prefix;
     if (needs_scene_upload_pass)
     {
-        std::optional<PassBuilder> upload_pass;
         auto &upload_layout = pending_graph_layout.upload;
+        auto upload_pass = FramePass(impl_->graph, restored_graph, upload_layout.pass_index, 0, kRenderPassNames[0],
+            QueueHint::Direct);
+        if (!upload_pass ||
+            (restored_graph && upload_layout.geometry_streams.size() != environment_geometry_uploads.size()))
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Frame upload does not match the retained graph plan.");
         if (restored_graph)
         {
-            upload_pass = impl_->graph.BindPass(upload_layout.pass_index, 0);
-            if (!upload_pass || upload_layout.geometry_streams.size() != environment_geometry_uploads.size())
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Frame upload does not match the retained graph plan.");
             dynamic_lod_version = upload_layout.dynamic_lod;
             static_lod_version = upload_layout.static_lod;
             geometry_records_version = upload_layout.geometry_records;
@@ -6483,32 +6282,28 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         else
         {
-        upload_layout.pass_index = impl_->graph.PassCount();
-        upload_pass = impl_->graph.AddPass(0, kRenderPassNames[0], QueueHint::Direct);
-        if (initialize_dynamic_lod)
-            dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
-        if (initialize_static_lod)
-            static_lod_version = upload_pass->Write(static_lod_version, Access::CopyDest);
-        if (dynamic_lod_prefix)
-            upload_pass->Read(impl_->graph.Version(dynamic_lod_prefix), Access::CopySource);
-        if (static_lod_prefix)
-            upload_pass->Read(impl_->graph.Version(static_lod_prefix), Access::CopySource);
-        if (has_geometry_draw_records)
-            geometry_records_version = upload_pass->Write(geometry_records_version, Access::CopyDest);
-        if (upload_dynamic_scene)
-            dynamic_instances_version = upload_pass->ReadWrite(dynamic_instances_version,
-                                                              Access::CopyDest);
-        if (upload_static_scene)
-            static_instances_version = upload_pass->Write(static_instances_version,
-                                                         Access::CopyDest);
-        if (upload_static_refs)
-            static_refs_version = upload_pass->Write(static_refs_version, Access::CopyDest);
-        upload_layout.dynamic_lod = dynamic_lod_version;
-        upload_layout.static_lod = static_lod_version;
-        upload_layout.geometry_records = geometry_records_version;
-        upload_layout.dynamic_instances = dynamic_instances_version;
-        upload_layout.static_instances = static_instances_version;
-        upload_layout.static_refs = static_refs_version;
+            if (initialize_dynamic_lod)
+                dynamic_lod_version = upload_pass->Write(dynamic_lod_version, Access::CopyDest);
+            if (initialize_static_lod)
+                static_lod_version = upload_pass->Write(static_lod_version, Access::CopyDest);
+            if (dynamic_lod_prefix)
+                upload_pass->Read(impl_->graph.Version(dynamic_lod_prefix), Access::CopySource);
+            if (static_lod_prefix)
+                upload_pass->Read(impl_->graph.Version(static_lod_prefix), Access::CopySource);
+            if (has_geometry_draw_records)
+                geometry_records_version = upload_pass->Write(geometry_records_version, Access::CopyDest);
+            if (upload_dynamic_scene)
+                dynamic_instances_version = upload_pass->ReadWrite(dynamic_instances_version, Access::CopyDest);
+            if (upload_static_scene)
+                static_instances_version = upload_pass->Write(static_instances_version, Access::CopyDest);
+            if (upload_static_refs)
+                static_refs_version = upload_pass->Write(static_refs_version, Access::CopyDest);
+            upload_layout.dynamic_lod = dynamic_lod_version;
+            upload_layout.static_lod = static_lod_version;
+            upload_layout.geometry_records = geometry_records_version;
+            upload_layout.dynamic_instances = dynamic_instances_version;
+            upload_layout.static_instances = static_instances_version;
+            upload_layout.static_refs = static_refs_version;
         }
         upload_pass->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -6552,23 +6347,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         });
         if (upload_environment_geometry)
         {
-            std::optional<PassBuilder> geometry_pass;
-            if (restored_graph)
-            {
-                geometry_pass = upload_layout.geometry_pass_index == UINT32_MAX ? std::nullopt
-                    : impl_->graph.BindPass(upload_layout.geometry_pass_index, kGeometryStreamUploadPassId);
-                if (!geometry_pass)
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                        "Geometry stream upload does not match the retained graph plan.");
-            }
-            else
-            {
-                upload_layout.geometry_pass_index = impl_->graph.PassCount();
-                geometry_pass = impl_->graph.AddPass(kGeometryStreamUploadPassId,
-                    "GeometryStreamUpload", QueueHint::Copy);
+            auto geometry_pass = FramePass(impl_->graph, restored_graph, upload_layout.geometry_pass_index,
+                kGeometryStreamUploadPassId, "GeometryStreamUpload", QueueHint::Copy);
+            if (!geometry_pass)
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                    "Geometry stream upload does not match the retained graph plan.");
+            if (!restored_graph)
                 for (auto &upload : environment_geometry_uploads)
                     upload.version = geometry_pass->Write(upload.version, Access::CopyDest);
-            }
             geometry_pass->SetExecute([&](RenderPassContext &context) {
                 auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
                 for (const auto &upload : environment_geometry_uploads)
@@ -6582,38 +6368,29 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             for (const auto &upload : environment_geometry_uploads)
                 upload_layout.geometry_streams.push_back(upload.version);
     }
-    std::optional<PassBuilder> particle_pass;
-    if (restored_graph)
-    {
-        particle_pass = impl_->graph.BindPass(pending_graph_layout.particle.pass_index, 1);
-        if (!particle_pass)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Particle pass does not match the retained graph plan.");
-    }
-    else
-    {
-        pending_graph_layout.particle.pass_index = impl_->graph.PassCount();
-        particle_pass = impl_->graph.AddPass(1, kRenderPassNames[1], QueueHint::Compute);
-        if (terrain_section_version.resource) particle_pass->Read(terrain_section_version, Access::ComputeRead);
-    }
+    auto particle_pass = FramePass(impl_->graph, restored_graph, pending_graph_layout.particle.pass_index, 1,
+        kRenderPassNames[1], QueueHint::Compute);
+    if (!particle_pass)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Particle pass does not match the retained graph plan.");
+    if (!restored_graph && terrain_section_version.resource)
+        particle_pass->Read(terrain_section_version, Access::ComputeRead);
     std::array<ResourceVersion *, 9> particle_outputs{
         &particles_version, &particle_alive_input_version, &particle_alive_output_version,
         &particle_dead_version, &particle_counters_version, &indirect_arguments_version,
         &ribbon_history_version, &ribbon_previous_version, &ribbon_arguments_version};
     for (std::size_t index = 0; index < particle_outputs.size(); ++index)
     {
-        if (restored_graph) *particle_outputs[index] = pending_graph_layout.particle.outputs[index];
-        else
-        {
-            *particle_outputs[index] = particle_pass->ReadWrite(*particle_outputs[index], Access::UnorderedWrite);
-            pending_graph_layout.particle.outputs[index] = *particle_outputs[index];
-        }
+        if (!restored_graph)
+            pending_graph_layout.particle.outputs[index] =
+                particle_pass->ReadWrite(*particle_outputs[index], Access::UnorderedWrite);
+        *particle_outputs[index] = pending_graph_layout.particle.outputs[index];
     }
     const auto initialize_particles = !impl_->particles_initialized;
     particle_pass->SetExecute([&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_compute(list);
-        list->SetComputeRootDescriptorTable(13, character_table);
+        BindCompute(list, view_bindings);
+        list->SetComputeRootDescriptorTable(13, view_bindings.tables.character);
         list->SetPipelineState(impl_->particle_compute_pipeline.Get());
         list->SetComputeRootShaderResourceView(16, impl_->vfx_mesh_atlas.resource->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(
@@ -6629,9 +6406,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         list->SetComputeRootUnorderedAccessView(
             10, impl_->particle_counters.resource->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(
-            11, frame.upload.resource->GetGPUVirtualAddress() + particle_spawn_data_offset);
+            11, upload_address + frame_upload.particle_spawn_data_offset);
         list->SetComputeRootShaderResourceView(
-            14, frame.upload.resource->GetGPUVirtualAddress() + particle_owner_data_offset);
+            14, upload_address + frame_upload.particle_owner_data_offset);
 
         const auto dispatch_phase = [&](std::uint32_t phase, std::uint32_t item_count) {
             list->SetComputeRoot32BitConstant(6, phase, 0);
@@ -6650,15 +6427,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         context.UavBarrier(particle_counters);
         dispatch_phase(2, particle_capacity);
         synchronize_particle_state();
-        if (total_particles_to_spawn != 0)
+        if (particle_upload.particle_count != 0)
         {
-            dispatch_phase(3, total_particles_to_spawn);
+            dispatch_phase(3, particle_upload.particle_count);
             synchronize_particle_state();
         }
         dispatch_phase(5, 1);
         context.UavBarriers({particle_counters, indirect_arguments});
-        list->SetComputeRootShaderResourceView(17, frame.upload.resource->GetGPUVirtualAddress() + ribbon_update_offset);
-        list->SetComputeRootShaderResourceView(18, frame.upload.resource->GetGPUVirtualAddress() + ribbon_output_offset);
+        list->SetComputeRootShaderResourceView(17, upload_address + frame_upload.ribbon_update_offset);
+        list->SetComputeRootShaderResourceView(18, upload_address + frame_upload.ribbon_output_offset);
         list->SetComputeRootUnorderedAccessView(21, impl_->ribbon_history.resource->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(22, impl_->ribbon_previous.resource->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(23, frame.ribbon_arguments.resource->GetGPUVirtualAddress());
@@ -6689,7 +6466,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         skin_dispatches.reserve(owned_view.skin_history.ActiveCount());
         for (std::size_t index = 0; index < render_instances.size(); ++index)
         {
-            const auto slot = dynamic_skin_slots[index];
+            const auto slot = dynamic_skin.slots[index];
             if (slot == std::numeric_limits<std::uint32_t>::max()) continue;
             const auto mesh = render_instances[index].mesh;
             const auto archer = mesh == RenderMesh::Archer;
@@ -6705,54 +6482,46 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const GeometryPageGpu &geometry = archer ? impl_->archer_geometry
                 : lod == 0 ? static_cast<const GeometryPageGpu &>(impl_->monster_assets[asset])
                 : impl_->monster_reduced_geometry[asset][lod - 1u];
-            const auto vertex_count = dynamic_skin_vertex_counts[index];
+            const auto vertex_count = dynamic_skin.vertex_counts[index];
             if (!geometry.storage.resource || vertex_count == 0 || vertex_count != geometry.vertex_count ||
-                dynamic_skin_geometry_ids[index] !=
+                dynamic_skin.geometry_ids[index] !=
                     ((std::uint64_t(geometry.generation) << 32u) | geometry.page_slot))
                 return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                     "Skinned instance has no complete geometry source.");
             if (index == archer_range.first)
-                contact_body_vertices = static_cast<UINT64>(dynamic_skin_offsets[index]) * SkinVertexRanges::kVertexBytes;
-            const auto clip = (dynamic_pose_flags[index] >> kInstanceMeshVariantShift) & 0x0fu;
+                contact_body_vertices = static_cast<UINT64>(dynamic_skin.offsets[index]) * SkinVertexRanges::kVertexBytes;
+            const auto clip = (dynamic_skin.pose_flags[index] >> kInstanceMeshVariantShift) & 0x0fu;
             const auto palette = archer
-                ? frame.upload.resource->GetGPUVirtualAddress() + archer_palette_data_offset +
-                    static_cast<UINT64>(archer_palette_slots[index]) * archer_palette_stride
+                ? upload_address + frame_upload.archer_palette_data_offset +
+                    static_cast<UINT64>(archer_palettes.slots[index]) * frame_upload.archer_palette_stride
                 : impl_->monster_skin_matrices.resource->GetGPUVirtualAddress();
             skin_dispatches.push_back({geometry.storage.resource->GetGPUVirtualAddress(), palette,
-                static_cast<UINT64>(dynamic_skin_offsets[index]) * SkinVertexRanges::kVertexBytes,
+                static_cast<UINT64>(dynamic_skin.offsets[index]) * SkinVertexRanges::kVertexBytes,
                 static_cast<UINT64>(slot) * kSkinBoundStride, vertex_count,
                 {static_cast<UINT>(static_cast<std::uint32_t>(mesh) & 0xffu) |
                     static_cast<UINT>(clip << 8u) | static_cast<UINT>(vertex_count << 12u),
-                    std::bit_cast<UINT>(dynamic_pose_times[index])},
-                dynamic_cooked_skin_bounds[index] == 0});
+                    std::bit_cast<UINT>(dynamic_skin.pose_times[index])},
+                dynamic_skin.cooked_bounds[index] == 0});
         }
         auto &layout = pending_graph_layout.skin;
-        std::optional<PassBuilder> skin_cache_pass;
-        if (restored_graph)
+        auto skin_cache_pass = FramePass(impl_->graph, restored_graph, layout.pass_index, 22, kRenderPassNames[22],
+            QueueHint::Compute);
+        if (!skin_cache_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Skin cache does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            skin_cache_pass = impl_->graph.BindPass(layout.pass_index, 22);
-            if (!skin_cache_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Skin cache does not match the retained graph plan.");
-            skin_cache_version = layout.vertices;
-            skin_bounds_version = layout.bounds;
-            contact_map_version = layout.contact_map;
+            DeclareGeometryPageReads(*skin_cache_pass, geometry_pages, true);
+            layout.vertices = skin_cache_pass->Write(skin_cache_version, Access::UnorderedWrite);
+            layout.bounds = skin_cache_pass->Write(skin_bounds_version, Access::UnorderedWrite);
+            layout.contact_map = skin_cache_pass->ReadWrite(contact_map_version, Access::UnorderedWrite);
         }
-        else
-        {
-            layout.pass_index = impl_->graph.PassCount();
-            skin_cache_pass = impl_->graph.AddPass(22, kRenderPassNames[22], QueueHint::Compute);
-            read_geometry_pages(*skin_cache_pass, true);
-            skin_cache_version = skin_cache_pass->Write(skin_cache_version, Access::UnorderedWrite);
-            skin_bounds_version = skin_cache_pass->Write(skin_bounds_version, Access::UnorderedWrite);
-            contact_map_version = skin_cache_pass->ReadWrite(contact_map_version, Access::UnorderedWrite);
-            layout.vertices = skin_cache_version;
-            layout.bounds = skin_bounds_version;
-            layout.contact_map = contact_map_version;
-        }
+        skin_cache_version = layout.vertices;
+        skin_bounds_version = layout.bounds;
+        contact_map_version = layout.contact_map;
         skin_cache_pass->SetExecute([&](RenderPassContext &context) {
             auto *list =
                 static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->skin_cache_pipeline.Get());
             const auto skin_vertices_base = frame.skin_cache_vertices.resource
                 ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress() : D3D12_GPU_VIRTUAL_ADDRESS{};
@@ -6787,12 +6556,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     dispatch.constants.data(), 0);
                 list->Dispatch(1, 1, 1);
             }
-            if (!advance_contact) return;
+            if (!grass_contact.advance_contact) return;
             const auto &body = impl_->archer_geometry;
             list->SetComputeRootShaderResourceView(16, body.index_view.BufferLocation);
             list->SetComputeRootUnorderedAccessView(3, skin_vertices_base + contact_body_vertices);
             list->SetComputeRootUnorderedAccessView(22, impl_->contact_map.resource->GetGPUVirtualAddress());
-            const std::uint32_t first_word = contact_restart ? 0u : Impl::kContactBodyFirstWord;
+            const std::uint32_t first_word = grass_contact.contact_restart ? 0u : Impl::kContactBodyFirstWord;
             list->SetPipelineState(impl_->contact_clear_pipeline.Get());
             list->SetComputeRoot32BitConstant(6, first_word, 0);
             list->Dispatch((Impl::kContactMapWords - first_word) / 256u, 1, 1);
@@ -6809,23 +6578,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         });
     }
 
-    const auto bind_scene_deformation_roots = [&](ID3D12GraphicsCommandList *list,
-        bool cached_skin_enabled, bool history_enabled) {
-        // Scene and ribbon shaders share these root slots. Bind the complete
-        // scene contract after a signature change or the last ribbon draw.
-        // Static-only draws keep the cache branches disabled and use the
-        // resident undeformed vertex source instead of unrelated upload data.
-        const bool cached_skin = cached_skin_enabled && have_skinned_instances;
-        const auto current_vertices_base = cached_skin
-            ? frame.skin_cache_vertices.resource->GetGPUVirtualAddress()
-            : impl_->archer_geometry.storage.resource->GetGPUVirtualAddress();
-        const auto previous_vertices_base = cached_skin && history_enabled && previous_skin_frame_valid
-            ? previous_skin_frame->skin_cache_vertices.resource->GetGPUVirtualAddress()
-            : current_vertices_base;
-        list->SetGraphicsRootShaderResourceView(18, previous_vertices_base);
-        list->SetGraphicsRootDescriptorTable(19, scene_skin_table);
-        list->SetGraphicsRootShaderResourceView(20, current_vertices_base);
-    };
     const auto draw_character_instances = [&](ID3D12GraphicsCommandList *list, bool shadow_draw, std::uint32_t cascade = 0) {
         const auto base = dynamic_instance_base;
         auto *generic_pipeline = shadow_draw ? impl_->shadow_pipeline.Get()
@@ -6836,9 +6588,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const auto bind_dynamic_draws = [&](std::size_t begin) {
             list->SetGraphicsRootShaderResourceView(34, base);
             list->SetGraphicsRootShaderResourceView(
-                35, frame.upload.resource->GetGPUVirtualAddress() +
-                        dynamic_ref_data_offset + begin * sizeof(GpuStaticDrawRef));
-            bind_scene_deformation_roots(list, true, !shadow_draw);
+                35, upload_address +
+                        frame_upload.dynamic_ref_data_offset + begin * sizeof(GpuStaticDrawRef));
+            BindSceneDeformationRoots(list, view_bindings, true, !shadow_draw);
             list->SetGraphicsRoot32BitConstant(
                 6, kDefaultSceneDrawMaterial | 1u, 1);
         };
@@ -6947,7 +6699,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     };
     const auto bind_scene_roots = [&](ID3D12GraphicsCommandList *list,
         bool cached_skin_enabled = true, bool history_enabled = true) {
-        bind_scene_deformation_roots(list, cached_skin_enabled, history_enabled);
+        BindSceneDeformationRoots(list, view_bindings, cached_skin_enabled, history_enabled);
         list->SetGraphicsRootShaderResourceView(
             34, static_scene && impl_->static_gpu_scene
                     ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress()
@@ -6983,57 +6735,43 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         pending_graph_layout.hlod_input_static_instances = static_instances_version;
     }
     if (auto prepared = impl_->AddHlodFramePasses(frame_slot,
-        active_view_mask, geometry_records_version,
+        demand_views.ActiveMask(), geometry_records_version,
         static_instances_version, static_refs_version, hlod_graph,
         restored_graph ? nullptr : &pending_graph_layout.hlod, hlod_record,
         restored_graph ? &pending_graph_layout.hlod : nullptr); !prepared) return prepared;
     auto &visibility_layout = pending_graph_layout.visibility;
-    std::optional<PassBuilder> visibility_pass;
-    if (restored_graph)
+    auto visibility_pass = FramePass(impl_->graph, restored_graph, visibility_layout.pass_index, 3,
+        kRenderPassNames[3], QueueHint::Compute);
+    if (!visibility_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        "Visibility does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        visibility_pass = impl_->graph.BindPass(visibility_layout.pass_index, 3);
-        if (!visibility_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "Visibility does not match the retained graph plan.");
-        dynamic_lod_version = visibility_layout.outputs[0];
-        static_lod_version = visibility_layout.outputs[1];
-        geometry_records_version = visibility_layout.outputs[2];
-        static_visible_refs_version = visibility_layout.outputs[3];
-        static_draw_args_version = visibility_layout.outputs[4];
-        dynamic_visible_refs_version = visibility_layout.outputs[5];
-        dynamic_draw_args_version = visibility_layout.outputs[6];
-        static_rejected_refs_version = visibility_layout.outputs[7];
-        static_rejected_args_version = visibility_layout.outputs[8];
-    }
-    else
-    {
-        visibility_layout.pass_index = impl_->graph.PassCount();
-        visibility_pass = impl_->graph.AddPass(3, kRenderPassNames[3], QueueHint::Compute);
         impl_->ReadHlodFrame(*visibility_pass, hlod_graph, false);
-        dynamic_lod_version = visibility_pass->ReadWrite(dynamic_lod_version, Access::UnorderedWrite);
-        if (static_lod_state)
-            static_lod_version = visibility_pass->ReadWrite(static_lod_version, Access::UnorderedWrite);
-        geometry_records_version = visibility_pass->ReadWrite(geometry_records_version, Access::UnorderedWrite);
-        visibility_pass->Read(dynamic_instances_version, Access::ComputeRead);
-        if (have_skinned_instances)
-            visibility_pass->Read(skin_bounds_version, Access::ComputeRead);
-        if (static_instances_buffer)
-            visibility_pass->Read(static_instances_version, Access::ComputeRead);
-        if (static_refs_buffer)
-            visibility_pass->Read(static_refs_version, Access::ComputeRead);
-        visibility_pass->Read(previous_hzb_version, Access::ComputeRead);
-        static_visible_refs_version = visibility_pass->Write(static_visible_refs_version, Access::UnorderedWrite);
-        static_draw_args_version = visibility_pass->Write(static_draw_args_version, Access::UnorderedWrite);
-        dynamic_visible_refs_version = visibility_pass->Write(dynamic_visible_refs_version, Access::UnorderedWrite);
-        dynamic_draw_args_version = visibility_pass->Write(dynamic_draw_args_version, Access::UnorderedWrite);
-        static_rejected_refs_version = visibility_pass->Write(static_rejected_refs_version, Access::UnorderedWrite);
-        static_rejected_args_version = visibility_pass->Write(static_rejected_args_version, Access::UnorderedWrite);
-        visibility_layout.outputs = {dynamic_lod_version, static_lod_version, geometry_records_version,
-            static_visible_refs_version, static_draw_args_version, dynamic_visible_refs_version,
-            dynamic_draw_args_version, static_rejected_refs_version, static_rejected_args_version};
+        visibility_layout.outputs = DeclareVisibilityPass(*visibility_pass, {
+            .dynamic_lod = dynamic_lod_version, .static_lod = static_lod_version,
+            .geometry_records = geometry_records_version, .dynamic_instances = dynamic_instances_version,
+            .skin_bounds = skin_bounds_version, .static_instances = static_instances_version,
+            .static_refs = static_refs_version, .previous_hzb = previous_hzb_version,
+            .static_visible_refs = static_visible_refs_version, .static_draw_args = static_draw_args_version,
+            .dynamic_visible_refs = dynamic_visible_refs_version, .dynamic_draw_args = dynamic_draw_args_version,
+            .static_rejected_refs = static_rejected_refs_version, .static_rejected_args = static_rejected_args_version,
+            .static_lod_state = static_lod_state != nullptr, .skinned_instances = have_skinned_instances,
+            .static_instances_buffer = static_cast<bool>(static_instances_buffer),
+            .static_refs_buffer = static_cast<bool>(static_refs_buffer)});
     }
+    const auto &visibility_outputs = visibility_layout.outputs;
+    dynamic_lod_version = visibility_outputs.dynamic_lod;
+    static_lod_version = visibility_outputs.static_lod;
+    geometry_records_version = visibility_outputs.geometry_records;
+    static_visible_refs_version = visibility_outputs.static_visible_refs;
+    static_draw_args_version = visibility_outputs.static_draw_args;
+    dynamic_visible_refs_version = visibility_outputs.dynamic_visible_refs;
+    dynamic_draw_args_version = visibility_outputs.dynamic_draw_args;
+    static_rejected_refs_version = visibility_outputs.static_rejected_refs;
+    static_rejected_args_version = visibility_outputs.static_rejected_args;
     visibility_pass->SetExecute([&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_compute(list);
+        BindCompute(list, view_bindings);
         list->SetComputeRootUnorderedAccessView(22,
             (static_lod_state ? static_lod_state->states : dynamic_lod_state.states).resource->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(21, frame.geometry_draw_records.resource->GetGPUVirtualAddress());
@@ -7041,19 +6779,19 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const std::array<UINT, 3> visibility_constants{
             static_cast<UINT>(visible_ref_stride),
             std::bit_cast<UINT>(EncodeGrassDeformationRadius(
-                grass_visibility_radius, owned_view.hzb_history_valid
+                grass_contact.visibility_radius, owned_view.hzb_history_valid
                     ? OcclusionMode::Enabled : OcclusionMode::Disabled)),
             static_chunk_groups};
         list->SetComputeRoot32BitConstants(
             6, static_cast<UINT>(visibility_constants.size()), visibility_constants.data(), 0);
         list->SetComputeRootShaderResourceView(
-            16, frame.upload.resource->GetGPUVirtualAddress() + visibility_range_offset);
+            16, upload_address + frame_upload.visibility_range_offset);
         list->SetComputeRootShaderResourceView(
             17, owned_view.targets.hzb_history[owned_view.hzb_read_index].resource->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(
             18, have_skinned_instances
                     ? frame.skin_cache_bounds.resource->GetGPUVirtualAddress()
-                    : frame.upload.resource->GetGPUVirtualAddress());
+                    : upload_address);
         list->SetComputeRootShaderResourceView(
             34, static_scene && impl_->static_gpu_scene
                 ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress()
@@ -7072,10 +6810,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         chunk_barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         const auto cull = [&](UINT chunks) {
             list->SetPipelineState(impl_->static_visibility_pipeline.Get());
-            list->Dispatch(kGpuVisibilityBucketCount, chunks, active_view_count);
+            list->Dispatch(kGpuVisibilityBucketCount, chunks, demand_views.count);
             list->ResourceBarrier(1, &chunk_barrier);
             list->SetPipelineState(impl_->static_visibility_write_pipeline.Get());
-            list->Dispatch(kGpuVisibilityBucketCount, chunks, active_view_count);
+            list->Dispatch(kGpuVisibilityBucketCount, chunks, demand_views.count);
         };
         cull(static_chunk_groups);
         // Empty ranges clear the frame bank's previous indirect arguments too.
@@ -7085,19 +6823,19 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const std::array<UINT, 3> dynamic_constants{
                 static_cast<UINT>(dynamic_visible_ref_stride),
                 std::bit_cast<UINT>(EncodeGrassDeformationRadius(
-                    grass_visibility_radius, OcclusionMode::Disabled)),
+                    grass_contact.visibility_radius, OcclusionMode::Disabled)),
                 dynamic_chunk_groups};
             list->SetComputeRoot32BitConstants(
                 6, static_cast<UINT>(dynamic_constants.size()),
                 dynamic_constants.data(), 0);
             list->SetComputeRootShaderResourceView(
-                16, frame.upload.resource->GetGPUVirtualAddress() +
-                        dynamic_visibility_range_offset);
+                16, upload_address +
+                        frame_upload.dynamic_visibility_range_offset);
             list->SetComputeRootShaderResourceView(
                 34, dynamic_instance_base);
             list->SetComputeRootShaderResourceView(
-                35, frame.upload.resource->GetGPUVirtualAddress() +
-                        dynamic_ref_data_offset);
+                35, upload_address +
+                        frame_upload.dynamic_ref_data_offset);
             list->SetComputeRootUnorderedAccessView(
                 3, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
             list->SetComputeRootUnorderedAccessView(
@@ -7115,110 +6853,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (auto prepared = impl_->AddClusterOcclusionPass(owned_view, frame_slot, cluster_graph,
             previous_hzb_version, false, restored_graph ? nullptr : &pending_graph_layout.cluster,
             restored_graph ? &pending_graph_layout.cluster : nullptr); !prepared) return prepared;
-    // Preserve the original fallback input versions while delaying its declaration
-    // until the CPU virtual-shadow plan can prove that CSM is unnecessary.
-    std::vector<VirtualShadowNativeRead> csm_reads;
-    csm_reads.reserve(32 + cluster_graph.geometry.size() + kClusterRuntimeCatalogs*2);
-    const auto csm_read = [&](ResourceVersion version, Access access) { csm_reads.push_back({version, access}); };
-    const auto collect_csm_reads = [&] {
-        csm_reads.clear();
-        if (cluster_graph.prepared)
-        {
-            if (cluster_graph.draws) csm_read(cluster_graph.refs.version, Access::ShaderRead);
-            csm_read(cluster_graph.pages.version, Access::ComputeRead);
-            for (const auto &page : cluster_graph.geometry)
-                if (page.resident) csm_read(page.buffer.version, Access::VertexShaderRead);
-            for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
-            {
-                const auto &cut = cluster_graph.cuts[ordinal];
-                if (!cut.active) continue;
-                const bool mesh = impl_->cluster_runtime->frames[cluster_graph.frame_slot].cuts[ordinal].geometry_frontend_flags == render_data::kGeometryMeshEligible;
-                csm_read(mesh ? cut.mesh_commands.version : cut.draw_commands.version, Access::IndirectArgs);
-                csm_read(cut.command_counts.version, Access::IndirectArgs);
-            }
-        }
-        if (hlod_graph.registered)
-        {
-            csm_read(hlod_graph.outputs.leaf_masks, Access::ShaderRead);
-            csm_read(hlod_graph.outputs.proxy_selection, Access::ShaderRead);
-            csm_read(hlod_graph.outputs.indexed_commands, Access::IndirectArgs);
-            csm_read(hlod_graph.outputs.mesh_commands, Access::IndirectArgs);
-            csm_read(hlod_graph.outputs.command_counts, Access::IndirectArgs);
-        }
-        csm_read(geometry_records_version, Access::ShaderRead);
-        csm_read(material_parameter_version, Access::ShaderRead);
-        csm_read(hero_binding_version, Access::ShaderRead);
-        csm_read(dynamic_instances_version, Access::ShaderRead);
-        if (have_skinned_instances) csm_read(skin_cache_version, Access::ShaderRead);
-        csm_read(contact_map_version, Access::ShaderRead);
-        if (static_instances_buffer) csm_read(static_instances_version, Access::ShaderRead);
-        if (static_refs_buffer) csm_read(static_refs_version, Access::ShaderRead);
-        csm_read(static_visible_refs_version, Access::ShaderRead);
-        csm_read(static_draw_args_version, Access::IndirectArgs);
-        csm_read(dynamic_visible_refs_version, Access::ShaderRead);
-        csm_read(dynamic_draw_args_version, Access::IndirectArgs);
-    };
-    bool csm_registered = false;
-    const auto register_cascaded_shadow = [&]() -> Result {
-        if (!restored_graph) collect_csm_reads();
-        const auto shadow_initial = impl_->enhanced && owned_view.shadow_atlas.graph_access == Access::Undefined
-            ? Access::Common : initial_depth_access;
-        shadow = import_texture(owned_view.shadow_atlas, shadow_initial, "Shadow");
-        shadow_version = impl_->graph.Version(shadow);
-        csm_registered = true;
-        auto &layout = pending_graph_layout.cascaded_shadow;
-        std::optional<PassBuilder> shadow_pass;
-        if (restored_graph)
-        {
-            shadow_pass = impl_->graph.BindPass(layout.pass_index, 2);
-            if (!shadow_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Cascaded shadow does not match the retained graph plan.");
-            shadow_version = layout.output;
-        }
-        else
-        {
-            layout.pass_index = impl_->graph.PassCount();
-            shadow_pass = impl_->graph.AddPass(2, kRenderPassNames[2], QueueHint::Direct);
-            read_material_sampling(*shadow_pass, has_masked_material_draw, MaterialSampling::Opacity);
-            read_geometry_pages(*shadow_pass);
-            for (const auto &read : csm_reads) shadow_pass->Read(read.version, read.access);
-            shadow_version = shadow_pass->Write(shadow_version, Access::DepthWrite);
-            layout.output = shadow_version;
-        }
-        shadow_pass->SetExecuteChecked([&](RenderPassContext &context) -> Result {
-            auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_graphics(list);
-            bind_scene_roots(list, true, false);
-            const auto shadow_size =
-                static_cast<float>(CsmShadowResolution(impl_->config.shadow_resolution));
-            list->SetPipelineState(impl_->shadow_pipeline.Get());
-            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            auto handle = dsv;
-            handle.ptr += impl_->dsv_stride;
-            list->OMSetRenderTargets(0, nullptr, FALSE, &handle);
-            list->ClearDepthStencilView(handle, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
-            for (std::uint32_t cascade = 0; cascade < 3; ++cascade)
-            {
-                const UINT tile = static_cast<UINT>(shadow_size);
-                const UINT x = cascade == 1 ? tile : 0u;
-                const UINT y = cascade == 2 ? tile : 0u;
-                const D3D12_VIEWPORT tile_view{static_cast<float>(x), static_cast<float>(y), static_cast<float>(tile), static_cast<float>(tile), 0, 1};
-                const D3D12_RECT tile_rect{static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + tile), static_cast<LONG>(y + tile)};
-                list->RSSetViewports(1, &tile_view );
-                list->RSSetScissorRects(1, &tile_rect);
-                list->SetGraphicsRoot32BitConstant(6, cascade, 0);
-                draw_character_instances(list,true,cascade);
-                if (auto drawn = impl_->DrawClusterGeometry(list, frame_slot, cascade + 1); !drawn)
-                    return drawn;
-                if (auto drawn = impl_->DrawHlodGeometry(list, frame_slot, cascade + 1); !drawn) return drawn;
-            }
-            list->RSSetViewports(1, &viewport);
-            list->RSSetScissorRects(1, &scissor);
-            return Result::Success();
-        });
-        return Result::Success();
-    };
-
     if (use_visibility)
     {
         // D3D12 render-target allocations must be initialized by an API discard,
@@ -7227,29 +6861,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!owned_view.visibility_targets_initialized)
         {
             auto &layout = pending_graph_layout.visibility_discard;
-            std::optional<PassBuilder> initialize;
-            if (restored_graph)
+            auto initialize = FramePass(impl_->graph, restored_graph, layout.pass_index, 31, "VisibilityDiscard",
+                QueueHint::Direct);
+            if (!initialize || (restored_graph && !RestoreSurfaceVersions(layout, surface_versions)))
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                    "Visibility discard does not match the retained graph plan.");
+            if (!restored_graph)
             {
-                initialize = impl_->graph.BindPass(layout.pass_index, 31);
-                if (!initialize || !restore_surface_versions(layout))
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                        "Visibility discard does not match the retained graph plan.");
-            }
-            else
-            {
-                layout.pass_index = impl_->graph.PassCount();
-                initialize = impl_->graph.AddPass(31, "VisibilityDiscard", QueueHint::Direct);
                 visibility_ids_version = initialize->Write(visibility_ids_version, Access::RenderTarget);
                 visibility_face_version = initialize->Write(visibility_face_version, Access::RenderTarget);
-                gbuffer_base_version = initialize->Write(gbuffer_base_version, Access::RenderTarget);
-                gbuffer_normal_version = initialize->Write(gbuffer_normal_version, Access::RenderTarget);
-                gbuffer_metadata_version = initialize->Write(gbuffer_metadata_version, Access::RenderTarget);
-                gbuffer_material_version = initialize->Write(gbuffer_material_version, Access::RenderTarget);
-                gbuffer_motion_version = initialize->Write(gbuffer_motion_version, Access::RenderTarget);
-                gbuffer_surface_history_version = initialize->Write(gbuffer_surface_history_version, Access::RenderTarget);
-                for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                    material_sidecar_versions[plane] = initialize->Write(material_sidecar_versions[plane], Access::RenderTarget);
-                capture_surface_versions(layout);
+                DeclareSurfacePlaneWrites(*initialize, surface_versions, Access::RenderTarget, false);
+                CaptureSurfaceVersions(surface_versions, layout);
             }
             initialize->SetExecute([&](RenderPassContext &context) {
                 auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -7264,52 +6886,43 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             });
         }
         auto &layout = pending_graph_layout.visibility_clear;
-        std::optional<PassBuilder> clear;
-        if (restored_graph)
+        auto clear = FramePass(impl_->graph, restored_graph, layout.pass_index, 25, "VisibilityClear",
+            QueueHint::Direct);
+        if (!clear || (restored_graph && !RestoreSurfaceVersions(layout, surface_versions)))
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Visibility clear does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            clear = impl_->graph.BindPass(layout.pass_index, 25);
-            if (!clear || !restore_surface_versions(layout))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Visibility clear does not match the retained graph plan.");
-        }
-        else
-        {
-            layout.pass_index = impl_->graph.PassCount();
-            clear = impl_->graph.AddPass(25, "VisibilityClear", QueueHint::Direct);
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
             // G-buffer planes are cleared only under uncovered pixels, by MaterialScatter.
-            capture_surface_versions(layout);
+            CaptureSurfaceVersions(surface_versions, layout);
         }
         clear->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->visibility_clear_pipeline.Get());
             list->Dispatch((owned_view.render_width + 7) / 8, (owned_view.render_height + 7) / 8, 1);
         });
     }
     auto &gbuffer_layout = pending_graph_layout.gbuffer;
-    std::optional<PassBuilder> gbuffer_pass;
-    if (restored_graph)
+    auto gbuffer_pass = FramePass(impl_->graph, restored_graph, gbuffer_layout.pass_index, 4, kRenderPassNames[4],
+        QueueHint::Direct);
+    if (!gbuffer_pass || (restored_graph && !RestoreSurfaceVersions(gbuffer_layout, surface_versions)))
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "G-buffer does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        gbuffer_pass = impl_->graph.BindPass(gbuffer_layout.pass_index, 4);
-        if (!gbuffer_pass || !restore_surface_versions(gbuffer_layout))
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "G-buffer does not match the retained graph plan.");
-    }
-    else
-    {
-        gbuffer_layout.pass_index = impl_->graph.PassCount();
-        gbuffer_pass = impl_->graph.AddPass(4, kRenderPassNames[4], QueueHint::Direct);
-        read_material_sampling(*gbuffer_pass, use_visibility ? has_masked_material_draw : has_authored_material_draw,
+        DeclareMaterialSampling(*gbuffer_pass, material_sampling,
+            use_visibility ? has_masked_material_draw : has_authored_material_draw,
             use_visibility ? MaterialSampling::Opacity : MaterialSampling::Surface);
         impl_->ReadClusterFrame(*gbuffer_pass, cluster_graph, true);
         impl_->ReadHlodFrame(*gbuffer_pass, hlod_graph, true);
         gbuffer_pass->Read(geometry_records_version, Access::ShaderRead);
         gbuffer_pass->Read(material_parameter_version, Access::ShaderRead);
         gbuffer_pass->Read(hero_binding_version, Access::ShaderRead);
-        read_geometry_pages(*gbuffer_pass);
+        DeclareGeometryPageReads(*gbuffer_pass, geometry_pages);
         gbuffer_pass->Read(dynamic_instances_version, Access::ShaderRead);
         if (!use_visibility && separate_previous_instance_scene)
             gbuffer_pass->Read(previous_instance_snapshot_version, Access::VertexShaderRead);
@@ -7324,28 +6937,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         gbuffer_pass->Read(static_draw_args_version, Access::IndirectArgs);
         gbuffer_pass->Read(dynamic_visible_refs_version, Access::ShaderRead);
         gbuffer_pass->Read(dynamic_draw_args_version, Access::IndirectArgs);
-        if (use_visibility)
-        {
-            visibility_ids_version = gbuffer_pass->ReadWrite(visibility_ids_version, Access::RenderTarget);
-            visibility_face_version = gbuffer_pass->ReadWrite(visibility_face_version, Access::RenderTarget);
-        }
-        else
-        {
-            gbuffer_base_version = gbuffer_pass->Write(gbuffer_base_version, Access::RenderTarget);
-            gbuffer_normal_version = gbuffer_pass->Write(gbuffer_normal_version, Access::RenderTarget);
-            gbuffer_metadata_version = gbuffer_pass->Write(gbuffer_metadata_version, Access::RenderTarget);
-            gbuffer_material_version = gbuffer_pass->Write(gbuffer_material_version, Access::RenderTarget);
-            gbuffer_motion_version = gbuffer_pass->Write(gbuffer_motion_version, Access::RenderTarget);
-            gbuffer_surface_history_version = gbuffer_pass->Write(gbuffer_surface_history_version, Access::RenderTarget);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = gbuffer_pass->Write(material_sidecar_versions[plane], Access::RenderTarget);
-        }
-        depth_version = gbuffer_pass->Write(depth_version, Access::DepthWrite);
-        capture_surface_versions(gbuffer_layout);
+        DeclareGBufferTargetWrites(*gbuffer_pass, surface_versions, use_visibility, false);
+        CaptureSurfaceVersions(surface_versions, gbuffer_layout);
     }
     gbuffer_pass->SetExecuteChecked([&](RenderPassContext &context) -> Result {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, view_bindings);
         bind_scene_roots(list);
         list->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
         if (use_visibility)
@@ -7374,12 +6971,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         draw_character_instances(list, false);
         if (auto drawn = impl_->DrawClusterGeometry(list, frame_slot, 0); !drawn) return drawn;
-            return impl_->DrawHlodGeometry(list, frame_slot, 0);
+        return impl_->DrawHlodGeometry(list, frame_slot, 0);
     });
 
     const auto record_depth_pyramid = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_compute(list);
+        BindCompute(list, view_bindings);
         list->SetComputeRootUnorderedAccessView(
             3, owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
@@ -7399,22 +6996,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     };
 
     auto &depth_layout = pending_graph_layout.depth_pyramid;
-    std::optional<PassBuilder> depth_pyramid_pass;
-    if (restored_graph)
+    auto depth_pyramid_pass = FramePass(impl_->graph, restored_graph, depth_layout.pass_index, 18,
+        kRenderPassNames[18], QueueHint::Direct);
+    if (!depth_pyramid_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        "Depth pyramid does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        depth_pyramid_pass = impl_->graph.BindPass(depth_layout.pass_index, 18);
-        if (!depth_pyramid_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "Depth pyramid does not match the retained graph plan.");
-        current_hzb_version = depth_layout.output;
-    }
-    else
-    {
-        depth_layout.pass_index = impl_->graph.PassCount();
-        depth_pyramid_pass = impl_->graph.AddPass(18, kRenderPassNames[18], QueueHint::Direct);
         depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
-        current_hzb_version = depth_pyramid_pass->Write(current_hzb_version, Access::UnorderedWrite);
-        depth_layout.output = current_hzb_version;
+        depth_layout.output = depth_pyramid_pass->Write(current_hzb_version, Access::UnorderedWrite);
     }
+    current_hzb_version = depth_layout.output;
     depth_pyramid_pass->SetExecute(
         [&](RenderPassContext &context) { record_depth_pyramid(context); });
 
@@ -7422,37 +7013,29 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             current_hzb_version, true, restored_graph ? nullptr : &pending_graph_layout.cluster,
             restored_graph ? &pending_graph_layout.cluster : nullptr); !prepared) return prepared;
     auto &retest_layout = pending_graph_layout.retest;
-    std::optional<PassBuilder> retest_pass;
-    if (restored_graph)
+    auto retest_pass = FramePass(impl_->graph, restored_graph, retest_layout.pass_index, 19,
+        kRenderPassNames[19], QueueHint::Direct);
+    if (!retest_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        "Visibility retest does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        retest_pass = impl_->graph.BindPass(retest_layout.pass_index, 19);
-        if (!retest_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "Visibility retest does not match the retained graph plan.");
-        geometry_records_version = retest_layout.records;
-        static_retest_refs_version = retest_layout.refs;
-        static_retest_args_version = retest_layout.args;
+        const auto retest = DeclareVisibilityRetestPass(*retest_pass, {
+            .static_instances = static_instances_version, .static_refs = static_refs_version,
+            .static_rejected_refs = static_rejected_refs_version, .static_rejected_args = static_rejected_args_version,
+            .geometry_records = geometry_records_version, .current_hzb = current_hzb_version,
+            .static_retest_refs = static_retest_refs_version, .static_retest_args = static_retest_args_version,
+            .static_instances_buffer = static_cast<bool>(static_instances_buffer),
+            .static_refs_buffer = static_cast<bool>(static_refs_buffer)});
+        retest_layout.records = retest.records;
+        retest_layout.refs = retest.refs;
+        retest_layout.args = retest.args;
     }
-    else
-    {
-        retest_layout.pass_index = impl_->graph.PassCount();
-        retest_pass = impl_->graph.AddPass(19, kRenderPassNames[19], QueueHint::Direct);
-        if (static_instances_buffer)
-            retest_pass->Read(static_instances_version, Access::ComputeRead);
-        if (static_refs_buffer)
-            retest_pass->Read(static_refs_version, Access::ComputeRead);
-        retest_pass->Read(static_rejected_refs_version, Access::ComputeRead);
-        retest_pass->Read(static_rejected_args_version, Access::UnorderedRead);
-        geometry_records_version = retest_pass->ReadWrite(geometry_records_version, Access::UnorderedWrite);
-        retest_pass->Read(current_hzb_version, Access::ComputeRead);
-        static_retest_refs_version = retest_pass->Write(static_retest_refs_version, Access::UnorderedWrite);
-        static_retest_args_version = retest_pass->Write(static_retest_args_version, Access::UnorderedWrite);
-        retest_layout.records = geometry_records_version;
-        retest_layout.refs = static_retest_refs_version;
-        retest_layout.args = static_retest_args_version;
-    }
+    geometry_records_version = retest_layout.records;
+    static_retest_refs_version = retest_layout.refs;
+    static_retest_args_version = retest_layout.args;
     retest_pass->SetExecute([&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_compute(list);
+        BindCompute(list, view_bindings);
         list->SetPipelineState(impl_->visibility_retest_pipeline.Get());
         list->SetComputeRootUnorderedAccessView(22,
             (static_lod_state ? static_lod_state->states : dynamic_lod_state.states).resource->GetGPUVirtualAddress());
@@ -7460,12 +7043,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const std::array<UINT, 2> visibility_constants{
             static_cast<UINT>(visible_ref_stride),
             std::bit_cast<UINT>(EncodeGrassDeformationRadius(
-                grass_visibility_radius, OcclusionMode::Enabled))};
+                grass_contact.visibility_radius, OcclusionMode::Enabled))};
         list->SetComputeRoot32BitConstants(
             6, static_cast<UINT>(visibility_constants.size()),
             visibility_constants.data(), 0);
         list->SetComputeRootShaderResourceView(
-            16, frame.upload.resource->GetGPUVirtualAddress() + retest_visibility_range_offset);
+            16, upload_address + frame_upload.retest_visibility_range_offset);
         list->SetComputeRootShaderResourceView(
             17, owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(
@@ -7484,53 +7067,33 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     });
 
     auto &gbuffer_retest_layout = pending_graph_layout.gbuffer_retest;
-    std::optional<PassBuilder> gbuffer_retest_pass;
-    if (restored_graph)
+    auto gbuffer_retest_pass = FramePass(impl_->graph, restored_graph, gbuffer_retest_layout.pass_index, 20,
+        kRenderPassNames[20], QueueHint::Direct);
+    if (!gbuffer_retest_pass || (restored_graph && !RestoreSurfaceVersions(gbuffer_retest_layout, surface_versions)))
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "G-buffer retest does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        gbuffer_retest_pass = impl_->graph.BindPass(gbuffer_retest_layout.pass_index, 20);
-        if (!gbuffer_retest_pass || !restore_surface_versions(gbuffer_retest_layout))
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "G-buffer retest does not match the retained graph plan.");
-    }
-    else
-    {
-        gbuffer_retest_layout.pass_index = impl_->graph.PassCount();
-        gbuffer_retest_pass = impl_->graph.AddPass(20, kRenderPassNames[20], QueueHint::Direct);
-        read_material_sampling(*gbuffer_retest_pass, use_visibility ? has_masked_material_draw : has_authored_material_draw,
+        DeclareMaterialSampling(*gbuffer_retest_pass, material_sampling,
+            use_visibility ? has_masked_material_draw : has_authored_material_draw,
             use_visibility ? MaterialSampling::Opacity : MaterialSampling::Surface);
         impl_->ReadClusterFrame(*gbuffer_retest_pass, cluster_graph, true, true);
         impl_->ReadHlodFrame(*gbuffer_retest_pass, hlod_graph, false);
         gbuffer_retest_pass->Read(geometry_records_version, Access::ShaderRead);
         gbuffer_retest_pass->Read(material_parameter_version, Access::ShaderRead);
-        read_geometry_pages(*gbuffer_retest_pass);
+        DeclareGeometryPageReads(*gbuffer_retest_pass, geometry_pages);
         if (static_instances_buffer)
             gbuffer_retest_pass->Read(static_instances_version, Access::ShaderRead);
         if (static_refs_buffer)
             gbuffer_retest_pass->Read(static_refs_version, Access::ShaderRead);
         gbuffer_retest_pass->Read(static_retest_refs_version, Access::ShaderRead);
         gbuffer_retest_pass->Read(static_retest_args_version, Access::IndirectArgs);
-        if (use_visibility)
-        {
-            visibility_ids_version = gbuffer_retest_pass->ReadWrite(visibility_ids_version, Access::RenderTarget);
-            visibility_face_version = gbuffer_retest_pass->ReadWrite(visibility_face_version, Access::RenderTarget);
-        }
-        else
-        {
-            gbuffer_base_version = gbuffer_retest_pass->ReadWrite(gbuffer_base_version, Access::RenderTarget);
-            gbuffer_normal_version = gbuffer_retest_pass->ReadWrite(gbuffer_normal_version, Access::RenderTarget);
-            gbuffer_metadata_version = gbuffer_retest_pass->ReadWrite(gbuffer_metadata_version, Access::RenderTarget);
-            gbuffer_material_version = gbuffer_retest_pass->ReadWrite(gbuffer_material_version, Access::RenderTarget);
-            gbuffer_motion_version = gbuffer_retest_pass->ReadWrite(gbuffer_motion_version, Access::RenderTarget);
-            gbuffer_surface_history_version = gbuffer_retest_pass->ReadWrite(gbuffer_surface_history_version, Access::RenderTarget);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = gbuffer_retest_pass->ReadWrite(material_sidecar_versions[plane], Access::RenderTarget);
-        }
-        depth_version = gbuffer_retest_pass->ReadWrite(depth_version, Access::DepthWrite);
-        capture_surface_versions(gbuffer_retest_layout);
+        DeclareGBufferTargetWrites(*gbuffer_retest_pass, surface_versions, use_visibility, true);
+        CaptureSurfaceVersions(surface_versions, gbuffer_retest_layout);
     }
     gbuffer_retest_pass->SetExecuteChecked([&](RenderPassContext &context) -> Result {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, view_bindings);
         bind_scene_roots(list, false);
         const D3D12_CPU_DESCRIPTOR_HANDLE targets[] = {
             gbuffer_base_rtv, gbuffer_normal_rtv, gbuffer_metadata_rtv,
@@ -7568,50 +7131,38 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 
     // Retest19/53 only changed main-view records/counts.
     auto &final_depth_layout = pending_graph_layout.final_depth_pyramid;
-    std::optional<PassBuilder> final_depth_pyramid_pass;
-    if (restored_graph)
+    auto final_depth_pyramid_pass = FramePass(impl_->graph, restored_graph, final_depth_layout.pass_index, 21,
+        kRenderPassNames[21], QueueHint::Compute);
+    if (!final_depth_pyramid_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        "Final depth pyramid does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        final_depth_pyramid_pass = impl_->graph.BindPass(final_depth_layout.pass_index, 21);
-        if (!final_depth_pyramid_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "Final depth pyramid does not match the retained graph plan.");
-        current_hzb_version = final_depth_layout.output;
-    }
-    else
-    {
-        final_depth_layout.pass_index = impl_->graph.PassCount();
-        final_depth_pyramid_pass = impl_->graph.AddPass(21, kRenderPassNames[21], QueueHint::Compute);
         final_depth_pyramid_pass->Read(depth_version, Access::ComputeRead);
-        current_hzb_version = final_depth_pyramid_pass->ReadWrite(current_hzb_version, Access::UnorderedWrite);
-        final_depth_layout.output = current_hzb_version;
+        final_depth_layout.output = final_depth_pyramid_pass->ReadWrite(current_hzb_version, Access::UnorderedWrite);
     }
+    current_hzb_version = final_depth_layout.output;
     final_depth_pyramid_pass->SetExecute(
         [&](RenderPassContext &context) { record_depth_pyramid(context); });
 
     if (use_visibility)
     {
         auto &records_layout = pending_graph_layout.raster_records;
-        std::optional<PassBuilder> records;
-        if (restored_graph)
+        auto records = FramePass(impl_->graph, restored_graph, records_layout.pass_index, 26, "RasterDrawRecords",
+            QueueHint::Direct);
+        if (!records) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Raster draw records do not match the retained graph plan.");
+        if (!restored_graph)
         {
-            records = impl_->graph.BindPass(records_layout.pass_index, 26);
-            if (!records) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Raster draw records do not match the retained graph plan.");
-            raster_records_version = records_layout.output;
-        }
-        else
-        {
-            records_layout.pass_index = impl_->graph.PassCount();
-            records = impl_->graph.AddPass(26, "RasterDrawRecords", QueueHint::Direct);
             records->Read(geometry_records_version, Access::ComputeRead);
             records->Read(static_visible_refs_version, Access::ComputeRead);
             records->Read(dynamic_visible_refs_version, Access::ComputeRead);
             records->Read(static_retest_refs_version, Access::ComputeRead);
-            raster_records_version = records->ReadWrite(raster_records_version, Access::UnorderedWrite);
-            records_layout.output = raster_records_version;
+            records_layout.output = records->ReadWrite(raster_records_version, Access::UnorderedWrite);
         }
+        raster_records_version = records_layout.output;
         records->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->raster_records_pipeline.Get());
             for (std::uint32_t i = 0; i < visibility_frame.ranges_cpu.size(); ++i)
             {
@@ -7621,117 +7172,88 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             }
         });
         auto &count_layout = pending_graph_layout.material_count;
-        std::optional<PassBuilder> count;
-        if (restored_graph)
+        auto count = FramePass(impl_->graph, restored_graph, count_layout.pass_index, 27, "MaterialCount",
+            QueueHint::Direct);
+        if (!count) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Material count does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            count = impl_->graph.BindPass(count_layout.pass_index, 27);
-            if (!count) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Material count does not match the retained graph plan.");
-            visibility_counts_version = count_layout.output;
-        }
-        else
-        {
-            count_layout.pass_index = impl_->graph.PassCount();
-            count = impl_->graph.AddPass(27, "MaterialCount", QueueHint::Direct);
             count->Read(geometry_records_version, Access::ComputeRead);
             count->Read(hero_binding_version, Access::ComputeRead);
             for (const auto &page : geometry_pages) count->Read(page.version, Access::ComputeRead);
             count->Read(visibility_ids_version, Access::ComputeRead);
             count->Read(raster_records_version, Access::ComputeRead);
-            visibility_counts_version = count->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
+            count_layout.output = count->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
             // Count parks each pixel's classified variant in the metadata plane;
             // MaterialScatter reads it back instead of classifying again.
             gbuffer_metadata_version = count->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
-            count_layout.output = visibility_counts_version;
         }
+        visibility_counts_version = count_layout.output;
         count->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->visibility_count_pipeline.Get());
             list->Dispatch((owned_view.render_width + 7) / 8, (owned_view.render_height + 7) / 8, 1);
         });
         auto &prefix_layout = pending_graph_layout.material_prefix;
-        std::optional<PassBuilder> prefix;
-        if (restored_graph)
+        auto prefix = FramePass(impl_->graph, restored_graph, prefix_layout.pass_index, 28, "MaterialPrefix",
+            QueueHint::Direct);
+        if (!prefix) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Material prefix does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            prefix = impl_->graph.BindPass(prefix_layout.pass_index, 28);
-            if (!prefix) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Material prefix does not match the retained graph plan.");
-            visibility_counts_version = prefix_layout.first;
-            visibility_args_version = prefix_layout.second;
+            prefix_layout.first = prefix->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
+            prefix_layout.second = prefix->Write(visibility_args_version, Access::UnorderedWrite);
         }
-        else
-        {
-            prefix_layout.pass_index = impl_->graph.PassCount();
-            prefix = impl_->graph.AddPass(28, "MaterialPrefix", QueueHint::Direct);
-            visibility_counts_version = prefix->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
-            visibility_args_version = prefix->Write(visibility_args_version, Access::UnorderedWrite);
-            prefix_layout.first = visibility_counts_version;
-            prefix_layout.second = visibility_args_version;
-        }
+        visibility_counts_version = prefix_layout.first;
+        visibility_args_version = prefix_layout.second;
         prefix->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->visibility_prefix_pipeline.Get());
             list->Dispatch(1, 1, 1);
         });
         auto &scatter_layout = pending_graph_layout.material_scatter;
-        std::optional<PassBuilder> scatter;
-        if (restored_graph)
-        {
-            scatter = impl_->graph.BindPass(scatter_layout.pass_index, 29);
-            if (!scatter || !restore_surface_versions(pending_graph_layout.material_scatter_surface))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        auto scatter = FramePass(impl_->graph, restored_graph, scatter_layout.pass_index, 29, "MaterialScatter",
+            QueueHint::Direct);
+        if (!scatter || (restored_graph &&
+                !RestoreSurfaceVersions(pending_graph_layout.material_scatter_surface, surface_versions)))
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Material scatter does not match the retained graph plan.");
-            visibility_counts_version = scatter_layout.first;
-            visibility_pixels_version = scatter_layout.second;
-        }
-        else
+        if (!restored_graph)
         {
-            scatter_layout.pass_index = impl_->graph.PassCount();
-            scatter = impl_->graph.AddPass(29, "MaterialScatter", QueueHint::Direct);
             scatter->Read(geometry_records_version, Access::ComputeRead);
             scatter->Read(hero_binding_version, Access::ComputeRead);
             for (const auto &page : geometry_pages) scatter->Read(page.version, Access::ComputeRead);
             scatter->Read(visibility_ids_version, Access::ComputeRead);
             scatter->Read(raster_records_version, Access::ComputeRead);
             visibility_counts_version = scatter->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
-            visibility_pixels_version = scatter->Write(visibility_pixels_version, Access::UnorderedWrite);
+            scatter_layout.first = visibility_counts_version;
+            scatter_layout.second = scatter->Write(visibility_pixels_version, Access::UnorderedWrite);
             // Uncovered pixels get the surface clear here; Material.Resolve
             // writes every classified pixel, so VisibilityClear no longer
             // clears the G-buffer planes under covered pixels.
-            gbuffer_base_version = scatter->ReadWrite(gbuffer_base_version, Access::UnorderedWrite);
-            gbuffer_normal_version = scatter->ReadWrite(gbuffer_normal_version, Access::UnorderedWrite);
-            gbuffer_metadata_version = scatter->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
-            gbuffer_material_version = scatter->ReadWrite(gbuffer_material_version, Access::UnorderedWrite);
-            gbuffer_motion_version = scatter->ReadWrite(gbuffer_motion_version, Access::UnorderedWrite);
-            gbuffer_surface_history_version = scatter->ReadWrite(gbuffer_surface_history_version, Access::UnorderedWrite);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = scatter->ReadWrite(material_sidecar_versions[plane], Access::UnorderedWrite);
-            scatter_layout.first = visibility_counts_version;
-            scatter_layout.second = visibility_pixels_version;
-            capture_surface_versions(pending_graph_layout.material_scatter_surface);
+            DeclareSurfacePlaneWrites(*scatter, surface_versions, Access::UnorderedWrite, true);
+            CaptureSurfaceVersions(surface_versions, pending_graph_layout.material_scatter_surface);
         }
+        visibility_counts_version = scatter_layout.first;
+        visibility_pixels_version = scatter_layout.second;
         scatter->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_compute(list);
+            BindCompute(list, view_bindings);
             list->SetPipelineState(impl_->visibility_scatter_pipeline.Get());
             list->Dispatch((owned_view.render_width + 7) / 8, (owned_view.render_height + 7) / 8, 1);
         });
         auto &resolve_layout = pending_graph_layout.surface_resolve;
-        std::optional<PassBuilder> resolve;
-        if (restored_graph)
+        auto resolve = FramePass(impl_->graph, restored_graph, resolve_layout.pass_index, 30, "Material.Resolve",
+            QueueHint::Direct);
+        if (!resolve || (restored_graph && !RestoreSurfaceVersions(resolve_layout, surface_versions)))
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Surface resolve does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            resolve = impl_->graph.BindPass(resolve_layout.pass_index, 30);
-            if (!resolve || !restore_surface_versions(resolve_layout))
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Surface resolve does not match the retained graph plan.");
-        }
-        else
-        {
-            resolve_layout.pass_index = impl_->graph.PassCount();
-            resolve = impl_->graph.AddPass(30, "Material.Resolve", QueueHint::Direct);
-            read_material_sampling(*resolve, has_authored_material_draw, MaterialSampling::Surface, Access::ComputeRead);
+            DeclareMaterialSampling(*resolve, material_sampling, has_authored_material_draw, MaterialSampling::Surface,
+                Access::ComputeRead);
             impl_->ReadClusterFrame(*resolve, cluster_graph, false);
             impl_->ReadHlodFrame(*resolve, hlod_graph, false);
             resolve->Read(visibility_ids_version, Access::ComputeRead);
@@ -7756,19 +7278,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (have_skinned_instances && previous_skin_frame_valid)
                 resolve->Read(previous_skin_cache_version, Access::ComputeRead);
             for (const auto &page : geometry_pages) resolve->Read(page.version, Access::ComputeRead);
-            gbuffer_base_version = resolve->ReadWrite(gbuffer_base_version, Access::UnorderedWrite);
-            gbuffer_normal_version = resolve->ReadWrite(gbuffer_normal_version, Access::UnorderedWrite);
-            gbuffer_metadata_version = resolve->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
-            gbuffer_material_version = resolve->ReadWrite(gbuffer_material_version, Access::UnorderedWrite);
-            gbuffer_motion_version = resolve->ReadWrite(gbuffer_motion_version, Access::UnorderedWrite);
-            gbuffer_surface_history_version = resolve->ReadWrite(gbuffer_surface_history_version, Access::UnorderedWrite);
-            for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
-                material_sidecar_versions[plane] = resolve->ReadWrite(material_sidecar_versions[plane], Access::UnorderedWrite);
-            capture_surface_versions(resolve_layout);
+            DeclareSurfacePlaneWrites(*resolve, surface_versions, Access::UnorderedWrite, true);
+            CaptureSurfaceVersions(surface_versions, resolve_layout);
         }
         resolve->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_surface_compute(list);
+            BindSurfaceCompute(list, view_bindings);
             list->SetComputeRootShaderResourceView(34, dynamic_instance_base);
             const auto dispatch = [&](UINT variant) {
                 list->SetComputeRoot32BitConstant(6, variant, 0);
@@ -7858,27 +7373,26 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.base = {gbuffer_base_version, surface_base_resource};
         inputs.normal = {gbuffer_normal_version, surface_normal_resource};
         inputs.material = {gbuffer_material_version, surface_material_resource};
-        inputs.commands = {impl_->graph.Version(import_buffer(frame.upload,
+        inputs.commands = {impl_->graph.Version(imports.Buffer(frame.upload,
             Access::AllShaderRead, "DecalFrameCommands")), frame.upload.resource.Get()};
         inputs.parameters = {material_parameter_version, impl_->material_parameters.resource.Get()};
-        inputs.gradient = {impl_->graph.Version(import_texture(impl_->vfx_gradient,
+        inputs.gradient = {impl_->graph.Version(imports.Texture(impl_->vfx_gradient,
             Access::AllShaderRead, "DecalGradient")), impl_->vfx_gradient.resource.Get()};
         std::array<AllocationResource *, 2> textures{&impl_->vfx_fracture_decals, &impl_->vfx_organic_decals};
         for (std::size_t i = 0; i < textures.size(); ++i)
         {
-            inputs.textures[i] = {impl_->graph.Version(import_texture(*textures[i],
+            inputs.textures[i] = {impl_->graph.Version(imports.Texture(*textures[i],
                 Access::AllShaderRead, i == 0 ? "DecalFractureArray" : "DecalOrganicArray")), textures[i]->resource.Get()};
             inputs.materials[i] = {impl_->decal_material_programs[i], impl_->decal_parameter_bases[i],
                 impl_->decal_parameter_counts[i]};
         }
-        inputs.command_byte_offset = decal_data_offset;
+        inputs.command_byte_offset = frame_upload.decal_data_offset;
         inputs.command_count = constants->vfx_decal_count.x;
         inputs.parameter_slot_count = impl_->material_parameter_slot_count;
         inputs.render_active = owned_view.state.render_active;
         inputs.frame_slot = frame_slot;
         inputs.completed = graph_completed;
-        inputs.main_table_gpu = texture_table;
-        inputs.main_table_gpu.ptr += UINT64(kTemporalTextureDescriptorOffset) * impl_->srv_stride;
+        inputs.main_table_gpu = view_bindings.tables.history_read;
         inputs.main_heap = impl_->srv_heap.Get();
         DecalSurfaceConstants camera;
         camera.inverse_view_projection = constants->inverse_view_projection;
@@ -7897,33 +7411,19 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         surface_normal_resource = decal_surface_outputs.normal.resource;
         surface_material_resource = decal_surface_outputs.material.resource;
     }
-    // Every waited bank publishes the current Surface packet. Empty frames
-    // restore original inputs instead of retaining an earlier decal export.
-    const auto surface_descriptor = [&](UINT offset, ID3D12Resource *resource, DXGI_FORMAT format) {
-        auto cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        cpu.ptr += (SIZE_T(frame_slot) * kTextureDescriptorCount + offset) * impl_->srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-        srv.Format = format; srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        srv.Texture2D.MipLevels = 1;
-        impl_->device->CreateShaderResourceView(resource, &srv, cpu);
-    };
-    for (const auto offset : {0u, kToneMapInputDescriptorOffset, kFxaaInputDescriptorOffset})
-    {
-        surface_descriptor(offset, surface_base_resource, DXGI_FORMAT_R8G8B8A8_UNORM);
-        surface_descriptor(offset + 1u, surface_normal_resource, DXGI_FORMAT_R16G16_SNORM);
-    }
-    surface_descriptor(kPostTextureDescriptorCount + kCharacterDescriptorCount +
-        kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount - 2u,
-        surface_material_resource, DXGI_FORMAT_R8G8B8A8_UNORM);
-    record_graph_substage(cpu_timings.graph_base_passes_us);
+    WriteSurfaceDescriptors(view_heaps, {
+        .base = surface_base_resource,
+        .normal = surface_normal_resource,
+        .material = surface_material_resource,
+    });
+    cpu_timings.graph_base_passes_us = stage_clock.Lap(graph_substage_start);
     if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
     {
         reads.push_back({geometry_records_version, Access::ShaderRead});
         reads.push_back({dynamic_instances_version, Access::ShaderRead});
         reads.push_back({material_parameter_version, Access::ShaderRead});
         reads.push_back({hero_binding_version, Access::ShaderRead});
-        reads.push_back({impl_->graph.Version(import_buffer(frame.upload, Access::ShaderRead, "ShadowFrameInputs")), Access::ShaderRead});
+        reads.push_back({impl_->graph.Version(imports.Buffer(frame.upload, Access::ShaderRead, "ShadowFrameInputs")), Access::ShaderRead});
         if (static_instances_buffer) reads.push_back({static_instances_version, Access::ShaderRead});
         if (static_refs_buffer) reads.push_back({static_refs_version, Access::ShaderRead});
         if (have_skinned_instances) reads.push_back({skin_cache_version, Access::ShaderRead});
@@ -7932,21 +7432,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             reads.push_back({entry.version, Access::VertexShaderRead});
         }
-        inputs.declare_material_sampling = [&](PassBuilder &pass) {
-            read_material_sampling(pass, has_masked_material_draw, MaterialSampling::Opacity);
+        virtual_shadow_inputs.declare_material_sampling = [&](PassBuilder &pass) {
+            DeclareMaterialSampling(pass, material_sampling, has_masked_material_draw, MaterialSampling::Opacity);
         };
-        inputs.depth = depth_version;
-        inputs.native_reads = reads;
+        virtual_shadow_inputs.depth = depth_version;
+        virtual_shadow_inputs.native_reads = reads;
         const auto draw_shadows = [&](RenderPassContext &context, const auto &outputs,
                 std::span<const VirtualShadowDrawBatch> batches) -> Result {
             if (batches.empty()) return Result::Success();
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_graphics_roots(list);
+            BindGraphicsRoots(list, view_bindings);
             list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ID3D12Resource *mesh_counts{};
             if constexpr (requires { outputs.counts_resource; })
                 mesh_counts = outputs.counts_resource;
-            bind_scene_deformation_roots(list, true, false);
+            BindSceneDeformationRoots(list, view_bindings, true, false);
             int bound_scene = -1;
             ID3D12PipelineState *bound_pipeline{};
             const GeometryPageGpu *bound_page{};
@@ -7959,7 +7459,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                         ? impl_->static_gpu_scene->instances.resource->GetGPUVirtualAddress() : dynamic_instance_base);
                     list->SetGraphicsRootShaderResourceView(35, binding.immutable
                         ? static_ref_resource->GetGPUVirtualAddress()
-                        : frame.upload.resource->GetGPUVirtualAddress() + dynamic_ref_data_offset);
+                        : upload_address + frame_upload.dynamic_ref_data_offset);
                     bound_scene = static_cast<int>(binding.immutable);
                 }
                 list->SetGraphicsRoot32BitConstant(6, binding.material, 1);
@@ -7989,20 +7489,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             }
             return Result::Success();
         };
-        inputs.draw = draw_shadows;
+        virtual_shadow_inputs.draw = draw_shadows;
         if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0)
         {
-            if (csm_required)
-                if (auto registered = register_cascaded_shadow(); !registered) return registered;
             pending_effects.shadows = true;
             const auto registered_virtual_shadows = restored_graph
-                ? owned_view.virtual_shadows.BindRetained(impl_->graph, inputs, shadow_plan,
+                ? owned_view.virtual_shadows.BindRetained(impl_->graph, virtual_shadow_inputs, shadow_plan,
                     pending_graph_layout.virtual_shadows, virtual_shadow_outputs)
-                : owned_view.virtual_shadows.Register(impl_->graph, inputs, shadow_plan,
+                : owned_view.virtual_shadows.Register(impl_->graph, virtual_shadow_inputs, shadow_plan,
                     virtual_shadow_outputs, &pending_graph_layout.virtual_shadows);
             if (!registered_virtual_shadows) return registered_virtual_shadows;
-            auto destination = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-            destination.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount + kVirtualShadowDescriptorOffset) * impl_->srv_stride;
+            auto destination = FrameCpuDescriptor(view_heaps, kVirtualShadowDescriptorOffset);
             for (const auto srv : virtual_shadow_outputs.srvs)
             {
                 impl_->device->CopyDescriptorsSimple(1, destination, srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -8012,7 +7509,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (owned_view.local_shadows.AllocatedBytes() != 0)
         {
             LocalShadowGraphInputs local_shadow_input;
-            local_shadow_input.declare_material_sampling = inputs.declare_material_sampling;
+            local_shadow_input.declare_material_sampling = virtual_shadow_inputs.declare_material_sampling;
             local_shadow_input.native_reads = reads;
             local_shadow_input.draw = draw_shadows;
             pending_effects.local_shadows = true;
@@ -8022,8 +7519,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 : owned_view.local_shadows.Register(impl_->graph, local_shadow_input, local_shadow_plan,
                     local_shadow_outputs, &pending_graph_layout.local_shadows);
             if (!registered_local_shadows) return registered_local_shadows;
-            auto destination = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-            destination.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount + kLocalShadowDescriptorOffset) * impl_->srv_stride;
+            auto destination = FrameCpuDescriptor(view_heaps, kLocalShadowDescriptorOffset);
             for (const auto srv : local_shadow_outputs.srvs)
             {
                 impl_->device->CopyDescriptorsSimple(1, destination, srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -8031,13 +7527,76 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             }
         }
     }
-    if (csm_required && !csm_registered)
-        if (auto registered = register_cascaded_shadow(); !registered) return registered;
+    if (csm_required)
+    {
+        const auto shadow_initial = impl_->enhanced && owned_view.shadow_atlas.graph_access == Access::Undefined
+            ? Access::Common : initial_depth_access;
+        shadow = imports.Texture(owned_view.shadow_atlas, shadow_initial, "Shadow");
+        shadow_version = impl_->graph.Version(shadow);
+        auto &layout = pending_graph_layout.cascaded_shadow;
+        auto shadow_pass = FramePass(impl_->graph, restored_graph, layout.pass_index, 2, kRenderPassNames[2],
+            QueueHint::Direct);
+        if (!shadow_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Cascaded shadow does not match the retained graph plan.");
+        if (!restored_graph)
+        {
+            // Declared after the retest passes: CSM reads the retested geometry records
+            // and the cluster commands culled against the current HZB.
+            DeclareMaterialSampling(*shadow_pass, material_sampling, has_masked_material_draw,
+                MaterialSampling::Opacity);
+            DeclareGeometryPageReads(*shadow_pass, geometry_pages);
+            impl_->ReadClusterFrame(*shadow_pass, cluster_graph, true);
+            impl_->ReadHlodFrame(*shadow_pass, hlod_graph, true);
+            DeclareCascadedShadowSceneReads(*shadow_pass, {.geometry_records = geometry_records_version,
+                .material_parameters = material_parameter_version, .hero_bindings = hero_binding_version,
+                .dynamic_instances = dynamic_instances_version, .skin_cache = skin_cache_version,
+                .contact_map = contact_map_version, .static_instances = static_instances_version,
+                .static_refs = static_refs_version, .static_visible_refs = static_visible_refs_version,
+                .static_draw_args = static_draw_args_version, .dynamic_visible_refs = dynamic_visible_refs_version,
+                .dynamic_draw_args = dynamic_draw_args_version, .skinned_instances = have_skinned_instances,
+                .static_instances_buffer = static_cast<bool>(static_instances_buffer),
+                .static_refs_buffer = static_cast<bool>(static_refs_buffer)});
+            layout.output = shadow_pass->Write(shadow_version, Access::DepthWrite);
+        }
+        shadow_version = layout.output;
+        shadow_pass->SetExecuteChecked([&](RenderPassContext &context) -> Result {
+            auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+            BindGraphics(list, view_bindings);
+            bind_scene_roots(list, true, false);
+            const auto shadow_size =
+                static_cast<float>(CsmShadowResolution(impl_->config.shadow_resolution));
+            list->SetPipelineState(impl_->shadow_pipeline.Get());
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            auto handle = dsv;
+            handle.ptr += impl_->dsv_stride;
+            list->OMSetRenderTargets(0, nullptr, FALSE, &handle);
+            list->ClearDepthStencilView(handle, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+            for (std::uint32_t cascade = 0; cascade < 3; ++cascade)
+            {
+                const UINT tile = static_cast<UINT>(shadow_size);
+                const UINT x = cascade == 1 ? tile : 0u;
+                const UINT y = cascade == 2 ? tile : 0u;
+                const D3D12_VIEWPORT tile_view{static_cast<float>(x), static_cast<float>(y), static_cast<float>(tile), static_cast<float>(tile), 0, 1};
+                const D3D12_RECT tile_rect{static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + tile), static_cast<LONG>(y + tile)};
+                list->RSSetViewports(1, &tile_view );
+                list->RSSetScissorRects(1, &tile_rect);
+                list->SetGraphicsRoot32BitConstant(6, cascade, 0);
+                draw_character_instances(list,true,cascade);
+                if (auto drawn = impl_->DrawClusterGeometry(list, frame_slot, cascade + 1); !drawn)
+                    return drawn;
+                if (auto drawn = impl_->DrawHlodGeometry(list, frame_slot, cascade + 1); !drawn) return drawn;
+            }
+            list->RSSetViewports(1, &viewport);
+            list->RSSetScissorRects(1, &scissor);
+            return Result::Success();
+        });
+    }
     // t5 is post-table slot3. Bind a typed null when there is no current CSM;
     // even speculative shader sampling cannot touch a stale/unwritten atlas.
     for (const auto offset : {0u,kToneMapInputDescriptorOffset,kFxaaInputDescriptorOffset})
-        surface_descriptor(offset+3u, csm_required ? owned_view.shadow_atlas.resource.Get() : nullptr, DXGI_FORMAT_R32_FLOAT);
-    record_graph_substage(cpu_timings.graph_shadows_us);
+        WriteTextureDescriptor(view_heaps, offset + 3u, csm_required ? owned_view.shadow_atlas.resource.Get() : nullptr,
+            DXGI_FORMAT_R32_FLOAT);
+    cpu_timings.graph_shadows_us = stage_clock.Lap(graph_substage_start);
     LightingProbeOutputs probe_outputs;
     const auto registered_probe = restored_graph
         ? impl_->lighting_probe.BindRetained(impl_->graph,
@@ -8046,15 +7605,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             graph_completed, probe_outputs, &pending_graph_layout.probe);
     if (!registered_probe) return registered_probe;
     pending_effects.probe = true;
-    auto probe_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    probe_descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kProbeDescriptorOffset) * impl_->srv_stride;
-    for (const auto source : probe_outputs.srvs)
-    {
-        impl_->device->CopyDescriptorsSimple(1, probe_descriptor, source,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        probe_descriptor.ptr += impl_->srv_stride;
-    }
+    CopyFrameDescriptors(view_heaps, kProbeDescriptorOffset, probe_outputs.srvs);
     LightListInputs light_inputs;
     light_inputs.lights = frame_lights;
     light_inputs.local_shadow_records = local_shadow_outputs.light_records;
@@ -8075,17 +7626,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             &pending_graph_layout.light_list);
     if (!registered_lights) return registered_lights;
     pending_effects.lights = true;
-    auto light_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    light_descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kLightListDescriptorOffset) * impl_->srv_stride;
-    for (const auto source : light_outputs.srvs)
-    {
-        impl_->device->CopyDescriptorsSimple(1, light_descriptor, source,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        light_descriptor.ptr += impl_->srv_stride;
-    }
-    auto frame_descriptor_base = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    frame_descriptor_base.ptr += static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount * impl_->srv_stride;
+    CopyFrameDescriptors(view_heaps, kLightListDescriptorOffset, light_outputs.srvs);
+    const auto frame_descriptor_base = FrameCpuDescriptor(view_heaps, 0);
     local_probe_inputs.completed = graph_completed;
     LocalProbeOutputs local_probe_outputs;
     pending_effects.probe_scene = static_scene;
@@ -8098,35 +7640,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (!registered_local_probe) return registered_local_probe;
     pending_effects.probe_revisions = local_probe_outputs.revisions;
     if (local_probe_outputs.srvs[0].ptr)
-    {
-        auto destination = frame_descriptor_base;
-        destination.ptr += kLocalProbeDescriptorOffset * impl_->srv_stride;
-        for (const auto descriptor : local_probe_outputs.srvs)
-        {
-            impl_->device->CopyDescriptorsSimple(1, destination, descriptor, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            destination.ptr += impl_->srv_stride;
-        }
-    }
-    const auto read_probe = [&](PassBuilder &pass) {
-        if (local_shadow_outputs.resources[0])
-            for (const auto version : {local_shadow_outputs.metadata, local_shadow_outputs.records,
-                    local_shadow_outputs.static_bank, local_shadow_outputs.dynamic_bank, local_shadow_outputs.draw_records})
-                pass.Read(version, Access::AllShaderRead);
-        if (local_probe_outputs.record_resource)
-            for (const auto version : {local_probe_outputs.radiance, local_probe_outputs.prefiltered,
-                    local_probe_outputs.sh, local_probe_outputs.records})
-                if (version.resource) pass.Read(version, Access::AllShaderRead);
-        if (virtual_shadow_outputs.resources[0])
-            for (const auto version : {virtual_shadow_outputs.metadata, virtual_shadow_outputs.page_table,
-                    virtual_shadow_outputs.static_bank, virtual_shadow_outputs.dynamic_bank, virtual_shadow_outputs.draw_records})
-                pass.Read(version, Access::ShaderRead);
-        pass.Read(probe_outputs.radiance, Access::ShaderRead);
-        pass.Read(probe_outputs.prefiltered, Access::ShaderRead);
-        pass.Read(probe_outputs.irradiance, Access::ShaderRead);
-        pass.Read(light_outputs.lights, Access::ShaderRead);
-        pass.Read(light_outputs.grid, Access::ShaderRead);
+        CopyFrameDescriptors(view_heaps, kLocalProbeDescriptorOffset, local_probe_outputs.srvs);
+    const LightingReads lighting_reads{
+        .local_shadows = local_shadow_outputs,
+        .local_probes = local_probe_outputs,
+        .virtual_shadows = virtual_shadow_outputs,
+        .probe = probe_outputs,
+        .lights = light_outputs,
     };
-    record_graph_substage(cpu_timings.graph_light_probes_us);
+    cpu_timings.graph_light_probes_us = stage_clock.Lap(graph_substage_start);
     const auto decode_feedback = impl_->texture_feedback.AddDecodePass(impl_->graph, frame_slot,
         feedback_layout, restored_graph, feedback_requests);
     if (!decode_feedback) return decode_feedback;
@@ -8134,13 +7656,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         return AmbientOcclusionGuide{version, version.resource
             ? static_cast<ID3D12Resource *>(impl_->graph.Resolve(version.resource)) : nullptr};
     };
-    ambient_constants.previous_depth_parameters = previous_view_valid
-        ? owned_view.previous_projection_depth
-        : DirectX::XMFLOAT4{lod_projection._33, lod_projection._34, lod_projection._43, lod_projection._44};
-    ambient_constants.jitter_uv = constants->surface_jitter_uv;
-    ambient_constants.toward_light = primary_sun
-        ? DirectX::XMFLOAT4{-primary_sun->direction.x, -primary_sun->direction.y, -primary_sun->direction.z, 0}
-        : DirectX::XMFLOAT4{0, 0, 0, 0};
     AdaptiveShadingOutputs adaptive_outputs;
     const auto adaptive_status = owned_view.adaptive_shading.Status();
     if (adaptive_status.raster_ready || adaptive_status.compute_ready)
@@ -8182,7 +7697,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             adaptive_outputs.density.version.resource && virtual_shadow_outputs.resources[0])
             impl_->graph.AddOrderingDependency(280, 149);
     }
-    record_graph_substage(cpu_timings.graph_scene_selection_us);
+    cpu_timings.graph_scene_selection_us = stage_clock.Lap(graph_substage_start);
     AmbientOcclusionOutputs ambient_outputs;
     AmbientOcclusionInputs ambient_inputs{
         {depth_version, owned_view.targets.depth.resource.Get()},
@@ -8211,9 +7726,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ambient_outputs.contact.resource ? 1.0f : 0.0f,
         active_features.gi_mode != GraphicsGiMode::Off ? 1.0f : 0.0f,
         active_features.reflection_mode != GraphicsReflectionMode::Off ? 1.0f : 0.0f};
-    auto ambient_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    ambient_descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-        kViewDescriptorOffset + 3) * impl_->srv_stride;
+    auto ambient_descriptor = FrameCpuDescriptor(view_heaps, kViewDescriptorOffset + 3);
     if (ambient_outputs.ao_srv.ptr)
         impl_->device->CopyDescriptorsSimple(1, ambient_descriptor, ambient_outputs.ao_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -8221,25 +7734,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (ambient_outputs.contact_srv.ptr)
         impl_->device->CopyDescriptorsSimple(1, ambient_descriptor, ambient_outputs.contact_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    record_graph_substage(cpu_timings.graph_ao_us);
+    cpu_timings.graph_ao_us = stage_clock.Lap(graph_substage_start);
     auto &lighting_layout = pending_graph_layout.lighting;
-    std::optional<PassBuilder> lighting_pass;
-    if (restored_graph)
+    auto lighting_pass = FramePass(impl_->graph, restored_graph, lighting_layout.pass_index, 5, kRenderPassNames[5],
+        QueueHint::Direct);
+    if (!lighting_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+        "Lighting does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        lighting_pass = impl_->graph.BindPass(lighting_layout.pass_index, 5);
-        if (!lighting_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-            "Lighting does not match the retained graph plan.");
-        hdr_version = lighting_layout.outputs[0];
-        subsurface_diffuse_version = lighting_layout.outputs[1];
-        environment_specular_version = lighting_layout.outputs[2];
-    }
-    else
-    {
-        lighting_layout.pass_index = impl_->graph.PassCount();
-        lighting_pass = impl_->graph.AddPass(5, kRenderPassNames[5], QueueHint::Direct);
         if (adaptive_outputs.raster_ready)
             lighting_pass->Read(adaptive_outputs.rate.version, Access::ShadingRateSource);
-        read_probe(*lighting_pass);
+        ReadLighting(*lighting_pass, lighting_reads);
         if (ambient_outputs.ao.resource) lighting_pass->Read(ambient_outputs.ao, Access::ShaderRead);
         if (ambient_outputs.contact.resource) lighting_pass->Read(ambient_outputs.contact, Access::ShaderRead);
         lighting_pass->Read(gbuffer_base_version, Access::ShaderRead);
@@ -8255,39 +7760,28 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         lighting_pass->Read(contact_map_version, Access::ShaderRead);
         for (std::uint32_t plane = 0; plane < impl_->material_sidecar_layout.plane_count; ++plane)
             lighting_pass->Read(material_sidecar_versions[plane], Access::ShaderRead);
-        hdr_version = lighting_pass->Write(hdr_version, Access::RenderTarget);
-        if (subsurface_diffuse_version.resource)
-            subsurface_diffuse_version = lighting_pass->Write(subsurface_diffuse_version, Access::RenderTarget);
-        if (environment_specular_version.resource)
-            environment_specular_version = lighting_pass->Write(environment_specular_version, Access::RenderTarget);
-        lighting_layout.outputs = {hdr_version, subsurface_diffuse_version,
-            environment_specular_version};
+        lighting_layout.outputs = {lighting_pass->Write(hdr_version, Access::RenderTarget),
+            subsurface_diffuse_version.resource
+                ? lighting_pass->Write(subsurface_diffuse_version, Access::RenderTarget) : subsurface_diffuse_version,
+            environment_specular_version.resource
+                ? lighting_pass->Write(environment_specular_version, Access::RenderTarget) : environment_specular_version};
     }
+    hdr_version = lighting_layout.outputs[0];
+    subsurface_diffuse_version = lighting_layout.outputs[1];
+    environment_specular_version = lighting_layout.outputs[2];
     const auto raw_hdr_version = hdr_version;
-    lighting_pass->SetExecuteChecked([&](RenderPassContext &context) -> Result {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        const std::array targets{hdr_rtv, rtv_at(kLightingAuxRtvOffset), rtv_at(kLightingAuxRtvOffset + 1)};
-        const std::array auxiliary_resources{owned_view.targets.subsurface_diffuse.resource.Get(),
-            owned_view.targets.environment_specular.resource.Get()};
-        if (!owned_view.view_targets_initialized)
-        {
-            constexpr float clear[] = {0, 0, 0, 0};
-            list->ClearRenderTargetView(hdr_rtv, clear, 0, nullptr);
-            for (std::size_t index = 0; index < auxiliary_resources.size(); ++index)
-                if (auxiliary_resources[index]) list->ClearRenderTargetView(targets[index + 1], clear, 0, nullptr);
-        }
-        list->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), FALSE, nullptr);
-        const auto auxiliary_mask = static_cast<unsigned>(auxiliary_resources[0] != nullptr) |
-            (static_cast<unsigned>(auxiliary_resources[1] != nullptr) << 1);
-        list->SetPipelineState(impl_->deferred_pipeline[auxiliary_mask].Get());
-        list->SetGraphicsRootDescriptorTable(5, texture_table);
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        AdaptiveShadingRasterScope rate_scope;
-        if (auto bound = owned_view.adaptive_shading.BeginRaster(context, adaptive_outputs, rate_scope); !bound)
-            return bound;
-        list->DrawInstanced(3, 1, 0, 0);
-        return Result::Success();
+    const DeferredLightingPass deferred_lighting{
+        .bindings = view_bindings,
+        .targets{hdr_rtv, rtv_at(kLightingAuxRtvOffset), rtv_at(kLightingAuxRtvOffset + 1)},
+        .auxiliary{owned_view.targets.subsurface_diffuse.resource.Get(),
+            owned_view.targets.environment_specular.resource.Get()},
+        .pipelines = impl_->deferred_pipeline,
+        .clear_targets = !owned_view.view_targets_initialized,
+        .adaptive_shading = owned_view.adaptive_shading,
+        .adaptive_outputs = adaptive_outputs,
+    };
+    lighting_pass->SetExecuteChecked([&](RenderPassContext &context) {
+        return RecordDeferredLighting(context, deferred_lighting);
     });
     SubsurfaceConstants diffusion_constants;
     diffusion_constants.inverse_view_projection = camera_relative_inverse_view_projection;
@@ -8338,7 +7832,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     reflection_inputs.sidecar_plane_count = impl_->material_sidecar_layout.plane_count;
     for (std::uint32_t plane = 0; plane < reflection_inputs.sidecar_plane_count; ++plane)
         reflection_inputs.sidecars[plane] = {material_sidecar_versions[plane], owned_view.targets.material_sidecars[plane].resource.Get()};
-    reflection_inputs.frame_constants_address = frame.upload.resource->GetGPUVirtualAddress();
+    reflection_inputs.frame_constants_address = upload_address;
     reflection_inputs.render_active = owned_view.state.render_active;
     reflection_inputs.frame_slot = frame_slot;
     reflection_inputs.frame_index = owned_view.frame_number;
@@ -8385,11 +7879,11 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.hero_volumes = projected_volumetric_shape.hero_volumes;
         if (!inputs.hero_volumes.empty())
         {
-            const auto blue_noise = import_texture(impl_->vfx_stbn_scalar, Access::ShaderRead, "VfxHeroBlueNoise");
+            const auto blue_noise = imports.Texture(impl_->vfx_stbn_scalar, Access::ShaderRead, "VfxHeroBlueNoise");
             inputs.hero_blue_noise = {impl_->graph.Version(blue_noise), impl_->vfx_stbn_scalar.resource.Get()};
-            const auto gradient = import_texture(impl_->vfx_gradient, Access::ShaderRead, "VfxHeroGradient");
+            const auto gradient = imports.Texture(impl_->vfx_gradient, Access::ShaderRead, "VfxHeroGradient");
             inputs.hero_gradient = {impl_->graph.Version(gradient), impl_->vfx_gradient.resource.Get()};
-            const auto noise_volume = import_texture(impl_->vfx_noise_volume, Access::ShaderRead, "VfxHeroNoiseVolume");
+            const auto noise_volume = imports.Texture(impl_->vfx_noise_volume, Access::ShaderRead, "VfxHeroNoiseVolume");
             inputs.hero_noise_volume = {impl_->graph.Version(noise_volume), impl_->vfx_noise_volume.resource.Get()};
         }
         inputs.camera = volumetric_camera;
@@ -8414,9 +7908,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         volume_base.ptr += SIZE_T(kVolumetricDescriptorOffset) * impl_->srv_stride;
         for (const auto &copy : kVolumetricFrameInputCopies)
         {
-            auto target = volume_base; target.ptr += SIZE_T(copy.target) * impl_->srv_stride;
+            auto volume_target = volume_base; volume_target.ptr += SIZE_T(copy.target) * impl_->srv_stride;
             auto source = frame_descriptor_base; source.ptr += SIZE_T(copy.source) * impl_->srv_stride;
-            impl_->device->CopyDescriptorsSimple(copy.count, target, source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            impl_->device->CopyDescriptorsSimple(copy.count, volume_target, source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
         auto table = texture_table; table.ptr += UINT64(kVolumetricDescriptorOffset) * impl_->srv_stride;
         inputs.bind_shaders = [heap = impl_->srv_heap, table](ID3D12GraphicsCommandList *list) -> Result {
@@ -8435,21 +7929,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         hdr_version = volumetric_outputs.resolved.version; opaque_hdr_resource = volumetric_outputs.resolved.resource;
         opaque_hdr_srv = volumetric_outputs.resolved.srv;
     }
-    const auto read_volumetrics = [&](PassBuilder &pass) {
-        if (!volumetric_outputs.constant_resource) return;
-        for (const auto version : {volumetric_outputs.constants, volumetric_outputs.filtered_scattering.version,
-                volumetric_outputs.column_depth.version, volumetric_outputs.cumulative_transport.version,
-                volumetric_raw_hdr}) pass.Read(version, Access::AllShaderRead);
-    };
     // All later raster consumers use t6/space0 from the same immutable post
     // table as the main texture table; patch both aliases before recording.
     if (opaque_hdr_srv.ptr)
     {
         for (const auto offset : {0u, kToneMapInputDescriptorOffset, kFxaaInputDescriptorOffset})
         {
-            auto descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-            descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-                offset + 4) * impl_->srv_stride;
+            const auto descriptor = FrameCpuDescriptor(view_heaps, offset + 4);
             impl_->device->CopyDescriptorsSimple(1, descriptor, opaque_hdr_srv,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
@@ -8475,7 +7961,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             {light_outputs.grid, Access::ShaderRead}};
         for (auto *texture : {&impl_->family_diffuse, &impl_->family_normal})
             if (texture->resource)
-                hero_scene_reads.push_back({impl_->graph.Version(import_texture(
+                hero_scene_reads.push_back({impl_->graph.Version(imports.Texture(
                     *texture, Access::AllShaderRead, "Hero.MaterialTexture")), Access::AllShaderRead});
         if (shadow_version.resource) hero_scene_reads.push_back({shadow_version, Access::ShaderRead});
         if (static_instances_buffer) hero_scene_reads.push_back({static_instances_version, Access::ShaderRead});
@@ -8521,7 +8007,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                               LayeredTranslucencyPhase phase, std::uint32_t, D3D12_GPU_DESCRIPTOR_HANDLE table) {
             if (phase == LayeredTranslucencyPhase::MlabResolve)
             {
-                bind_surface_compute(list);
+                BindSurfaceCompute(list, view_bindings);
                 list->SetComputeRootDescriptorTable(5, texture_table);
                 list->SetComputeRootShaderResourceView(34, dynamic_instance_base);
                 list->SetComputeRootShaderResourceView(35, frame.dynamic_visible_refs.resource->GetGPUVirtualAddress());
@@ -8530,7 +8016,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 list->Dispatch((hero_active.width + 7u) / 8u, (hero_active.height + 7u) / 8u, 1u);
                 return;
             }
-            bind_graphics(list);
+            BindGraphics(list, view_bindings);
             bind_scene_roots(list);
             list->SetGraphicsRootDescriptorTable(36, table);
             list->SetGraphicsRoot32BitConstant(6, kDefaultSceneDrawMaterial | 1u, 1);
@@ -8594,8 +8080,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 ID3D12PipelineState *pipeline, LayeredTranslucencyPhase phase, std::uint32_t,
                 D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint32_t contributor, std::uint64_t diagnostic_uav) -> TranslucencyDiagnosticsDrawCalls {
                 const auto binding = bindings.at(contributor);
-                if (is_water_bucket(binding.bucket) != (phase == LayeredTranslucencyPhase::Water)) return {};
-                bind_graphics(list);
+                if (IsWaterBucket(binding.bucket) != (phase == LayeredTranslucencyPhase::Water)) return {};
+                BindGraphics(list, view_bindings);
                 bind_scene_roots(list);
                 list->SetGraphicsRootUnorderedAccessView(4, diagnostic_uav);
                 list->SetGraphicsRootDescriptorTable(36, table);
@@ -8625,103 +8111,92 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (pending_effects.transparency) constants->lod_clock.w |= HS_FRAME_TRANSLUCENCY_GUIDES;
         if (hero_outputs.water_hdr.resource) constants->lod_clock.w |= HS_FRAME_WATER_BACKGROUND;
     }
-    record_graph_substage(cpu_timings.graph_hero_us);
+    cpu_timings.graph_hero_us = stage_clock.Lap(graph_substage_start);
     if (has_distortion)
     {
         constants->lod_clock.w |= HS_FRAME_VFX_DISTORTION;
-        std::optional<PassBuilder> distortion_pass;
-        if (restored_graph)
+        auto &distortion_layout = pending_graph_layout.distortion_pass;
+        auto distortion_pass = FramePass(impl_->graph, restored_graph, distortion_layout.pass_index, 6,
+            kRenderPassNames[6], QueueHint::Direct);
+        if (!distortion_pass)
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Distortion pass does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            distortion_pass = impl_->graph.BindPass(pending_graph_layout.distortion_pass.pass_index, 6);
-            if (!distortion_pass)
-                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                    "Distortion pass does not match the retained graph plan.");
-            distortion_vectors_version = pending_graph_layout.distortion_pass.output;
-        }
-        else
-        {
-            pending_graph_layout.distortion_pass.pass_index = impl_->graph.PassCount();
-            distortion_pass = impl_->graph.AddPass(6, kRenderPassNames[6], QueueHint::Direct);
             distortion_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
             distortion_pass->Read(gbuffer_normal_version, Access::ShaderRead);
             distortion_pass->Read(depth_version, Access::ShaderRead);
-            distortion_vectors_version = distortion_pass->Write(distortion_vectors_version, Access::RenderTarget);
-            pending_graph_layout.distortion_pass.output = distortion_vectors_version;
+            distortion_layout.output = distortion_pass->Write(distortion_vectors_version, Access::RenderTarget);
         }
+        distortion_vectors_version = distortion_layout.output;
         distortion_pass->SetExecute([&](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-            bind_graphics(list);
+            BindGraphics(list, view_bindings);
             constexpr float clear[] = {0,0,0,0};
             list->ClearRenderTargetView(distortion_rtv,clear,0,nullptr);
             list->OMSetRenderTargets(1,&distortion_rtv,FALSE,nullptr);
             list->SetPipelineState(impl_->vfx_distortion_pipeline.Get());
             list->SetGraphicsRootDescriptorTable(5,texture_table);
-            list->SetGraphicsRootShaderResourceView(27,frame.upload.resource->GetGPUVirtualAddress()+distortion_data_offset);
+            list->SetGraphicsRootShaderResourceView(27,upload_address+frame_upload.distortion_data_offset);
             list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             list->DrawInstanced(6,distortion_count,0,0);
         });
     }
 
-    const auto vfx_gradient_version = impl_->graph.Version(import_texture(
+    const auto vfx_gradient_version = impl_->graph.Version(imports.Texture(
         impl_->vfx_gradient, Access::AllShaderRead, "VfxGradient"));
-    std::optional<PassBuilder> transparent_pass;
-    if (restored_graph)
+    auto &transparent_layout = pending_graph_layout.transparent_pass;
+    auto transparent_pass = FramePass(impl_->graph, restored_graph, transparent_layout.pass_index, 7,
+        kRenderPassNames[7], QueueHint::Direct);
+    if (!transparent_pass)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Transparent pass does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        transparent_pass = impl_->graph.BindPass(pending_graph_layout.transparent_pass.pass_index, 7);
-        if (!transparent_pass)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Transparent pass does not match the retained graph plan.");
-        oit_accumulation_version = pending_graph_layout.transparent_pass.first;
-        oit_revealage_version = pending_graph_layout.transparent_pass.second;
+        ReadLighting(*transparent_pass, lighting_reads);
+        ReadVolumetrics(*transparent_pass, volumetric_outputs, volumetric_raw_hdr);
+        // Retained GPU particles can sample the gradient even without new spawns.
+        // Root 13 has ALL visibility, so declare every shader stage's read access.
+        transparent_pass->Read(vfx_gradient_version, Access::AllShaderRead);
+        transparent_pass->Read(geometry_records_version, Access::ShaderRead);
+        transparent_pass->Read(material_parameter_version, Access::ShaderRead);
+        transparent_pass->Read(hero_binding_version, Access::ShaderRead);
+        transparent_pass->Read(hdr_version, Access::ShaderRead);
+        DeclareGeometryPageReads(*transparent_pass, geometry_pages);
+        transparent_pass->Read(dynamic_instances_version, Access::ShaderRead);
+        if (separate_previous_instance_scene)
+            transparent_pass->Read(previous_instance_snapshot_version, Access::VertexShaderRead);
+        transparent_pass->Read(dynamic_visible_refs_version, Access::ShaderRead);
+        transparent_pass->Read(dynamic_draw_args_version, Access::IndirectArgs);
+        if (static_instances_buffer) transparent_pass->Read(static_instances_version, Access::ShaderRead);
+        if (static_refs_buffer) transparent_pass->Read(static_refs_version, Access::ShaderRead);
+        transparent_pass->Read(static_visible_refs_version, Access::ShaderRead);
+        transparent_pass->Read(static_draw_args_version, Access::IndirectArgs);
+        if (have_skinned_instances)
+            transparent_pass->Read(skin_cache_version, Access::ShaderRead);
+        transparent_pass->Read(contact_map_version, Access::ShaderRead);
+        if (have_skinned_instances && previous_skin_frame_valid)
+            transparent_pass->Read(previous_skin_cache_version, Access::ShaderRead);
+        transparent_pass->Read(depth_version, Access::DepthShaderRead);
+        if (shadow_version.resource) transparent_pass->Read(shadow_version, Access::ShaderRead);
+        transparent_pass->Read(particles_version, Access::ShaderRead);
+        transparent_pass->Read(particle_alive_output_version, Access::ShaderRead);
+        transparent_pass->Read(indirect_arguments_version, Access::IndirectArgs);
+        transparent_pass->Read(ribbon_history_version, Access::ShaderRead);
+        transparent_pass->Read(ribbon_previous_version, Access::ShaderRead);
+        transparent_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
+        transparent_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
+        transparent_pass->Read(gbuffer_normal_version, Access::ShaderRead);
+        if (terrain_section_version.resource)
+            transparent_pass->Read(terrain_section_version, Access::AllShaderRead);
+        transparent_layout.first = transparent_pass->Write(oit_accumulation_version, Access::RenderTarget);
+        transparent_layout.second = transparent_pass->Write(oit_revealage_version, Access::RenderTarget);
     }
-    else
-    {
-    pending_graph_layout.transparent_pass.pass_index = impl_->graph.PassCount();
-    transparent_pass = impl_->graph.AddPass(7, kRenderPassNames[7], QueueHint::Direct);
-    read_probe(*transparent_pass);
-    read_volumetrics(*transparent_pass);
-    // Retained GPU particles can sample the gradient even without new spawns.
-    // Root 13 has ALL visibility, so declare every shader stage's read access.
-    transparent_pass->Read(vfx_gradient_version, Access::AllShaderRead);
-    transparent_pass->Read(geometry_records_version, Access::ShaderRead);
-    transparent_pass->Read(material_parameter_version, Access::ShaderRead);
-    transparent_pass->Read(hero_binding_version, Access::ShaderRead);
-    transparent_pass->Read(hdr_version, Access::ShaderRead);
-    read_geometry_pages(*transparent_pass);
-    transparent_pass->Read(dynamic_instances_version, Access::ShaderRead);
-    if (separate_previous_instance_scene)
-        transparent_pass->Read(previous_instance_snapshot_version, Access::VertexShaderRead);
-    transparent_pass->Read(dynamic_visible_refs_version, Access::ShaderRead);
-    transparent_pass->Read(dynamic_draw_args_version, Access::IndirectArgs);
-    if (static_instances_buffer) transparent_pass->Read(static_instances_version, Access::ShaderRead);
-    if (static_refs_buffer) transparent_pass->Read(static_refs_version, Access::ShaderRead);
-    transparent_pass->Read(static_visible_refs_version, Access::ShaderRead);
-    transparent_pass->Read(static_draw_args_version, Access::IndirectArgs);
-    if (have_skinned_instances)
-        transparent_pass->Read(skin_cache_version, Access::ShaderRead);
-    transparent_pass->Read(contact_map_version, Access::ShaderRead);
-    if (have_skinned_instances && previous_skin_frame_valid)
-        transparent_pass->Read(previous_skin_cache_version, Access::ShaderRead);
-    transparent_pass->Read(depth_version, Access::DepthShaderRead);
-    if (shadow_version.resource) transparent_pass->Read(shadow_version, Access::ShaderRead);
-    transparent_pass->Read(particles_version, Access::ShaderRead);
-    transparent_pass->Read(particle_alive_output_version, Access::ShaderRead);
-    transparent_pass->Read(indirect_arguments_version, Access::IndirectArgs);
-    transparent_pass->Read(ribbon_history_version, Access::ShaderRead);
-    transparent_pass->Read(ribbon_previous_version, Access::ShaderRead);
-    transparent_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
-    transparent_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
-    transparent_pass->Read(gbuffer_normal_version, Access::ShaderRead);
-    if (terrain_section_version.resource)
-        transparent_pass->Read(terrain_section_version, Access::AllShaderRead);
-    oit_accumulation_version = transparent_pass->Write(oit_accumulation_version, Access::RenderTarget);
-    oit_revealage_version = transparent_pass->Write(oit_revealage_version, Access::RenderTarget);
-    pending_graph_layout.transparent_pass.first = oit_accumulation_version;
-    pending_graph_layout.transparent_pass.second = oit_revealage_version;
-    }
+    oit_accumulation_version = transparent_layout.first;
+    oit_revealage_version = transparent_layout.second;
     transparent_pass->SetExecute([&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, view_bindings);
         constexpr float clear_accumulation[] = {0, 0, 0, 0};
         constexpr float clear_revealage[] = {1, 0, 0, 0};
         list->ClearRenderTargetView(
@@ -8747,31 +8222,31 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), kParticleDrawBinCount - 1u,
             impl_->indirect_arguments.resource.Get(), kRibbonArgumentStride, nullptr, 0);
         list->SetGraphicsRoot32BitConstant(6, 0, 0);
-        if (ground_ring_count != 0)
+        if (typed_vfx.ground_ring_count != 0)
         {
             list->SetPipelineState(impl_->ground_ring_pipeline.Get());
             list->SetGraphicsRootShaderResourceView(
-                11, frame.upload.resource->GetGPUVirtualAddress() +
-                        ground_ring_data_offset);
-            if (ground_quad_count != 0u) list->DrawInstanced(8u * 8u * 6u, ground_quad_count, 0, 0);
-            if (ground_quad_count != ground_ring_count)
+                11, upload_address +
+                        frame_upload.ground_ring_data_offset);
+            if (typed_vfx.ground_quad_count != 0u) list->DrawInstanced(8u * 8u * 6u, typed_vfx.ground_quad_count, 0, 0);
+            if (typed_vfx.ground_quad_count != typed_vfx.ground_ring_count)
             {
                 list->SetGraphicsRootShaderResourceView(11,
-                    frame.upload.resource->GetGPUVirtualAddress() + ground_ring_data_offset +
-                    ground_quad_count * sizeof(GpuParticleSpawnCommand));
-                list->DrawInstanced(32u * 2u * 6u, ground_ring_count - ground_quad_count, 0, 0);
+                    upload_address + frame_upload.ground_ring_data_offset +
+                    typed_vfx.ground_quad_count * sizeof(GpuParticleSpawnCommand));
+                list->DrawInstanced(32u * 2u * 6u, typed_vfx.ground_ring_count - typed_vfx.ground_quad_count, 0, 0);
             }
         }
 
-        if (owner_mesh_count != 0)
+        if (typed_vfx.owner_mesh_count != 0)
         {
             list->SetPipelineState(impl_->owner_mesh_pipeline.Get());
             list->SetGraphicsRootShaderResourceView(
-                11, frame.upload.resource->GetGPUVirtualAddress() + owner_mesh_data_offset);
-            for (std::size_t first = 0; first < owner_mesh_count;)
+                11, upload_address + frame_upload.owner_mesh_data_offset);
+            for (std::size_t first = 0; first < typed_vfx.owner_mesh_count;)
             {
                 const auto run = renderer_detail::NextVfxOwnedMeshDrawRun(
-                    typed_mesh_spawns.first(owner_mesh_count), impl_->config.vfx_mesh_recipes,
+                    typed_mesh_spawns.first(typed_vfx.owner_mesh_count), impl_->config.vfx_mesh_recipes,
                     impl_->vfx_mesh_vertex_counts, first);
                 list->SetGraphicsRoot32BitConstant(6, static_cast<UINT>(run.first), 0);
                 list->DrawInstanced(run.vertex_count, static_cast<UINT>(run.count), 0, 0);
@@ -8784,23 +8259,23 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         {
             list->SetPipelineState(impl_->vfx_sprite_oit_pipeline.Get());
             list->SetGraphicsRootShaderResourceView(11,
-                frame.upload.resource->GetGPUVirtualAddress() + flash_data_offset + flash_add_count * sizeof(GpuParticleSpawnCommand));
+                upload_address + frame_upload.flash_data_offset + flash_add_count * sizeof(GpuParticleSpawnCommand));
             list->DrawInstanced(6, flash_count - flash_add_count, 0, 0);
         }
-        draw_ribbons(list, true);
+        DrawRibbons(list, ribbon_draws, true);
         // Family bodies and gel projectiles use the weighted OIT mesh pipeline.
         list->SetPipelineState(impl_->slime_pipeline.Get());
         list->SetGraphicsRoot32BitConstant(
             6, kDefaultSceneDrawMaterial | 1u, 1);
-        bind_scene_deformation_roots(list, true, true);
+        BindSceneDeformationRoots(list, view_bindings, true, true);
         if (owned_view.translucency.AllocatedBytes() == 0)
             draw_translucency_geometry(list, impl_->hero_translucent_pipeline.Get(), false, false);
         if (projectile_range.second != 0)
         {
             list->SetGraphicsRootShaderResourceView(34, dynamic_instance_base);
             list->SetGraphicsRootShaderResourceView(
-                35, frame.upload.resource->GetGPUVirtualAddress() +
-                        dynamic_ref_data_offset);
+                35, upload_address +
+                        frame_upload.dynamic_ref_data_offset);
             if (auto result = impl_->DrawGeometry(list, frame_slot,
                     impl_->slime_pipeline.Get(), impl_->gel_projectile_geometry,
                     projectile_geometry_pass); !result)
@@ -8813,12 +8288,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->SetGraphicsRootShaderResourceView(
                 34, dynamic_instance_base);
             list->SetGraphicsRootShaderResourceView(
-                35, frame.upload.resource->GetGPUVirtualAddress() +
-                        dynamic_ref_data_offset);
+                35, upload_address +
+                        frame_upload.dynamic_ref_data_offset);
             for (const auto &draw : fresnel_draws)
             {
                 list->SetGraphicsRootShaderResourceView(
-                    31, frame.upload.resource->GetGPUVirtualAddress() + fresnel_data_offset +
+                    31, upload_address + frame_upload.fresnel_data_offset +
                             draw.command_index * sizeof(GpuFresnelShell));
                 const GeometryPageGpu &page = draw.archer ? impl_->archer_geometry
                     : draw.lod == 0 ? static_cast<const GeometryPageGpu &>(impl_->monster_assets[draw.asset_index])
@@ -8830,70 +8305,65 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
     });
 
-    record_graph_substage(cpu_timings.graph_opaque_us);
-    std::optional<PassBuilder> composite_pass;
-    if (restored_graph)
+    cpu_timings.graph_opaque_us = stage_clock.Lap(graph_substage_start);
+    auto &composite_layout = pending_graph_layout.composite_pass;
+    auto composite_pass = FramePass(impl_->graph, restored_graph, composite_layout.pass_index, 8,
+        kRenderPassNames[8], QueueHint::Direct);
+    if (!composite_pass)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Composite pass does not match the retained graph plan.");
+    if (!restored_graph)
     {
-        composite_pass = impl_->graph.BindPass(pending_graph_layout.composite_pass.pass_index, 8);
-        if (!composite_pass)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "Composite pass does not match the retained graph plan.");
-        composite_hdr_version = pending_graph_layout.composite_pass.output;
+        ReadLighting(*composite_pass, lighting_reads);
+        ReadVolumetrics(*composite_pass, volumetric_outputs, volumetric_raw_hdr);
+        if (composite_gradient_read)
+            composite_pass->Read(vfx_gradient_version, Access::AllShaderRead);
+        composite_pass->Read(hdr_version, Access::ShaderRead);
+        if (hero_outputs.water_hdr.resource)
+            composite_pass->Read(hero_outputs.water_hdr, Access::ShaderRead);
+        if (has_distortion)
+            composite_pass->Read(distortion_vectors_version, Access::ShaderRead);
+        composite_pass->Read(oit_accumulation_version, Access::ShaderRead);
+        composite_pass->Read(oit_revealage_version, Access::ShaderRead);
+        composite_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
+        composite_pass->Read(gbuffer_normal_version, Access::ShaderRead);
+        composite_pass->Read(ribbon_history_version, Access::ShaderRead);
+        composite_pass->Read(ribbon_previous_version, Access::ShaderRead);
+        composite_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
+        composite_pass->Read(depth_version, Access::DepthShaderRead);
+        if (terrain_section_version.resource)
+            composite_pass->Read(terrain_section_version, Access::AllShaderRead);
+        composite_layout.output = composite_pass->Write(composite_hdr_version, Access::RenderTarget);
     }
-    else
-    {
-    pending_graph_layout.composite_pass.pass_index = impl_->graph.PassCount();
-    composite_pass = impl_->graph.AddPass(8, kRenderPassNames[8], QueueHint::Direct);
-    read_probe(*composite_pass);
-    read_volumetrics(*composite_pass);
-    if (composite_gradient_read)
-        composite_pass->Read(vfx_gradient_version, Access::AllShaderRead);
-    composite_pass->Read(hdr_version, Access::ShaderRead);
-    if (hero_outputs.water_hdr.resource)
-        composite_pass->Read(hero_outputs.water_hdr, Access::ShaderRead);
-    if (has_distortion)
-        composite_pass->Read(distortion_vectors_version, Access::ShaderRead);
-    composite_pass->Read(oit_accumulation_version, Access::ShaderRead);
-    composite_pass->Read(oit_revealage_version, Access::ShaderRead);
-    composite_pass->Read(gbuffer_metadata_version, Access::ShaderRead);
-    composite_pass->Read(gbuffer_normal_version, Access::ShaderRead);
-    composite_pass->Read(ribbon_history_version, Access::ShaderRead);
-    composite_pass->Read(ribbon_previous_version, Access::ShaderRead);
-    composite_pass->Read(ribbon_arguments_version, Access::IndirectArgs);
-    composite_pass->Read(depth_version, Access::DepthShaderRead);
-    if (terrain_section_version.resource)
-        composite_pass->Read(terrain_section_version, Access::AllShaderRead);
-    composite_hdr_version = composite_pass->Write(composite_hdr_version, Access::RenderTarget);
-    pending_graph_layout.composite_pass.output = composite_hdr_version;
-    }
+    composite_hdr_version = composite_layout.output;
     composite_pass->SetExecute([&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, view_bindings);
         if (!owned_view.view_targets_initialized)
         {
             constexpr float clear[] = {0, 0, 0, 0};
             list->ClearRenderTargetView(composite_hdr_rtv, clear, 0, nullptr);
         }
-        draw_fullscreen(list, impl_->composite_pipeline.Get(), composite_hdr_rtv);
+        DrawFullscreen(list, impl_->composite_pipeline.Get(), composite_hdr_rtv, texture_table);
         if (flash_add_count != 0)
         {
             list->SetPipelineState(impl_->vfx_flash_pipeline.Get());
             list->SetGraphicsRootShaderResourceView(
-                11, frame.upload.resource->GetGPUVirtualAddress() + flash_data_offset);
+                11, upload_address + frame_upload.flash_data_offset);
             list->DrawInstanced(6, flash_add_count, 0, 0);
         }
-        if (ground_add_count != 0)
+        if (typed_vfx.ground_add_count != 0)
         {
             list->OMSetRenderTargets(1, &composite_hdr_rtv, FALSE, &readonly_dsv);
             list->SetPipelineState(impl_->ground_add_pipeline.Get());
             list->SetGraphicsRootShaderResourceView(
-                11, frame.upload.resource->GetGPUVirtualAddress() + ground_ring_data_offset +
-                        (typed_ground_spawns.size() - ground_add_count) *
+                11, upload_address + frame_upload.ground_ring_data_offset +
+                        (typed_ground_spawns.size() - typed_vfx.ground_add_count) *
                             sizeof(GpuParticleSpawnCommand));
-            list->DrawInstanced(8u * 8u * 6u, ground_add_count, 0, 0);
+            list->DrawInstanced(8u * 8u * 6u, typed_vfx.ground_add_count, 0, 0);
         }
         list->OMSetRenderTargets(1, &composite_hdr_rtv, FALSE, &readonly_dsv);
-        draw_ribbons(list, false);
+        DrawRibbons(list, ribbon_draws, false);
     });
     const auto raw_composite_version = composite_hdr_version;
     if (pending_effects.transparency && has_slime_contributors)
@@ -8910,9 +8380,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         composite_hdr_version = hero_outputs.corrected;
         composite_hdr_resource = hero_outputs.corrected_resource;
-        auto descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-            kViewDescriptorOffset) * impl_->srv_stride;
+        const auto descriptor = FrameCpuDescriptor(view_heaps, kViewDescriptorOffset);
         impl_->device->CopyDescriptorsSimple(1, descriptor, hero_outputs.corrected_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
@@ -8920,7 +8388,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     ResourceVersion screen_overlay_gradient;
     if (!typed_screen.empty() && screen_intensity > 0)
     {
-        const auto gradient = import_texture(impl_->vfx_gradient, Access::ShaderRead, "VfxScreenGradient");
+        const auto gradient = imports.Texture(impl_->vfx_gradient, Access::ShaderRead, "VfxScreenGradient");
         screen_overlay_gradient = impl_->graph.Version(gradient);
         ScreenOverlayInputs overlay_inputs;
         overlay_inputs.commands = typed_screen;
@@ -8928,7 +8396,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         overlay_inputs.gradient_resource = impl_->vfx_gradient.resource.Get();
         overlay_inputs.render_active = owned_view.state.render_active;
         overlay_inputs.output_active = {owned_view.width, owned_view.height};
-        const auto inverse_view = DirectX::XMLoadFloat4x4(&sdk_camera.inverse_view);
+        const auto inverse_view = DirectX::XMLoadFloat4x4(&owned_view.sdk_camera.inverse_view);
         DirectX::XMStoreFloat3(&overlay_inputs.camera_right, inverse_view.r[0]);
         DirectX::XMStoreFloat3(&overlay_inputs.camera_up, inverse_view.r[1]);
         overlay_inputs.intensity = screen_intensity;
@@ -8942,25 +8410,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!registered_overlay) return registered_overlay;
         pending_effects.screen_overlay = screen_overlay_outputs.active;
     }
+    if (screen_overlay_outputs.active)
     {
-        auto target = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        target.ptr += (SIZE_T(frame_slot) * kTextureDescriptorCount + kVfxScreenReadDescriptorOffset) * impl_->srv_stride;
-        if (screen_overlay_outputs.active)
-        {
-            constants->lod_clock.w |= HS_FRAME_VFX_REACTIVE;
-            impl_->device->CopyDescriptorsSimple(1, target, screen_overlay_outputs.reactive_srv,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        }
-        else
-        {
-            D3D12_SHADER_RESOURCE_VIEW_DESC null_view{};
-            null_view.Format = DXGI_FORMAT_R8_UNORM;
-            null_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            null_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            null_view.Texture2D.MipLevels = 1;
-            impl_->device->CreateShaderResourceView(nullptr, &null_view, target);
-        }
+        constants->lod_clock.w |= HS_FRAME_VFX_REACTIVE;
+        impl_->device->CopyDescriptorsSimple(1, FrameCpuDescriptor(view_heaps, kVfxScreenReadDescriptorOffset),
+            screen_overlay_outputs.reactive_srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
+    else
+        WriteTextureDescriptor(view_heaps, kVfxScreenReadDescriptorOffset, nullptr, DXGI_FORMAT_R8_UNORM);
     ReconstructionGuidesOutputs reconstruction_outputs;
     const auto reconstruction_guide = [&](ResourceVersion version) {
         return ReconstructionGuideResource{version, version.resource
@@ -9032,88 +8489,54 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     if (use_native_reconstruction)
     {
-        auto output_descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        output_descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-            kTemporalTextureDescriptorOffset + 1) * impl_->srv_stride;
+        const auto output_descriptor = FrameCpuDescriptor(view_heaps, kTemporalTextureDescriptorOffset + 1);
         impl_->device->CopyDescriptorsSimple(1, output_descriptor, reconstruction_outputs.pre_exposed_srv,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         if (!impl_->config.bloom)
-            tone_map_input = alternate_texture_table(kToneMapInputDescriptorOffset,
+            tone_map_input = WriteAlternateTextureTable(view_heaps, kToneMapInputDescriptorOffset,
                 reconstruction_outputs.pre_exposed_resource);
     }
     const auto tone_map_output_rtv = fxaa_identity
         ? display_linear_rtv : post_a_rtv;
+    auto output_bindings = view_bindings;
+    output_bindings.viewport = output_viewport;
+    output_bindings.scissor = output_scissor;
     PostPassCallbacks post_callbacks;
     post_callbacks[0] = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, output_bindings);
         if (!owned_view.view_targets_initialized)
         {
             constexpr float clear[] = {0, 0, 0, 0};
             list->ClearRenderTargetView(temporal_write_rtv, clear, 0, nullptr);
         }
-        list->RSSetViewports(1, &output_viewport);
-        list->RSSetScissorRects(1, &output_scissor);
-        list->OMSetRenderTargets(1, &temporal_write_rtv, FALSE, nullptr);
-        list->SetPipelineState(impl_->temporal_pipeline.Get());
-        list->SetGraphicsRootDescriptorTable(5, texture_table);
-        list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        list->DrawInstanced(3, 1, 0, 0);
-    };
-
-    const auto set_bloom_viewport = [&](ID3D12GraphicsCommandList *list, std::uint32_t width, std::uint32_t height) {
-        const D3D12_VIEWPORT target_viewport{0.0f, 0.0f, static_cast<float>(width),
-                                            static_cast<float>(height), 0.0f, 1.0f};
-        const D3D12_RECT target_scissor{0, 0, static_cast<LONG>(width),
-                                       static_cast<LONG>(height)};
-        list->RSSetViewports(1, &target_viewport);
-        list->RSSetScissorRects(1, &target_scissor);
+        DrawFullscreen(list, impl_->temporal_pipeline.Get(), temporal_write_rtv, texture_table);
     };
     post_callbacks[1] = [&](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        constexpr float clear[] = {0, 0, 0, 0};
-        list->ClearRenderTargetView(bloom_half_rtv, clear, 0, nullptr);
-        set_bloom_viewport(list, half_width, half_height);
-        draw_fullscreen(list, impl_->bloom_extract_pipeline.Get(), bloom_half_rtv);
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            impl_->bloom_extract_pipeline.Get(), bloom_half_rtv, half_width, half_height);
     };
-
     post_callbacks[2] = [&](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        constexpr float clear[] = {0, 0, 0, 0};
-        list->ClearRenderTargetView(bloom_quarter_rtv, clear, 0, nullptr);
-        set_bloom_viewport(list, quarter_width, quarter_height);
-        draw_fullscreen(list, impl_->bloom_downsample_pipeline.Get(), bloom_quarter_rtv);
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            impl_->bloom_downsample_pipeline.Get(), bloom_quarter_rtv, quarter_width, quarter_height);
     };
-
     post_callbacks[3] = [&](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        constexpr float clear[] = {0, 0, 0, 0};
-        list->ClearRenderTargetView(bloom_half_combined_rtv, clear, 0, nullptr);
-        set_bloom_viewport(list, half_width, half_height);
-        draw_fullscreen(list, impl_->bloom_upsample_pipeline.Get(), bloom_half_combined_rtv);
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            impl_->bloom_upsample_pipeline.Get(), bloom_half_combined_rtv, half_width, half_height);
     };
-
     post_callbacks[4] = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
+        BindGraphics(list, output_bindings);
         if (!owned_view.view_targets_initialized)
         {
             constexpr float clear[] = {0, 0, 0, 0};
             list->ClearRenderTargetView(post_b_rtv, clear, 0, nullptr);
         }
-        list->RSSetViewports(1, &output_viewport);
-        list->RSSetScissorRects(1, &output_scissor);
-        draw_fullscreen(list, impl_->bloom_pipeline.Get(), post_b_rtv);
+        DrawFullscreen(list, impl_->bloom_pipeline.Get(), post_b_rtv, texture_table);
     };
-
     post_callbacks[5] = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        list->RSSetViewports(1, &output_viewport);
-        list->RSSetScissorRects(1, &output_scissor);
+        BindGraphics(list, output_bindings);
         if (!owned_view.view_targets_initialized)
         {
             constexpr float clear[]{0, 0, 0, 0};
@@ -9121,16 +8544,12 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (fxaa_identity)
                 list->ClearRenderTargetView(post_a_rtv, clear, 0, nullptr);
         }
-        draw_fullscreen_with_table(list, impl_->tone_map_pipeline.Get(), tone_map_output_rtv,
+        DrawFullscreen(list, impl_->tone_map_pipeline.Get(), tone_map_output_rtv,
                                    impl_->config.bloom && !impl_->config.color_grading ? texture_table : tone_map_input);
     };
-
-
     post_callbacks[7] = [&](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        list->RSSetViewports(1, &output_viewport);
-        list->RSSetScissorRects(1, &output_scissor);
+        BindGraphics(list, output_bindings);
         if (!fxaa_identity)
         {
             if (!owned_view.view_targets_initialized)
@@ -9138,21 +8557,17 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 constexpr float clear[]{0, 0, 0, 0};
                 list->ClearRenderTargetView(display_linear_rtv, clear, 0, nullptr);
             }
-            draw_fullscreen_with_table(list, impl_->fxaa_pipeline.Get(), display_linear_rtv,
+            DrawFullscreen(list, impl_->fxaa_pipeline.Get(), display_linear_rtv,
                                        fxaa_input);
         }
         if (screen_overlay_outputs.active)
             owned_view.screen_overlay.Draw(list, frame_slot, display_linear_rtv);
-
     };
-
     post_callbacks[8] = [&](RenderPassContext &context) {
         if (impl_->sdk_presentation.IsEnabled()) return;
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        bind_graphics(list);
-        list->RSSetViewports(1, &output_viewport);
-        list->RSSetScissorRects(1, &output_scissor);
-        draw_fullscreen(list, impl_->ui_pipeline.Get(), rtv);
+        BindGraphics(list, output_bindings);
+        DrawFullscreen(list, impl_->ui_pipeline.Get(), rtv, texture_table);
     };
 
     PostSubgraphInputs post_inputs{
@@ -9203,23 +8618,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     auto reconstructed_hdr_resource = use_native_reconstruction ? reconstruction_outputs.pre_exposed_resource
         : owned_view.targets.temporal_history[temporal_write_index].resource.Get();
-    const auto hdr_post_inputs = [&](ResourceVersion hdr, ID3D12Resource *resource) {
-        HdrPostInputs inputs;
-        inputs.hdr = {hdr, resource};
-        inputs.depth = {depth_version, owned_view.targets.depth.resource.Get()};
-        inputs.normal = {gbuffer_normal_version, surface_normal_resource};
-        inputs.motion = {gbuffer_motion_version, owned_view.targets.gbuffer_motion.resource.Get()};
-        inputs.surface_history = {gbuffer_surface_history_version, owned_view.targets.gbuffer_surface_history.resource.Get()};
-        inputs.transparent_depth = {hero_outputs.depth, hero_outputs.depth_resource};
-        inputs.transparent_motion = {hero_outputs.motion, hero_outputs.motion_resource};
-        inputs.transparent_history = {hero_outputs.history, hero_outputs.history_resource};
-        inputs.transparent_classification = {hero_outputs.classification, hero_outputs.classification_resource};
-        inputs.transparent_guides_enabled = pending_effects.transparency;
-        inputs.render_active = owned_view.state.render_active;
-        inputs.output_active = {owned_view.width, owned_view.height};
-        inputs.frame_slot = frame_slot;
-        inputs.completed = graph_completed;
-        return inputs;
+    // Each HDR post stage copies these guides and sets its own HDR input.
+    const HdrPostInputs hdr_post_guides{
+        .depth = {depth_version, owned_view.targets.depth.resource.Get()},
+        .motion = {gbuffer_motion_version, owned_view.targets.gbuffer_motion.resource.Get()},
+        .surface_history = {gbuffer_surface_history_version, owned_view.targets.gbuffer_surface_history.resource.Get()},
+        .normal = {gbuffer_normal_version, surface_normal_resource},
+        .transparent_depth = {hero_outputs.depth, hero_outputs.depth_resource},
+        .transparent_motion = {hero_outputs.motion, hero_outputs.motion_resource},
+        .transparent_history = {hero_outputs.history, hero_outputs.history_resource},
+        .transparent_classification = {hero_outputs.classification, hero_outputs.classification_resource},
+        .transparent_guides_enabled = pending_effects.transparency,
+        .render_active = owned_view.state.render_active,
+        .output_active = {owned_view.width, owned_view.height},
+        .frame_slot = frame_slot,
+        .completed = graph_completed,
     };
     if (impl_->config.motion_blur != GraphicsMotionBlur::Off || impl_->config.depth_of_field)
         post_inputs.pre_bloom = [&](RenderGraphBuilder &graph, ResourceVersion hdr, ResourceVersion &processed) -> Result {
@@ -9233,7 +8646,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 : std::chrono::duration<float>(cpu_recording_start - owned_view.render_submission_time).count();
             post_constants.frame_parameters = {render_dt,
                 previous_view_valid && !new_session && render_dt > 0.0f ? 1.0f : 0.0f, 0, 0};
-            const auto current_inputs = hdr_post_inputs(hdr, reconstructed_hdr_resource);
+            auto current_inputs = hdr_post_guides;
+            current_inputs.hdr = {hdr, reconstructed_hdr_resource};
             const auto registered = restored_graph
                 ? owned_view.hdr_post.BindRetainedMotionAndDoF(graph, current_inputs,
                     post_constants, pending_graph_layout.hdr_motion, hdr_processed)
@@ -9243,17 +8657,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             pending_effects.hdr_post = true;
             processed = hdr_processed.hdr;
             reconstructed_hdr_resource = hdr_processed.hdr_resource;
-            auto descriptor = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-            descriptor.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-                kTemporalTextureDescriptorOffset + 1) * impl_->srv_stride;
+            const auto descriptor = FrameCpuDescriptor(view_heaps, kTemporalTextureDescriptorOffset + 1);
             impl_->device->CopyDescriptorsSimple(1, descriptor, hdr_processed.hdr_srv,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             return Result::Success();
         };
     if (impl_->config.color_grading)
         post_inputs.pre_tone_map = [&](RenderGraphBuilder &graph, ResourceVersion hdr, ResourceVersion &graded) -> Result {
-            auto inputs = hdr_post_inputs(hdr, impl_->config.bloom
-                ? owned_view.targets.post_b.resource.Get() : reconstructed_hdr_resource);
+            auto inputs = hdr_post_guides;
+            inputs.hdr = {hdr, impl_->config.bloom
+                ? owned_view.targets.post_b.resource.Get() : reconstructed_hdr_resource};
             inputs.sharpening = impl_->config.bloom ? 0.0f : impl_->config.sharpening;
             HdrPostOutputs output;
             const auto registered = restored_graph
@@ -9264,7 +8677,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (!registered) return registered;
             pending_effects.hdr_post = true;
             graded = output.hdr;
-            tone_map_input = alternate_texture_table(kToneMapInputDescriptorOffset, output.hdr_resource);
+            tone_map_input = WriteAlternateTextureTable(view_heaps, kToneMapInputDescriptorOffset, output.hdr_resource);
             return Result::Success();
         };
     const PostSubgraphTargets post_targets{
@@ -9345,22 +8758,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         const auto source = impl_->sdk_presentation.PresentationOwner() == SdkPresentationOwner::Fsr
             ? output.hudless : output.composite;
         auto &copy_layout = pending_graph_layout.sdk_copy;
-        std::optional<PassBuilder> copy;
-        if (restored_graph)
+        auto copy = FramePass(impl_->graph, restored_graph, copy_layout.pass_index, 903, "SDK Backbuffer Copy",
+            QueueHint::Direct);
+        if (!copy) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "SDK backbuffer copy does not match the retained graph plan.");
+        if (!restored_graph)
         {
-            copy = impl_->graph.BindPass(copy_layout.pass_index, 903);
-            if (!copy) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                "SDK backbuffer copy does not match the retained graph plan.");
-            back_buffer_version = copy_layout.output;
-        }
-        else
-        {
-            copy_layout.pass_index = impl_->graph.PassCount();
-            copy = impl_->graph.AddPass(903, "SDK Backbuffer Copy", QueueHint::Direct);
             copy->Read(source.version, Access::CopySource);
-            back_buffer_version = copy->Write(back_buffer_version, Access::CopyDest);
-            copy_layout.output = back_buffer_version;
+            copy_layout.output = copy->Write(back_buffer_version, Access::CopyDest);
         }
+        back_buffer_version = copy_layout.output;
         copy->SetExecute([source, destination = frame_output](RenderPassContext &context) {
             static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList())->CopyResource(destination.Get(), source.resource);
         });
@@ -9380,8 +8787,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!tagged) return tagged;
     }
 
-    if (import_binding_failed ||
-        (restored_graph && import_cursor != pending_graph_layout.imports.size()))
+    if (!imports.Matched())
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Frame imports do not match the retained graph plan.");
     if (!restored_graph)
@@ -9454,8 +8860,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const bool collect_gpu_timing = timing_mode != GpuTimingMode::Off;
     if (auto built = BuildFinalGraph(impl_->graph, back_buffer_version, output_dependency_interval,
             source_output_ready, pending_effects.presentation, pending_graph_layout.final, restored_graph); !built) return built;
-    record_graph_substage(cpu_timings.graph_post_us);
-    cpu_timings.graph_build_us = measure_stage();
+    cpu_timings.graph_post_us = stage_clock.Lap(graph_substage_start);
+    cpu_timings.graph_build_us = stage_clock.Stage();
     GraphExecutionStats prepare_cpu;
     if (auto prepared = impl_->graph.Prepare(transient_pool,
             impl_->config.capture_timing_stream ? &prepare_cpu : nullptr); !prepared) return prepared;
@@ -9464,7 +8870,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         pending_graph_layout.certified_imports = impl_->graph.AllImportsCertified();
         pending_graph_layout.handle = impl_->graph.PreparedPlan();
     }
-    cpu_timings.graph_prepare_us = measure_stage();
+    cpu_timings.graph_prepare_us = stage_clock.Stage();
     cpu_timings.graph_prepare_validation_us = prepare_cpu.cpu_prepare_validation_us;
     cpu_timings.graph_prepare_info_key_us = prepare_cpu.cpu_prepare_info_key_us;
     cpu_timings.graph_prepare_compile_us = prepare_cpu.cpu_prepare_compile_us;
@@ -9492,36 +8898,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 timing_mode == GpuTimingMode::Full && impl_->copy_queue_timestamp_queries_supported);
             !prepared)
             return prepared;
-        const bool endpoints_only = timing_mode == GpuTimingMode::Critical;
-        if (endpoints_only) timestamp_endpoint_positions.emplace();
-        for (std::uint32_t slot = 0; slot < impl_->graph.PassCount(); ++slot)
-        {
-            const auto pass_id = impl_->graph.CompiledPassId(slot);
-            std::string_view name;
-            if (endpoints_only)
-            {
-                if (pass_id != 37 && pass_id != 38) continue;
-                // The graph orders the begin pass before the end pass.
-                const auto pair = frame.timestamp_passes.size();
-                if (pair >= 2 || pass_id != 37u + pair)
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                           "Critical timing endpoints are duplicated or out of order.");
-                (*timestamp_endpoint_positions)[pair] = slot;
-            }
-            else
-            {
-                name = impl_->graph.CompiledPassName(slot);
-                if (name.empty())
-                    return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                           "RenderGraph compiled an unnamed diagnostic pass.");
-            }
-            const auto queue = impl_->graph.CompiledPassQueue(slot);
-            frame.timestamp_passes.push_back({pass_id, std::string(name), static_cast<RenderQueue>(queue), 0,
-                impl_->graph_queue_executor.TimestampFrequency(queue) != 0});
-        }
-        if (endpoints_only && frame.timestamp_passes.size() != 2)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Critical timing endpoints are missing from the compiled graph.");
+        if (auto collected = CollectTimestampPasses(impl_->graph, impl_->graph_queue_executor,
+                timing_mode == GpuTimingMode::Critical, frame.timestamp_passes, timestamp_endpoint_positions);
+            !collected)
+            return collected;
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (timing_mode == GpuTimingMode::Full && !output_dependency_interval)
         {
@@ -9544,10 +8924,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     distortion_srv_description.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     distortion_srv_description.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     distortion_srv_description.Texture2D.MipLevels = 1;
-    auto distortion_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    distortion_cpu.ptr +=
-        (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-         kVfxDistortionDescriptorOffset) * impl_->srv_stride;
+    auto distortion_cpu = FrameCpuDescriptor(view_heaps, kVfxDistortionDescriptorOffset);
     if (has_distortion)
     {
         auto *distortion_resource = static_cast<ID3D12Resource *>(impl_->graph.Resolve(distortion_vectors));
@@ -9564,9 +8941,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         // WaitForFrame completed this slot's prior GPU work before releasing claims;
         // the resolved pool resources and these descriptors stay alive through
         // the current submission and are rewritten only when this slot returns.
-        auto bloom_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        bloom_cpu.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
-                          kBloomTextureDescriptorOffset) * impl_->srv_stride;
+        auto bloom_cpu = FrameCpuDescriptor(view_heaps, kBloomTextureDescriptorOffset);
         const std::array bloom_handles{bloom_half, bloom_quarter, bloom_half_combined};
         const std::array bloom_rtvs{bloom_half_rtv, bloom_quarter_rtv,
                                    bloom_half_combined_rtv};
@@ -9608,7 +8983,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     execution_options.task_system = impl_->config.task_system;
     frame.timing_prior_output_completion = owned_view.timing_source_output_completion;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    if (!frame.texture_upload_timing.recorded) capture_clock_before();
+    if (!frame.texture_upload_timing.recorded)
+        CalibrateQueueClocks(impl_->graph_queue_executor, full_timing_capture, frame.timing_clock_before);
 #endif
     frame.cpu_qpc_frequency = 0;
     if (impl_->config.capture_timing_stream)
@@ -9629,7 +9005,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         return marked;
     // Prepare on cached CPU memory; upload heaps are write-only from the CPU.
     std::memcpy(frame.mapped, constants, sizeof(*constants));
-    cpu_timings.descriptors_us = measure_stage();
+    cpu_timings.descriptors_us = stage_clock.Stage();
 #if defined(HS_DEVELOPMENT_TOOLS)
     frame.timing_execute_begin_qpc = impl_->config.capture_timing_stream ? RendererDiagnosticsCounter() : 0;
 #endif
@@ -9660,7 +9036,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         // Partial submission cannot publish CPU history or permit storage reuse.
         // Retain every resource until Drain establishes completion for teardown.
         frame.completion.Merge(submitted_completion);
-        for (const auto &[resource, handle] : imported_resources)
+        for (const auto &[resource, handle] : imports.imported)
             resource->graph_completion.Merge(submitted_completion);
         dynamic_scene.graph_completion.Merge(submitted_completion);
         if (separate_previous_instance_scene)
@@ -9679,7 +9055,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         for (auto &skin_frame : impl_->frames) skin_frame.skin_cache_valid = false;
         return graph_result;
     }
-    for (const auto &[resource, handle] : imported_resources)
+    for (const auto &[resource, handle] : imports.imported)
     {
         resource->graph_access = impl_->graph.FinalAccess(handle);
         resource->graph_queue = impl_->graph.FinalQueue(handle);
@@ -9690,13 +9066,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     impl_->particles_initialized = true;
     impl_->particle_input_is_a = !impl_->particle_input_is_a;
     if (world_step_requested) impl_->last_particle_tick = stateful_target;
-    if (advance_contact)
+    if (grass_contact.advance_contact)
     {
         const auto &position = render_instances[archer_range.first].position;
         impl_->contact_time = snapshot.header.simulation_time;
         impl_->contact_position = {position.x, position.z};
     }
-    else if (contact_restart) impl_->contact_time.reset();
+    else if (grass_contact.contact_restart) impl_->contact_time.reset();
     // Accepted GPU payloads and their CPU revision must survive later service/Present errors together.
     impl_->dynamic_scene_slots.Commit();
     dynamic_scene.graph_access = impl_->graph.FinalAccess(dynamic_instances_buffer);
@@ -9777,9 +9153,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         frame.timing_prior_output_completion.direct > completed_at_submit.direct;
     owned_view.timing_source_output_completion = impl_->graph.ResourceCompletion(back_buffer);
     if (redraw_ui) owned_view.ui_draw_content[frame_slot] = frame_input.ui_draw_content;
-#if defined(HS_DEVELOPMENT_TOOLS)
-    if (impl_->config.capture_timing_stream) cpu_stage_start = std::chrono::steady_clock::now();
-#endif
+    stage_clock.stage_start = stage_clock.Now();
     cpu_timings.graph_plan_us = graph_cpu.cpu_plan_us;
     cpu_timings.graph_record_us = graph_cpu.cpu_record_us;
     cpu_timings.graph_submit_us = graph_cpu.cpu_submit_us;
@@ -9896,7 +9270,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             static_shadow_batch->settled=true;
         }
         owned_view.static_shadow_casters=std::move(static_shadow_batch);
-        if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) owned_view.shadow_sway = inputs.sway;
+        if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) owned_view.shadow_sway = virtual_shadow_inputs.sway;
     }
 
     owned_view.render_submission_time = cpu_recording_start;
@@ -10064,9 +9438,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     grass_history_attempt.succeeded = true;
 #if defined(HS_DEVELOPMENT_TOOLS)
     owned_view.translucency_capture_active = static_cast<bool>(hero_outputs.depth.resource);
-    owned_view.shadow_atlas_active = csm_registered;
+    owned_view.shadow_atlas_active = csm_required;
 #endif
-    cpu_timings.post_submit_us = measure_stage();
+    cpu_timings.post_submit_us = stage_clock.Stage();
     static_cast<RenderViewSample &>(frame_result.rendered_view) = view_input;
     frame_result.rendered_view.output_extent = owned_view.state.output_extent;
     frame_result.rendered_view.render_capacity = owned_view.state.render_capacity;
@@ -10109,7 +9483,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         frame.auto_fg_cadence_gpu_validation = impl_->config.gpu_validation;
     }
 
-    cpu_timings.present_us = measure_stage();
+    cpu_timings.present_us = stage_clock.Stage();
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (impl_->config.capture_timing_stream)
         impl_->diagnostics.RecordRenderedFrame(frame.submitted_frame_id, submit_qpc, present_begin_qpc,
@@ -10122,9 +9496,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     frame_result.capture_mouse = show_devtools && ImGui::GetIO().WantCaptureMouse;
     frame_result.capture_keyboard = show_devtools && ImGui::GetIO().WantCaptureKeyboard;
 #endif
-    frame_result.debug_command = debug_command;
-    frame_result.debug_value = debug_value;
-    frame_result.debug_secondary = debug_secondary;
+    frame_result.debug_command = devtools_command.command;
+    frame_result.debug_value = devtools_command.value;
+    frame_result.debug_secondary = devtools_command.secondary;
 #if defined(HS_DEVELOPMENT_TOOLS)
     frame_result.preview = preview_edit;
 #endif
@@ -10140,7 +9514,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (auto collected = impl_->CountValidationErrors(); !collected) return collected;
 #endif
-    cpu_timings.diagnostics_us = measure_stage();
+    cpu_timings.diagnostics_us = stage_clock.Stage();
     // Current CPU records and graph callbacks can borrow saved logical-token
     // arrays during graph recording and synchronous completion. Publish or
     // evict a cold layout only after successful submission and presentation.
@@ -10159,9 +9533,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (capture)
     {
-        capture->typed_vfx_ground_count = ground_ring_count + ground_add_count;
+        capture->typed_vfx_ground_count = typed_vfx.ground_ring_count + typed_vfx.ground_add_count;
         capture->typed_vfx_flash_count = flash_count;
-        capture->typed_vfx_mesh_count = owner_mesh_count;
+        capture->typed_vfx_mesh_count = typed_vfx.owner_mesh_count;
         capture->typed_vfx_fresnel_count = static_cast<std::uint32_t>(fresnel_draws.size());
         capture->typed_vfx_ribbon_count = static_cast<std::uint32_t>(ribbon_outputs.size());
         capture->typed_vfx_ribbon_dropped = impl_->ribbon_state.DroppedSources();

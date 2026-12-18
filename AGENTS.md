@@ -101,7 +101,7 @@ Do not repeat a broader gate when an unchanged valid result still covers the rel
 `tools/hs <command>` (bash; `tools/hs.ps1` in PowerShell, `hs help` for options). Game launches always add `--mute`.
 
 - `build [targets] [-Release]`, `verify [-Core] [-Test name]`: the only build entry points; one shared tree under a lock. A hook rejects other `cmake -B`/`--preset` trees.
-- `capture [label] [-View a,b | -At x,y,z -Look yaw,pitch -Dist d -Tick n | -Plan file]`: named views in `tools/capture_views.json`, one hidden lockstep launch (`--capture-plan`) → `Build/captures/<label>/_sheet.png`. Read the sheet, not single images.
+- `capture [label] [-View a,b | -At x,y,z -Look yaw,pitch -Dist d -Tick n | -Plan file]`: named views in `tools/capture_views.json` (`-Plan tools/capture_combat.json` for archer, monsters and hit VFX), one hidden lockstep launch (`--capture-plan`) → `Build/captures/<label>/_sheet.png`. Read the sheet, not single images.
 - `compare <labelA> <labelB> [-Crop x,y,w,h]`: side-by-side per view for judgement by eye; no thresholds.
 - `run [args]`, `events <run>`, `gpu-state [label] [-View v]` (`--capture-diagnostics` readback), `inspect mesh <name>` (`.hsmesh` source).
 - `perf -Spec <json>`: hs_experiment pass timings, performance-improvement work only. `clean [-Captures days] [-Intermediates] [-WhatIf]`.

@@ -98,6 +98,18 @@ struct AllocationResource
     }
 };
 
+// Per ordered dynamic instance, written by skin preparation and read until graph recording.
+struct DynamicSkinRows
+{
+    std::vector<GpuSceneCanonicalInputs> canonical_inputs;
+    std::vector<std::uint32_t> offsets, previous_offsets, vertex_counts;
+    std::vector<std::uint64_t> geometry_ids;
+    std::vector<std::uint32_t> pose_flags;
+    std::vector<float> pose_times;
+    std::vector<std::uint8_t> history, cooked_bounds, needed;
+    std::vector<std::uint32_t> slots;
+};
+
 struct FrameContext
 {
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
@@ -129,18 +141,8 @@ struct FrameContext
     // CPU-only per-view instance preparation. Reused only after this frame slot
     // has been waited; these vectors do not escape the synchronous frame build.
     std::vector<GpuInstance> next_draw_instances_scratch;
-    std::vector<GpuSceneCanonicalInputs> dynamic_canonical_inputs_scratch;
     std::vector<GpuStaticDrawRef> dynamic_draw_refs_scratch;
-    std::vector<std::uint32_t> dynamic_skin_offsets_scratch;
-    std::vector<std::uint32_t> dynamic_previous_skin_offsets_scratch;
-    std::vector<std::uint32_t> dynamic_skin_vertex_counts_scratch;
-    std::vector<std::uint64_t> dynamic_skin_geometry_ids_scratch;
-    std::vector<std::uint32_t> dynamic_pose_flags_scratch;
-    std::vector<float> dynamic_pose_times_scratch;
-    std::vector<std::uint8_t> dynamic_skin_history_scratch;
-    std::vector<std::uint8_t> dynamic_cooked_skin_bounds_scratch;
-    std::vector<std::uint8_t> dynamic_skin_needed_scratch;
-    std::vector<std::uint32_t> dynamic_skin_slots_scratch;
+    DynamicSkinRows dynamic_skin_scratch;
     AllocationResource skin_cache_vertices;
     AllocationResource skin_cache_bounds;
     std::size_t static_visible_capacity{};

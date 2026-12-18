@@ -1,6 +1,8 @@
 #pragma once
 
 #include <hs/render_data/vfx_decal_input.hpp>
+#include <hs/render_data/vfx_distortion_input.hpp>
+#include <hs/render_data/vfx_light_input.hpp>
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -11,6 +13,18 @@
 
 namespace hs
 {
+struct VfxLightCandidate
+{
+    const VfxLightInput *source{};
+    float area{};
+};
+
+struct VfxDistortionCandidate
+{
+    const VfxDistortionInput *source{};
+    float area{};
+};
+
 struct VfxDecalCandidate
 {
     const VfxDecalInput *source;
