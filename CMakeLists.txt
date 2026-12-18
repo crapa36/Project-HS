@@ -518,6 +518,12 @@ add_library(hs_renderer_d3d12 STATIC ${hs_renderer_composition}
     Source/RendererD3D12/Private/renderer_views.cpp
     Source/RendererD3D12/Private/renderer_local_shadow.cpp
     Source/RendererD3D12/Private/renderer_frame.cpp
+    Source/RendererD3D12/Private/renderer_frame_graph.cpp
+    Source/RendererD3D12/Private/renderer_frame_visibility.cpp
+    Source/RendererD3D12/Private/renderer_frame_scene.cpp
+    Source/RendererD3D12/Private/renderer_frame_shadows.cpp
+    Source/RendererD3D12/Private/renderer_frame_lighting.cpp
+    Source/RendererD3D12/Private/renderer_frame_post.cpp
     Source/RendererD3D12/Private/renderer_streaming_demand.cpp
     Source/RendererD3D12/Private/renderer_archer_palette.cpp
     Source/RendererD3D12/Private/renderer_vfx_upload.cpp
@@ -560,6 +566,12 @@ if(MSVC)
     # the CPU frame path instead of stalling GPU submission behind Debug calls.
     set_property(SOURCE
         Source/RendererD3D12/Private/renderer_frame.cpp
+        Source/RendererD3D12/Private/renderer_frame_graph.cpp
+        Source/RendererD3D12/Private/renderer_frame_visibility.cpp
+        Source/RendererD3D12/Private/renderer_frame_scene.cpp
+        Source/RendererD3D12/Private/renderer_frame_shadows.cpp
+        Source/RendererD3D12/Private/renderer_frame_lighting.cpp
+        Source/RendererD3D12/Private/renderer_frame_post.cpp
         Source/RendererD3D12/Private/render_graph.cpp
         Source/RendererD3D12/Private/render_graph_validation.cpp
         APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Debug>:/Ob2>")
