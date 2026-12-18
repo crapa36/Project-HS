@@ -71,6 +71,7 @@ Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
             if (guide.resource) pass.reads.push_back({guide, Access::ShaderRead});
     }
     auto color = candidate.outputs.temporal;
+    const bool merge_bloom_into_tone_map = inputs.bloom && !inputs.pre_tone_map;
     if (inputs.bloom)
     {
         if (auto added = next_pass(10, "Bloom Half Extract", {inputs.composite_hdr, color},
@@ -80,15 +81,26 @@ Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
         if (auto added = next_pass(12, "Bloom Half Upsample",
                 {candidate.outputs.bloom_half, candidate.outputs.bloom_quarter},
                 candidate.outputs.bloom_half_combined); !added) return added;
-        if (auto added = next_pass(13, "Bloom", {inputs.composite_hdr, color, candidate.outputs.bloom_half_combined},
-                                  candidate.outputs.post_b); !added) return added;
-        color = candidate.outputs.post_b;
+        if (!merge_bloom_into_tone_map)
+        {
+            if (auto added = next_pass(13, "Bloom", {inputs.composite_hdr, color, candidate.outputs.bloom_half_combined},
+                                      candidate.outputs.post_b); !added) return added;
+            color = candidate.outputs.post_b;
+        }
     }
     const bool linear_ui = static_cast<bool>(targets.display_linear.resource);
     const bool identity_fxaa = inputs.fxaa_identity && IsTexture(targets.display_linear);
     auto &tone_map_target = identity_fxaa
         ? candidate.outputs.display_linear : candidate.outputs.post_a;
-    if (auto added = next_pass(14, "ToneMap", {color}, tone_map_target); !added) return added;
+    if (merge_bloom_into_tone_map)
+    {
+        if (auto added = next_pass(14, "ToneMap",
+                {inputs.composite_hdr, color, candidate.outputs.bloom_half_combined}, tone_map_target); !added) return added;
+    }
+    else
+    {
+        if (auto added = next_pass(14, "ToneMap", {color}, tone_map_target); !added) return added;
+    }
     if (identity_fxaa && inputs.initialize_post_targets)
     {
         if (!IsTexture(candidate.outputs.post_a) || candidate.outputs.post_a.ordinal == UINT32_MAX)

@@ -13,12 +13,10 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
 #if !defined(HS_DEVELOPMENT_TOOLS)
     config.validation = false;
     config.gpu_validation = false;
-    config.single_queue = false;
     config.capture_timing_stream = false;
     config.capture_gpu_timings = false;
     config.capture_translucency_diagnostics = false;
 #endif
-    graph.SetFoldComputeQueue(config.single_queue);
     validation_status = {};
     validation_status.debug_layer_requested = config.validation;
     validation_status.gpu_validation_requested = config.gpu_validation;
@@ -1094,7 +1092,7 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         const UINT offset = kVolumetricDescriptorOffset + index + VmSrvDescriptorDepth;
         const auto format = index == VmSrvDepth || index == VmSrvPhase || index == VmSrvPreviousDepth ||
                             index == VmSrvCompactShadow || index == VmSrvColumnDepth
-            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
         if (index == VmSrvVolumes)
         {
             D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -1136,7 +1134,7 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
         view.Format = index == VmUavPhase || index == VmUavColumnDepth
-            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+            ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
         if (index == VmUavResolved) view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         view.ViewDimension = index == VmUavColumnDepth || index == VmUavResolved
             ? D3D12_UAV_DIMENSION_TEXTURE2D : D3D12_UAV_DIMENSION_TEXTURE3D;

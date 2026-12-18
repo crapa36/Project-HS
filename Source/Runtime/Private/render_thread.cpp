@@ -246,7 +246,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     renderer_config.warp = config.warp;
     renderer_config.validation = validation_enabled;
     renderer_config.gpu_validation = config.gpu_validation;
-    renderer_config.single_queue = config.single_queue;
 #else
     renderer_config.warp = false;
     renderer_config.validation = false;

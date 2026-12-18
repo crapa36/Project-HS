@@ -228,9 +228,21 @@ float4 BloomPS(FullScreenOutput input) : SV_Target0
 
 float4 ToneMapPS(FullScreenOutput input) : SV_Target0
 {
-    // Apply sharpening once here when the graph bypasses bloom composition.
-    const float3 scene = RenderOptions.y > 0.5 || PostOptions.z > 0.5
-        ? PostB.SampleLevel(LinearClamp, input.Uv, 0).rgb : BloomSource(input.Uv);
+    // Apply sharpening (and bloom composition when grading is off) directly here.
+    float3 scene;
+    if (PostOptions.z > 0.5)
+        scene = PostB.SampleLevel(LinearClamp, input.Uv, 0).rgb;
+    else
+    {
+        scene = BloomSource(input.Uv);
+        if (RenderOptions.y > 0.5)
+        {
+            const float3 wide = BloomHalfCombined.SampleLevel(LinearClamp, input.Uv, 0).rgb;
+            // Keep the diffuse halo below the exact additive ground silhouette.
+            const float3 halo = min(max(wide, 0.0) * 0.35, max(scene, 0.0) * 0.18 + 0.08);
+            scene += halo * max(PostOptions.x, 0.0);
+        }
+    }
     // No artistic grading transform exists in the current shader. The grading
     // toggle never bypasses the required scene-to-display tone map.
     const float3 display_linear = DisplayOptions.x > 0.5

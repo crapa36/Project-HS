@@ -275,7 +275,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                     read_once(cut.previous_status.version);
                 }
         };
-        auto count=make_pass(40u,"ClusterCutCount",QueueHint::Compute,
+        auto count=make_pass(40u,"ClusterCutCount",QueueHint::Direct,
             capture?&capture->count_pass:nullptr,retained?retained->count_pass:UINT32_MAX);
         if(!count) return GraphFailure("Cluster count pass differs from retained plan.");
         if(!retained)
@@ -331,7 +331,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
         for (std::uint32_t stage = 0; stage < 3; ++stage)
         {
             constexpr std::array names{"ClusterCutPrefix0", "ClusterCutPrefix1", "ClusterCutPrefix2"};
-            auto prefix=make_pass(41u+stage,names[stage],QueueHint::Compute,
+            auto prefix=make_pass(41u+stage,names[stage],QueueHint::Direct,
                 capture?&capture->prefix_pass[stage]:nullptr,
                 retained?retained->prefix_pass[stage]:UINT32_MAX);
             if(!prefix) return GraphFailure("Cluster prefix pass differs from retained plan.");
@@ -376,7 +376,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                 }
             });
         }
-        auto emit=make_pass(44u,"ClusterCutEmit",QueueHint::Compute,
+        auto emit=make_pass(44u,"ClusterCutEmit",QueueHint::Direct,
             capture?&capture->emit_pass:nullptr,retained?retained->emit_pass:UINT32_MAX);
         if(!emit) return GraphFailure("Cluster emit pass differs from retained plan.");
         if(!retained)
@@ -501,7 +501,7 @@ Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint3
     auto pass=retained?graph.BindPass(retest?retained->retest_pass:retained->previous_occlusion_pass,id):
         std::optional<PassBuilder>(graph.AddPass(id,
             retest?"ClusterCurrentDepthRetest":"ClusterPreviousHzbOcclusion",
-            retest?QueueHint::Direct:QueueHint::Compute));
+            QueueHint::Direct));
     if(!pass) return GraphFailure("Cluster occlusion pass differs from retained plan.");
     if(!retained)
     {

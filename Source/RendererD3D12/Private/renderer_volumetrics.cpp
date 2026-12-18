@@ -20,7 +20,7 @@ namespace
 {
 using Microsoft::WRL::ComPtr;
 constexpr UINT kConstantStride=768;
-constexpr DXGI_FORMAT kSignal=DXGI_FORMAT_R32G32B32A32_FLOAT,kScalar=DXGI_FORMAT_R32_FLOAT,kHdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
+constexpr DXGI_FORMAT kSignal=DXGI_FORMAT_R16G16B16A16_FLOAT,kScalar=DXGI_FORMAT_R32_FLOAT,kHdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr std::string_view kProducts[]{
     "render/shader/volumetric_density_cs.dxil","render/shader/volumetric_lighting_cs.dxil",
     "render/shader/volumetric_temporal_cs.dxil","render/shader/volumetric_spatial_cs.dxil",
@@ -314,15 +314,19 @@ Result VolumetricSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloca
     if(auto root_result=CreateVolumetricRootSignature(device,cache,s->root);!root_result)return root_result;
     if(s->froxel_capacity.width>D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION||s->froxel_capacity.height>D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
         return Fail(ErrorCode::InvalidArgument,"Volumetric froxel capacity exceeds native Texture3D dimensions.");
-    for(const auto format:{kSignal,kScalar,kHdr})
+    struct FormatCheck { DXGI_FORMAT format; D3D12_FORMAT_SUPPORT1 dimension; bool require_uav_load; };
+    const FormatCheck format_checks[]{
+        {kSignal, D3D12_FORMAT_SUPPORT1_TEXTURE3D, s->hero_enabled},
+        {kScalar, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURE3D, s->hero_enabled},
+        {kHdr, D3D12_FORMAT_SUPPORT1_TEXTURE2D, false},
+    };
+    for(const auto &check : format_checks)
     {
-        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{format};const auto hr=device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,&support,sizeof(support));
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{check.format};const auto hr=device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,&support,sizeof(support));
         if(FAILED(hr))return Native("Check volumetric format support",hr);
-        const auto dimension=format==kHdr?D3D12_FORMAT_SUPPORT1_TEXTURE2D:format==kScalar?
-            D3D12_FORMAT_SUPPORT1_TEXTURE2D|D3D12_FORMAT_SUPPORT1_TEXTURE3D:D3D12_FORMAT_SUPPORT1_TEXTURE3D;
-        if((support.Support1&dimension)!=dimension||!(support.Support1&D3D12_FORMAT_SUPPORT1_SHADER_LOAD)||!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
+        if((support.Support1&check.dimension)!=check.dimension||!(support.Support1&D3D12_FORMAT_SUPPORT1_SHADER_LOAD)||!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
             return Fail(ErrorCode::TaskFailed,"Volumetric format lacks native texture, shader-load or typed UAV-store support.");
-        if(s->hero_enabled&&format!=kHdr&&!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
+        if(check.require_uav_load&&!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
             return Fail(ErrorCode::TaskFailed,"Hero medium/emission accumulation requires actual typed UAV-load support.");
     }
     for(auto *r:{&s->medium,&s->raw,&s->filtered,&s->history[0],&s->history[1]})

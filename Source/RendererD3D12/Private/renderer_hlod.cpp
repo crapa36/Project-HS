@@ -599,7 +599,7 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
             if (previous_leaf) pass.Read(previous_versions[1], Access::ComputeRead);
         }
     };
-    auto clearBinding=pass_binding(1,191,"HlodClear",QueueHint::Compute);
+    auto clearBinding=pass_binding(1,191,"HlodClear",QueueHint::Direct);
     if(!clearBinding)return Failure(ErrorCode::InvalidState,"HLOD retained clear pass is missing.");
     auto &clear=*clearBinding;
     if(!retained)
@@ -609,12 +609,12 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
     }
     const auto clear_elements = std::max({storage->slot_capacity, UINT(scene.groups.size()), UINT(scene.proxies.size()), UINT(scene.pages.size()), bucket_count * 4});
     clear.SetExecute([bind, clear_elements](RenderPassContext &context) { bind(context, 0, clear_elements); });
-    auto selectBinding=pass_binding(2,192,"HlodSelect",QueueHint::Compute);
+    auto selectBinding=pass_binding(2,192,"HlodSelect",QueueHint::Direct);
     if(!selectBinding)return Failure(ErrorCode::InvalidState,"HLOD retained select pass is missing.");
     auto &select=*selectBinding;
     if(!retained){read_tables(select,false);for(const auto i:{Choice,Demand,Status})versions[i]=select.ReadWrite(versions[i],Access::UnorderedWrite);}
     select.SetExecute([bind, count = UINT(scene.groups.size())](RenderPassContext &context) { bind(context, 1, count); });
-    auto emitBinding=pass_binding(3,193,"HlodEmit",QueueHint::Compute);
+    auto emitBinding=pass_binding(3,193,"HlodEmit",QueueHint::Direct);
     if(!emitBinding)return Failure(ErrorCode::InvalidState,"HLOD retained emit pass is missing.");
     auto &emit=*emitBinding;
     if(!retained)
@@ -623,7 +623,7 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
         for(const auto i:{Leaves,Selection,Indexed,Mesh,Status})versions[i]=emit.ReadWrite(versions[i],Access::UnorderedWrite);
     }
     emit.SetExecute([bind, count = UINT(std::max(scene.members.size(), scene.proxies.size()))](RenderPassContext &context) { bind(context, 2, count); });
-    auto publishBinding=pass_binding(4,194,"HlodPublish",QueueHint::Compute);
+    auto publishBinding=pass_binding(4,194,"HlodPublish",QueueHint::Direct);
     if(!publishBinding)return Failure(ErrorCode::InvalidState,"HLOD retained publish pass is missing.");
     auto &publish=*publishBinding;
     if(!retained)
@@ -633,7 +633,7 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
         for(const auto i:{Leaves,Selection,Counts})versions[i]=publish.ReadWrite(versions[i],Access::UnorderedWrite);
     }
     publish.SetExecute([bind, count = std::max({storage->slot_capacity, UINT(scene.proxies.size()), bucket_count * 4})](RenderPassContext &context) { bind(context, 3, count); });
-    auto historyBinding=pass_binding(5,195,"HlodHistory",QueueHint::Compute);
+    auto historyBinding=pass_binding(5,195,"HlodHistory",QueueHint::Direct);
     if(!historyBinding)return Failure(ErrorCode::InvalidState,"HLOD retained history pass is missing.");
     auto &history_pass=*historyBinding;
     if(!retained)

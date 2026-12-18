@@ -709,9 +709,9 @@ int main(int argc, char **argv)
             {"cross_queue_waits", queue_totals.cross_queue_waits},
             {"record_jobs", queue_totals.record_jobs}};
         if (require_multi_queue && (queue_totals.direct_batches == 0 ||
-            queue_totals.compute_batches == 0 || queue_totals.copy_batches == 0 ||
+            queue_totals.copy_batches == 0 ||
             queue_totals.cross_queue_waits == 0 || queue_totals.record_jobs == 0))
-            throw std::runtime_error("Production fixture did not execute three queues and worker recording");
+            throw std::runtime_error("Production fixture did not execute Direct+Copy queues and worker recording");
 
         failure_code = "HS_RENDER_SHUTDOWN_FAILED";
         { Require(renderer.Shutdown()); }

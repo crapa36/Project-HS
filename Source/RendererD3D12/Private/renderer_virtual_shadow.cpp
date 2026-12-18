@@ -901,7 +901,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(148, "VirtualShadow.InitializeFeedback", QueueHint::Compute);
+        auto pass = make_pass(148, "VirtualShadow.InitializeFeedback", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pages = pass.Write(pages, Access::UnorderedWrite); requests = pass.Write(requests, Access::UnorderedWrite);
         counts = pass.Write(counts, Access::UnorderedWrite);
@@ -917,7 +917,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(149, "VirtualShadow.ReceiverFeedback", QueueHint::Compute);
+        auto pass = make_pass(149, "VirtualShadow.ReceiverFeedback", QueueHint::Direct);
         pass.Read(in.depth, Access::ComputeRead); pass.Read(receivers, Access::ComputeRead);
         requests = pass.ReadWrite(requests, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot, width=in.render_active.width, rows=std::uint32_t(feedback_rows)](RenderPassContext &ctx)
@@ -927,7 +927,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(150, "VirtualShadow.ResidentAndDirty", QueueHint::Compute);
+        auto pass = make_pass(150, "VirtualShadow.ResidentAndDirty", QueueHint::Direct);
         pass.Read(casters, Access::ComputeRead); pass.Read(requests, Access::UnorderedRead);
         residents = pass.ReadWrite(residents, Access::UnorderedWrite); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot, resident_handle=residents.resource, page_handle=pages.resource](RenderPassContext &ctx)
@@ -939,7 +939,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(224, "VirtualShadow.CountPageDraws", QueueHint::Compute);
+        auto pass = make_pass(224, "VirtualShadow.CountPageDraws", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pass.Read(pages, Access::UnorderedRead);
@@ -952,7 +952,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(225, "VirtualShadow.AdmitCompletePages", QueueHint::Compute);
+        auto pass = make_pass(225, "VirtualShadow.AdmitCompletePages", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(page_draw_counts, Access::UnorderedRead);
@@ -965,7 +965,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(151, "VirtualShadow.CullAndCommands", QueueHint::Compute);
+        auto pass = make_pass(151, "VirtualShadow.CullAndCommands", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pages = pass.ReadWrite(pages, Access::UnorderedWrite);

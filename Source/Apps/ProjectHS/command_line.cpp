@@ -166,7 +166,6 @@ ApplicationConfig ParseProjectHsArguments(
         }
         if (argument == "--warp") { config.warp = true; continue; }
         if (argument == "--validation") { config.validation = true; continue; }
-        if (argument == "--single-queue") { config.single_queue = true; continue; }
         if (argument == "--gpu-validation")
         {
             config.validation = true;

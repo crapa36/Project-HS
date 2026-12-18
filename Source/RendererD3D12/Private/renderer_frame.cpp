@@ -3797,7 +3797,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 upload_layout.geometry_streams.push_back(upload.version);
     }
     auto particle_pass = FramePass(impl_->graph, restored_graph, pending_graph_layout.particle.pass_index, 1,
-        kRenderPassNames[1], QueueHint::Compute);
+        kRenderPassNames[1], QueueHint::Direct);
     if (!particle_pass)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Particle pass does not match the retained graph plan.");
@@ -3927,7 +3927,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         auto &layout = pending_graph_layout.skin;
         auto skin_cache_pass = FramePass(impl_->graph, restored_graph, layout.pass_index, 22, kRenderPassNames[22],
-            QueueHint::Compute);
+            QueueHint::Direct);
         if (!skin_cache_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Skin cache does not match the retained graph plan.");
         if (!restored_graph)
@@ -4163,7 +4163,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         restored_graph ? &pending_graph_layout.hlod : nullptr); !prepared) return prepared;
     auto &visibility_layout = pending_graph_layout.visibility;
     auto visibility_pass = FramePass(impl_->graph, restored_graph, visibility_layout.pass_index, 3,
-        kRenderPassNames[3], QueueHint::Compute);
+        kRenderPassNames[3], QueueHint::Direct);
     if (!visibility_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
         "Visibility does not match the retained graph plan.");
     if (!restored_graph)
@@ -4554,7 +4554,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     // Retest19/53 only changed main-view records/counts.
     auto &final_depth_layout = pending_graph_layout.final_depth_pyramid;
     auto final_depth_pyramid_pass = FramePass(impl_->graph, restored_graph, final_depth_layout.pass_index, 21,
-        kRenderPassNames[21], QueueHint::Compute);
+        kRenderPassNames[21], QueueHint::Direct);
     if (!final_depth_pyramid_pass) return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
         "Final depth pyramid does not match the retained graph plan.");
     if (!restored_graph)
