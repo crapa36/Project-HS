@@ -497,7 +497,7 @@ void GameSimulation::SimulationWorld::HandleEnemyDeath(EnemyRow enemy)
             if (metrics.detailed_balance_captured)
                 ++metrics.pickup_drop_attempts[static_cast<std::size_t>(PickupKind::RelicChest)];
             SpawnPickup(PickupKind::RelicChest, enemy.motion.position,
-                        rules.relic_drop.guaranteed_boxes_per_mid_boss, true);
+                        rules.relic_drop.guaranteed_boxes_per_mid_boss);
             Heal(RoundDamage(actors.player.max_health * rules.relic_drop
                                            .mid_boss_maximum_hp_heal_fraction));
         }

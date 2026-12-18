@@ -44,10 +44,6 @@ void GameSimulation::SimulationWorld::InitializePlayerState()
     const auto &stats = rules.stats;
     actors.player.max_health = RoundDamage(stats.base_maximum_hp);
     actors.player.health = std::min(actors.player.max_health, RoundDamage(stats.base_current_hp));
-    actors.player.attack = stats.base_attack_power;
-    actors.player.attack_speed = stats.base_basic_attack_rate_per_second;
-    actors.player.move_speed = stats.base_movement_speed_mps;
-    actors.player.magnet_radius = stats.base_magnet_radius_m;
 
     const auto &initial = rules.character_initial;
     actors.player.level = initial.starting_level;
@@ -283,8 +279,7 @@ void GameSimulation::SimulationWorld::CommitDelayedEnemySpawns()
     spawns.resize(kept);
 }
 
-void GameSimulation::SimulationWorld::SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value,
-                 bool guaranteed)
+void GameSimulation::SimulationWorld::SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value)
 {
     PickupActor pickup;
     pickup.id = AllocateEntityId();
@@ -292,7 +287,6 @@ void GameSimulation::SimulationWorld::SpawnPickup(PickupKind kind, Float2 positi
     pickup.position = position;
     pickup.value = value;
     pickup.spawned_tick = tick;
-    pickup.guaranteed_boss_chest = guaranteed;
     assert(actors.pickups.empty() || actors.pickups.back().id.value < pickup.id.value);
     actors.pickups.push_back(pickup);
     progression.pickup_work.OnSpawn(pickup);
@@ -788,10 +782,6 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
     value(actors.player.has_move_target);
     value(actors.player.health);
     value(actors.player.max_health);
-    value(actors.player.attack);
-    value(actors.player.attack_speed);
-    value(actors.player.move_speed);
-    value(actors.player.magnet_radius);
     value(actors.player.level);
     value(actors.player.experience);
     value(actors.player.pending_levels);
@@ -816,8 +806,6 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
     for (const auto position : actors.player_position_history) vector2(position);
     value(actors.player.last_active);
     value(actors.player.last_active_tick);
-    value(actors.player.alternating_refund_until);
-    value(actors.player.alternating_refund_source);
     value(actors.player.damage_relic_ready);
     value(actors.player.bleed_heal_ready);
     value(actors.player.revives_used);
@@ -1021,7 +1009,6 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
         vector2(pickup.position);
         value(pickup.value);
         value(pickup.spawned_tick);
-        value(pickup.guaranteed_boss_chest);
         value(pickup.attracted_by_magnet_stat);
         value(pickup.globally_attracted);
         value(pickup.dead);

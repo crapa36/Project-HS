@@ -41,7 +41,7 @@ void TestDeterminism()
 {
     // Player move commands head straight for the target and slide along obstacles
     // instead of following the flow field; attack and RNG order are unchanged.
-    constexpr hs::GameplayChecksum kGameplayOracle = 2376559905720995998ull;
+    constexpr hs::GameplayChecksum kGameplayOracle = 18006088313233047196ull;
     const auto first = RunDeterministicSimulation();
     Check(first == RunDeterministicSimulation(), "repeated gameplay checksum");
     Check(first == kGameplayOracle,

@@ -23,7 +23,6 @@ struct PickupActor
     Float2 position{};
     std::uint32_t value{};
     Tick spawned_tick{};
-    bool guaranteed_boss_chest{};
     bool attracted_by_magnet_stat{};
     bool globally_attracted{};
     bool dead{};

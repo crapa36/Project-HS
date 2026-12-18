@@ -99,10 +99,6 @@ struct PlayerState
     bool move_steering{}; // Right button held this tick: steer toward the cursor.
     std::int32_t health{100};
     std::int32_t max_health{100};
-    float attack{10.0f};
-    float attack_speed{kBasicAttackRate};
-    float move_speed{5.0f};
-    float magnet_radius{3.0f};
     std::uint32_t level{1};
     std::uint32_t experience{};
     std::uint32_t pending_levels{};
@@ -127,8 +123,6 @@ struct PlayerState
     float movement_since_echo{};
     SkillKind last_active{SkillKind::Count};
     Tick last_active_tick{};
-    Tick alternating_refund_until{};
-    SkillKind alternating_refund_source{SkillKind::Count};
     Tick damage_relic_ready{};
     Tick bleed_heal_ready{};
     std::uint32_t revives_used{};
@@ -593,8 +587,7 @@ struct GameSimulation::SimulationWorld
     void SpawnBoss(BossKind kind, Tick warning_ticks);
     void CommitBossSpawns();
     void CommitDelayedEnemySpawns();
-    void SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value,
-                     bool guaranteed = false);
+    void SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value);
     ProjectileRow FireProjectile(SkillKind skill, Float2 position, Float2 direction,
                                     float coefficient, EffectOrigin origin,
                                     std::uint64_t cast_id,

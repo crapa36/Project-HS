@@ -9,7 +9,7 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - `verify` builds/runs `msvc-debug` (always `HS_BUILD_TESTS=ON`, 14 tests); `rendering.cluster-retest` is the only GPU scene test (`--validation`, 120s timeout); `verify` excludes `--gpu-validation` (run `hs run --smoke --smoke-render-lockstep --seed=1 --ticks=120 --gpu-validation` after shader binding/barrier/lifetime changes and before release).
 - Non-lockstep smoke renders only 1–2 frames (coarse resident LODs, unconverged TAA); `hs capture` always uses lockstep.
 - `hs gpu-state` raw VSM layout: metadata segments at byte 512 (32 B each), then pages, static/dynamic banks, counts, draw records, indexed commands.
-- Gameplay determinism oracle (`Tests/simulation_tests.cpp`): `2376559905720995998`. Do not alter for structural changes.
+- Gameplay determinism oracle (`Tests/simulation_tests.cpp`): `18006088313233047196`. Do not alter for structural changes.
 - `hs perf`: hold A/B comparisons while `MapleStory` or `GF2_Exilium` is running. `--smoke` is Medium only; `hs_experiment` specs force Ultra 1080p, `capture_gpu_timings`, `smoke_render_lockstep`, validation false, `mute_audio = true` (`present_performance` visible roam 7500 ticks ≈ 125s for bottleneck discovery; hidden `offscreen_render` + `smoke_render_lockstep` 2400 ticks for ABBA comparison; `--single-queue` isolates pass cost vs async overlap).
 - Commits: title only, author user only, no body/trailer.
 
@@ -85,9 +85,9 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - **T-01/T-02**: Terrain page/source route decision by measured quality.
 - **L-01**: Probe interpolation bleeds across thin walls; needs conservative geometry/material coverage before stencil change.
 - **Mesh Shader / Focus hitch**: Fixed 4 empty mesh command clears writing `(0,0,0,0)` instead of `(0,0,1,1)` (`scene_hlod.hlsl`, `cluster_refinement.hlsl`, `static_visibility.hlsl`); forced mesh-shader live `DEVICE_HUNG` GPU repro held while `MapleStory` active (`leaf_` LOD error may share grass two-sided error). Focus transition causes ~45–70 ms hitch 3 frames after foreground.
-- **SDK / Build matrix / PlayerState**: Main resize recreates `SdkPresentation`; HDR/SDK failure boundary unverified; `HS_WITH_FSR`/`HS_WITH_STREAMLINE` single-viewport reduction uncompiled against SDKs; A23/D21 build-matrix reduction pending; write-only hashed `PlayerState` fields pending user decision (alters determinism oracle); one unlogged `--gpu-validation` 300-tick exit 1 (3 reruns passed, deferred).
+- **SDK / Build matrix**: Main resize recreates `SdkPresentation`; HDR/SDK failure boundary unverified; `HS_WITH_FSR`/`HS_WITH_STREAMLINE` single-viewport reduction uncompiled against SDKs; A23/D21 build-matrix reduction pending; one unlogged `--gpu-validation` 300-tick exit 1 (3 reruns passed, deferred).
 - **Visual gaps vs target**: Target tree dappled shade remains excluded by user (`leaf_` cards, road verges, wheel-rut puddles, sacks, and `grass_3` petals resolved).
 
 ## Next
 - Hold `hs perf` work (`--single-queue` A/B & flag removal, `BloomPS`→`ToneMapPS`, shared HZB/SSR depth read) while external game (`MapleStory`) is active.
-- Proceed through non-perf technical issues: A15 (`ground_detail`/`bark` mip parity), Mesh Shader `DEVICE_HUNG` root-cause, L-01 probe thin-wall leakage, T-01/T-02 terrain route decision, SDK swap-chain resize without presentation recreate, and `PlayerState` write-only cleanup (oracle decision).
+- Proceed through non-perf technical issues: A15 (35% `bark` mip diff / workload parity), Mesh Shader `DEVICE_HUNG` root-cause, L-01 probe thin-wall leakage, T-01/T-02 terrain route decision, and SDK swap-chain resize without presentation recreate.
