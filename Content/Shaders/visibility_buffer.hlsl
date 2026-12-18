@@ -386,7 +386,7 @@ uint HsResolveVaryingDemand(uint variant, uint mesh)
     if ((mask & (HsContextDStableWorldDx | HsContextDStableWorldDy)) != 0u)
         demand |= HsResolveStableGradients;
     // Post-graph surface blocks read world position outside the authored graph.
-    if (mesh == HS_MESH_GROUND_DETAIL || mesh == HS_MESH_TREE_CANOPY)
+    if (mesh == HS_MESH_GROUND_DETAIL || mesh == HS_MESH_TREE_CANOPY || mesh == HS_MESH_MEADOW_SURFACE)
         demand |= HsResolveWorld;
     if ((LodClock.w & HS_FRAME_GRID_FLOOR_PROBE) != 0u && (mesh == HS_MESH_GROUND || mesh == HS_MESH_DIRT_PATCH))
         demand |= HsResolveStable | HsResolveStableGradients;

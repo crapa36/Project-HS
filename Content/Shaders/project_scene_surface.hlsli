@@ -389,6 +389,18 @@ float3 HsPerturbMicroNormal(float3 world_n, float4 tangent, float2 micro_coord, 
     return normalize(n - (t * g.x + b * g.y) * strength);
 }
 
+float HsSackBurlapHeight(float2 local, float3 world_pos)
+{
+    const float2 weave_coord = local * 28.0 + HsMacroValueNoise(local * 9.0) * 0.35;
+    const float warp = HsMacroValueNoise(float2(weave_coord.x * 1.5, weave_coord.y * 0.5));
+    const float weft = HsMacroValueNoise(float2(weave_coord.x * 0.5, weave_coord.y * 1.5 + 11.7));
+    const float grain = HsMacroValueNoise(local * 42.0 + 5.3) * 0.5 + HsMacroValueNoise(local * 14.0 + 19.1) * 0.5;
+    const float weave = warp * 0.38 + weft * 0.38 + grain * 0.24;
+    const float folds = sin(local.x * 18.849556 + HsMacroValueNoise(local * float2(6.0, 3.0) + world_pos.xz * 2.0) * 2.8) * 0.45
+        + HsMacroValueNoise(local * float2(7.0, 4.0) + world_pos.xz * 3.5) * 0.55;
+    return folds * 0.65 + weave * 0.35;
+}
+
 // One motion/history convention for every G-buffer writer: MV is previous minus
 // current unjittered UV, History is previous NDC depth and scaled confidence.
 void HsWriteSurfaceHistory(inout GBufferOutput output, SceneOutput input, float confidence_scale)
@@ -624,8 +636,34 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     }
                 }
                 if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SACK_TIED)
+                {
                     m.color = lerp(m.color, dot(m.color, float3(0.2126, 0.7152, 0.0722)).xxx, 0.45) * float3(0.50, 0.44, 0.37) *
                         lerp(0.5, 1.0, smoothstep(-0.7, 0.35, material_context.shading_normal.y));
+                    const float2 sack_local = (input.Uv - HS_ATLAS_DAISY) / HS_ATLAS_CELL;
+                    if (all(sack_local >= 0.0) && all(sack_local <= 1.0))
+                    {
+                        const float3 world_pos = material_context.actual_world_position;
+                        const float eps = 0.004;
+                        const float h0 = HsSackBurlapHeight(sack_local, world_pos);
+                        const float hx = HsSackBurlapHeight(sack_local + float2(eps, 0.0), world_pos);
+                        const float hy = HsSackBurlapHeight(sack_local + float2(0.0, eps), world_pos);
+                        const float2 dh = float2(hx - h0, hy - h0) / eps;
+                        const float crease = saturate(0.5 - 0.5 * h0);
+                        const float weave_var = HsMacroValueNoise(sack_local * 28.0);
+                        const float belly_wear = smoothstep(0.15, -0.45, material_context.shading_normal.y) *
+                            saturate(0.55 + 0.45 * HsMacroValueNoise(world_pos.xz * 5.0));
+                        m.color *= lerp(0.82, 1.12, saturate(0.5 + 0.5 * h0)) * (1.0 + 0.08 * weave_var);
+                        m.color *= lerp(1.0, float3(0.84, 0.80, 0.72), belly_wear * 0.45);
+                        m.roughness = saturate(max(m.roughness, 0.86) + 0.06 * abs(weave_var) + 0.04 * crease);
+                        m.ao = min(m.ao, 1.0 - 0.28 * crease);
+                        const float3 n = m.normal;
+                        float3 t = material_context.tangent.xyz - n * dot(n, material_context.tangent.xyz);
+                        const float t_len2 = dot(t, t);
+                        t = t_len2 > 1e-6 ? t * rsqrt(t_len2) : HsBsdfTangent(n);
+                        const float3 b = cross(n, t) * (material_context.tangent.w < 0.0 ? -1.0 : 1.0);
+                        m.normal = normalize(n - (t * dh.x + b * dh.y) * 0.022);
+                    }
+                }
                 if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SPENT_FIRE)
                     m.color = lerp(m.color, dot(m.color, float3(0.2126, 0.7152, 0.0722)).xxx, 0.6);
                 if (input.Mesh == HS_MESH_GROUND_DETAIL && input.AnimationClip == HS_GROUND_DETAIL_SHRUB_LOW)

@@ -99,15 +99,6 @@ void DeclareCascadedShadowSceneReads(PassBuilder &pass, const CascadedShadowScen
 
 using GeometryPasses = std::array<std::array<std::uint32_t, 4>, kGpuVisibilityBucketCount>;
 
-struct ShadowBinding
-{
-    const GeometryPageGpu *page{};
-    ID3D12PipelineState *pipeline{};
-    UINT material{};
-    bool immutable{};
-    std::uint32_t source_material{UINT32_MAX};
-};
-
 using EnvironmentSurfaceBounds = std::array<std::array<float, 6>, kEnvironmentMaterialNames.size()>;
 
 // Union of the three LOD boxes of each environment family.

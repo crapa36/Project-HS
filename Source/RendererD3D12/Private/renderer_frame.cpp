@@ -1451,16 +1451,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto typed_vfx_upload_start = stage_clock.Now();
     impl_->ground_ring_scratch.resize(typed_ground_spawns.size());
     auto *gpu_fresnels = reinterpret_cast<GpuFresnelShell *>(frame.mapped + frame_upload.fresnel_data_offset);
-    struct FresnelDraw
-    {
-        std::size_t instance_index{};
-        std::size_t asset_index{};
-        std::size_t command_index{};
-        bool archer{};
-        std::uint16_t lod{};
-        std::uint32_t geometry_pass{};
-    };
-    std::vector<FresnelDraw> fresnel_draws;
+    auto &fresnel_draws = owned_view.scratch_fresnel_draws;
+    fresnel_draws.clear();
     fresnel_draws.reserve(typed_fresnels.size());
     // Immutable typed payloads were admitted by PrepareFramePayload before any view submission.
     for (std::size_t index = 0; index < typed_fresnels.size(); ++index)
@@ -2005,14 +1997,9 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (auto prepared = impl_->PrepareLodStateBuffer(
             owned_view.dynamic_lod_states, dynamic_scene_capacity); !prepared) return prepared;
 
-    struct DynamicSceneCopyRegion
-    {
-        std::size_t destination_offset{};
-        std::size_t byte_count{};
-        std::size_t staging_offset{};
-    };
     auto &dirty_instance_ranges = frame.scene_dirty_scratch;
-    std::vector<DynamicSceneCopyRegion> dynamic_scene_copy_regions;
+    auto &dynamic_scene_copy_regions = owned_view.scratch_dynamic_scene_copy_regions;
+    dynamic_scene_copy_regions.clear();
     const auto dynamic_instance_base =
         dynamic_scene.resource->GetGPUVirtualAddress();
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -2031,7 +2018,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     bool static_membership_build_pending{}, static_binding_rebind_pending{};
 #endif
     std::bitset<kAuthoredMaterialNames.size()> shadow_opacity_materials;
-    std::vector<ShadowBinding> bindings;
+    auto &bindings = owned_view.scratch_shadow_bindings;
+    bindings.clear();
     auto &groups = owned_view.scratch_shadow_groups;
     auto &casters = owned_view.scratch_shadow_caster_rows;
     auto &receivers = owned_view.scratch_shadow_receivers;
@@ -3229,13 +3217,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Current allocation owner could not certify its native import shape.");
     }
-    std::vector<TextureStreamingGraphBinding> texture_bindings;
+    auto &texture_bindings = owned_view.scratch_texture_bindings;
+    texture_bindings.clear();
 
     const auto streaming_result = restored_graph
         ? impl_->texture_streaming.BindRetained(impl_->graph, pending_graph_layout.texture_streaming, texture_bindings)
         : impl_->texture_streaming.ImportViews(impl_->graph, texture_bindings, &pending_graph_layout.texture_streaming);
     if (!streaming_result) return streaming_result;
-    alignas(std::max_align_t) std::array<std::byte, 16 * 1024> graph_resource_scratch;
+    alignas(std::max_align_t) std::array<std::byte, 24 * 1024> graph_resource_scratch;
     std::pmr::monotonic_buffer_resource graph_resource_arena{
         graph_resource_scratch.data(), graph_resource_scratch.size()};
     std::pmr::unordered_map<ID3D12Resource *, ResourceHandle> canonical_textures{
@@ -3326,7 +3315,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         BufferHandle buffer{};
         ResourceVersion version{};
     };
-    std::vector<GeometryStreamUploadGraph> environment_geometry_uploads;
+    std::pmr::vector<GeometryStreamUploadGraph> environment_geometry_uploads{&graph_resource_arena};
     for (auto &stream : impl_->environment_geometry_streams)
     {
         if (!stream.upload_pending) continue;
@@ -3891,14 +3880,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
     });
 
-    struct SkinDispatch
-    {
-        UINT64 source, palette, output, bounds;
-        UINT vertex_count;
-        std::array<UINT, 2> constants;
-        bool reduce_bounds;
-    };
-    std::vector<SkinDispatch> skin_dispatches;
+    auto &skin_dispatches = owned_view.scratch_skin_dispatches;
+    skin_dispatches.clear();
     UINT64 contact_body_vertices{};
     if (have_skinned_instances)
     {
@@ -5381,7 +5364,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     LayeredTranslucencyOutputs hero_outputs;
     LayeredTranslucencyInputs hero_inputs;
-    std::vector<LayeredTranslucencySceneRead> hero_scene_reads;
+    std::pmr::vector<LayeredTranslucencySceneRead> hero_scene_reads{&graph_resource_arena};
 #if defined(HS_DEVELOPMENT_TOOLS)
     struct TranslucencyDiagnosticsBinding { std::size_t bucket{}; bool immutable{}; };
     std::vector<TranslucencyDiagnosticsContributorInput> translucency_diagnostics_contributors;

@@ -350,7 +350,7 @@ def build_grass(variant, level=0):
             for index in range(petals):
                 turn = facing + index * math.tau / petals
                 out = Vector((math.cos(turn), math.sin(turn), .35))
-                ribbon(base + lean + Vector((0, 0, height)), lambda t: out * (reach*t),
+                ribbon(base + lean + Vector((0, 0, height)) + out * (reach * 0.22), lambda t: out * (reach*t),
                        Vector((-math.sin(turn), math.cos(turn), 0)),
                        lambda t: reach * (.12 if t == 0 else .50), (0, .65, 1), petal)
 

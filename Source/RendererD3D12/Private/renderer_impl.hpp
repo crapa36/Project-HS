@@ -1101,6 +1101,15 @@ struct StaticDrawData
     bool valid{};
 };
 
+struct ShadowBinding
+{
+    const GeometryPageGpu *page{};
+    ID3D12PipelineState *pipeline{};
+    UINT material{};
+    bool immutable{};
+    std::uint32_t source_material{UINT32_MAX};
+};
+
 struct D3D12Renderer::Impl
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -1162,6 +1171,28 @@ struct D3D12Renderer::Impl
         }
         return retained;
     }
+    struct FresnelDraw
+    {
+        std::size_t instance_index{};
+        std::size_t asset_index{};
+        std::size_t command_index{};
+        bool archer{};
+        std::uint16_t lod{};
+        std::uint32_t geometry_pass{};
+    };
+    struct DynamicSceneCopyRegion
+    {
+        std::size_t destination_offset{};
+        std::size_t byte_count{};
+        std::size_t staging_offset{};
+    };
+    struct SkinDispatch
+    {
+        UINT64 source{}, palette{}, output{}, bounds{};
+        UINT vertex_count{};
+        std::array<UINT, 2> constants{};
+        bool reduce_bounds{};
+    };
     struct SubmittedInstanceFrame
     {
         AllocationResource scene;
@@ -1257,6 +1288,11 @@ struct D3D12Renderer::Impl
         std::vector<VirtualShadowReceiver> scratch_shadow_receivers;
         std::vector<ShadowSurfaceReceiver> scratch_shadow_surface_receivers;
         std::vector<VirtualShadowNativeRead> scratch_shadow_reads;
+        std::vector<TextureStreamingGraphBinding> scratch_texture_bindings;
+        std::vector<ShadowBinding> scratch_shadow_bindings;
+        std::vector<FresnelDraw> scratch_fresnel_draws;
+        std::vector<DynamicSceneCopyRegion> scratch_dynamic_scene_copy_regions;
+        std::vector<SkinDispatch> scratch_skin_dispatches;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
         DirectX::XMFLOAT4 shadow_sway{};
