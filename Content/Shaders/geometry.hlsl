@@ -28,7 +28,7 @@ void SceneMS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex,
              out vertices SceneOutput vertices[64], out indices uint3 triangles[124],
              out primitives GeometryPrimitive primitives[124])
 {
-    EmitGeometryMesh(group_id, thread_id, false, true, vertices, triangles, primitives);
+    HS_EMIT_GEOMETRY_MESH(group_id, thread_id, false, true, HsMeshSceneVertex, vertices, triangles, primitives);
 }
 
 [outputtopology("triangle")]
@@ -37,7 +37,7 @@ void SceneCurrentMS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex,
              out vertices SceneOutput vertices[64], out indices uint3 triangles[124],
              out primitives GeometryPrimitive primitives[124])
 {
-    EmitGeometryMesh(group_id, thread_id, false, false, vertices, triangles, primitives);
+    HS_EMIT_GEOMETRY_MESH(group_id, thread_id, false, false, HsMeshSceneVertex, vertices, triangles, primitives);
 }
 
 [outputtopology("triangle")]
@@ -46,5 +46,5 @@ void ShadowMS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIndex,
               out vertices SceneOutput vertices[64], out indices uint3 triangles[124],
               out primitives GeometryPrimitive primitives[124])
 {
-    EmitGeometryMesh(group_id, thread_id, true, false, vertices, triangles, primitives);
+    HS_EMIT_GEOMETRY_MESH(group_id, thread_id, true, false, HsMeshSceneVertex, vertices, triangles, primitives);
 }

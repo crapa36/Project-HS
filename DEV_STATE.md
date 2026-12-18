@@ -20,6 +20,7 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - **TAA neighborhood & rejection**: Keep `3x3` variance clip and separate `3x3` loads (reusing Catmull-Rom taps was slower); never restore normal, material, or strict depth rejection (subpixel grass flickers as noise). Uncovered ground restarts via loose depth test and negative history alpha sign (actor motion > 0.5 px).
 - **`kGeometryPageCapacity`**: Keep `1024`; `2048` overflows Debug stack at shutdown via `geometry_page_descriptor_banks = {}`.
 - **Clump ground slope**: Keep CPU pre-baked `RenderInstance::surface_slope`; GPU heightfield loop regressed `S1` by `+0.384 ms`.
+- **Mesh shader `out vertices[64]` copy-out bug**: Never pass `out MeshVertex vertices[64]` / `out uint3 triangles[124]` / `out GeometryPrimitive primitives[124]` as function parameters (e.g., `EmitGeometryMesh`). HLSL copy-out semantics make DXC emit per-thread `alloca [64 x ...]` arrays (11.8 KB/thread spill in `shadow_ms.dxil`) + unrolled 0..63 stores that overwrite neighboring vertices with stack garbage (0 pixels rasterized) and trigger WDDM TDR `0x887A0006` in VSM. Expand `HS_EMIT_GEOMETRY_MESH` directly inside `[outputtopology("triangle")]` entry points (`0` `alloca [64 x`).
 
 ## Contracts / Invariants
 
@@ -86,10 +87,10 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - Presentation & Gameplay: camera `pitch 48°`, `24 m`; `display_tick` once in `render_thread.cpp`; `UiModel::color_argb`; `CancelPendingBasicAttack` clears recovery & `--basic_sequence` during windup; projectile render height clamped to hit band (player `.45–1.35 m`, enemy `.2–1.3 m`); movement skills/dashes/attacks ignore obstacles (landing resolves via `ProjectOutsideObstacles`); slimes scale visual width from collision circle (`kSlimeSettle`); visual target eyes `t1..t4` (`Docs/비쥬얼 목표`, 1672×941 seed 1, UI hidden on preview cam).
 
 ## Open Technical Issues (External Prerequisites / Product Decisions Only)
-- **Mesh Shader GPU `DEVICE_HUNG` live repro**: 4 empty mesh command clears fixed; live `--geometry=mesh` GPU repro held while `MapleStory` is active (TDR hazard).
-- **SDK / Hardware / Build matrix (Wave 4)**: `HS_WITH_FSR`/`HS_WITH_STREAMLINE` currently OFF (requires enabled SDKs to compile-verify single-viewport reduction & resize without `SdkPresentation` recreate); HDR/SDK failure boundary requires HDR display hardware; A23/D21 build-matrix reduction requires product policy; one historical unlogged `--gpu-validation` 300-tick exit 1 (3 reruns passed).
+- **Mesh frontend default vs `Indexed`**: `GeometryFrontend` bug is fixed (`--geometry=mesh` verified: `verify`/test runner `visibility` 24f & `compact` 12f with `--validation`, 10f `hs_experiment --validation`, 185f Ultra 200-enemy lockstep parity vs `indexed`). Clean-GPU ABBA measured `Indexed 10.274/10.056 ms` → `Mesh 8.967 ms` (`GBuffer+Depth 2.584→1.339 ms`, `VSM.DynamicBank 0.386→0.564 ms`). `GeometryFrontend::Automatic` / default switch evaluation remains a product/follow-up choice (`VSM DynamicBank` mesh path `+0.179 ms`).
+- **SDK / Hardware / Build matrix (Wave 4)**: `HS_WITH_FSR`/`HS_WITH_STREAMLINE` currently OFF (requires enabled SDKs to compile-verify single-viewport reduction & resize without `SdkPresentation` recreate); HDR/SDK failure boundary requires HDR display hardware; A23/D21 build-matrix reduction requires product policy; one historical unlogged `--gpu-validation` 300-tick exit 1 (subsequent `--smoke --gpu-validation --validation --mute` passed).
 - **Visual target note**: Tree dappled shade remains excluded by user; A15 `CompactDeferred` 35% `bark` mip diff (`2` vs `3`) kept as known analytic vs quad-derivative delta (`VisibilityBuffer` is default).
 
 ## Next
-- Wait until `MapleStory` is inactive before running `--geometry=mesh` live GPU verification.
+- Decide whether to flip `RendererConfig::geometry_frontend` default to `MeshShader` (after verifying close-up `leaf_` / terrain captures + `VSM DynamicBank` tradeoff).
 - Address Wave 4 items once external SDKs (`HS_WITH_FSR`/`HS_WITH_STREAMLINE`), HDR display hardware, and A23/D21 product build matrix decisions are available.

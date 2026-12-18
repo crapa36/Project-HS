@@ -227,16 +227,6 @@ HsMaskedVisibilityOutput HsMaskedVisibility(SceneOutput scene)
     return output;
 }
 
-void HsAssignMeshVertex(inout HsVisibilityRasterOutput vertex, SceneOutput value)
-{
-    vertex = HsVisibilityRaster(value);
-}
-
-void HsAssignMeshVertex(inout HsMaskedVisibilityOutput vertex, SceneOutput value)
-{
-    vertex = HsMaskedVisibility(value);
-}
-
 HsVisibilityRasterOutput VisibilityRasterVS(SceneInput input, uint instance_id : SV_InstanceID,
                                             uint vertex_id : SV_VertexID)
 {
@@ -256,7 +246,7 @@ void VisibilityRasterMS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
                         out indices uint3 triangles[124],
                         out primitives GeometryPrimitive primitives[124])
 {
-    EmitGeometryMesh(group_id, thread_id, false, false, vertices, triangles, primitives);
+    HS_EMIT_GEOMETRY_MESH(group_id, thread_id, false, false, HsVisibilityRaster, vertices, triangles, primitives);
 }
 
 HsMaskedVisibilityOutput MaskedVisibilityVS(SceneInput input, uint instance_id : SV_InstanceID,
@@ -278,7 +268,7 @@ void MaskedVisibilityMS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
                         out indices uint3 triangles[124],
                         out primitives GeometryPrimitive primitives[124])
 {
-    EmitGeometryMesh(group_id, thread_id, false, false, vertices, triangles, primitives);
+    HS_EMIT_GEOMETRY_MESH(group_id, thread_id, false, false, HsMaskedVisibility, vertices, triangles, primitives);
 }
 
 [earlydepthstencil]
