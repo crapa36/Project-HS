@@ -338,18 +338,21 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const double vsm_half_texels = 0.5 * kVirtualShadowInner * std::max(owned_view.virtual_shadows.ActiveVirtualSide(), 1u);
     const bool vsm_active = owned_view.virtual_shadows.AllocatedBytes() != 0;
     const bool local_shadows_active = owned_view.local_shadows.AllocatedBytes() != 0;
-    std::vector<MonsterLodShadowWindow> vsm_windows;
-    std::vector<MonsterLodShadowWindow> csm_windows;
+    auto &vsm_windows = prepared_scene.vsm_windows;
+    auto &csm_windows = prepared_scene.csm_windows;
+    vsm_windows.clear();
+    csm_windows.clear();
     if (primary_sun)
     {
         const DirectX::XMFLOAT3 sun_direction{primary_sun->direction.x, primary_sun->direction.y,
             primary_sun->direction.z};
         if (vsm_active)
-            vsm_windows = CollectVsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
-                [&](ViewId id) -> const VirtualShadowSystem & { return impl_->owned_views.at(id.value)->virtual_shadows; });
+            CollectVsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
+                [&](ViewId id) -> const VirtualShadowSystem & { return impl_->owned_views.at(id.value)->virtual_shadows; },
+                vsm_windows);
         else
-            csm_windows = CollectCsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
-                CsmShadowResolution(impl_->config.shadow_resolution));
+            CollectCsmLodWindows(canonical_frame.views, sun_direction, impl_->config.shadow_distance_m,
+                CsmShadowResolution(impl_->config.shadow_resolution), csm_windows);
     }
     const MonsterLodProjectionInputs monster_projection_inputs{
         canonical_frame.views,
@@ -414,10 +417,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             "Native latency rendering requires acknowledged input sampling and simulation for this frame token.");
     if (impl_->sdk_presentation.IsEnabled())
     {
-        std::vector<ID3D12CommandQueue *> queues;
+        std::array<ID3D12CommandQueue *, 3> queues{};
+        std::size_t queue_count = 0;
         for (const auto hint : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
-            if (auto *native = impl_->graph_queue_executor.NativeQueue(hint)) queues.push_back(native);
-        if (auto reusable = impl_->sdk_presentation.BeforeReuse(queues); !reusable) return reusable;
+            if (auto *native = impl_->graph_queue_executor.NativeQueue(hint)) queues[queue_count++] = native;
+        if (auto reusable = impl_->sdk_presentation.BeforeReuse(
+                std::span<ID3D12CommandQueue *const>(queues.data(), queue_count)); !reusable)
+            return reusable;
     }
     cpu_timings.wait_us = stage_clock.Stage();
     const auto cpu_recording_start = std::chrono::steady_clock::now();

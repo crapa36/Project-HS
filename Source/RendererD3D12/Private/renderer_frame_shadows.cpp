@@ -229,15 +229,20 @@ void InheritShadowCasterHistory(VirtualShadowCaster &caster, const VirtualShadow
 }
 } // namespace
 
-std::vector<MonsterLodShadowWindow> CollectCsmLodWindows(std::span<const RenderViewSample> views,
-    DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution)
+void CollectCsmLodWindows(std::span<const RenderViewSample> views,
+    DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution,
+    std::vector<MonsterLodShadowWindow> &windows)
 {
-    std::vector<MonsterLodShadowWindow> windows;
+    windows.clear();
     for (const auto &view : views)
     {
         const DirectX::XMFLOAT3 center{view.camera.target.x, view.camera.target.y, view.camera.target.z};
         CascadedShadowViewFacts facts;
-        if (!PrepareCascadedShadowViewFacts(sun_direction, center, distance, resolution, facts)) return {};
+        if (!PrepareCascadedShadowViewFacts(sun_direction, center, distance, resolution, facts))
+        {
+            windows.clear();
+            return;
+        }
         for (std::size_t level = 0; level < 3; ++level)
         {
             const auto &m = facts.light_view; const auto &b = facts.bounds[level];
@@ -247,7 +252,6 @@ std::vector<MonsterLodShadowWindow> CollectCsmLodWindows(std::span<const RenderV
                 double(b.z) - m._41 + guard, double(b.w) - m._42 + guard, facts.texels[level]});
         }
     }
-    return windows;
 }
 
 void DeclareCascadedShadowSceneReads(PassBuilder &pass, const CascadedShadowSceneReads &reads)

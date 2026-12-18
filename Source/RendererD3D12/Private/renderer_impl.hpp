@@ -1993,6 +1993,7 @@ struct D3D12Renderer::Impl
         EntitySurfaceFrame entity_surfaces;
         std::vector<std::pair<std::uint64_t,std::uint8_t>> vfx_replacements;
         std::vector<MonsterLodPreparedLocalLight> local_shadow_consumers;
+        std::vector<MonsterLodShadowWindow> vsm_windows, csm_windows;
         bool monster_lod_consumers_valid{}, vsm_skin_consumer{};
 
         void ReleaseBorrowed() noexcept
@@ -2005,6 +2006,8 @@ struct D3D12Renderer::Impl
             view_lights.clear();
             transient_light_ids.clear();
             local_shadow_consumers.clear();
+            vsm_windows.clear();
+            csm_windows.clear();
             order.reset();
             monster_lod_consumers_valid = false;
             vsm_skin_consumer = false;

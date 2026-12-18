@@ -71,20 +71,46 @@ struct SkinCullView
 
 struct SkinCullViews
 {
-    std::vector<SkinCullView> views;
+    static constexpr std::size_t kInlineCapacity = 4;
+    std::array<SkinCullView, kInlineCapacity> inline_views{};
+    std::size_t inline_count{};
+    std::vector<SkinCullView> overflow_views;
     SkinCullVec sun_right{}, sun_vertical{};
     bool views_valid{}, sun_valid{};
+
+    void Reserve(std::size_t count)
+    {
+        if (count > kInlineCapacity) overflow_views.reserve(count);
+    }
+
+    SkinCullView &EmplaceView()
+    {
+        if (overflow_views.empty() && inline_count < kInlineCapacity)
+            return inline_views[inline_count++];
+        if (overflow_views.empty() && inline_count == kInlineCapacity)
+        {
+            overflow_views.assign(inline_views.begin(), inline_views.end());
+            inline_count = 0;
+        }
+        return overflow_views.emplace_back();
+    }
+
+    std::span<const SkinCullView> Views() const noexcept
+    {
+        return overflow_views.empty()
+            ? std::span<const SkinCullView>(inline_views.data(), inline_count)
+            : std::span<const SkinCullView>(overflow_views);
+    }
 };
 
 SkinCullViews PrepareSkinCullViews(const SkinCullInputs &inputs)
 {
     SkinCullViews cull;
-    auto &package_views = cull.views;
     cull.views_valid = true;
-    package_views.reserve(inputs.views.size());
+    cull.Reserve(inputs.views.size());
     for (const auto &consumer : inputs.views)
     {
-        auto &basis = package_views.emplace_back();
+        auto &basis = cull.EmplaceView();
         basis.near_plane = consumer.near_plane;
         basis.far_plane = consumer.far_plane;
         if (consumer.render_active.width == 0 || consumer.render_active.height == 0 ||
@@ -153,7 +179,7 @@ bool IntersectsSkinCullViews(const SkinCullInputs &inputs, const SkinCullViews &
         !std::isfinite(radius) || inputs.views.empty() ||
         !std::isfinite(inputs.shadow_distance) || inputs.shadow_distance <= 0) return true;
     if (!cull.views_valid) return true;
-    for (const auto &basis : cull.views)
+    for (const auto &basis : cull.Views())
     {
         const SkinCullVec point{center.x, double(center.y) + vertical_offset, center.z};
         const SkinCullVec delta{point[0] - basis.eye[0], point[1] - basis.eye[1], point[2] - basis.eye[2]};

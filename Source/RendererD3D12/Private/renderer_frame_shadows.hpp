@@ -52,16 +52,18 @@ struct StaticShadowCasterBatch
 
 // Light-space windows of every view's cascades, or none when a view's cascade
 // facts cannot be prepared.
-[[nodiscard]] std::vector<MonsterLodShadowWindow> CollectCsmLodWindows(std::span<const RenderViewSample> views,
-    DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution);
+void CollectCsmLodWindows(std::span<const RenderViewSample> views,
+    DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution,
+    std::vector<MonsterLodShadowWindow> &windows);
 
 // Clipmap windows of every view that owns virtual shadow storage, or none when
 // a view's clipmap facts cannot be prepared.
 template<class VirtualShadowsForView>
-[[nodiscard]] std::vector<MonsterLodShadowWindow> CollectVsmLodWindows(std::span<const RenderViewSample> views,
-    DirectX::XMFLOAT3 sun_direction, float shadow_distance, VirtualShadowsForView virtual_shadows_for)
+void CollectVsmLodWindows(std::span<const RenderViewSample> views,
+    DirectX::XMFLOAT3 sun_direction, float shadow_distance, VirtualShadowsForView virtual_shadows_for,
+    std::vector<MonsterLodShadowWindow> &windows)
 {
-    std::vector<MonsterLodShadowWindow> windows;
+    windows.clear();
     for (const auto &view : views)
     {
         const VirtualShadowSystem &shadows = virtual_shadows_for(view.id);
@@ -70,7 +72,10 @@ template<class VirtualShadowsForView>
         VirtualShadowViewFacts facts;
         if (!PrepareVirtualShadowViewFacts(sun_direction, eye,
                 VirtualShadowClipmapExtents(shadow_distance, view.far_plane), shadows.ActiveVirtualSide(), facts))
-            return {};
+        {
+            windows.clear();
+            return;
+        }
         for (std::size_t level = 0; level < kVirtualShadowLevels; ++level)
         {
             const auto &window = facts.windows[level]; const auto &clip = facts.clipmaps[level];
@@ -80,7 +85,6 @@ template<class VirtualShadowsForView>
                 double(window.x + window.z) * clip.x + guard, double(window.y + window.z) * clip.x + guard, clip.y});
         }
     }
-    return windows;
 }
 
 struct CascadedShadowSceneReads

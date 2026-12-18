@@ -42,7 +42,7 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 
 ### Visibility / Geometry / Streaming
 - Raster bins: **Opaque** (`OpaqueVisibilityPS`, pos + raster id only); **Masked** (`HsMaskedVisibilityOutput`: trunks/pine/birch use `CutoutVisibilityPS`, `leaf_*` use `_visibility.dxil` via `EnvironmentMaterialMaskedVisibility`—MaterialIR forbids `opacity_mask` reading Normal/Tangent/ShadingNormal); **Two-sided grass** (`grass_0..7`) uses opaque two-sided visibility/shadow PSOs (`CullMode=NONE`; invariant: `build_grass` swatches sample only texels with `alpha >= 0.976`), while grass probe/scene remain masked.
-- Primitive/resolve: `HsCanonicalPrimitive` maps draw-relative `SV_PrimitiveID`. Visibility retest runs current-HZB only (`clamp` edge-crossing bounds). Resolve skips `EvaluateFrame` deformation/wind for culling bounds (`GrassDeformationRadius` pads bounds only).
+- Primitive/resolve: `HsCanonicalPrimitive` maps draw-relative `SV_PrimitiveID`. Visibility retest runs current-HZB only (`clamp` edge-crossing bounds). Resolve skips `EvaluateFrame` deformation/wind for culling bounds (`GrassDeformationRadius` pads bounds only). `HsResolveVaryingDemand` forces `HsResolveWorld` for `HS_MESH_GROUND_DETAIL` and `HS_MESH_TREE_CANOPY` (post-graph world-pos reads).
 - Grass geomorph: `environment_mesh_cooker` matches LOD `k` → `k+1` blades (same vtx count, center <= 1 mm then <= 0.2 m), packs coarse offset into `bone_weights.yzw` (`(o/2+1)/6`, `.x` remainder; unmatched blades shrink to root). `CoarseToFine` error ramp in `static_visibility.hlsl` (`LodMorphThreshold` 2τ → τ(1+hysteresis), `LodThreshold = 1 - progress`), applied in `HsLodMorph`. Unmatched `grass_3` petals: 8 LOD0→1, 3 LOD1→2; previous-pos motion uses current progress.
 - `StaticVisibilityCountCS`/`WriteCS`: dispatch `(bucket, chunk, view)`, 256-lane group/chunk, `frame.static_visibility_chunks` (`u3 space3`, 32 B/entry), wave ballot compaction. Count commits view-0 LOD hysteresis; Write replays `LodStates`. History invalidated only for new instances & cached-skin LOD swaps (static/cluster swaps rely on TAA variance clip).
 - Cluster cut traversal: `CountCuts`/`EmitCuts` 64-lane groups (`DispatchClusterGroups`), groupshared frontier `HS_CLUSTER_TRAVERSAL_WIDTH = 1280` (checked per hierarchy level in `PrepareGpu`).
@@ -81,7 +81,7 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 
 ## Open Technical Issues
 - **A12/A13**: Choose ordered vs shape-refraction translucency path (optical + cost parity comparison) and delete unused path.
-- **A15**: Visibility vs Compact frontend parity (`ground_detail` base color 19/14 px diff, 35% zoom `bark` mip diff; also `TreeCanopy` macro `actual_world_position` missing in `HsResolveVaryingDemand`).
+- **A15**: Visibility vs Compact frontend parity (`ground_detail` base color 19/14 px diff, 35% zoom `bark` mip diff; `TreeCanopy` `HsResolveWorld` fixed).
 - **A16**: Low-preset terrain alone exceeds 128 MiB residency cap; optional terrain detail must stream.
 - **T-01/T-02**: Terrain page/source route decision by measured quality.
 - **L-01**: Probe interpolation bleeds across thin walls; needs conservative geometry/material coverage before stencil change.
@@ -91,7 +91,6 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - **Visual gaps vs target**: (1) target tree dappled shade excluded by user; (2) smooth sacks, close-up leaf card repetition, faint scale-like stripes on close road verges, narrow wheel-rut water slivers for rings, unmatched `grass_3` petal pops.
 
 ## Next
-- Commit & push Step 8 split (`simulation_combat_*.cpp`, `project_*.hlsli`, `DEV_STATE.md`).
-- Execute non-perf Batch 1: eliminate per-frame heap `vector` allocations (`SkinCullViews`, `queues`, `vsm_windows`/`csm_windows`) + fix A15 `TreeCanopy` world-position resolve parity in `visibility_buffer.hlsl`.
+- Commit & push uncommitted Batch 1 (`SkinCullViews` inline, `queues` array, `PreparedScenePackage::vsm_windows`/`csm_windows`, `TreeCanopy` `HsResolveWorld`) + `DEV_STATE.md`.
 - Hold `hs perf` work (`--single-queue` A/B & flag removal, `BloomPS`→`ToneMapPS`, shared HZB/SSR depth read) while external game (`MapleStory`) is active.
-- Decide `PlayerState` write-only cleanup (oracle change) and resolve remaining A12/A13, A15, A16, T-01/T-02, L-01, `generate_surface.py`.
+- Decide `PlayerState` write-only cleanup (oracle change) and resolve remaining A12/A13, A15 (`ground_detail`/`bark`), A16, T-01/T-02, L-01, `generate_surface.py`.
