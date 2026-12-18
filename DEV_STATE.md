@@ -57,6 +57,7 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - Receiver requests: `VirtualShadowReceiver.maximum.w == 0` (volumes/frusta) requests static layer only; `.w == 1` (translucent surfaces) and depth feedback request both static & dynamic (`Requests` holds static then dynamic bitsets).
 - Dynamic layer: `layer = 1`, `view = level` (or cube face), virtual 8192 raster without DSV (`virtual_shadow_level_*_pipelines`), calls `HsShadowLevelDepth` before divergence and `HsShadowCommit` on accepting exits into R32 UAV dynamic bank (`u9` compute / `u0 space21`, static-seeded by `DynamicSeedPS` + UAV barrier). `CullCS` sets `HS_VSM_PAGE_DYNAMIC_DRAWS`; `Residents.state` bit 2 (`ResidentDynamicOccupied`) tracks dynamic occupancy for reseed.
 - Monster LOD: directional shadow consumers permit `kMonsterLodShadowFilterTexels = 2` texels/error px. Rock materials use front-cull shadow PSO (`environment_material_shadow_pipelines`).
+- CSM `shadow_atlas` allocates `1×1` via `CsmShadowAtlasExtent` whenever `VirtualShadowsEnabled` is true (saves 64 MiB VRAM/view), allocating full `CsmShadowResolution * 2` only when VSM is off.
 
 ### Lighting / Surface / SSR / TAA / MLAB / Volumetrics
 - Lighting: sun `7500 lux`, color `(1,.8,.42)`, dir `(0.6453,-0.5878,0.4880)`, azimuth `232.9°`, elevation `36°`; sky `orientation_y_degrees = azimuth - 55.7`; haze center 99 m sunward; probes, HDR sky (`kloofendal_48d_meadow_1k.hdr`), and `volumetrics.json` `arena.sunward_haze` couple to sun. `aerial_start_m = max(18, camera_distance)`.
@@ -86,11 +87,9 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - **T-01/T-02**: Terrain page/source route decision by measured quality.
 - **L-01**: Probe interpolation bleeds across thin walls; needs conservative geometry/material coverage before stencil change.
 - **Mesh Shader / Focus hitch**: Forced mesh-shader frontend triggers `DEVICE_HUNG` after 2 frames (`leaf_` LOD error may share grass two-sided error); focus transition causes ~45–70 ms hitch 3 frames after foreground.
-- **Terrain generator sync**: `tools/art/meadow/generate_surface.py` height-grid replica (`terrain_noise`, edge, dust) still uses value noise and old road formulas; update and regenerate.
 - **SDK / Build matrix / PlayerState**: Main resize recreates `SdkPresentation`; HDR/SDK failure boundary unverified; `HS_WITH_FSR`/`HS_WITH_STREAMLINE` single-viewport reduction uncompiled against SDKs; A23/D21 build-matrix reduction pending; write-only hashed `PlayerState` fields pending user decision (alters determinism oracle); one unlogged `--gpu-validation` 300-tick exit 1 (3 reruns passed, deferred).
 - **Visual gaps vs target**: (1) target tree dappled shade excluded by user; (2) smooth sacks, close-up leaf card repetition, faint scale-like stripes on close road verges, narrow wheel-rut water slivers for rings, unmatched `grass_3` petal pops.
 
 ## Next
-- Commit & push uncommitted Batch 1 (`SkinCullViews` inline, `queues` array, `PreparedScenePackage::vsm_windows`/`csm_windows`, `TreeCanopy` `HsResolveWorld`) + `DEV_STATE.md`.
 - Hold `hs perf` work (`--single-queue` A/B & flag removal, `BloomPS`→`ToneMapPS`, shared HZB/SSR depth read) while external game (`MapleStory`) is active.
-- Decide `PlayerState` write-only cleanup (oracle change) and resolve remaining A12/A13, A15 (`ground_detail`/`bark`), A16, T-01/T-02, L-01, `generate_surface.py`.
+- Proceed through non-perf technical issues: A15 (`ground_detail`/`bark` mip parity), Mesh Shader `DEVICE_HUNG` root-cause, A16 Low terrain detail streaming (<128 MiB), A12/A13 translucency path consolidation, L-01 probe thin-wall leakage, SDK swap-chain resize without presentation recreate, and `PlayerState` write-only cleanup (oracle decision).

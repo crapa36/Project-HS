@@ -102,17 +102,38 @@ Result D3D12Renderer::Impl::PrepareLightList(const OwnedView &owner, const Rende
             return ReadBinary(path, bytes);
         }, candidate);
 }
+namespace
+{
+constexpr std::array kVirtualShadowProducts{
+    "render/shader/virtual_shadow_init_cs.dxil",
+    "render/shader/virtual_shadow_feedback_cs.dxil",
+    "render/shader/virtual_shadow_resident_cs.dxil",
+    "render/shader/virtual_shadow_cull_cs.dxil",
+    "render/shader/virtual_shadow_publish_cs.dxil",
+    "render/shader/virtual_shadow_clear_vs.dxil",
+    "render/shader/virtual_shadow_clear_ps.dxil",
+    "render/shader/virtual_shadow_admit_cs.dxil",
+    "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
+} // namespace
+
+bool D3D12Renderer::Impl::VirtualShadowsEnabled(const RendererConfig &candidate_config) const
+{
+    return candidate_config.shadow_mode == GraphicsShadowMode::Raster &&
+        std::ranges::all_of(kVirtualShadowProducts, [&](const auto id) {
+            return candidate_config.product_paths.contains(id) || FindRendererBulk(candidate_config, id);
+        });
+}
+
+std::uint32_t D3D12Renderer::Impl::CsmShadowAtlasExtent(const RendererConfig &candidate_config) const
+{
+    return VirtualShadowsEnabled(candidate_config) ? 1u : CsmShadowResolution(candidate_config.shadow_resolution) * 2u;
+}
+
 Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const RendererConfig &candidate_config,
     ViewExtent capacity, VirtualShadowCandidate &candidate) const
 {
-    constexpr std::array products{"render/shader/virtual_shadow_init_cs.dxil",
-        "render/shader/virtual_shadow_feedback_cs.dxil", "render/shader/virtual_shadow_resident_cs.dxil",
-        "render/shader/virtual_shadow_cull_cs.dxil", "render/shader/virtual_shadow_publish_cs.dxil",
-        "render/shader/virtual_shadow_clear_vs.dxil", "render/shader/virtual_shadow_clear_ps.dxil",
-        "render/shader/virtual_shadow_admit_cs.dxil", "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
     VirtualShadowProfile profile;
-    profile.enabled = candidate_config.shadow_mode == GraphicsShadowMode::Raster &&
-        std::ranges::all_of(products, [&](const auto id) { return (candidate_config.product_paths.contains(id) || FindRendererBulk(candidate_config, id)); });
+    profile.enabled = VirtualShadowsEnabled(candidate_config);
     constexpr std::uint64_t mib = 1024ull * 1024ull;
     const auto cache_bytes = UINT64(QualityProfileFor(candidate_config.shadow_quality).shadow_cache_mib) * mib;
     // Two D32 banks with guarded 132x132 tiles. A rectangular native atlas can

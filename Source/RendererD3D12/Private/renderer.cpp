@@ -899,10 +899,13 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     }
     const auto target_height = capacity.height;
     Impl::OptionTargets targets;
-    const bool replace_shadow = shadow_resolution != impl_->config.shadow_resolution;
+    const auto next_shadow_extent = impl_->CsmShadowAtlasExtent(feature_config);
+    const auto current_shadow_extent = owned_view.shadow_atlas.resource
+        ? static_cast<std::uint32_t>(owned_view.shadow_atlas.resource->GetDesc().Width) : 0u;
+    const bool replace_shadow = current_shadow_extent != next_shadow_extent;
     AllocationResource shadow;
     if (replace_shadow)
-        if (auto prepared = impl_->PrepareDepthTexture(shadow, shadow_resolution * 2u, shadow_resolution * 2u); !prepared)
+        if (auto prepared = impl_->PrepareDepthTexture(shadow, next_shadow_extent, next_shadow_extent); !prepared)
             return prepared;
     if (recreate_surfaces)
     {

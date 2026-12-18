@@ -1,12 +1,11 @@
 """Author the bounded meadow surface and static water from the same depression records.
-Run from repository root with the installed primary Python runtime (Pillow and NumPy).
+Run from repository root with Blender's bundled Python or Python 3 (NumPy required, Pillow optional).
 No edits to other environment meshes.
 """
-import json, math, sys, struct, hashlib
+import json, math, sys, struct, hashlib, zlib
 from bisect import bisect_left, bisect_right
 from functools import lru_cache
 import numpy as np
-from PIL import Image
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment_mesh_source import index_mesh, write_mesh
@@ -42,6 +41,63 @@ terrain_source=terrain_metadata['layers']
 if len(terrain_source)!=4:
     raise ValueError('Meadow base height expects the four authored terrain layers.')
 terrain_layers=[];terrain_height_maps=[]
+def load_u16_grayscale_png(path, expected_size):
+    try:
+        from PIL import Image
+    except ImportError:
+        Image = None
+    if Image is not None:
+        with Image.open(path) as image:
+            if image.mode not in ('I;16', 'I;16B', 'I') or image.size != (expected_size, expected_size):
+                raise ValueError(f'Expected {expected_size}x{expected_size} 16-bit grayscale terrain height: {path}')
+            return np.asarray(image, dtype=np.float32) / 65535.0
+    data = path.read_bytes()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError(f'Not a PNG file: {path}')
+    pos, idat = 8, bytearray()
+    width = height = bit_depth = color_type = interlace = None
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack('>I4s', data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b'IHDR':
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack('>IIBBBBB', chunk)
+        elif kind == b'IDAT':
+            idat.extend(chunk)
+        elif kind == b'IEND':
+            break
+    if (width, height, bit_depth, color_type, interlace) != (expected_size, expected_size, 16, 0, 0):
+        raise ValueError(f'Expected {expected_size}x{expected_size} 16-bit grayscale terrain height: {path}')
+    stride = width * 2
+    rows = np.frombuffer(zlib.decompress(bytes(idat)), dtype=np.uint8).reshape((height, stride + 1))
+    out = np.empty((height, stride), dtype=np.uint8)
+    for y in range(height):
+        filt = int(rows[y, 0])
+        scan = rows[y, 1:].tolist()
+        prev = out[y - 1].tolist() if y > 0 else [0] * stride
+        if filt == 1:
+            for i in range(2, stride):
+                scan[i] = (scan[i] + scan[i - 2]) & 0xff
+        elif filt == 2:
+            out[y] = (rows[y, 1:].astype(np.int32) + (out[y - 1] if y > 0 else 0)) & 0xff
+            continue
+        elif filt == 3:
+            for i in range(stride):
+                left = scan[i - 2] if i >= 2 else 0
+                scan[i] = (scan[i] + ((left + prev[i]) >> 1)) & 0xff
+        elif filt == 4:
+            for i in range(stride):
+                a = scan[i - 2] if i >= 2 else 0
+                b = prev[i]
+                c = prev[i - 2] if i >= 2 else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                scan[i] = (scan[i] + (a if (pa <= pb and pa <= pc) else (b if pb <= pc else c))) & 0xff
+        elif filt != 0:
+            raise ValueError(f'Unsupported PNG filter {filt} in {path}')
+        out[y] = scan
+    return np.ascontiguousarray(out).view('>u2').astype(np.float32) / 65535.0
+
 for layer in terrain_source:
     meters_per_tile=float(layer['meters_per_tile'])
     height_scale_m=float(layer['height_scale_m'])
@@ -50,10 +106,7 @@ for layer in terrain_source:
     if not math.isfinite(height_scale_m) or not 0<height_scale_m<=.05:
         raise ValueError(f"Terrain layer {layer['id']} height_scale_m must be in (0, 0.05].")
     path=ROOT/'ContentSource/Textures/Environment'/layer['textures']['height']
-    with Image.open(path) as image:
-        if image.mode not in ('I;16','I;16B','I') or image.size!=(target_texture_size_px,target_texture_size_px):
-            raise ValueError(f'Expected {target_texture_size_px}x{target_texture_size_px} 16-bit grayscale terrain height: {path}')
-        terrain_height_maps.append(np.asarray(image,dtype=np.float32)/65535.0)
+    terrain_height_maps.append(load_u16_grayscale_png(path, target_texture_size_px))
     terrain_layers.append({
         'id':layer['id'], 'path':path.relative_to(ROOT).as_posix(),
         'meters_per_tile':meters_per_tile,
@@ -178,12 +231,6 @@ def terrain_hash(value):
     value^=value>>15;value=u32(value*0x846ca68b);return u32(value^(value>>16))
 def terrain_random(value): return (terrain_hash(value)&0xffffff)/16777216.0
 def terrain_cell(x,z,seed): return terrain_hash(u32(int(x))^terrain_hash(u32(int(z)))^u32(seed))
-def terrain_noise(x,z,seed):
-    ix=math.floor(x);iz=math.floor(z);fx=x-ix;fz=z-iz
-    ux=fx*fx*fx*(fx*(fx*6-15)+10);uz=fz*fz*fz*(fz*(fz*6-15)+10)
-    a=terrain_random(terrain_cell(ix,iz,seed));b=terrain_random(terrain_cell(ix+1,iz,seed))
-    c=terrain_random(terrain_cell(ix,iz+1,seed));d=terrain_random(terrain_cell(ix+1,iz+1,seed))
-    return ((a+(b-a)*ux)+((c+(d-c)*ux)-(a+(b-a)*ux))*uz)*2-1
 def terrain_rotate(x,z,rotation):
     return ((x,z) if rotation==0 else (-z,x) if rotation==1 else (-x,-z) if rotation==2 else (z,-x))
 def sample_height_texture(image,u,v):
@@ -327,22 +374,23 @@ def build_base_height_grid():
             for dz in offsets:
                 for dx in offsets:
                     sx=max(-12.0,min(12.0,x+dx));sz=max(-12.0,min(12.0,z+dz))
-                    warp=(terrain_noise(sx/7,sz/7,meadow_seed+413),terrain_noise(sx/7,sz/7,meadow_seed+827))
-                    meso=terrain_noise(sx/.85,sz/.85,meadow_seed+571)
+                    warp=(seeded_gradient_noise(sx/7.0,sz/7.0,meadow_seed+413),
+                          seeded_gradient_noise(sx/7.0,sz/7.0,meadow_seed+827))
+                    meso=seeded_gradient_noise(sx/0.85,sz/0.85,meadow_seed+571)
+                    verge=seeded_gradient_noise(sx/2.3,sz/2.3,meadow_seed+601)
                     worn_distance=meadow_worn_ground_distance(sx,sz)
-                    edge=warp[0]*.12+warp[1]*.07+meso*.09
-                    path=max(meadow_pressed(sx,sz)*meadow_blend(sx,sz),
-                             (1-smoothstep(.95,1.92,worn_distance+edge))*.82)
-                    road=1-smoothstep(.95,1.92,worn_distance)
+                    edge=warp[0]*0.42+verge*0.30+meso*0.14
+                    worn=1.0-smoothstep(0.95,1.92,worn_distance+edge)
+                    path=max(meadow_pressed(sx,sz)*meadow_blend(sx,sz),smoothstep(0.12,0.88,worn))
                     wetness=meadow_wetness(sx,sz)
-                    patch=terrain_noise((sx+warp[0]*2)/16,(sz+warp[1]*2)/16,meadow_seed+9)
-                    bare=.48*smoothstep(.35,.80,patch+meso*.045)
-                    soil_dry=max(0.0,min(1.0,.5+.5*terrain_noise(sx/22,sz/22,meadow_seed+31)))
-                    stones=.25*smoothstep(.55,.85,terrain_noise(sx/9,sz/9,meadow_seed+71))
+                    patch=seeded_gradient_noise((sx+warp[0]*2.0)/16.0,(sz+warp[1]*2.0)/16.0,meadow_seed+9)
+                    bare=0.48*smoothstep(0.35,0.80,patch+meso*0.045)
+                    soil_dry=max(0.0,min(1.0,0.5+0.5*seeded_gradient_noise(sx/22.0,sz/22.0,meadow_seed+31)))
+                    stones=0.25*smoothstep(0.55,0.85,seeded_gradient_noise(sx/9.0,sz/9.0,meadow_seed+71))
                     source_weights=(bare*(1-stones)*(1-soil_dry),1-bare,
                                    bare*(1-stones)*soil_dry,bare*stones)
                     heights=tuple(terrain_layer_height(sx,sz,layer,warp) for layer in range(4))
-                    dryness=road*(1-max(0.0,min(1.0,wetness*1.4)))*.775
+                    dryness=worn*(1-max(0.0,min(1.0,wetness*1.4)))*.775
                     target=(1-dryness,0.0,dryness,0.0)
                     layer_weights=[w+(t-w)*path for w,t in zip(source_weights,target)]
                     biased=[layer_weights[layer]*math.pow(2.0,(heights[layer]-.5)*(2+3*path*(1-path))) for layer in range(4)]

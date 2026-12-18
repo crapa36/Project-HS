@@ -1253,14 +1253,14 @@ struct D3D12Renderer::Impl
         ShadowCasterMap previous_shadow_casters;
         ShadowCasterMap scratch_shadow_casters;
         std::vector<VirtualShadowDrawGroup> scratch_shadow_groups;
-        std::vector<VirtualShadowCaster> scratch_shadow_caster_rows;
+        std::vector<VirtualShadowCaster> scratch_shadow_caster_rows, scratch_removed_static_casters;
         std::vector<VirtualShadowReceiver> scratch_shadow_receivers;
         std::vector<ShadowSurfaceReceiver> scratch_shadow_surface_receivers;
         std::vector<VirtualShadowNativeRead> scratch_shadow_reads;
         std::shared_ptr<StaticShadowCasterBatch> static_shadow_casters;
         std::uint64_t static_shadow_caster_revision{};
         DirectX::XMFLOAT4 shadow_sway{};
-        std::vector<std::uint32_t> swaying_casters, scratch_sway_changes;
+        std::vector<std::uint32_t> swaying_casters, scratch_sway_changes, scratch_geometry_page_slots;
         std::uint64_t shadow_caster_preparation_epoch{};
         std::array<std::uint32_t, kGeometryPageCapacity> previous_geometry_page_versions{};
         std::uint32_t width{}, height{}, render_width{}, render_height{}, last_presented_index{};
@@ -1513,6 +1513,8 @@ struct D3D12Renderer::Impl
         ViewExtent output_extent, HdrPostCandidate &) const;
     [[nodiscard]] Result PrepareScreenOverlay(const RendererConfig &, ViewExtent,
         ScreenOverlayCandidate &) const;
+    [[nodiscard]] bool VirtualShadowsEnabled(const RendererConfig &) const;
+    [[nodiscard]] std::uint32_t CsmShadowAtlasExtent(const RendererConfig &) const;
     [[nodiscard]] Result PrepareVirtualShadows(const OwnedView &, const RendererConfig &, ViewExtent, VirtualShadowCandidate &) const;
     [[nodiscard]] Result PrepareLocalShadows(const OwnedView &, const RendererConfig &, LocalShadowCandidate &) const;
     [[nodiscard]] Result PrepareLocalProbes(const RendererConfig &, LocalProbeRuntimeCandidate &) const;

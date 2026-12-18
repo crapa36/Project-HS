@@ -2162,7 +2162,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             .surfaces = shadow_surfaces, .instances = static_instances, .leaf_refs = static_leaf_refs,
             .hlod_instances = hlod_static_instances,
             .hlod_proxies = hlod_static_instances.empty() ? nullptr : &impl_->hlod_runtime->scene->Value().proxies};
-        std::vector<VirtualShadowCaster> removed_static_casters;
+        auto &removed_static_casters = owned_view.scratch_removed_static_casters;
+        removed_static_casters.clear();
         // Static groups form a stable prefix; fluctuating enemy families cannot renumber them.
         if(static_warm)
         {
@@ -2758,7 +2759,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             [](const auto &stream) { return stream.upload_pending; })),
         translucency_diagnostics_sources,
         impl_->terrain_static_pages_current ? impl_->terrain_plane_needed : std::bitset<kTerrainPagePlaneCapacity>{}};
-    std::vector<std::uint32_t> geometry_page_slots;
+    auto &geometry_page_slots = owned_view.scratch_geometry_page_slots;
+    geometry_page_slots.clear();
     std::array<bool, kClusterGeometryPageBegin> geometry_page_seen{};
     for (const auto &record : frame.geometry_draw_records_cpu)
     {
@@ -3252,7 +3254,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         feedback_layout, restored_graph, feedback_requests);
     if (!clear_feedback) return clear_feedback;
     ResourceVersion terrain_section_version;
-    std::vector<const TextureStreamingGraphBinding *> material_texture_bindings, terrain_texture_bindings;
+    std::pmr::vector<const TextureStreamingGraphBinding *> material_texture_bindings{&graph_resource_arena},
+        terrain_texture_bindings{&graph_resource_arena};
     material_texture_bindings.reserve(texture_bindings.size());
     terrain_texture_bindings.reserve(impl_->terrain_plane_stream_ids.size());
     std::pmr::vector<std::uint8_t> texture_sampling_domains(texture_bindings.size(), 0, &graph_resource_arena);
@@ -3376,7 +3379,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     const auto geometry_records = imports.Buffer(frame.geometry_draw_records, Access::CopyDest,
                                                 "GeometryDrawRecords");
-    std::vector<GeometryPageGraph> geometry_pages;
+    std::pmr::vector<GeometryPageGraph> geometry_pages{&graph_resource_arena};
     geometry_pages.reserve(geometry_page_slots.size());
     for (const auto page_slot : geometry_page_slots)
     {
