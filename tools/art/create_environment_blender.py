@@ -79,9 +79,9 @@ class Builder:
         # Cap terminal branches; hidden embedded branch bases need no overlapping caps.
         end=points[-1]
         for j in range(sides):self.face([rings[-1][j],rings[-1][j+1],end],[uv(j,-1),uv(j+1,-1),uv(j+.5,-2)],page)
-    def card(self,center,right,up,width,height,entry):
+    def card(self,center,right,up,width,height,entry,flip_u=False):
         corners=((0,0),(1,0),(1,1),(0,1))
-        self.face([center+right*((u-.5)*width)+up*(v*height) for u,v in corners],[(u,1-v) for u,v in corners],entry)
+        self.face([center+right*((u-.5)*width)+up*(v*height) for u,v in corners],[((1-u if flip_u else u),1-v) for u,v in corners],entry)
     def object(self,name,mats,smooth=True,closed=True):
         order=sorted(range(len(self.f)),key=self.mat.__getitem__)
         self.f,self.uv,self.mat=([column[i] for i in order] for column in (self.f,self.uv,self.mat))
@@ -209,7 +209,12 @@ def build_tree(variant,level=0):
             right=hang.cross(facing).normalized();up=facing.cross(right).normalized()
             h=leaf_rng.uniform(.14,.22)*enlarge
             spray+=1
-            if ((spray*2654435761)&0xffff)/65536<keep:leaf.card(at-up*.5*h,right,up,h*r[3]/r[4],h,entry)
+            if ((spray*2654435761)&0xffff)/65536<keep:
+                flip_u=bool(((spray*2654435761)>>16)&1)
+                roll=((((spray*2246822519)&0xffff)/65535.0)-.5)*.55
+                cr,sr=math.cos(roll),math.sin(roll)
+                r_rot=right*cr+up*sr;u_rot=up*cr-right*sr
+                leaf.card(at-u_rot*.5*h,r_rot,u_rot,h*r[3]/r[4],h,entry,flip_u=flip_u)
     suffix=f'_lod{level}' if level else ''
     a=wood.object(f'trunk_{variant}{suffix}',[BARK]);b=leaf.object(f'leaf_{variant}{suffix}',LEAVES,closed=False)
     if variant==2:birch.object(f'birch_field{suffix}',[BARK,BARK]).location=(18,0,0)

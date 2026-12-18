@@ -520,7 +520,7 @@ HsMaterialTerrainResult EnvTerrain(
         }
         HsMaterialTerrainResult n=TerrainLayer(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,layer_dx,layer_dy,layer,basisX,basisY,basisZ,cell_weights,layer_lod,direction,distanceToEye,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,layer_gaussian,layer_surface,layer_normal,layer_detail,layer_height);
         const float h_phys=lerp(n.height,n.height*(TerrainHeightScale(layer)/TerrainPageDepthRange),0.35);
-        float weight=w[layer]*exp2((h_phys-0.5)*(6.0+11.0*shoulder));
+        float weight=w[layer]*exp2((h_phys+0.05*meso-0.5)*(6.0+6.5*shoulder));
         n.roughness=saturate(n.roughness+macro*0.04);
         if(layer==1u)
         {

@@ -86,8 +86,8 @@ AI-only state, invariants, non-obvious couplings, and negative results. Module m
 - **L-01**: Probe interpolation bleeds across thin walls; needs conservative geometry/material coverage before stencil change.
 - **Mesh Shader / Focus hitch**: Forced mesh-shader frontend triggers `DEVICE_HUNG` after 2 frames (`leaf_` LOD error may share grass two-sided error); focus transition causes ~45–70 ms hitch 3 frames after foreground.
 - **SDK / Build matrix / PlayerState**: Main resize recreates `SdkPresentation`; HDR/SDK failure boundary unverified; `HS_WITH_FSR`/`HS_WITH_STREAMLINE` single-viewport reduction uncompiled against SDKs; A23/D21 build-matrix reduction pending; write-only hashed `PlayerState` fields pending user decision (alters determinism oracle); one unlogged `--gpu-validation` 300-tick exit 1 (3 reruns passed, deferred).
-- **Visual gaps vs target**: (1) target tree dappled shade excluded by user; (2) close-up leaf card repetition, faint scale-like stripes on close road verges, narrow wheel-rut water slivers for rings.
+- **Visual gaps vs target**: Target tree dappled shade remains excluded by user (`leaf_` cards, road verges, wheel-rut puddles, sacks, and `grass_3` petals resolved).
 
 ## Next
 - Hold `hs perf` work (`--single-queue` A/B & flag removal, `BloomPS`→`ToneMapPS`, shared HZB/SSR depth read) while external game (`MapleStory`) is active.
-- Proceed through non-perf technical issues: A15 (`ground_detail`/`bark` mip parity), Mesh Shader `DEVICE_HUNG` root-cause, L-01 probe thin-wall leakage, T-01/T-02 terrain route decision, remaining visual refinements, SDK swap-chain resize without presentation recreate, and `PlayerState` write-only cleanup (oracle decision).
+- Proceed through non-perf technical issues: A15 (`ground_detail`/`bark` mip parity), Mesh Shader `DEVICE_HUNG` root-cause, L-01 probe thin-wall leakage, T-01/T-02 terrain route decision, SDK swap-chain resize without presentation recreate, and `PlayerState` write-only cleanup (oracle decision).

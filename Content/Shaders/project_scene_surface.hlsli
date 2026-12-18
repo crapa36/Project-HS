@@ -551,10 +551,13 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                 }
                 if (input.Mesh == HS_MESH_TREE_CANOPY)
                 {
-                    const float cluster = HsMacroValueNoise(material_context.actual_world_position.xz * 0.45 +
-                        material_context.actual_world_position.y * 0.35);
+                    const float3 p = material_context.actual_world_position;
+                    const float2 tree_off = float2(input.EnvironmentSeed & 63u, (input.EnvironmentSeed >> 6u) & 63u) * 0.37;
+                    const float cluster = HsMacroValueNoise(p.xz * 0.45 + p.y * 0.35);
+                    const float twig = HsMacroValueNoise(p.xz * 2.15 + p.y * 1.65 + tree_off);
                     m.color *= lerp(float3(0.91, 0.94, 0.99), float3(1.08, 1.05, 0.94), saturate(cluster * 0.5 + 0.5));
-                    m.roughness = saturate(m.roughness + cluster * 0.05);
+                    m.color *= lerp(float3(0.92, 0.96, 0.90), float3(1.09, 1.04, 0.92), saturate(twig * 0.5 + 0.5));
+                    m.roughness = saturate(m.roughness + cluster * 0.05 + twig * 0.04);
                 }
                 if (input.Mesh == HS_MESH_GROUND_DETAIL)
                 {
