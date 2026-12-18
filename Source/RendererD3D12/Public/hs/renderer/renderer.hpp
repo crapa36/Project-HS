@@ -348,7 +348,7 @@ struct RendererConfig
     ParticleSpriteBinding fire_area_sprite{};
     BarrierMode barrier_mode{BarrierMode::Automatic};
     GeometryFrontend geometry_frontend{GeometryFrontend::Automatic};
-    SurfaceFrontend surface_frontend{SurfaceFrontend::CompactDeferred};
+    SurfaceFrontend surface_frontend{SurfaceFrontend::VisibilityBuffer};
     std::filesystem::path artifact_directory;
     // Pipeline cache lifetime is separate from diagnostics.
     std::filesystem::path pipeline_cache_directory;

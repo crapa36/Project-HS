@@ -1502,7 +1502,10 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         texture.prepared_package = {}; texture.bytes.Reset();
     };
     // Resolve no-payload shrink/fallback transitions globally before admitting
-    // any new texture payload reads in this pump.
+    // any new texture payload reads in this pump. Pace reserved shrink dispatches
+    // so WDDM focus-transition budget shifts spread across frames without hitching.
+    std::uint32_t prepared_shrinks{};
+    const std::uint32_t max_shrinks_per_pump = global_pressure ? 8u : 4u;
     for (auto &texture : impl_->textures)
     {
         if (texture.registration.pinned || texture.pending) continue;
@@ -1544,7 +1547,8 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 texture.software_transaction = false; texture.transaction_subresources.clear(); texture.transaction_next = 0;
             }
         }
-        if (texture.reserved_published && coarsening && !texture.request)
+        if (texture.reserved_published && coarsening && !texture.request &&
+            prepared_shrinks < max_shrinks_per_pump)
         {
             texture.request_target_mip = texture.desired_mip;
             texture.request_reserved = !!texture.reserved;
@@ -1555,12 +1559,15 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             texture.prepared_package = {};
             texture.prepared_package.description = texture.registration.description;
             if (auto result = impl_->Prepare(texture, texture.request_target_mip, residency, streaming); !result) return result;
+            ++prepared_shrinks;
         }
     }
     // Pace reads and upload preparation by one quantum per pump. One 4K BC7 mip
     // fits it; a larger indivisible transfer may always go first.
     constexpr std::uint64_t transfer_quantum = 16ull * 1024 * 1024;
+    constexpr std::uint32_t kMaxReservedUploadsPerPump = 6u;
     std::uint64_t prepared_upload_bytes{};
+    std::uint32_t prepared_reserved_uploads{};
     // Advance every already-admitted request and retry retained Prepared owners
     // before allowing any new payload I/O to consume host budget.
     for (auto &texture : impl_->textures)
@@ -1667,7 +1674,10 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         }
         if (prepared_upload_bytes && prepared_upload_bytes + texture.bytes.size() > transfer_quantum)
             continue;
+        if (texture.request_reserved && prepared_reserved_uploads >= kMaxReservedUploadsPerPump)
+            continue;
         prepared_upload_bytes += texture.bytes.size();
+        if (texture.request_reserved) ++prepared_reserved_uploads;
         if (auto result = impl_->Prepare(texture, texture.request_target_mip, residency, streaming); !result) return result;
     }
     // Pace optional reads at ingress, before host allocation and later copy preparation.
@@ -1702,6 +1712,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         }
         const bool active = texture.reserved_published || texture.software.resource;
         if (!texture.software_transaction && !texture.request && active && texture.resident_mip == texture.desired_mip) continue;
+        if (!texture.software_transaction && !texture.request && texture.reserved_published && texture.desired_mip > texture.resident_mip) continue;
         if (!texture.software_transaction && !texture.request && !active &&
             (!texture.reserved || !texture.registration.mip_feedback) &&
             texture.first_mip == texture.desired_mip) continue;
@@ -2109,31 +2120,42 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
                 if (!native_queue || std::ranges::any_of(copies->uploads, [](const auto &upload) { return upload.batch->started; }))
                     return Failure("Texture copy/mapping batch submitted twice.");
                 for (const auto &upload : copies->uploads) upload.batch->started = true;
+                std::vector<D3D12_TILED_RESOURCE_COORDINATE> coordinates;
+                std::vector<D3D12_TILE_REGION_SIZE> regions;
+                std::vector<D3D12_TILE_RANGE_FLAGS> range_flags;
+                std::vector<UINT> range_offsets, range_tiles;
+                std::vector<ID3D12Heap *> seen_heaps;
                 for (const auto &upload : copies->uploads)
                 {
                     const auto &batch = upload.batch;
-                    std::vector<D3D12_TILED_RESOURCE_COORDINATE> coordinates;
-                    std::vector<D3D12_TILE_REGION_SIZE> regions;
-                    std::vector<D3D12_TILE_RANGE_FLAGS> range_flags;
-                    std::vector<UINT> range_offsets, range_tiles;
-                    for (const auto &backing : batch->maps)
+                    seen_heaps.clear();
+                    for (std::size_t i = 0; i < batch->maps.size(); ++i)
                     {
-                        if (backing.mappings.empty()) continue;
+                        if (batch->maps[i].mappings.empty()) continue;
+                        ID3D12Heap *heap = batch->maps[i].memory.allocation->GetHeap();
+                        if (std::ranges::find(seen_heaps, heap) != seen_heaps.end()) continue;
+                        seen_heaps.push_back(heap);
                         coordinates.clear(); regions.clear(); range_flags.clear();
                         range_offsets.clear(); range_tiles.clear();
-                        const UINT base = static_cast<UINT>(backing.memory.allocation->GetOffset() /
-                            D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES);
-                        for (const auto &mapping : backing.mappings)
+                        for (std::size_t j = i; j < batch->maps.size(); ++j)
                         {
-                            D3D12_TILE_REGION_SIZE region{}; region.NumTiles = mapping.tiles;
-                            coordinates.push_back(mapping.coordinate); regions.push_back(region);
-                            range_flags.push_back(D3D12_TILE_RANGE_FLAG_NONE);
-                            range_offsets.push_back(base + mapping.heap_tile);
-                            range_tiles.push_back(mapping.tiles);
+                            if (batch->maps[j].mappings.empty() ||
+                                batch->maps[j].memory.allocation->GetHeap() != heap)
+                                continue;
+                            const UINT base = static_cast<UINT>(batch->maps[j].memory.allocation->GetOffset() /
+                                D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES);
+                            for (const auto &mapping : batch->maps[j].mappings)
+                            {
+                                D3D12_TILE_REGION_SIZE region{}; region.NumTiles = mapping.tiles;
+                                coordinates.push_back(mapping.coordinate); regions.push_back(region);
+                                range_flags.push_back(D3D12_TILE_RANGE_FLAG_NONE);
+                                range_offsets.push_back(base + mapping.heap_tile);
+                                range_tiles.push_back(mapping.tiles);
+                            }
                         }
                         native_queue->UpdateTileMappings(batch->resource.Get(),
                             static_cast<UINT>(coordinates.size()), coordinates.data(), regions.data(),
-                            backing.memory.allocation->GetHeap(), static_cast<UINT>(range_flags.size()),
+                            heap, static_cast<UINT>(range_flags.size()),
                             range_flags.data(), range_offsets.data(), range_tiles.data(), D3D12_TILE_MAPPING_FLAG_NONE);
                     }
                     if (!batch->unmaps.empty())
