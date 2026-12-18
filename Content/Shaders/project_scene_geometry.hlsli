@@ -29,6 +29,13 @@ float2 HsSaturateGradient(float2 value, float2 gradient)
                   (value.y > 0.0 && value.y < 1.0) ? gradient.y : 0.0);
 }
 
+static const float HsGroundDetailCellEps = 0.005;
+
+bool HsInGroundDetailCell(float2 local)
+{
+    return all(local >= -HsGroundDetailCellEps) && all(local <= 1.0 + HsGroundDetailCellEps);
+}
+
 HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
                                              HsSceneGradients gradients,
                                              uint materialWord)
@@ -43,9 +50,9 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
         const float2 cell_min = HS_ATLAS_DAISY;
         const float cell_size = HS_ATLAS_CELL;
         const float2 local = (input.Uv - cell_min) / cell_size;
-        if (all(local >= 0.0) && all(local <= 1.0))
+        if (HsInGroundDetailCell(local))
         {
-            ctx.uv = cell_min + frac(local * 2.0) * cell_size;
+            ctx.uv = cell_min + frac(saturate(local) * 2.0) * cell_size;
             ctx.d_uv_dx = gradients.uvDx * 2.0;
             ctx.d_uv_dy = gradients.uvDy * 2.0;
         }
@@ -55,9 +62,9 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
         const float2 cell_min = HS_ATLAS_LEAF_UNDER;
         const float cell_size = HS_ATLAS_CELL;
         const float2 local = (input.Uv - cell_min) / cell_size;
-        if (all(local >= 0.0) && local.x <= 1.0 && local.y < 0.84)
+        if (all(local >= -HsGroundDetailCellEps) && local.x <= 1.0 + HsGroundDetailCellEps && local.y < 0.84)
         {
-            ctx.uv = cell_min + float2(frac(local.x * 2.0), frac(local.y * 3.0 / 0.84) * 0.84) * cell_size;
+            ctx.uv = cell_min + float2(frac(saturate(local.x) * 2.0), frac(max(local.y, 0.0) * 3.0 / 0.84) * 0.84) * cell_size;
             ctx.d_uv_dx = gradients.uvDx * float2(2.0, 3.0);
             ctx.d_uv_dy = gradients.uvDy * float2(2.0, 3.0);
         }

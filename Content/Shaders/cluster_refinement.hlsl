@@ -450,7 +450,7 @@ void PrefixCuts(uint3 dispatch : SV_DispatchThreadID, uint3 group_id : SV_GroupI
                     IndexedCommands.Store4((view * OutputCapacity + thread_index) * 24u, uint4(0u, 0u, 0u, 0u));
                     IndexedCommands.Store2((view * OutputCapacity + thread_index) * 24u + 16u, uint2(0u, 0u));
                 }
-                else MeshCommands.Store4((view * OutputCapacity + thread_index) * 16u, uint4(0u, 0u, 0u, 0u));
+                else MeshCommands.Store4((view * OutputCapacity + thread_index) * 16u, uint4(0u, 0u, 1u, 1u));
             }
         }
         return;

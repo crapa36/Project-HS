@@ -4,9 +4,11 @@
 #include <hs/render_data/terrain_source_constants.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <span>
 #include <vector>
 
 namespace hs
@@ -127,15 +129,16 @@ Result UpdatePreferredTextures(PreferredTextureSet &preferred,
         }
     }
     if (!changed) return Result::Success();
-    std::vector<TextureStreamId> preferred_ids;
+    std::array<TextureStreamId, kEnvironmentMaterialNames.size() * render_data::kMaterialTextureSlots> preferred_ids{};
+    std::size_t preferred_count{};
     for (std::size_t material = 0; material < preferred.materials.size(); ++material)
     {
         if (!preferred.materials[material]) continue;
         for (std::uint32_t slot = 0; slot < render_data::kMaterialTextureSlots; ++slot)
             if (const auto id = material_texture_ids[material * render_data::kMaterialTextureSlots + slot])
-                preferred_ids.push_back(id);
+                preferred_ids[preferred_count++] = id;
     }
-    if (auto updated = textures.SetPreferredWorkingSet(preferred_ids); !updated)
+    if (auto updated = textures.SetPreferredWorkingSet(std::span{preferred_ids.data(), preferred_count}); !updated)
     {
         preferred.initialized = false;
         return updated;

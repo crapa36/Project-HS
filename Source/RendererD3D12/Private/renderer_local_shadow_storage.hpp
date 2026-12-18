@@ -16,6 +16,13 @@ inline Result Failure(ErrorCode code,std::string message)
 struct IndexedCommand{std::uint32_t pass;D3D12_DRAW_INDEXED_ARGUMENTS draw;};
 struct MeshCommand{std::uint32_t pass;D3D12_DISPATCH_MESH_ARGUMENTS draw;};
 static_assert(sizeof(IndexedCommand)==24);static_assert(sizeof(MeshCommand)==16);
+struct ChangedCaster{const VirtualShadowCaster *source{};bool current_static{},previous_static{};};
+struct RankedLight{const LightView *light{};double priority{};};
+struct SelectedLight
+{
+    const LightView *light{};GpuLocalShadowRecord record;UINT old_slot{},slot{};
+    std::array<UINT,2> dirty{};std::size_t draw_end{};
+};
 }
 
 struct LocalShadowStorage
@@ -76,5 +83,14 @@ struct LocalShadowSystem::Impl
         std::vector<std::size_t> changed, dynamic_changed;
         std::vector<std::uint8_t> temporal_opacity_groups;
     } stable;
+    // Persistent per-frame scratch buffers reused across PrepareFrameRecordData calls.
+    std::vector<local_shadow_detail::RankedLight> scratch_ranked;
+    std::vector<local_shadow_detail::ChangedCaster> scratch_changed_static, scratch_changed_dynamic;
+    std::vector<std::size_t> scratch_bucket_counts, scratch_bucket_offsets, scratch_bucket_cursors;
+    std::vector<const VirtualShadowCaster *> scratch_ordered_casters;
+    std::vector<local_shadow_detail::SelectedLight> scratch_selected;
+    std::vector<GpuShadowDrawRecord> scratch_draws;
+    std::vector<std::uint8_t> scratch_used_tiles;
+    std::vector<GpuLocalShadowRecord> scratch_records;
 };
 } // namespace hs

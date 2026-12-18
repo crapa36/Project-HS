@@ -209,7 +209,7 @@ void ClearCS(uint3 dispatch : SV_DispatchThreadID)
         {
             IndexedCommands.Store4((view * Limits.z + id) * 24u, 0u);
             IndexedCommands.Store2((view * Limits.z + id) * 24u + 16u, 0u);
-            MeshCommands.Store4((view * Limits.z + id) * 16u, 0u);
+            MeshCommands.Store4((view * Limits.z + id) * 16u, uint4(0u, 0u, 1u, 1u));
         }
     }
     if (id < Limits.x) PageDemand[id] = 0u;

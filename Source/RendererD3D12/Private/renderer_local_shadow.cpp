@@ -13,9 +13,12 @@ namespace hs
 {
 namespace
 {
+using local_shadow_detail::ChangedCaster;
 using local_shadow_detail::Failure;
 using local_shadow_detail::IndexedCommand;
 using local_shadow_detail::MeshCommand;
+using local_shadow_detail::RankedLight;
+using local_shadow_detail::SelectedLight;
 
 bool Sphere(DirectX::XMFLOAT4 p)
 {return std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(p.w)&&p.w>=0.0f;}
@@ -131,11 +134,6 @@ GpuLocalShadowRecord Record(const LocalShadowStorage &s,const LightView &light)
     }
     record.state.y=1;return record;
 }
-struct ChangedCaster
-{
-    const VirtualShadowCaster *source{};
-    bool current_static{},previous_static{};
-};
 std::array<UINT,2> DirtyFaces(const LocalShadowStorage &s,bool reset_cache,const GpuLocalShadowRecord &record,
     const LocalShadowStorage::CachedLight *cached,const LightView &light,float expanded,
     std::span<const ChangedCaster> changed_static,std::span<const ChangedCaster> changed_dynamic,
@@ -206,7 +204,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     if(in.frame_slot>=s->frames.size()||!s->frames[in.frame_slot].completion.IsSatisfiedBy(in.completed))
         return Failure(ErrorCode::InvalidArgument,"Local shadow completed frame slot is invalid.");
     LocalShadowStatus status;status.enabled=true;status.allocated_bytes=s->allocated;
-    struct Ranked{const LightView *light;double priority;};std::vector<Ranked> ranked;
+    auto &ranked=impl_->scratch_ranked;ranked.clear();
     for(const auto &light:in.lights)
     {
         if(light.type==LightType::Directional||(light.shadow_flags&kLightShadowRequested)==0)continue;
@@ -219,9 +217,12 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
         std::tie(a.light->stable_id,a.light->generation)<std::tie(b.light->stable_id,b.light->generation);});
     const auto group_count=in.draw_groups.size();
     const std::size_t stable_group_count=in.stable_draw_group_count;
-    std::vector<ChangedCaster> changed_static, changed_dynamic;
-    std::vector<std::size_t> bucket_offsets;
-    std::vector<const VirtualShadowCaster *> ordered_casters;
+    auto &changed_static=impl_->scratch_changed_static;changed_static.clear();
+    auto &changed_dynamic=impl_->scratch_changed_dynamic;changed_dynamic.clear();
+    auto &bucket_counts=impl_->scratch_bucket_counts;bucket_counts.clear();
+    auto &bucket_offsets=impl_->scratch_bucket_offsets;bucket_offsets.clear();
+    auto &bucket_cursors=impl_->scratch_bucket_cursors;bucket_cursors.clear();
+    auto &ordered_casters=impl_->scratch_ordered_casters;ordered_casters.clear();
     // Empty light sets still publish empty records and invalidate old owners without reading casters.
     if(!ranked.empty())
     {
@@ -269,7 +270,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
         // Stable buckets are laid out over the stable group prefix; map them onto the live layout.
         const auto live_bucket=[&](std::size_t stable_bucket)
         { return stable_bucket/stable_group_count*group_count+stable_bucket%stable_group_count; };
-        std::vector<std::size_t> bucket_counts(group_count*2);
+        bucket_counts.assign(group_count*2,0);
         for(std::size_t bucket=0;bucket<stable.buckets.size();++bucket) bucket_counts[live_bucket(bucket)]=stable.buckets[bucket].size();
         for(const auto &c:in.casters.dynamic)
         {
@@ -286,10 +287,10 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
                 changed_dynamic.push_back({&c,current_static,previous_static});
             if(c.present) ++bucket_counts[(current_static?0u:1u)*group_count+c.draw_group];
         }
-        bucket_offsets.resize(bucket_counts.size()+1);
+        bucket_offsets.assign(bucket_counts.size()+1,0);
         for(std::size_t bucket=0;bucket<bucket_counts.size();++bucket)
             bucket_offsets[bucket+1]=bucket_offsets[bucket]+bucket_counts[bucket];
-        std::vector<std::size_t> bucket_cursors(bucket_offsets.begin(),bucket_offsets.end()-1);
+        bucket_cursors.assign(bucket_offsets.begin(),bucket_offsets.end()-1);
         ordered_casters.resize(bucket_offsets.back());
         // Stable scatter preserves the legacy caster sequence inside each layer/group.
         for(std::size_t bucket=0;bucket<stable.buckets.size();++bucket)
@@ -317,9 +318,8 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     const bool opacity_changed=!in.opacity_owner||in.opacity_owner!=s->opacity_owner||
         !std::ranges::equal(in.opacity_bindings,s->opacity_bindings);
     const UINT physical_tiles=s->profile.maximum_lights*6;
-    struct Selected{const LightView *light;GpuLocalShadowRecord record;UINT old_slot,slot;std::array<UINT,2> dirty;std::size_t draw_end;};
-    std::vector<Selected> selected;UINT reserved_tiles{};
-    std::vector<GpuShadowDrawRecord> draws;
+    auto &selected=impl_->scratch_selected;selected.clear();UINT reserved_tiles{};
+    auto &draws=impl_->scratch_draws;draws.clear();
     for(const auto &rank:ranked)
     {
         const auto &light=*rank.light;const UINT faces=FaceCount(light);
@@ -344,92 +344,98 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     for(auto &choice:selected)if(choice.slot==UINT_MAX)
         for(UINT slot=0;slot<cache.size();++slot)if(!cache[slot].selected)
         {choice.slot=slot;cache[slot]={};cache[slot].selected=true;break;}
-    std::vector<bool> used_tiles(physical_tiles);
-    for(auto &choice:selected)
-    {
-        data->record_count=std::max(data->record_count,choice.slot+1);
-        auto &c=cache[choice.slot];
-        if(choice.old_slot==UINT_MAX||c.face_count!=choice.record.revision.w)
-        {c.face_count=0;c.face_tiles.fill(UINT_MAX);continue;}
-        for(UINT face=0;face<c.face_count;++face)
-        {
-            const UINT tile=c.face_tiles[face];
-            if(tile>=physical_tiles||used_tiles[tile])
-                return Failure(ErrorCode::InvalidState,"Local shadow cached physical tile ownership is invalid.");
-            used_tiles[tile]=true;
-        }
-    }
-    for(auto &choice:selected)
-    {
-        auto &c=cache[choice.slot];
-        if(c.face_count==0)
-        {
-            UINT tile{};
-            for(UINT face=0;face<choice.record.revision.w;++face)
-            {
-                while(tile<physical_tiles&&used_tiles[tile])++tile;
-                if(tile==physical_tiles)return Failure(ErrorCode::InvalidState,"Local shadow preflight did not reserve the entire face bundle.");
-                c.face_tiles[face]=tile;used_tiles[tile]=true;
-            }
-            c.face_count=choice.record.revision.w;
-        }
-        const UINT tile_extent=s->profile.face_resolution+2*kLocalShadowGuard;
-        for(UINT face=0;face<c.face_count;++face)
-        {
-            const UINT tile=c.face_tiles[face];
-            choice.record.atlas_tiles[face]={float((tile%s->columns)*tile_extent),float((tile/s->columns)*tile_extent),
-                float(s->profile.face_resolution),float(kLocalShadowGuard)};
-        }
-    }
-    std::vector<GpuLocalShadowRecord> records(data->record_count);
+    auto &used_tiles=impl_->scratch_used_tiles;
+    auto &records=impl_->scratch_records;
+    records.clear();
     UINT indexed_count{},mesh_count{};
-    data->light_records.reserve(selected.size());
-    std::size_t next_draw{};
-    for(const auto &choice:selected)
+    if(!selected.empty())
     {
-        const auto slot=choice.slot;const auto &light=*choice.light;auto &cached=cache[slot];
-        data->light_records.push_back({light.stable_id,light.revision,light.generation,slot,light.type});
-        auto record=choice.record;const auto dirty=choice.dirty;
-        const UINT all=(1u<<record.revision.w)-1;
-        while(next_draw<choice.draw_end)
+        used_tiles.assign(physical_tiles,0);
+        for(auto &choice:selected)
         {
-            const auto begin=next_draw;
-            const auto &first=draws[begin];
-            const auto &group=in.draw_groups[first.draw_group];
-            const bool mesh_group=group.frontend==VirtualShadowFrontend::Mesh;
-            const auto argument_offset=mesh_group?UINT64(mesh_count)*sizeof(MeshCommand):UINT64(indexed_count)*sizeof(IndexedCommand);
-            do
+            data->record_count=std::max(data->record_count,choice.slot+1);
+            auto &c=cache[choice.slot];
+            if(choice.old_slot==UINT_MAX||c.face_count!=choice.record.revision.w)
+            {c.face_count=0;c.face_tiles.fill(UINT_MAX);continue;}
+            for(UINT face=0;face<c.face_count;++face)
             {
-                draws[next_draw].page_entry=slot;
-                if(mesh_group)
-                {
-                    const MeshCommand command{kLocalShadowPassBit|static_cast<UINT>(next_draw),{group.meshlet_count,1,1}};
-                    std::memcpy(frame.mapped+s->mesh_offset+mesh_count*sizeof(command),&command,sizeof(command));
-                    ++mesh_count;
-                }
-                ++next_draw;
-            } while(next_draw<choice.draw_end && draws[next_draw].draw_group==first.draw_group &&
-                draws[next_draw].layer==first.layer && draws[next_draw].view==first.view);
-            const auto count=static_cast<UINT>(next_draw-begin);
-            if(!mesh_group)
-            {
-                const IndexedCommand command{kLocalShadowPassBit|static_cast<UINT>(begin),
-                    {group.index_count,count,group.first_index,group.base_vertex,0}};
-                std::memcpy(frame.mapped+s->indexed_offset+argument_offset,&command,sizeof(command));
-                ++indexed_count;
+                const UINT tile=c.face_tiles[face];
+                if(tile>=physical_tiles||used_tiles[tile])
+                    return Failure(ErrorCode::InvalidState,"Local shadow cached physical tile ownership is invalid.");
+                used_tiles[tile]=1;
             }
-            frame.batches[first.layer].push_back({group,first.draw_group,mesh_group?count:1u,argument_offset});
         }
-        cached.light=light;cached.occupied=true;
-        for(UINT face=0;face<record.revision.w;++face)
+        for(auto &choice:selected)
         {
-            const auto tile=record.atlas_tiles[face];const D3D12_RECT rect{LONG(tile.x),LONG(tile.y),
-                LONG(tile.x+tile.z+2*tile.w),LONG(tile.y+tile.z+2*tile.w)};
-            for(UINT layer=0;layer<2;++layer)
-                if(dirty[layer]&(1u<<face))frame.clears[layer].push_back(rect);
+            auto &c=cache[choice.slot];
+            if(c.face_count==0)
+            {
+                UINT tile{};
+                for(UINT face=0;face<choice.record.revision.w;++face)
+                {
+                    while(tile<physical_tiles&&used_tiles[tile])++tile;
+                    if(tile==physical_tiles)return Failure(ErrorCode::InvalidState,"Local shadow preflight did not reserve the entire face bundle.");
+                    c.face_tiles[face]=tile;used_tiles[tile]=1;
+                }
+                c.face_count=choice.record.revision.w;
+            }
+            const UINT tile_extent=s->profile.face_resolution+2*kLocalShadowGuard;
+            for(UINT face=0;face<c.face_count;++face)
+            {
+                const UINT tile=c.face_tiles[face];
+                choice.record.atlas_tiles[face]={float((tile%s->columns)*tile_extent),float((tile/s->columns)*tile_extent),
+                    float(s->profile.face_resolution),float(kLocalShadowGuard)};
+            }
         }
-        cached.valid_faces=all;record.state.x=all;++status.selected_lights;
-        records[slot]=record;
+        records.assign(data->record_count,GpuLocalShadowRecord{});
+        data->light_records.reserve(selected.size());
+        std::size_t next_draw{};
+        for(const auto &choice:selected)
+        {
+            const auto slot=choice.slot;const auto &light=*choice.light;auto &cached=cache[slot];
+            data->light_records.push_back({light.stable_id,light.revision,light.generation,slot,light.type});
+            auto record=choice.record;const auto dirty=choice.dirty;
+            const UINT all=(1u<<record.revision.w)-1;
+            while(next_draw<choice.draw_end)
+            {
+                const auto begin=next_draw;
+                const auto &first=draws[begin];
+                const auto &group=in.draw_groups[first.draw_group];
+                const bool mesh_group=group.frontend==VirtualShadowFrontend::Mesh;
+                const auto argument_offset=mesh_group?UINT64(mesh_count)*sizeof(MeshCommand):UINT64(indexed_count)*sizeof(IndexedCommand);
+                do
+                {
+                    draws[next_draw].page_entry=slot;
+                    if(mesh_group)
+                    {
+                        const MeshCommand command{kLocalShadowPassBit|static_cast<UINT>(next_draw),{group.meshlet_count,1,1}};
+                        std::memcpy(frame.mapped+s->mesh_offset+mesh_count*sizeof(command),&command,sizeof(command));
+                        ++mesh_count;
+                    }
+                    ++next_draw;
+                } while(next_draw<choice.draw_end && draws[next_draw].draw_group==first.draw_group &&
+                    draws[next_draw].layer==first.layer && draws[next_draw].view==first.view);
+                const auto count=static_cast<UINT>(next_draw-begin);
+                if(!mesh_group)
+                {
+                    const IndexedCommand command{kLocalShadowPassBit|static_cast<UINT>(begin),
+                        {group.index_count,count,group.first_index,group.base_vertex,0}};
+                    std::memcpy(frame.mapped+s->indexed_offset+argument_offset,&command,sizeof(command));
+                    ++indexed_count;
+                }
+                frame.batches[first.layer].push_back({group,first.draw_group,mesh_group?count:1u,argument_offset});
+            }
+            cached.light=light;cached.occupied=true;
+            for(UINT face=0;face<record.revision.w;++face)
+            {
+                const auto tile=record.atlas_tiles[face];const D3D12_RECT rect{LONG(tile.x),LONG(tile.y),
+                    LONG(tile.x+tile.z+2*tile.w),LONG(tile.y+tile.z+2*tile.w)};
+                for(UINT layer=0;layer<2;++layer)
+                    if(dirty[layer]&(1u<<face))frame.clears[layer].push_back(rect);
+            }
+            cached.valid_faces=all;record.state.x=all;++status.selected_lights;
+            records[slot]=record;
+        }
     }
     for(auto &c:cache)if(!c.selected){c.valid_faces=0;c.face_count=0;c.face_tiles.fill(UINT_MAX);} // No stale cache or tile ownership after an unobserved frame.
     if(status.unsupported_lights)status.reason="Requested local raster shadow input has unsupported type or invalid authored emitter geometry.";

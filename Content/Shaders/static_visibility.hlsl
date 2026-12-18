@@ -34,7 +34,7 @@ RWByteAddressBuffer ChunkCounts : register(u3, space3);
 void ClearEmptyGeometryArguments(VisibilityRange range, uint bucket, uint view)
 {
     const uint offset = (view * range.ArgumentStride + bucket) * 24u;
-    Draws.Store4(offset, uint4(0u, 0u, 0u, 0u));
+    Draws.Store4(offset, (range.Flags & HsVisibilityMeshEligible) != 0u ? uint4(0u, 0u, 1u, 1u) : uint4(0u, 0u, 0u, 0u));
     Draws.Store2(offset + 16u, uint2(0u, 0u));
     if ((range.Flags & HsVisibilityStaticSource) != 0u && view == 0u)
     {
@@ -657,7 +657,7 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
         if (thread_id == 0u)
         {
             const uint offset = group_id.x * 24u;
-            Draws.Store4(offset, uint4(0u, 0u, 0u, 0u));
+            Draws.Store4(offset, (range.Flags & HsVisibilityMeshEligible) != 0u ? uint4(0u, 0u, 1u, 1u) : uint4(0u, 0u, 0u, 0u));
             Draws.Store2(offset + 16u, uint2(0u, 0u));
         }
         return;

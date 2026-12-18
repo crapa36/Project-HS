@@ -515,6 +515,7 @@ Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, Shad
     // Unique current keys matching every previous key prove that no caster was removed.
     if (inputs.new_session || matched_previous == inputs.previous.size()) return Result::Success();
     std::vector<const ShadowCasterMap::value_type *> removed;
+    removed.reserve(inputs.previous.size() - matched_previous);
     for (const auto &entry : inputs.previous)
         if (!outputs.current.contains(entry.first)) removed.push_back(&entry);
     // Keep the former ordered-map order when removed casters invalidate cached pages.

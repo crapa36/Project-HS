@@ -566,13 +566,13 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     const float2 plank_local = (input.Uv - HS_ATLAS_FENCE_WOOD) / cell;
                     const bool log_bark = (input.AnimationClip == HS_GROUND_DETAIL_STUMP_ROOTS || input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG ||
                         input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH || input.AnimationClip == HS_GROUND_DETAIL_LOG_ROTTEN) &&
-                        all(bark_local >= 0.0) && all(bark_local <= 1.0);
-                    const bool plank = all(plank_local >= 0.0) && all(plank_local <= 1.0);
+                        HsInGroundDetailCell(bark_local);
+                    const bool plank = HsInGroundDetailCell(plank_local);
                     const float2 hoop_local = (input.Uv - HS_ATLAS_LICHEN_BARK) / cell;
-                    if ((input.AnimationClip == HS_GROUND_DETAIL_BARREL_INTACT || input.AnimationClip == HS_GROUND_DETAIL_BARREL_BROKEN) && all(hoop_local >= 0.0) && all(hoop_local <= 1.0))
+                    if ((input.AnimationClip == HS_GROUND_DETAIL_BARREL_INTACT || input.AnimationClip == HS_GROUND_DETAIL_BARREL_BROKEN) && HsInGroundDetailCell(hoop_local))
                     {
                         // Barrel hoops: dark forged iron under patchy rust.
-                        const float rust = smoothstep(-0.35, 0.55, HsMacroValueNoise(hoop_local * 70.0) * 0.6 + HsMacroValueNoise(hoop_local * 260.0) * 0.4);
+                        const float rust = smoothstep(-0.35, 0.55, HsMacroValueNoise(saturate(hoop_local) * 70.0) * 0.6 + HsMacroValueNoise(saturate(hoop_local) * 260.0) * 0.4);
                         m.color = lerp(float3(0.115, 0.110, 0.105), float3(0.085, 0.040, 0.020), rust);
                         m.roughness = lerp(0.42, 0.86, rust);
                         surface.metallic = 1.0 - rust;
@@ -580,12 +580,12 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         m.ao = 1.0;
                     }
                     const float2 cut_local = (input.Uv - HS_ATLAS_FENCE_END) / cell;
-                    if (all(cut_local >= 0.0) && all(cut_local <= 1.0))
+                    if (HsInGroundDetailCell(cut_local))
                     {
                         if (input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG)
                         {
                             // Weathered end grain: growth rings, a dark heart and radial checks.
-                            const float2 c = (cut_local - 0.5) * 0.64;
+                            const float2 c = (saturate(cut_local) - 0.5) * 0.64;
                             const float r = length(c);
                             const float angle = atan2(c.y, c.x);
                             const float ring = frac((r + 0.004 * HsMacroValueNoise(c * 40.0)) * 130.0);
@@ -643,16 +643,17 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     m.color = lerp(m.color, dot(m.color, float3(0.2126, 0.7152, 0.0722)).xxx, 0.45) * float3(0.50, 0.44, 0.37) *
                         lerp(0.5, 1.0, smoothstep(-0.7, 0.35, material_context.shading_normal.y));
                     const float2 sack_local = (input.Uv - HS_ATLAS_DAISY) / HS_ATLAS_CELL;
-                    if (all(sack_local >= 0.0) && all(sack_local <= 1.0))
+                    if (HsInGroundDetailCell(sack_local))
                     {
+                        const float2 sack_uv = saturate(sack_local);
                         const float3 world_pos = material_context.actual_world_position;
                         const float eps = 0.004;
-                        const float h0 = HsSackBurlapHeight(sack_local, world_pos);
-                        const float hx = HsSackBurlapHeight(sack_local + float2(eps, 0.0), world_pos);
-                        const float hy = HsSackBurlapHeight(sack_local + float2(0.0, eps), world_pos);
+                        const float h0 = HsSackBurlapHeight(sack_uv, world_pos);
+                        const float hx = HsSackBurlapHeight(sack_uv + float2(eps, 0.0), world_pos);
+                        const float hy = HsSackBurlapHeight(sack_uv + float2(0.0, eps), world_pos);
                         const float2 dh = float2(hx - h0, hy - h0) / eps;
                         const float crease = saturate(0.5 - 0.5 * h0);
-                        const float weave_var = HsMacroValueNoise(sack_local * 28.0);
+                        const float weave_var = HsMacroValueNoise(sack_uv * 28.0);
                         const float belly_wear = smoothstep(0.15, -0.45, material_context.shading_normal.y) *
                             saturate(0.55 + 0.45 * HsMacroValueNoise(world_pos.xz * 5.0));
                         m.color *= lerp(0.82, 1.12, saturate(0.5 + 0.5 * h0)) * (1.0 + 0.08 * weave_var);
