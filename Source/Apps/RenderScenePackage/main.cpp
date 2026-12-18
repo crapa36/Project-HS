@@ -85,7 +85,7 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
         "game-data/arena-layout", "game-data/arena-layout");
     const auto arena = hs::content::DecodeArenaLayoutPayload(arena_bytes);
     const auto layout = hs::BuildEnvironmentLayout(arena.half_extent, arena.boundary,
-        std::span(arena.obstacles).first(arena.obstacle_count), 0);
+        std::span(arena.obstacles).first(arena.obstacle_count), arena.props, 0);
     std::vector<hs::geometry_content::SceneHlodCookMember> members;
     for (const auto &member : layout.eligible_static_members)
         members.push_back({layout.instances.at(member.instance_index), member.object_id});

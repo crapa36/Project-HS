@@ -16,7 +16,7 @@ namespace hs
 
 std::uint64_t PresentationCatalogSchemaHash() noexcept
 {
-    return Fnv1a64("project_hs_presentation_catalog_wire_v3");
+    return Fnv1a64("project_hs_presentation_catalog_wire_v4");
 }
 
 std::vector<std::byte> CanonicalPresentationCatalogBytes(const PresentationCatalog &catalog)
@@ -32,6 +32,11 @@ std::vector<std::byte> CanonicalPresentationCatalogBytes(const PresentationCatal
     bytes.Sequence(catalog.relic_rules, [](CanonicalBytes &output, const auto &rule) {
         const auto end = std::ranges::find(rule, '\0');
         output.String(std::string_view(rule.data(), static_cast<std::size_t>(end - rule.begin())));
+    });
+    const auto &props = catalog.environment_props;
+    bytes.Sequence(props.mesh_scale, [](CanonicalBytes &output, float scale) { output.Scalar(scale); });
+    bytes.Sequence(props.placements, [](CanonicalBytes &output, const EnvironmentProp &prop) {
+        output.Fields(prop.position.x, prop.position.y, prop.yaw, prop.variant, prop.size);
     });
     return std::move(bytes).Take();
 }
@@ -69,8 +74,23 @@ Result DecodePresentationCatalog(std::span<const std::byte> bytes, PresentationC
         };
         strings(decoded.relic_names);
         strings(decoded.relic_rules);
+        auto &props = decoded.environment_props;
+        if (in.Count() != props.mesh_scale.size()) throw std::runtime_error("Presentation mesh scale count mismatch.");
+        for (auto &scale : props.mesh_scale)
+        {
+            scale = in.Scalar<float>();
+            if (!std::isfinite(scale) || scale <= 0.0f) throw std::runtime_error("Invalid prop mesh scale.");
+        }
+        props.placements.resize(in.Count(20));
+        for (auto &prop : props.placements)
+        {
+            in.Fields(prop.position.x, prop.position.y, prop.yaw, prop.variant, prop.size);
+            if (!std::isfinite(prop.position.x) || !std::isfinite(prop.position.y) || !std::isfinite(prop.yaw) ||
+                !std::isfinite(prop.size) || prop.size <= 0.0f || prop.variant >= kGroundDetailVariantCount)
+                throw std::runtime_error("Invalid environment prop.");
+        }
         in.Finish();
-        catalog = decoded;
+        catalog = std::move(decoded);
         return Result::Success();
     }
     catch (const std::runtime_error &error)

@@ -376,9 +376,9 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             room_scene->content_generation_id = deployment_id;
             launch_environment = std::move(room_scene);
         }
-        else launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, deployment_id));
+        else launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, presentation_catalog.environment_props, deployment_id));
 #else
-        launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, deployment_id));
+        launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, presentation_catalog.environment_props, deployment_id));
 #endif
         auto ground = std::make_shared<MeadowGroundQuery>();
         if (auto prepared = ground->Prepare(launch_environment->instances); !prepared)

@@ -2,6 +2,7 @@
 
 #include <hs/game_domain/arena_boundary.hpp>
 #include <hs/game_domain/arena_obstacle.hpp>
+#include <hs/presentation/presentation_catalog.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -20,7 +21,7 @@
 namespace hs::content
 {
 
-inline constexpr std::uint32_t kArenaLayoutPayloadAbi = 1;
+inline constexpr std::uint32_t kArenaLayoutPayloadAbi = 2;
 
 struct ArenaLayoutPayload
 {
@@ -28,6 +29,7 @@ struct ArenaLayoutPayload
     ArenaBoundary boundary{};
     std::array<ArenaObstacle2D, kArenaObstacleMaxCount> obstacles{};
     std::uint8_t obstacle_count{};
+    EnvironmentProps props;
 };
 
 namespace arena_layout_detail
@@ -86,8 +88,9 @@ inline Json Parse(std::string_view bytes)
 
 inline void ExactKeys(const Json &value)
 {
-    Require(value.is_object() && value.size() == 4, "invalid payload keys");
-    for (const auto key : {"abi", "half_extent_bits", "boundary_bits", "obstacles_bits"})
+    Require(value.is_object() && value.size() == 6, "invalid payload keys");
+    for (const auto key : {"abi", "half_extent_bits", "boundary_bits", "obstacles_bits",
+                           "prop_mesh_scale_bits", "props_bits"})
         Require(value.contains(key), "missing payload key");
 }
 
@@ -142,11 +145,22 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
              FloatBits(obstacle.center.y, "obstacle y must be finite"),
              FloatBits(obstacle.radius, "obstacle radius must be finite")}));
     }
+    Json mesh_scale = Json::array();
+    for (const auto scale : payload.props.mesh_scale)
+        mesh_scale.push_back(FloatBits(scale, "prop mesh scale must be finite"));
+    Json props = Json::array();
+    for (const auto &prop : payload.props.placements)
+        props.push_back(Json::array({prop.variant, FloatBits(prop.position.x, "prop x must be finite"),
+                                     FloatBits(prop.position.y, "prop y must be finite"),
+                                     FloatBits(prop.yaw, "prop yaw must be finite"),
+                                     FloatBits(prop.size, "prop size must be finite")}));
 
     return Json{{"abi", kArenaLayoutPayloadAbi},
                 {"half_extent_bits", FloatBits(payload.half_extent, "half extent must be finite")},
                 {"boundary_bits", std::move(boundary)},
-                {"obstacles_bits", std::move(obstacles)}}
+                {"obstacles_bits", std::move(obstacles)},
+                {"prop_mesh_scale_bits", std::move(mesh_scale)},
+                {"props_bits", std::move(props)}}
         .dump();
 }
 
@@ -203,6 +217,28 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
             Unsigned(entry.at(3), "obstacle radius bits must be a bounded unsigned integer"),
             "obstacle radius must be finite");
         Require(obstacle.radius > 0.0f, "obstacle radius must be positive");
+    }
+
+    const auto &mesh_scale = root.at("prop_mesh_scale_bits");
+    Require(mesh_scale.is_array() && mesh_scale.size() == payload.props.mesh_scale.size(),
+            "prop mesh scale must cover every GroundDetail variant");
+    for (std::size_t i = 0; i < mesh_scale.size(); ++i)
+        payload.props.mesh_scale[i] = DecodeFloat(
+            Unsigned(mesh_scale.at(i), "prop mesh scale bits must be a bounded unsigned integer"),
+            "prop mesh scale must be finite");
+    const auto &props = root.at("props_bits");
+    Require(props.is_array(), "props must be an array");
+    for (const auto &entry : props)
+    {
+        Require(entry.is_array() && entry.size() == 5,
+                "prop must have variant, position x/z, yaw, and size bit values");
+        const auto variant = Unsigned(entry.at(0), "prop variant must be a bounded unsigned integer");
+        Require(variant < kGroundDetailVariantCount, "prop variant is not a GroundDetail variant");
+        const auto value = [&](std::size_t index) {
+            return DecodeFloat(Unsigned(entry.at(index), "prop bits must be a bounded unsigned integer"),
+                               "prop value must be finite");
+        };
+        payload.props.placements.push_back({{value(1), value(2)}, value(3), variant, value(4)});
     }
     return payload;
 }

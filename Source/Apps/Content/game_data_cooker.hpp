@@ -42,6 +42,7 @@ ArenaLayoutPayload BuildArenaLayout(const Json &level);
 ArenaLayoutPayload LoadArenaLayout();
 hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs::PresentationCamera &camera,
                                          const ArenaLayoutPayload &layout);
-hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera);
+hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera,
+                                                 const ArenaLayoutPayload &layout);
 
 } // namespace hs::content

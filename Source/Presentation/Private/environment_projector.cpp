@@ -35,10 +35,10 @@ ProcessSceneLayout::ProcessSceneLayout(std::string_view generation, EnvironmentL
 }
 
 std::shared_ptr<const ProcessSceneLayout> BuildProcessSceneAtLaunch(
-    const TickReadView &model, std::string_view content_generation)
+    const TickReadView &model, const EnvironmentProps &props, std::string_view content_generation)
 {
     auto prepared = BuildEnvironmentLayout(model.arena_half_extent, model.arena_boundary,
-                                            model.arena_obstacles, model.seed);
+                                            model.arena_obstacles, props, model.seed);
     std::unique_ptr<ProcessSceneLayout> candidate(new ProcessSceneLayout(content_generation, std::move(prepared)));
     return std::shared_ptr<const ProcessSceneLayout>(std::move(candidate));
 }

@@ -106,7 +106,7 @@ float MeadowRoadMoisture(Float2 local) noexcept
 
 EnvironmentLayout BuildEnvironmentLayout(
     float arena_half_extent, const ArenaBoundary &boundary,
-    std::span<const ArenaObstacle2D> obstacles, std::uint64_t seed)
+    std::span<const ArenaObstacle2D> obstacles, const EnvironmentProps &props, std::uint64_t seed)
 {
     const auto meadow_surfaces = BuildMeadowSurface(arena_half_extent);
     Require(boundary.count <= boundary.points.size() &&
@@ -284,9 +284,7 @@ EnvironmentLayout BuildEnvironmentLayout(
     struct WeightedGroundCover { Float2 center, axis; float half_length, verge, max_wear{1.0f}; };
     std::vector<WeightedGroundCover> ground_covers;
     const auto place_detail = [&](Float2 position, std::uint32_t variant, std::uint64_t key, float size, float yaw) {
-        if (variant == 22u) size *= 2.0f;
-        else if (variant == 8u || variant == 17u || variant == 24u || variant == 25u) size *= 1.35f;
-        else if (variant == 16u) size *= 1.5f;
+        size *= props.mesh_scale[variant];
         const auto id = ProvenanceId(5) | key;
         if (variant == 7u && size < 1.45f)
         {
@@ -444,81 +442,9 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({-32.5f, 38.8f}, -.8f, 5u, 0x822061u, .95f);
         field_prop({-34.0f, 42.0f}, .2f, 7u, 0x822062u, .75f);
         field_prop({-8.9f, -31.6f}, .9f, 5u, 0x822072u, .90f);
-        struct SiteProp { Float2 position; float yaw; std::uint32_t variant; float size; };
-        constexpr std::array<SiteProp, 70> site_props{{
-            {{-6.25f, 4.95f}, -2.90f, 17u, 0.64f},
-            {{-8.60f, 3.40f}, 1.35f, 25u, 0.62f},
-            {{-10.30f, 4.30f}, 2.55f, 9u, 0.86f},
-            {{-9.75f, 5.85f}, -1.80f, 16u, 0.84f},
-            {{-7.85f, 2.15f}, 0.65f, 5u, 1.25f},
-            {{-7.30f, 1.95f}, -1.45f, 5u, 1.05f},
-            {{4.95f, -3.15f}, 0.55f, 7u, 1.05f},
-            {{4.15f, -4.05f}, -0.80f, 4u, 1.10f},
-            {{-24.35f, -18.55f}, 2.45f, 25u, 0.64f},
-            {{-22.15f, -19.55f}, -1.20f, 8u, 0.58f},
-            {{-22.55f, -18.95f}, 0.90f, 5u, 1.05f},
-            {{-22.75f, -20.65f}, -2.10f, 5u, 0.95f},
-            {{-26.65f, -21.25f}, -1.55f, 16u, 0.86f},
-            {{-26.55f, -19.15f}, 2.20f, 9u, 0.85f},
-            {{22.35f, -19.45f}, 2.45f, 24u, 0.94f},
-            {{25.25f, -16.85f}, -2.40f, 8u, 0.88f},
-            {{19.75f, -23.45f}, 1.55f, 17u, 0.84f},
-            {{18.45f, -20.25f}, 0.75f, 8u, 0.74f},
-            {{21.55f, -18.75f}, -0.65f, 5u, 1.15f},
-            {{22.95f, -21.15f}, 1.85f, 5u, 1.05f},
-            {{19.05f, -22.35f}, -2.20f, 5u, 0.95f},
-            {{21.45f, -21.55f}, 0.40f, 4u, 1.25f},
-            {{26.05f, -21.05f}, 2.05f, 10u, 0.88f},
-            {{-30.85f, 24.35f}, 0.72f, 9u, 0.94f},
-            {{-28.55f, 23.05f}, 1.65f, 12u, 0.92f},
-            {{-29.45f, 24.75f}, -1.85f, 16u, 0.86f},
-            {{-31.25f, 21.65f}, -0.45f, 25u, 0.56f},
-            {{-28.65f, 24.35f}, 0.95f, 4u, 1.15f},
-            {{10.75f, -42.35f}, 0.42f, 21u, 1.05f},
-            {{13.25f, -40.85f}, 1.18f, 21u, 0.92f},
-            {{12.05f, -44.95f}, 0.35f, 11u, 0.92f},
-            {{9.15f, -44.25f}, 0.62f, 9u, 0.90f},
-            {{35.35f, -11.45f}, 1.88f, 21u, 1.02f},
-            {{38.45f, -9.95f}, 0.95f, 21u, 0.90f},
-            {{33.05f, -13.15f}, 2.15f, 11u, 0.92f},
-            {{33.75f, -9.55f}, 2.75f, 9u, 0.88f},
-            {{32.85f, -10.65f}, -1.20f, 5u, 0.95f},
-            {{34.85f, 38.15f}, -0.42f, 24u, 0.96f},
-            {{31.95f, 39.45f}, -1.15f, 8u, 0.88f},
-            {{37.45f, 40.35f}, 0.85f, 8u, 0.72f},
-            {{38.95f, 41.85f}, -0.60f, 7u, 1.15f},
-            {{34.25f, 37.35f}, 0.75f, 5u, 1.10f},
-            {{36.15f, 38.95f}, -1.65f, 5u, 1.00f},
-            {{33.60f, 38.60f}, 2.10f, 4u, 1.20f},
-            {{33.15f, 41.25f}, -2.15f, 10u, 0.90f},
-            {{34.85f, 22.85f}, -2.15f, 25u, 0.98f},
-            {{33.75f, 22.35f}, 1.85f, 5u, 1.15f},
-            {{36.95f, 20.35f}, -0.80f, 7u, 1.15f},
-            {{33.65f, 26.05f}, 2.35f, 8u, 0.80f},
-            {{33.15f, 23.35f}, 0.45f, 4u, 1.15f},
-            {{-39.85f, 9.15f}, -0.48f, 17u, 0.94f},
-            {{-42.25f, 10.65f}, 0.65f, 7u, 1.25f},
-            {{-38.55f, 10.55f}, -1.40f, 5u, 1.05f},
-            {{-37.25f, 8.15f}, 0.45f, 8u, 0.84f},
-            {{-40.60f, 7.35f}, -0.95f, 4u, 1.20f},
-            {{-32.25f, -37.25f}, -0.78f, 25u, 1.02f},
-            {{-33.75f, -35.75f}, 0.90f, 5u, 1.10f},
-            {{-35.15f, -39.45f}, -1.95f, 7u, 1.30f},
-            {{-29.25f, -36.05f}, 2.60f, 8u, 0.78f},
-            {{-31.15f, -38.35f}, 1.60f, 4u, 1.25f},
-            {{-32.75f, -36.65f}, -0.70f, 2u, 0.95f},
-            {{-43.02f, -28.28f}, -2.10f, 8u, 0.88f},
-            {{-50.80f, 2.20f}, 2.10f, 8u, 0.82f},
-            {{37.60f, 3.20f}, -1.20f, 7u, 1.20f},
-            {{14.35f, 48.78f}, 1.15f, 7u, 1.30f},
-            {{28.40f, -14.80f}, 2.15f, 25u, 0.82f},
-            {{42.40f, 0.60f}, -0.85f, 17u, 0.88f},
-            {{-14.20f, 0.80f}, -1.25f, 24u, 0.84f},
-            {{45.20f, -17.80f}, 2.20f, 8u, 0.86f},
-            {{-39.60f, 4.40f}, 0.85f, 7u, 1.25f},
-        }};
-        for (std::uint32_t i = 0; i < site_props.size(); ++i)
-            field_prop(site_props[i].position, site_props[i].yaw, site_props[i].variant, 0x830000u + i, site_props[i].size);
+        for (std::uint32_t i = 0; i < props.placements.size(); ++i)
+            field_prop(props.placements[i].position, props.placements[i].yaw, props.placements[i].variant,
+                       0x830000u + i, props.placements[i].size);
         // Buttercups on the open field lip, violets beside the damp stump.
         place_detail({8.01f, .46f}, 1u, 0x820020u, .90f, .32f);
         place_detail({8.35f, .71f}, 1u, 0x820021u, .71f, -1.27f);

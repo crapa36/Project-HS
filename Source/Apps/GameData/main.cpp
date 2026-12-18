@@ -83,7 +83,7 @@ void ValidateOnly(const fs::path &source_root, const fs::path &build_root)
     const auto camera = hs::content::ReadPresentationCamera(sources);
     const auto arena = hs::content::BuildArenaLayout(sources.documents.at("level").at("entries").at(0));
     static_cast<void>(hs::content::BuildSimulationRules(sources, camera, arena));
-    static_cast<void>(hs::content::BuildPresentationCatalog(sources, camera));
+    static_cast<void>(hs::content::BuildPresentationCatalog(sources, camera, arena));
     std::cout << "game-data.validated documents=" << sources.documents.size() << '\n';
 }
 
@@ -97,8 +97,9 @@ void Produce(std::string_view mode, const fs::path &source_root,
     spec.action_id = "game-data." + std::string(mode);
     spec.recipe_id = "project-hs.game-data." + std::string(mode);
     spec.recipe_version = mode == "simulation-payload" ? 6 :
-                          (mode == "finalize-simulation" || mode == "presentation-payload") ? 3 :
-                          mode == "finalize-presentation" ? 2 : 1;
+                          mode == "presentation-payload" ? 4 :
+                          mode == "finalize-simulation" ? 3 :
+                          (mode == "finalize-presentation" || mode == "arena-layout") ? 2 : 1;
     spec.namespace_path = "game-data/" + std::string(mode);
     std::string filename;
     std::string logical_id;
@@ -116,13 +117,13 @@ void Produce(std::string_view mode, const fs::path &source_root,
         const bool simulation = mode == "simulation-payload";
         const auto sources = hs::content::LoadScopedGameDataSources(simulation, spec.inputs);
         const auto camera = hs::content::ReadPresentationCamera(sources);
+        ap::UpstreamProduct layout_dependency;
+        const ap::ActionResultSnapshot layout_result(build_root, "game-data/arena-layout");
+        const auto arena = hs::content::DecodeArenaLayoutPayload(
+            layout_result.ReadProductBytes("game-data/arena-layout", layout_dependency));
+        spec.upstream.push_back(std::move(layout_dependency));
         if (simulation)
         {
-            ap::UpstreamProduct layout_dependency;
-            const ap::ActionResultSnapshot layout_result(build_root, "game-data/arena-layout");
-            const auto arena = hs::content::DecodeArenaLayoutPayload(
-                layout_result.ReadProductBytes("game-data/arena-layout", layout_dependency));
-            spec.upstream.push_back(std::move(layout_dependency));
             const auto rules = hs::content::BuildSimulationRules(sources, camera, arena);
             const auto payload = hs::EncodeSimulationRules(rules);
             bytes.assign(reinterpret_cast<const char *>(payload.data()), payload.size());
@@ -131,7 +132,7 @@ void Produce(std::string_view mode, const fs::path &source_root,
         }
         else
         {
-            const auto presentation = hs::content::BuildPresentationCatalog(sources, camera);
+            const auto presentation = hs::content::BuildPresentationCatalog(sources, camera, arena);
             const auto payload = hs::EncodePresentationCatalog(presentation);
             bytes.assign(reinterpret_cast<const char *>(payload.data()), payload.size());
             filename = "presentation_catalog.payload";

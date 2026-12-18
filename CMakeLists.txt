@@ -269,7 +269,7 @@ hs_configure_target(hs_presentation)
 # Developer files decode here; shipping tables decode from bounded binary sections.
 add_library(hs_presentation_io STATIC EXCLUDE_FROM_ALL Source/Presentation/Private/presentation_catalog.cpp)
 target_include_directories(hs_presentation_io PUBLIC Source/Presentation/Public)
-target_link_libraries(hs_presentation_io PUBLIC hs_core hs_game_domain)
+target_link_libraries(hs_presentation_io PUBLIC hs_core hs_game_domain hs_render_data_values)
 hs_configure_target(hs_presentation_io)
 
 add_library(

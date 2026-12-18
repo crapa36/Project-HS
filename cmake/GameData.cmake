@@ -37,7 +37,7 @@ foreach(mode IN ITEMS arena-layout simulation-payload presentation-payload gamep
     # identity also discovers new environment files and WAVs by directory scan.
     if(mode STREQUAL "content-identity")
         set(action_inputs ${HS_ENVIRONMENT_SOURCES} ${HS_AUDIO_SOURCES})
-    elseif(mode STREQUAL "simulation-payload")
+    elseif(mode STREQUAL "simulation-payload" OR mode STREQUAL "presentation-payload")
         set(action_upstream "${HS_ARENA_LAYOUT_RESULT}")
     elseif(mode STREQUAL "finalize-simulation")
         set(action_upstream ${HS_SIMULATION_FINALIZER_RESULTS})

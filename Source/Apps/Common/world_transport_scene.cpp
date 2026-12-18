@@ -20,7 +20,7 @@ std::shared_ptr<const StaticRenderScene> WorldTransportScene(
     if (!required) throw std::runtime_error(std::string(required.Message()));
     const auto arena = content::DecodeArenaLayoutPayload(asset_pipeline::ReadBytes(layout_path));
     auto layout = BuildEnvironmentLayout(arena.half_extent, arena.boundary,
-        std::span(arena.obstacles).first(arena.obstacle_count), seed);
+        std::span(arena.obstacles).first(arena.obstacle_count), arena.props, seed);
     if (layout.eligible_static_members.empty())
         throw std::runtime_error("production arena has no HLOD eligible static members");
     auto scene = std::make_unique<StaticRenderSceneStorage>();

@@ -4,6 +4,7 @@
 #include <hs/render_data/terrain_source_constants.hpp>
 #include <hs/game_domain/arena_boundary.hpp>
 #include <hs/game_domain/arena_obstacle.hpp>
+#include <hs/presentation/presentation_catalog.hpp>
 
 #include <array>
 #include <cmath>
@@ -78,5 +79,5 @@ struct EnvironmentLayout
 // IDs encode placement provenance, so grass omissions never rename trees.
 [[nodiscard]] EnvironmentLayout BuildEnvironmentLayout(
     float arena_half_extent, const ArenaBoundary &boundary,
-    std::span<const ArenaObstacle2D> obstacles, std::uint64_t seed);
+    std::span<const ArenaObstacle2D> obstacles, const EnvironmentProps &props, std::uint64_t seed);
 } // namespace hs

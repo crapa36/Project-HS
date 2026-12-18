@@ -22,12 +22,12 @@ class ProcessSceneLayout final
   private:
     ProcessSceneLayout(std::string_view, EnvironmentLayout &&);
     friend std::shared_ptr<const ProcessSceneLayout> BuildProcessSceneAtLaunch(
-        const TickReadView &, std::string_view);
+        const TickReadView &, const EnvironmentProps &, std::string_view);
 };
 
 // Build once at launch; the returned scene view aliases and retains this immutable owner.
 [[nodiscard]] std::shared_ptr<const ProcessSceneLayout> BuildProcessSceneAtLaunch(
-    const TickReadView &, std::string_view content_generation);
+    const TickReadView &, const EnvironmentProps &, std::string_view content_generation);
 [[nodiscard]] inline std::shared_ptr<const StaticRenderScene> ProcessSceneView(
     const std::shared_ptr<const ProcessSceneLayout> &owner) noexcept
 {

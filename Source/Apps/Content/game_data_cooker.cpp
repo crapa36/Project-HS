@@ -1,6 +1,7 @@
 #include "game_data_parameters.hpp"
 #include "game_data_numbers.hpp"
 #include "arena_layout_payload.hpp"
+#include <hs/render_data/material_schema.hpp>
 
 #include <algorithm>
 #include <array>
@@ -248,28 +249,74 @@ ArenaLayoutPayload BuildArenaLayout(const Json &level)
         if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) >= 0.0f)
             ThrowValidationError("level", "$/entries/0/arena/boundary_points_m", "points must be clockwise and strictly convex");
     }
+    const auto add_obstacle = [&](const ArenaObstacle2D &obstacle, const std::string &path) {
+        if (layout.obstacle_count == kArenaObstacleMaxCount)
+            ThrowValidationError("level", path, "too many obstacles");
+        if (obstacle.radius <= 0.0f || !ContainsArenaPoint(layout.boundary, obstacle.center, obstacle.radius))
+            ThrowValidationError("level", path, "obstacle must be finite, positive, and inside arena");
+        layout.obstacles[layout.obstacle_count++] = obstacle;
+    };
+    const auto point = [](const Json &object, const std::string &path, std::string_view key) {
+        const auto &value = RequireArray(object, "level", path, key);
+        if (value.size() != 2) ThrowValidationError("level", path + "/" + std::string(key), "point requires x and z");
+        return Float2{CoordinateFloat(value[0], "level", path + "/" + std::string(key) + "/0"),
+                      CoordinateFloat(value[1], "level", path + "/" + std::string(key) + "/1")};
+    };
     const auto &obstacles = RequireArray(arena, "level", "$/entries/0/arena", "obstacles");
-    if (obstacles.size() > kArenaObstacleMaxCount)
-        ThrowValidationError("level", "$/entries/0/arena/obstacles", "too many obstacles");
-    layout.obstacle_count = static_cast<std::uint8_t>(obstacles.size());
     for (std::size_t i = 0; i < obstacles.size(); ++i)
     {
         const auto path = "$/entries/0/arena/obstacles/" + std::to_string(i);
         const auto kind = RequireString(obstacles[i], "level", path, "kind");
-        if (kind == "tree") layout.obstacles[i].kind = ArenaObstacleKind::Tree;
-        else if (kind == "rock") layout.obstacles[i].kind = ArenaObstacleKind::Rock;
-        else if (kind == "prop") layout.obstacles[i].kind = ArenaObstacleKind::Prop;
+        ArenaObstacle2D obstacle{};
+        if (kind == "tree") obstacle.kind = ArenaObstacleKind::Tree;
+        else if (kind == "rock") obstacle.kind = ArenaObstacleKind::Rock;
+        else if (kind == "prop") obstacle.kind = ArenaObstacleKind::Prop;
         else ThrowValidationError("level", path + "/kind", "unknown obstacle kind");
-        const auto &center = RequireArray(obstacles[i], "level", path, "center_m");
-        if (center.size() != 2) ThrowValidationError("level", path + "/center_m", "center requires x and y");
-        layout.obstacles[i].center = {
-            CoordinateFloat(center[0], "level", path + "/center_m/0"),
-            CoordinateFloat(center[1], "level", path + "/center_m/1")};
-        layout.obstacles[i].radius = RequiredFloat(obstacles[i], "level", path, "radius_m");
-        if (!std::isfinite(layout.obstacles[i].center.x) || !std::isfinite(layout.obstacles[i].center.y) ||
-            !std::isfinite(layout.obstacles[i].radius) || layout.obstacles[i].radius <= 0.0f ||
-            !ContainsArenaPoint(layout.boundary, layout.obstacles[i].center, layout.obstacles[i].radius))
-            ThrowValidationError("level", path, "obstacle must be finite, positive, and inside arena");
+        obstacle.center = point(obstacles[i], path, "center_m");
+        obstacle.radius = RequiredFloat(obstacles[i], "level", path, "radius_m");
+        add_obstacle(obstacle, path);
+    }
+
+    const auto ground_detail_variant = [](const std::string &name, const std::string &path) {
+        for (std::uint32_t variant = 0; variant < kGroundDetailVariantCount; ++variant)
+            if (render_data::kEnvironmentMaterialNames[render_data::kGroundDetailGeometryBegin + variant] == name)
+                return variant;
+        ThrowValidationError("level", path, "unknown GroundDetail variant");
+    };
+    const auto &mesh_scale = RequireMember(arena, "level", "$/entries/0/arena", "prop_mesh_scale");
+    if (!mesh_scale.is_object()) ThrowValidationError("level", "$/entries/0/arena/prop_mesh_scale", "must map variant names to scales");
+    for (const auto &[name, scale] : mesh_scale.items())
+    {
+        const auto path = "$/entries/0/arena/prop_mesh_scale/" + name;
+        if (!scale.is_number()) ThrowValidationError("level", path, "scale must be numeric");
+        auto &value = layout.props.mesh_scale[ground_detail_variant(name, path)];
+        value = CheckedFloatValue(scale.get<double>(), "level", path);
+        if (value <= 0.0f) ThrowValidationError("level", path, "scale must be positive");
+    }
+    const auto &props = RequireArray(arena, "level", "$/entries/0/arena", "props");
+    for (std::size_t i = 0; i < props.size(); ++i)
+    {
+        const auto path = "$/entries/0/arena/props/" + std::to_string(i);
+        const auto &prop = props[i];
+        auto &placement = layout.props.placements.emplace_back();
+        placement.variant = ground_detail_variant(RequireString(prop, "level", path, "variant"), path + "/variant");
+        placement.position = point(prop, path, "position_m");
+        placement.yaw = RequiredFloat(prop, "level", path, "yaw_rad");
+        placement.size = RequiredFloat(prop, "level", path, "size");
+        if (placement.size <= 0.0f) ThrowValidationError("level", path + "/size", "size must be positive");
+        if (!prop.contains("collision_m")) continue;
+        const auto &discs = RequireArray(prop, "level", path, "collision_m");
+        for (std::size_t disc = 0; disc < discs.size(); ++disc)
+        {
+            const auto disc_path = path + "/collision_m/" + std::to_string(disc);
+            if (!discs[disc].is_array() || discs[disc].size() != 3 || !discs[disc][2].is_number())
+                ThrowValidationError("level", disc_path, "disc requires x, z and radius");
+            add_obstacle({ArenaObstacleKind::Prop,
+                          {CoordinateFloat(discs[disc][0], "level", disc_path + "/0"),
+                           CoordinateFloat(discs[disc][1], "level", disc_path + "/1")},
+                          CheckedFloatValue(discs[disc][2].get<double>(), "level", disc_path + "/2")},
+                         disc_path);
+        }
     }
     return layout;
 }
@@ -289,10 +336,12 @@ hs::PresentationCamera ReadPresentationCamera(const ContentSources &sources)
     return result;
 }
 
-hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera)
+hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera,
+                                                 const ArenaLayoutPayload &layout)
 {
     hs::PresentationCatalog presentation{};
     presentation.camera = camera;
+    presentation.environment_props = layout.props;
     const auto &relics = sources.documents.at("relics")["entries"];
     for (std::size_t index = 0; index < relics.size(); ++index)
     {

@@ -37,7 +37,7 @@ void TestStaticEnvironmentSceneLease()
     const auto read = make_read(19);
     hs::RenderSnapshotStorage snapshot(4, 4, 2, 128);
     const auto first = hs::ProcessSceneView(
-        hs::BuildProcessSceneAtLaunch(read, "test-generation"));
+        hs::BuildProcessSceneAtLaunch(read, DefaultPresentation().environment_props, "test-generation"));
     Check(hs::ProjectTick(read, DefaultPresentation(),
                           {}, hs::SettingsData{}, snapshot, first),
           "static scene projection");
@@ -53,7 +53,7 @@ void TestStaticEnvironmentSceneLease()
               "static scene instance identities must be unique");
     const auto cook_read = make_read(0);
     const auto cook_scene = hs::ProcessSceneView(
-        hs::BuildProcessSceneAtLaunch(cook_read, "test-generation"));
+        hs::BuildProcessSceneAtLaunch(cook_read, DefaultPresentation().environment_props, "test-generation"));
     Check(cook_scene->eligible_layout_digest == first->eligible_layout_digest &&
           cook_scene->eligible_static_members.size() == first->eligible_static_members.size(),
           "seed-zero scene cooking differs from runtime detail/HLOD placement");
@@ -81,7 +81,7 @@ void TestBorrowedProjectionOwnsPublication()
         auto read = simulation.BorrowTickReadView();
         first_session_id = read.View().session_id;
         Check(hs::ProjectTick(read.View(), DefaultPresentation(), {}, {}, projected,
-                              hs::ProcessSceneView(hs::BuildProcessSceneAtLaunch(read.View(), {}))),
+                              hs::ProcessSceneView(hs::BuildProcessSceneAtLaunch(read.View(), DefaultPresentation().environment_props, {}))),
               "borrowed projection succeeds");
         Check(projected.View().header.session_id == first_session_id,
               "snapshot keeps first session identity");
@@ -107,7 +107,7 @@ void TestBorrowedProjectionOwnsPublication()
         Check(read.View().session_id > first_session_id, "session identity increases across reset");
         projected.Clear();
         Check(hs::ProjectTick(read.View(), DefaultPresentation(), {}, {}, projected,
-                              hs::ProcessSceneView(hs::BuildProcessSceneAtLaunch(read.View(), {}))) &&
+                              hs::ProcessSceneView(hs::BuildProcessSceneAtLaunch(read.View(), DefaultPresentation().environment_props, {}))) &&
                   projected.View().header.session_id == read.View().session_id,
               "second session snapshot preserves new session identity");
     }
