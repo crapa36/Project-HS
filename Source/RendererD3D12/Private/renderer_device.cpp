@@ -310,8 +310,8 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
         !mesh_shader_supported)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Mesh Shader frontend requested but the device lacks mesh tier 1/SM 6.5 support.");
-    // Automatic keeps the indexed profile until end-to-end frontend costs are measured.
-    mesh_shader_enabled = config.geometry_frontend == GeometryFrontend::MeshShader;
+    mesh_shader_enabled = config.geometry_frontend == GeometryFrontend::MeshShader ||
+        (config.geometry_frontend == GeometryFrontend::Automatic && mesh_shader_supported);
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (write_device_report)
     {

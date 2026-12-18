@@ -2117,17 +2117,19 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
             static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
         }
+        const bool vsm_use_mesh = impl_->config.geometry_frontend == GeometryFrontend::MeshShader;
         std::array<ShadowGroupTemplate, kGpuVisibilityBucketCount + 1> shadow_group_templates{};
         for (std::size_t bucket = 0; bucket < kGpuVisibilityBucketCount; ++bucket)
             if (const auto *page = bucket_pages[bucket])
             {
                 auto *pipeline = bucket < kEnvironmentVisibilityBucketCount
                     ? environment_pipeline(bucket, true) : impl_->hero_shadow_pipeline.Get();
-                shadow_group_templates[bucket] = {pipeline, impl_->GeometryUsesMesh(pipeline, *page, 1)
-                    ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
+                shadow_group_templates[bucket] = {pipeline,
+                    vsm_use_mesh && impl_->GeometryUsesMesh(pipeline, *page, 1)
+                        ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
             }
         shadow_group_templates.back() = {impl_->shadow_pipeline.Get(),
-            impl_->GeometryUsesMesh(impl_->shadow_pipeline.Get(), impl_->procedural_geometry, 1)
+            vsm_use_mesh && impl_->GeometryUsesMesh(impl_->shadow_pipeline.Get(), impl_->procedural_geometry, 1)
                 ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
         const ShadowCasterGeometryInputs caster_geometry{
             .pages = bucket_pages, .group_templates = shadow_group_templates,
