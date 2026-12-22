@@ -116,7 +116,6 @@ struct VirtualShadowProfile
     std::uint64_t cache_budget_bytes{};
     std::uint64_t gpu_budget_bytes{};
     std::uint32_t physical_pages{}, max_casters{}, max_receivers{};
-    std::uint32_t filter_samples{};
     std::uint32_t command_capacity{}, frame_slots{3};
     std::uint32_t virtual_side{};
     ViewExtent render_capacity;

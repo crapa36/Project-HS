@@ -93,6 +93,12 @@ float2 HsGrassBladeAxis(float3 local_tangent, float3 scale, float sine_yaw, floa
     return float2(t.x * cosine_yaw + t.y * sine_yaw, -t.x * sine_yaw + t.y * cosine_yaw);
 }
 
+static const float2 kWindDirection = float2(0.819, 0.573);
+static const float kGustFrontRadiansPerMetre = 0.26;
+static const float kGustFrontMetresPerSecond = 1.05 / kGustFrontRadiansPerMetre;
+static const float2 kGustFront = kGustFrontRadiansPerMetre * kWindDirection;
+static const float2 kGustCross = 0.11 * float2(0.996, 0.087);
+
 HsGrassDeformation HsDeformGrass(float3 world, float4 plant, float local_height,
     float height_scale, float3 patch_yaw, float2 blade_axis, float time, float4 benders[32],
     uint bender_count, float4 grid, uint4 masks[16], HsGrassPressSample press, bool bush, bool evaluate_frame)
@@ -136,43 +142,37 @@ HsGrassDeformation HsDeformGrass(float3 world, float4 plant, float local_height,
     const float axis_length = dot(blade_axis, blade_axis);
     float2 across = float2(cos(patch_yaw.z), -sin(patch_yaw.z));
     if (axis_length > 1e-8) across = blade_axis * rsqrt(axis_length);
-    const float g_phase = time * 0.55 + world.x * 0.035 + world.z * 0.025;
-    const float g2_phase = time * 0.31 - world.x * 0.021 + world.z * 0.047;
-    const float gust = 0.5 + 0.25 * (sin(g_phase) + sin(g2_phase));
+    const float front = time * (kGustFrontRadiansPerMetre * kGustFrontMetresPerSecond) - dot(world.xz, kGustFront);
+    const float cross_front = time * 0.47 - dot(world.xz, kGustCross);
+    const float gust = 0.5 + 0.25 * (sin(front) + sin(cross_front));
     const uint clump = asuint(patch_yaw.x * 37.0) * 747796405u ^ asuint(patch_yaw.y * 53.0) * 2891336453u;
-    const float clump_phase = (clump & 0xffffu) * (6.2831853 / 65535.0);
-    const float clump_rate = lerp(0.8, 1.2, (clump >> 16u) * (1.0 / 65535.0)) *
-        rsqrt(max(abs(height_scale), 0.25)) * (1.0 + 0.15 * sin(patch_yaw.x * 0.05 + patch_yaw.y * 0.07));
-    const float facing = abs(across.x * 0.573 - across.y * 0.819);
-    const float catch_wind = lerp(0.55, 1.15, facing);
-    const float p_phase = time * 1.85 * clump_rate + clump_phase + world.x * 0.14 + world.z * 0.09;
-    const float amp = (0.032 + 0.046 * gust) * catch_wind;
-    const float sway = sin(p_phase) * amp;
-    const float f_phase = time * 4.2 * clump_rate + clump_phase * 1.7 + world.x * 0.43 - world.z * 0.37;
-    const float flutter = sin(f_phase) * (0.011 * height);
-    const float3 wind_displacement = float3(sway + flutter, 0.0, sway * 0.7 - flutter * 0.5);
-    // A leaning blade keeps its length, so it drops as it reaches outward.
+    const float lag = (clump & 0xffffu) * (1.2 / 65535.0);
+    const float facing = abs(across.x * kWindDirection.y - across.y * kWindDirection.x);
+    const float catch_wind = lerp(0.75, 1.1, facing);
+    const float bob = sin(time * 2.6 - dot(plant.zw, float2(1.31, 0.52)) - lag);
+    const float f_phase = time * 5.3 - lag - world.x * 0.83 - world.z * 0.29;
+    const float flutter = sin(f_phase) * (0.009 * height);
+    const float2 wind_displacement = kWindDirection *
+        (catch_wind * (0.024 + 0.072 * gust + (0.007 + 0.017 * gust) * bob) + flutter);
     const float reach = 1.3 - 0.35 * flatness;
     const float3 fall = bush ? float3(lean.x, 0.0, lean.y) * (0.8 * height)
                              : float3(lean.x * reach, -0.82 * flatness, lean.y * reach);
     const float free_wind = 1.0 - 0.9 * flatness;
     const float wind_height = height * free_wind;
-    result.position = world + fall * blade_height + wind_displacement * wind_height;
+    result.position = world + fall * blade_height + float3(wind_displacement.x, 0.0, wind_displacement.y) * wind_height;
     if (evaluate_frame)
     {
-        const float d_gust_dx = 0.25 * (cos(g_phase) * 0.035 - cos(g2_phase) * 0.021);
-        const float d_gust_dz = 0.25 * (cos(g_phase) * 0.025 + cos(g2_phase) * 0.047);
-        const float d_sway_dx = cos(p_phase) * 0.14 * amp + sin(p_phase) * 0.046 * catch_wind * d_gust_dx;
-        const float d_sway_dz = cos(p_phase) * 0.09 * amp + sin(p_phase) * 0.046 * catch_wind * d_gust_dz;
-        const float d_flut_dx = cos(f_phase) * (0.011 * height * 0.43);
-        const float d_flut_dz = cos(f_phase) * (0.011 * height * -0.37);
-        const float3 d_wind_dx = float3(d_sway_dx + d_flut_dx, 0.0, d_sway_dx * 0.7 - d_flut_dx * 0.5);
-        const float3 d_wind_dz = float3(d_sway_dz + d_flut_dz, 0.0, d_sway_dz * 0.7 - d_flut_dz * 0.5);
-        result.dx += d_wind_dx * wind_height;
-        result.dz += d_wind_dz * wind_height;
+        const float2 d_gust = -0.25 * (cos(front) * kGustFront + cos(cross_front) * kGustCross);
+        const float2 d_wind = catch_wind * (0.072 + 0.017 * bob) * d_gust - cos(f_phase) * (0.009 * height) * float2(0.83, 0.29);
+        const float3 direction = float3(kWindDirection.x, 0.0, kWindDirection.y) * wind_height;
+        result.dx += d_wind.x * direction;
+        result.dz += d_wind.y * direction;
         result.dy += bush ? 2.0 * fall : fall;
         if (local_height < 1.0 && abs(height_scale) > 0.000001)
-            result.dy += (wind_displacement + float3(flutter, 0.0, -flutter * 0.5)) * (free_wind / height_scale);
+        {
+            const float2 rise = (wind_displacement + kWindDirection * flutter) * (free_wind / height_scale);
+            result.dy += float3(rise.x, 0.0, rise.y);
+        }
     }
     return result;
 }

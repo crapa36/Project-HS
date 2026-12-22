@@ -162,7 +162,7 @@ struct SimulationPorts
         if (record_events) record_events->clear();
         for (const auto &signal : signals)
         {
-            std::array<PresentationEvent, 3> projected{};
+            std::array<PresentationEvent, kMaximumSignalEvents> projected{};
             const auto count = ProjectDomainSignal(signal, projected, ground);
             for (const auto &event : std::span(projected).first(count))
             {

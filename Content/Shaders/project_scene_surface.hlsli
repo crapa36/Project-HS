@@ -582,7 +582,8 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                             m.normal = material_context.shading_normal;
                         }
                         else
-                            m.color *= float3(0.52, 0.41, 0.30);
+                            m.color = lerp(m.color * float3(0.52, 0.41, 0.30), dot(m.color, float3(0.2126, 0.7152, 0.0722)) * float3(0.30, 0.27, 0.23),
+                                input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? 0.0 : 0.7);
                     }
                     if (log_bark || plank)
                     {
@@ -603,8 +604,7 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         const float3 combined_tn = EnvRNM(tn, normalize(lerp(float3(0.0, 0.0, 1.0), detail_n, detail_fade)));
                         const float grey = plank ? 0.58 : (input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? 0.05 : 0.18);
                         m.color = lerp(albedo, dot(albedo, float3(0.2126, 0.7152, 0.0722)).xxx * float3(1.0, 0.96, 0.9), grey);
-                        if (log_bark) m.color *= float3(0.68, 0.60, 0.52);
-                        // Every board samples its own place in the cell, so a coarse noise tells neighbours apart.
+                        if (log_bark) m.color *= float3(0.68, 0.60, 0.52) * (input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG ? 0.62 : 1.0);
                         if (plank) m.color *= float3(0.63, 0.555, 0.48) * lerp(0.40, 1.0, smoothstep(0.08, 0.34, albedo.g)) *
                             (1.0 + 0.30 * HsMacroValueNoise(plank_local * float2(3.0, 17.0)));
                         const float var_t = ((prop_h >> 20u) & 0xffu) / 255.0;

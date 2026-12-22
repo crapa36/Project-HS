@@ -71,38 +71,34 @@ void HsVirtualShadowRasterClip(float2 pixel, uint pass)
     clip(float4(pixel - origin, origin + 132.0 - pixel));
 }
 
-bool HsVirtualShadowGatherSamples(uint samples) { return samples == 8u || samples == 12u || samples == 16u; }
-// Gather lanes are lower-left, lower-right, upper-right, upper-left (+Y is the
-// next texel row). A zero caster is cleared depth and always lit, like the taps.
-float HsVirtualShadowGatherLit(float4 caster, uint lane_mask, float reference, float2 slope)
+// Percentage-closer filter over 4x4 texels. The outer rows and columns fade with the receiver's
+// position inside its texel, so a magnified page shows smooth edges instead of its texel grid.
+// Gather lanes are lower-left, lower-right, upper-right, upper-left (+Y is the next texel row).
+// slope maps texel steps to receiver depth; a zero caster is cleared depth and always lit.
+float HsVirtualShadowFilter(int2 origin, float2 position, float2 inverse_extent, float2 slope, float reference)
 {
-    const float4 tap = reference - slope.x * float4(0.0, 1.0, 1.0, 0.0) - slope.y * float4(1.0, 1.0, 0.0, 0.0);
-    const float4 lit = max(float4(caster == 0.0), float4(tap >= caster));
-    const float4 weights = float4(lane_mask & 1u, (lane_mask >> 1u) & 1u, (lane_mask >> 2u) & 1u, (lane_mask >> 3u) & 1u);
-    return dot(lit, weights);
-}
-// center_offset is the center texel's (texel + 0.5 - receiver position); slope
-// maps texel steps to receiver depth. Same tap set as HsShadowFilterOffsets.
-float HsVirtualShadowGatherFilter(int2 center, uint samples, float2 inverse_extent,
-    float2 center_offset, float2 slope, float reference)
-{
+    const float2 base = floor(position - 0.5);
+    const float2 blend = position - 0.5 - base;
+    const float4 columns = float4(1.0 - blend.x, 1.0, 1.0, blend.x);
+    const float4 rows = float4(1.0 - blend.y, 1.0, 1.0, blend.y);
     float sum = 0.0;
-    const uint group_count = samples == 16u ? HsShadowGatherCount16 : HsShadowGatherCount8Or12;
-    const uint group_base = samples == 16u ? HsShadowGatherCount8Or12 : 0u;
-    [loop] for (uint group = 0u; group < group_count; ++group)
+    [unroll] for (uint y = 0u; y < 4u; y += 2u)
+    [unroll] for (uint x = 0u; x < 4u; x += 2u)
     {
-        const HsShadowGather footprint = HsShadowGathers[group + group_base];
-        const uint lane_mask = samples == 12u ? footprint.lanes_for_12 : footprint.lanes;
-        const float2 uv = (float2(center + footprint.upper_left) + 1.0) * inverse_extent;
+        const float2 texel = base - 1.0 + float2(x, y);
+        const float2 uv = (float2(origin) + texel + 1.0) * inverse_extent;
 #if defined(HS_LOCAL_PROBE_CAPTURE)
         const float4 caster = HsShadowStaticBank.GatherRed(LinearClamp, uv);
 #else
         const float4 caster = HsShadowDynamicBank.GatherRed(LinearClamp, uv);
 #endif
-        sum += HsVirtualShadowGatherLit(caster, lane_mask,
-            reference - dot(slope, center_offset + float2(footprint.upper_left)), slope);
+        const float4 tap = reference - dot(slope, texel + 0.5 - position) -
+            slope.x * float4(0.0, 1.0, 1.0, 0.0) - slope.y * float4(1.0, 1.0, 0.0, 0.0);
+        const float4 lit = max(float4(caster == 0.0), float4(tap >= caster));
+        sum += dot(lit, float4(columns[x] * rows[y + 1u], columns[x + 1u] * rows[y + 1u],
+                               columns[x + 1u] * rows[y], columns[x] * rows[y]));
     }
-    return sum;
+    return sum / 9.0;
 }
 bool HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient, out float visibility)
 {
@@ -124,36 +120,9 @@ bool HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     const uint columns = uint(bank.z);
     const int2 origin = int2(page.physical % columns, page.physical / columns) * 132;
     const float2 position = float2(2.0 + local.x, 130.0 - local.y);
-    const int2 center = origin + int2(floor(position));
-    float sum = 0.0;
     const float receiver_bias = max(depth.z, map.y * 0.35 * depth.y);
-    const uint samples = HsShadowMetadata.Load(HS_VSM_OFFSET_Options + 12u);
-    // Interior footprints never clamp, so 2x2 gathers return the same texels
-    // as the 8/12/16 point taps with their exact per-texel receiver planes.
-    if (HsVirtualShadowGatherSamples(samples) && all(center - 2 >= origin) && all(center + 2 <= origin + 131))
-    {
-        const float2 slope = depth_gradient * float2(map.y, -map.y) * depth.y;
-        sum = HsVirtualShadowGatherFilter(center, samples, rcp(bank.xy),
-            float2(center - origin) + 0.5 - position, slope, receiver + receiver_bias);
-    }
-    else
-    {
-        [loop] for (uint sample_index = 0; sample_index < samples; ++sample_index)
-        {
-            // Guard texels contain this page's enlarged projection. Never sample
-            // a neighboring physical tile, even at floating-point boundaries.
-            const int2 pixel = clamp(center + HsShadowFilterOffsets[sample_index], origin, origin + 131);
-#if defined(HS_LOCAL_PROBE_CAPTURE)
-            const float caster = HsShadowStaticBank.Load(int3(pixel, 0));
-#else
-            const float caster = HsShadowDynamicBank.Load(int3(pixel, 0));
-#endif
-            const float2 delta = (float2(pixel - origin) + 0.5 - position) * float2(map.y, -map.y);
-            const float tap_receiver = receiver - dot(depth_gradient, delta) * depth.y;
-            sum += caster == 0.0 || tap_receiver + receiver_bias >= caster ? 1.0 : 0.0;
-        }
-    }
-    visibility = sum / float(samples);
+    visibility = HsVirtualShadowFilter(origin, position, rcp(bank.xy),
+        depth_gradient * float2(map.y, -map.y) * depth.y, receiver + receiver_bias);
     return true;
 }
 bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibility)

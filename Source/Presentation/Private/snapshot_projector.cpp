@@ -411,7 +411,8 @@ bool MeadowGroundQuery::Wet(Float2 world) const noexcept
         const Float2 local{(surface.cosine * x - surface.sine * z) / surface.scale.x,
                            (surface.sine * x + surface.cosine * z) / surface.scale.z};
         if (std::max(std::abs(local.x), std::abs(local.y)) > render_data::kMeadowLandscapeHalfExtent) continue;
-        return MeadowHasWater(local) || (MeadowGrassGround(world, local, surface.scale.x).path > .5f &&
+        return MeadowInLevelPool(local) || (MeadowInWetCutFloor(local) && !MeadowRutDrained(local)) ||
+               (MeadowGrassGround(world, local, surface.scale.x).path > .5f &&
                                          MeadowRoadMoisture(local) > -.12f);
     }
     return false;

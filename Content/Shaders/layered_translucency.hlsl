@@ -40,8 +40,8 @@ bool HsRefractedUv(float2 source_uv, float3 exit_world, bool water, out float2 u
     return all(uv>=0.0) && all(uv<1.0);
 }
 
-static const float3 HsWaterAbsorptionPerM=float3(14.0,24.0,48.0);
-static const float3 HsWaterScatteringPerM=float3(3.0,2.5,2.0);
+static const float3 HsWaterAbsorptionPerM=float3(18.0,23.0,38.0);
+static const float3 HsWaterScatteringPerM=float3(6.5,6.3,5.2);
 static const float HsWaterPhaseG=.3;
 
 float3 HsWaterInScatter(float3 world,float3 transmitted,float path,float sun_visibility)
@@ -194,6 +194,10 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world, float2 pix
     return HsTranslucencyLighting(surface,world,pixel,view,normal,transmitted,-1.0,water,false,0.0,world_dx,world_dy);
 }
 
+bool HsWaterCovered(float depth,float2 world_xz)
+{
+    return depth>.007+.009*HsMacroValueNoise(world_xz*11.0)+.005*HsMacroValueNoise(world_xz*31.0);
+}
 HsSurfaceClosure HsWaterSurfaceClosure(float thickness, float2 world_xz, HsSceneGradients gradients)
 {
     const float coverage=smoothstep(0.0,0.5*TerrainSourceHeightScale.x,thickness);
@@ -376,6 +380,7 @@ TranslucencyWaterOutput TranslucencyWaterPS(SceneOutput input HS_TRANSLUCENCY_DI
         HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(4u);
         discard;
     }
+    if(!HsWaterCovered(input.Uv.x,input.WorldPosition.xz)) discard;
     const HsSurfaceClosure surface=HsWaterSurfaceClosure(input.Uv.x,input.WorldPosition.xz,gradients);
     HS_TRANSLUCENCY_DIAGNOSTICS_ACCEPT(input.Position.xy);
     const float3 view=normalize(CameraTime.xyz-input.WorldPosition);

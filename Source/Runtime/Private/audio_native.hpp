@@ -29,6 +29,8 @@ template<class Voice> NativeAudioResult SubmitPreparedVoice(Voice &voice,
     bool start = true) noexcept
 {
     if (const auto result = StopFlushVoice(voice); !result.Succeeded()) return result;
+    const auto volume = voice.SetVolume(1.0f);
+    if (FAILED(volume)) return {AudioNativeOperation::Volume, volume};
     const auto frequency = voice.SetFrequencyRatio(1.0f);
     if (FAILED(frequency)) return {AudioNativeOperation::Frequency, frequency};
     const auto route = voice.SetOutputVoices(&sends);

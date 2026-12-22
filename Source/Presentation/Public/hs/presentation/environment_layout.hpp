@@ -17,7 +17,7 @@
 namespace hs
 {
 inline constexpr std::uint32_t kEnvironmentLayoutAbi = 2;
-inline constexpr Float3 kEnvironmentSunDirection{0.6453f, -0.5878f, 0.4880f};
+inline constexpr Float3 kEnvironmentSunDirection{0.7286f, -0.4067f, 0.5510f};
 inline constexpr float kEnvironmentSunIlluminanceLux = 7500.0f;
 
 [[nodiscard]] constexpr LightView EnvironmentSun() noexcept
@@ -37,6 +37,7 @@ struct GrassGround { float bare, path; };
 [[nodiscard]] GrassGround MeadowGrassGround(Float2 position, Float2 local, float landscape_scale) noexcept;
 // Positive where TerrainRoadMoisture floods the road mud.
 [[nodiscard]] float MeadowRoadMoisture(Float2 local) noexcept;
+[[nodiscard]] bool MeadowRutDrained(Float2 local) noexcept;
 
 struct EnvironmentStaticMember
 {

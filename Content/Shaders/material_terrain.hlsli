@@ -649,47 +649,42 @@ float3 TerrainPageDetail(Texture2DArray<float4> detail,SamplerState environment_
 }
 #undef TerrainSiblingCellState
 
-// The road water medium of layered_translucency.hlsl: extinction is absorption plus scattering,
-// albedo the diffuse reflectance of deep water with its g=.3 reduced single-scattering albedo.
-static const float3 TerrainSiltExtinction=float3(17,26.5,50);
-static const float3 TerrainSiltAlbedo=float3(.035,.018,.007);
+static const float3 TerrainSiltExtinction=float3(24.5,29.3,43.2);
+static const float3 TerrainSiltAlbedo=float3(.053,.041,.021);
 
 #ifndef HS_TERRAIN_FOOTPRINTS
 #define HS_TERRAIN_FOOTPRINTS(world) float3(0,0,0)
 #define HS_TERRAIN_RIPPLES(world) float2(0,0)
 #endif
 
-HsMaterialTerrainResult TerrainStandingWater(HsMaterialTerrainResult m,float wetness,float2 road,float2 world,float3 ground)
+HsMaterialTerrainResult TerrainStandingWater(HsMaterialTerrainResult m,float wetness,float mesh_rut_depth,float2 road,float2 world,float3 ground)
 {
     float table=TerrainPageDepthRange*(1-.55*smoothstep(.15,.6,wetness));
     const float2 bed=TerrainRoadBed(road);
-    const float open=1-smoothstep(.6,.75,wetness);
     [branch] if(max(bed.x,bed.y)>0)
     {
         const float moisture=smoothstep(-.35,.45,TerrainRoadMoisture(road.x,road.y,bed.x,bed.y,MeadowSurfaceSeed));
         table=min(table,lerp(.042,.010,moisture));
-        // Traffic works water into the bed, so it stays darker and slicker than the verges.
-        const float soaked=max(.75*bed.x,bed.y)*lerp(.60,1,moisture)*open;
+        const float soaked=max(.75*bed.x,bed.y)*lerp(.60,1,moisture);
         m.base_color*=lerp(1,float3(.43,.46,.53),soaked);
         m.roughness=lerp(m.roughness,min(m.roughness,.50),soaked);
     }
-    // A boot leaves its shape in mud; standing water closes over it.
-    const float3 print=HS_TERRAIN_FOOTPRINTS(world)*(1-smoothstep(0,.004,m.residual_depth-table));
+    const float drain_ramp_metres=.02;
+    [branch] if(mesh_rut_depth>0)
+        mesh_rut_depth-=saturate(mesh_rut_depth/drain_ramp_metres)*TerrainRutDrainMetres(road.x,road.y,MeadowSurfaceSeed);
+    const float3 print=HS_TERRAIN_FOOTPRINTS(world)*(1-smoothstep(0,.004,m.residual_depth+mesh_rut_depth-table));
     const float pressed=saturate(print.x/.018);
     m.residual_depth=clamp(m.residual_depth+print.x,0,TerrainPageDepthRange);
     m.normal=normalize(float3(m.normal.xy/max(m.normal.z,.2)+1.6*print.yz,1));
     m.base_color*=1-.34*pressed;
     m.ao*=1-.30*pressed;
-    const float depth=m.residual_depth-table;
-    const float flooded=saturate(depth/.003)*open;
-    // A film of a few millimetres follows the clods; deeper water lies flat and reflects as one sheet.
-    const float sheet=smoothstep(.001,.006,depth)*open;
+    const float depth=m.residual_depth+mesh_rut_depth-table;
+    const float flooded=saturate(depth/.003);
+    const float sheet=smoothstep(.001,.006,depth);
     m.water=flooded*lerp(.30,1,sheet);
-    // Capillary water darkens and smooths the mud just above the waterline.
-    const float damp=smoothstep(-.030,0,depth)*open;
+    const float damp=smoothstep(-.030,0,depth);
     m.base_color*=1-.42*damp;
-    m.roughness=lerp(m.roughness,min(m.roughness,.28),damp);
-    // Water lies level, so it cancels the slope of the rut that holds it.
+    m.roughness=lerp(m.roughness,min(m.roughness,.38),damp);
     m.normal=normalize(lerp(m.normal,normalize(float3(-ground.xz/max(ground.y,.2),1)),sheet));
     m.detail=normalize(lerp(m.detail,float3(0,0,1),sheet));
     [branch] if(m.water>0) m.normal=normalize(float3(m.normal.xy/m.normal.z+.80*m.water*HS_TERRAIN_RIPPLES(world),1));
@@ -774,11 +769,12 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
             float(resident)<=wanted_mip && minor>=2.0*(extent.x/4096.0) && all(edge>=support);
     }
     const float wetness=mesh==HS_MESH_MEADOW_SURFACE ? saturate(authored_controls.x) : 0;
+    const float mesh_rut_depth=mesh==HS_MESH_MEADOW_SURFACE ? max(.5-authored_controls.y,0) : 0;
     const float2 road=mesh==HS_MESH_MEADOW_SURFACE ? meadowLocal : float2(-1e3,0);
     [branch] if(!supported)
         return TerrainStandingWater(EnvTerrain(gaussian,surface,normal,detail,height,histogram,environment_wrap,linear_clamp,
             world,dx,dy,mesh,section.seed,direction,distance_to_eye,
-            gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale),wetness,road,world.xz,interpolated_normal);
+            gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,histogram_slot,authored_controls,meadowLocal,meadowWorldScale),wetness,mesh_rut_depth,road,world.xz,interpolated_normal);
     const float2 start_uv=uv;
     uv=TerrainPageParallax(environment_wrap,uv,gx,gy,ray,pom_weight,slice+1u,clamp_mips.y,pom_steps,pom_refinement);
     const float4 color=TerrainPageSample(environment_wrap,slice,uv,gx,gy,clamp_mips.x);
@@ -799,7 +795,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         page.detail=TerrainPageDetail(detail,environment_wrap,detail_slot,mesh==HS_MESH_MEADOW_SURFACE?MeadowSurfaceSeed:section.seed,world.xz+world_offset,
             dx.xz,dy.xz,weights,detail_weight);
     }
-    return TerrainStandingWater(page,wetness,road,world.xz,interpolated_normal);
+    return TerrainStandingWater(page,wetness,mesh_rut_depth,road,world.xz,interpolated_normal);
 }
 #endif
 #endif

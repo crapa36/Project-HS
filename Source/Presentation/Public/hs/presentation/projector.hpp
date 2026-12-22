@@ -198,6 +198,7 @@ class RippleTimeline
     Float2 last_splash_{};
 };
 
+inline constexpr std::size_t kMaximumSignalEvents = 4;
 [[nodiscard]] std::size_t ProjectDomainSignal(
     const DomainSignal &signal, std::span<PresentationEvent> output,
     const MeadowGroundQuery &ground = {}) noexcept;

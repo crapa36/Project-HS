@@ -161,7 +161,6 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
     const auto queried = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
     if (FAILED(queried)) return HResultFailure("Query virtual shadow admission budget", queried);
     profile.gpu_budget_bytes = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
-    profile.filter_samples = QualityProfileFor(candidate_config.shadow_quality).shadow_filter_samples;
     profile.max_casters = 131072;
     profile.max_receivers = 65536 + 256;
     profile.command_capacity = 262144;

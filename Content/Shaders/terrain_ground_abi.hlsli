@@ -79,13 +79,17 @@ inline float TerrainRoadRuts(float x, float z)
 inline float TerrainRoadBedCoverage(float x, float z)
 {
     const float across = TerrainRoadAcross(x, z);
-    const float bed = 1.0f - smoothstep(0.95f, 1.55f, abs(across));
+    const float bed = 1.0f - smoothstep(1.20f, 2.35f, abs(across));
     if (across <= 0.0f) return bed;
-    return max(bed, 1.0f - smoothstep(0.85f, 1.45f, TerrainTrailDistance(x, z)));
+    return max(bed, 1.0f - smoothstep(1.05f, 2.05f, TerrainTrailDistance(x, z)));
 }
 inline float TerrainRoadMoisture(float x, float z, float ruts, float bed, uint seed)
 {
     return 0.72f * SeededGradientNoise(x / 1.9f, z / 1.9f, seed + 5011u) +
         0.48f * SeededGradientNoise(x / 0.62f, z / 0.62f, seed + 5023u) + 0.42f * ruts + bed - 1.26f;
+}
+inline float TerrainRutDrainMetres(float x, float z, uint seed)
+{
+    return 0.046f - 0.034f * smoothstep(-0.05f, 0.45f, TerrainRoadMoisture(x, z, 1.0f, 1.0f, seed));
 }
 #endif

@@ -395,7 +395,7 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
 {
     candidate.targets_.reset();
     if (!profile.enabled) return Result::Success();
-    if (!device || !allocator || !reader || !profile.gpu_budget_bytes || !profile.physical_pages || !profile.filter_samples || profile.filter_samples > 16 ||
+    if (!device || !allocator || !reader || !profile.gpu_budget_bytes || !profile.physical_pages ||
         !profile.max_casters || !profile.max_receivers || !profile.frame_slots ||
         profile.frame_slots > 16 ||
         profile.command_capacity < UINT64(kVirtualShadowMaxDrawGroups)*2 || profile.command_capacity >= kVirtualShadowPassBit ||
@@ -660,7 +660,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     const auto segment_count = group_count*2;
     plan.command_segments.resize(segment_count);
     constants.frame = {std::uint32_t(in.rendered_frame_id), std::uint32_t(in.rendered_frame_id>>32u), t->words, segment_count};
-    constants.options = {reset ? 1u : 0u, requested ? 1u : 0u, t->profile.command_capacity, t->profile.filter_samples};
+    constants.options = {reset ? 1u : 0u, requested ? 1u : 0u, t->profile.command_capacity, 0u};
     PlanShadowCommandSegments(t->profile.command_capacity,
         impl_->PrepareCommandDemand(in,DemandFacts(in,constants)),plan.command_segments);
     plan.constants = constants;

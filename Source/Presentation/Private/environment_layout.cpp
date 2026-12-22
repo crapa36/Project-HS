@@ -94,6 +94,13 @@ float MeadowRoadMoisture(Float2 local) noexcept
         ground::TerrainRoadBedCoverage(local.x, local.y), render_data::kMeadowSurfaceSeed);
 }
 
+bool MeadowRutDrained(Float2 local) noexcept
+{
+    constexpr float kMostlyMudDrainMetres = .029f;
+    return render_data::terrain_ground::TerrainRutDrainMetres(
+        local.x, local.y, render_data::kMeadowSurfaceSeed) > kMostlyMudDrainMetres;
+}
+
 EnvironmentLayout BuildEnvironmentLayout(
     float arena_half_extent, const ArenaBoundary &boundary,
     std::span<const ArenaObstacle2D> obstacles, const EnvironmentProps &props, std::uint64_t seed)
@@ -247,7 +254,7 @@ EnvironmentLayout BuildEnvironmentLayout(
     const auto grass_fit = [&](Float2 local, float width, float height) {
         const float reach = 1.33f * width + .79f * height;
         const float room = std::sqrt(MeadowWaterDistanceSquared(local)) * landscape_scale;
-        return std::clamp((room - .045f) / reach, 0.0f, 1.0f);
+        return std::clamp((room - .07f) / reach, 0.0f, 1.0f);
     };
     const auto clear_detail = [&](Float2 position, float radius) {
         if (!ContainsArenaPoint(boundary, position, radius + 1.0f) ||
@@ -297,10 +304,14 @@ EnvironmentLayout BuildEnvironmentLayout(
         {
             const Float2 axis{std::cos(yaw), -std::sin(yaw)};
             const Float2 offset{.5f * size * (solid.min_x + solid.max_x), .5f * size * (solid.min_z + solid.max_z)};
+            const Float2 half{.5f * size * (solid.max_x - solid.min_x), .5f * size * (solid.max_z - solid.min_z)};
+            const bool barrel = variant == 11u || variant == 12u;
+            const float radius = barrel ? std::min(half.x, half.y) : 0.0f;
             grass_exclusions.push_back({.center = {position.x + offset.x * axis.x - offset.y * axis.y,
                                                    position.y + offset.x * axis.y + offset.y * axis.x},
                 .axis = axis,
-                .half = {.5f * size * (solid.max_x - solid.min_x), .5f * size * (solid.max_z - solid.min_z)},
+                .half = {half.x - radius, half.y - radius},
+                .radius = radius,
                 .headroom = variant == 13u ? .30f * size : 0.0f});
         }
         if (variant == 17u || variant == 21u || variant == 24u || variant == 25u) {
@@ -472,7 +483,7 @@ EnvironmentLayout BuildEnvironmentLayout(
                 if (!ContainsArenaPoint(boundary, p, item.size)) continue;
                 const float size = mesh == RenderMesh::Grass
                     ? item.size * grass_fit(item.local, item.size, item.size * height_ratio) * .9f : item.size;
-                if (mesh == RenderMesh::Grass ? size < .04f : MeadowHasWater(item.local)) continue;
+                if (mesh == RenderMesh::Grass ? size < .04f : (MeadowInWetCutFloor(item.local) || MeadowInLevelPool(item.local))) continue;
                 const float embed = mesh == RenderMesh::Rock ? .18f * size : 0.0f;
                 add_environment({p.x, -embed, p.y}, item.yaw, {size, size * height_ratio, size},
                                 0xFFFFFFFFu, mesh, item.variant, id, mesh == RenderMesh::GroundDetail ? id : 0);
@@ -569,7 +580,7 @@ EnvironmentLayout BuildEnvironmentLayout(
         {
             for (std::uint32_t tree = 0; tree < tree_count; ++tree)
             {
-                const auto variation = render_data::SeededNoiseHash(
+                auto variation = render_data::SeededNoiseHash(
                     edge * 1'013u + row * 313u + tree * 37u + 0x54524545u);
                 const auto t = (static_cast<float>(tree) + 0.5f +
                                 (EnvironmentUnit(variation) - 0.5f) * 0.78f) /
@@ -589,6 +600,12 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const bool at_road = MeadowWornGroundCoverage(Multiply(position, 1.0f / landscape_scale),
                                                              -.70f / landscape_scale) > 0.0f;
                 if (row < 2u && at_road) continue;
+                if (!at_road && EnvironmentUnit(variation + 6) < .45f)
+                    place_detail(Add(position, Multiply(tangent, 1.3f)), 7u,
+                                 (1ull << 53) | (std::uint64_t(edge) << 32) | (std::uint64_t(row) << 24) | tree,
+                                 1.0f + 1.5f * EnvironmentUnit(variation + 7), EnvironmentUnit(variation + 8) * 2.0f * kPi);
+                if (render_data::SeededNoiseValue(position.x / 9.0f, position.y / 9.0f, 0x42495243u) > .28f)
+                    variation = variation - variation % 5u + (variation < 0xfffffffau ? 4u : 0u);
                 const float cover = row == 0u ? .58f + .42f * stand
                     : row == 1u ? .22f + .78f * stand : .40f + .60f * stand;
                 if (!(row >= 2u && at_road) && EnvironmentUnit(variation + 3) > cover) continue;
@@ -611,7 +628,7 @@ EnvironmentLayout BuildEnvironmentLayout(
             }))
             add_tree(tree.position, tree.variation, size, tree.object_id);
     }
-    constexpr float kGrassCellSpacing = 1.62f;
+    constexpr float kGrassCellSpacing = 1.75f;
     constexpr std::uint32_t kClumpsPerSide = 3;
     constexpr auto kClumpsPerCell = kClumpsPerSide * kClumpsPerSide;
     constexpr float kGrassSubcellSpacing = kGrassCellSpacing / kClumpsPerSide;
@@ -761,7 +778,7 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const auto local = Multiply(position, 1.0f / landscape_scale);
                 const auto ground = MeadowGrassGround(position, local, landscape_scale);
                 const bool meadow = arena_half_extent >= 14.0f && MeadowContains(local);
-                if (!clear_grass(position, ground.path, variation)) continue;
+                if (!clear_grass(position, ground.path * ground.path, variation)) continue;
                 float wear = meadow ? std::max(ground.path, MeadowPressed(local)) : ground.path;
                 for (const auto &cover : row_covers) {
                     const auto delta = Subtract(position, cover.center);
@@ -777,8 +794,8 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const auto species = grass_community(position, {growth, wear, shade}, variation);
                 const auto &community = communities[species];
                 const auto height = std::lerp(community.height + community.height_growth * growth,
-                    .25f + .14f * growth, wear) * (1.0f - .32f * (meadow ? ground.bare : 0.0f));
-                const auto width = (.50f + height * .72f) * (1.0f + EnvironmentUnit(variation + 2u) * .14f);
+                    .25f + .14f * growth, wear) * (1.0f - .32f * (meadow ? ground.bare : 0.0f)) * (1.0f - .45f * ground.path);
+                const auto width = (.50f + height * .72f) * (1.0f + EnvironmentUnit(variation + 2u) * .14f) * (1.0f - .5f * ground.path);
                 const float fit = grass_fit(local, width, height);
                 if (height * fit < .035f) continue;
                 const float narrow = std::clamp(room / width, 0.0f, 1.0f);

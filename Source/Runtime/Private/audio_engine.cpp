@@ -2,6 +2,7 @@
 #include <hs/core/cooked_format.hpp>
 #include <hs/core/shipped_content_owner.hpp>
 #include "audio_catalog.hpp"
+#include "audio_limiter.hpp"
 #include "audio_native.hpp"
 
 #include <Windows.h>
@@ -13,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -47,6 +49,14 @@ namespace
            a.wBitsPerSample == b.wBitsPerSample &&
            a.cbSize == b.cbSize;
 }
+
+[[nodiscard]] std::uint64_t NowMilliseconds() noexcept
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+constexpr auto kVoiceReleaseMilliseconds = static_cast<std::uint64_t>(2.5f * XAUDIO2_QUANTUM_MS);
 
 [[nodiscard]] bool IsCombatBus(AudioBus bus) noexcept
 {
@@ -101,7 +111,8 @@ struct AudioEngine::Impl
         std::uint32_t aggregation_count{1};
         std::uint64_t started_ms{};
         std::uint64_t serial{};
-        bool queued{}, releasing{};
+        std::uint64_t release_until_ms{};
+        bool queued{}, releasing{}, loop{};
         std::uint64_t session_id{};
         AudioBufferCompletion *completion{};
     };
@@ -207,11 +218,31 @@ struct AudioEngine::Impl
                 Failure({AudioNativeOperation::Callback, error}); Retire(active); return false;
             }
         }
+        if (active.releasing && NowMilliseconds() >= active.release_until_ms)
+        {
+            const auto stopped = StopFlushVoice(*active.voice);
+            if (!stopped.Succeeded()) { Failure(stopped); Retire(active); return false; }
+        }
         XAUDIO2_VOICE_STATE state{};
         active.voice->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
         active.queued = state.BuffersQueued != 0;
         if (!active.queued) active.releasing = false;
         return active.queued;
+    }
+
+    void Release(ActiveVoice &active) noexcept
+    {
+        if (active.releasing) return;
+        const auto result = active.voice->SetVolume(0.0f);
+        if (FAILED(result)) { Failure({AudioNativeOperation::Volume, result}); Retire(active); return; }
+        active.releasing = true;
+        active.release_until_ms = NowMilliseconds() + kVoiceReleaseMilliseconds;
+    }
+    static float PlayedFraction(const ActiveVoice &active, std::uint64_t now) noexcept
+    {
+        const auto bytes = static_cast<float>(active.sample->pcm.size());
+        return bytes > 0.0f ? static_cast<float>(now - active.started_ms) * .001f *
+            static_cast<float>(active.sample->format.nAvgBytesPerSec) / bytes : 1.0f;
     }
 
     const AudioCueRow *Find(AssetId id) const noexcept
@@ -616,9 +647,18 @@ Result AudioEngine::InitializeDevice(const SettingsData &settings)
 
     XAUDIO2_SEND_DESCRIPTOR device_send{0, impl_->device_voice};
     XAUDIO2_VOICE_SENDS device_sends{1, &device_send};
+    const auto limiter = Microsoft::WRL::Make<MasterLimiter>();
+    if (!limiter)
+    {
+        impl_->EnterSilent(E_OUTOFMEMORY);
+        ApplySettings(settings);
+        return Result::Success();
+    }
+    XAUDIO2_EFFECT_DESCRIPTOR limiter_effect{limiter.Get(), TRUE, device_details.InputChannels};
+    const XAUDIO2_EFFECT_CHAIN master_effects{1, &limiter_effect};
     result = impl_->engine->CreateSubmixVoice(
         &impl_->master_bus, device_details.InputChannels, device_details.InputSampleRate, 0, 2,
-        &device_sends);
+        &device_sends, &master_effects);
     if (FAILED(result))
     {
         impl_->EnterSilent(result);
@@ -715,14 +755,16 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
     }
     const auto &cue = *cue_ptr;
     auto &playing = impl_->State(cue);
-    Impl::ActiveVoice *free_slot{}, *victim{}, *first_same_cue{};
+    Impl::ActiveVoice *free_slot{}, *victim{}, *first_same_cue{}, *most_played_same_cue{}, *most_played_same_priority{};
     std::uint32_t same_cue{}, same_priority{}, recent_arrow_impacts{};
     std::array<Sequence, 6> recent_arrow_sequences{};
     struct ArrowCandidate { std::uint64_t started_ms; Sequence sequence; };
     std::array<ArrowCandidate, kMaximumSourceVoices> arrows;
     std::size_t arrow_count{};
-    // Observe native completion and decide admission in the same slot pass.
-    // The shared retrigger/arrow clock is still read after native observations.
+    const auto now = NowMilliseconds();
+    const auto keep_most_played = [now](Impl::ActiveVoice *&best, Impl::ActiveVoice &active) {
+        if (!best || Impl::PlayedFraction(active, now) > Impl::PlayedFraction(*best, now)) best = &active;
+    };
     for (auto &active : impl_->active_voices)
     {
         impl_->Observe(active);
@@ -732,19 +774,22 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
             if (!free_slot) free_slot = &active;
             continue;
         }
-        if (!victim || active.priority < victim->priority ||
-            (active.priority == victim->priority && active.serial < victim->serial))
-            victim = &active;
         if (active.cue.value == event.asset.value)
         {
             ++same_cue;
             if (!first_same_cue) first_same_cue = &active;
+            keep_most_played(most_played_same_cue, active);
         }
-        if (active.priority == cue.priority) ++same_priority;
+        if (!active.loop)
+        {
+            if (!victim || active.priority < victim->priority ||
+                (active.priority == victim->priority && active.serial < victim->serial))
+                victim = &active;
+            if (active.priority == cue.priority) { ++same_priority; keep_most_played(most_played_same_priority, active); }
+        }
         if (cue.arrow_impact_family && active.arrow_impact_family)
             arrows[arrow_count++] = {active.started_ms, active.event_sequence};
     }
-    const auto now = GetTickCount64();
     for (std::size_t i = 0; i < arrow_count; ++i)
     {
         const auto &arrow = arrows[i];
@@ -771,9 +816,10 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
         }
         return AudioPlayResult::Retriggered;
     }
-    if (same_cue >= cue.max_simultaneous) return AudioPlayResult::Limited;
-    if (same_priority >= PrioritySoftCap(cue.priority) || recent_arrow_impacts >= 6)
+    if ((cue.loop && same_cue >= cue.max_simultaneous) || recent_arrow_impacts >= 6)
         return AudioPlayResult::Limited;
+    auto *replaced = cue.loop ? nullptr : same_cue >= cue.max_simultaneous ? most_played_same_cue
+        : same_priority >= PrioritySoftCap(cue.priority) ? most_played_same_priority : nullptr;
     const auto index = static_cast<std::size_t>(event.sequence % cue.sample_count);
     auto *sample = &impl_->samples[cue.first_sample + index];
     if (sample->state.load(std::memory_order_acquire) != SampleState::Ready)
@@ -782,8 +828,9 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
         return AudioPlayResult::NotReady;
     }
     if (!impl_->engine || !impl_->device_voice) return AudioPlayResult::Silent;
-    auto *selected = free_slot ? free_slot : victim;
-    if (!free_slot && (!selected || selected->priority >= cue.priority)) return AudioPlayResult::Limited;
+    auto *selected = free_slot ? free_slot : replaced ? replaced : victim;
+    if (!free_slot && !replaced && (!selected || selected->priority >= cue.priority)) return AudioPlayResult::Limited;
+    if (replaced && replaced != selected) impl_->Release(*replaced);
     const auto spatial_matrix = cue.spatial && sample->format.nChannels == 1
         ? impl_->SpatialMatrix(event.position, cue.priority) : std::span<const float>{};
     auto *target_bus = cue.bus == AudioBus::Sfx ? impl_->sfx_bus : cue.bus == AudioBus::Bgm ? impl_->bgm_bus : impl_->ui_bus;
@@ -862,7 +909,7 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
     selected->sample = sample; selected->position = event.position; selected->spatial = !spatial_matrix.empty();
     selected->arrow_impact_family = cue.arrow_impact_family; selected->event_sequence = event.sequence;
     selected->aggregation_count = 1; selected->started_ms = now; selected->serial = ++impl_->voice_serial;
-    selected->queued = true; selected->releasing = false; selected->session_id = event.session_id;
+    selected->queued = true; selected->releasing = false; selected->loop = cue.loop; selected->session_id = event.session_id;
     playing.last_play_ms = now; playing.has_played = true;
     return start ? AudioPlayResult::Started : AudioPlayResult::QueuedPaused;
     }
@@ -876,9 +923,7 @@ void AudioEngine::Stop(AssetId cue) noexcept
     {
         if (active.voice && active.cue.value == cue.value)
         {
-            const auto result = StopFlushVoice(*active.voice);
-            if (!result.Succeeded()) { impl_->Failure(result); impl_->Retire(active); }
-            else active.releasing = true;
+            impl_->Release(active);
         }
         impl_->Observe(active);
     }

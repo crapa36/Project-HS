@@ -96,9 +96,9 @@ class Builder:
         ASSETS.append(obj);return obj
 
 TREES=(
-    dict(group='oak_lobed',fork=1.20,leader=1.9,girth=.205,seed=911,crown=(0,0,3.45),extent=(1.75,1.75,1.70),masses=19,mass=(.50,.82),squash=.74),
-    dict(group='maple_lobed',fork=1.25,leader=3.3,girth=.165,seed=1423,crown=(0,0,3.60),extent=(1.50,1.50,2.00),masses=19,mass=(.46,.76),squash=.84),
-    dict(group='serrated_oval',fork=1.30,leader=5.0,girth=.130,seed=2281,crown=(0,0,4.00),extent=(1.58,1.40,2.50),masses=21,mass=(.28,.54),squash=.74))
+    dict(group='oak_lobed',fork=1.20,leader=1.9,girth=.205,seed=911,crown=(0,0,3.45),extent=(1.75,1.75,1.70),masses=27,mass=(.38,.68),squash=.66),
+    dict(group='maple_lobed',fork=1.25,leader=3.3,girth=.165,seed=1423,crown=(0,0,3.60),extent=(1.50,1.50,2.00),masses=27,mass=(.36,.62),squash=.76),
+    dict(group='serrated_oval',fork=1.30,leader=5.0,girth=.130,seed=2281,crown=(0,0,4.00),extent=(1.58,1.40,2.50),masses=28,mass=(.27,.50),squash=.76))
 
 BIRCH_BARK,TWIG_BARK=(.765,.985,.765,.945),(.765,.985,.515,.735)
 
@@ -107,10 +107,10 @@ def foliage_masses(tree,rng):
     centre,extent,count=Vector(tree['crown']),tree['extent'],tree['masses'];masses=[]
     for index in range(count):
         rise=1-1.62*(index+.5)/count;around=index*2.399963+rng.uniform(-.35,.35);flat=math.sqrt(1-rise*rise)
-        depth=rng.uniform(.70,1.16)
+        depth=rng.uniform(.66,1.18)
         position=centre+Vector((math.cos(around)*flat*extent[0],math.sin(around)*flat*extent[1],rise*extent[2]))*depth
         masses.append((position,rng.uniform(*tree['mass'])*(1-.18*max(0,rise)),tree['squash']))
-    masses.append((centre+Vector((0,0,.45*extent[2])),.62*extent[0],tree['squash']))
+    masses.append((centre+Vector((0,0,.45*extent[2])),.54*extent[0],tree['squash']))
     return masses
 
 def grow_tree(tree,rng):
@@ -197,7 +197,7 @@ def build_tree(variant,level=0):
                     Vector([leaf_rng.gauss(0,1) for _ in range(3)])*.44).normalized()
             hang=Vector((leaf_rng.uniform(-1,1),leaf_rng.uniform(-1,1),leaf_rng.uniform(-.2,1.2)))
             right=hang.cross(facing).normalized();up=facing.cross(right).normalized()
-            h=leaf_rng.uniform(.14,.22)*enlarge
+            h=leaf_rng.uniform(.12,.19)*enlarge
             spray+=1
             if ((spray*2654435761)&0xffff)/65536<keep:
                 flip_u=bool(((spray*2654435761)>>16)&1)

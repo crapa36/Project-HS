@@ -290,8 +290,8 @@ GrassContactFrame WriteGrassContactConstants(const GrassContactInputs &inputs, F
         constants.contact_window.y = static_cast<std::int32_t>(std::floor(player.position.z / kGrassCellMetres));
         constants.contact_window.z = 1;
     }
-    // HsDeformGrass lays the tallest blade, .88 m, flat on the ground.
-    const float grass_horizontal_radius = 0.095f * std::sqrt(1.0f + 0.7f * 0.7f) + (actor_count ? 0.84f : 0.0f);
+    constexpr float kMaximumWindLean = 0.141f, kMaximumTrampledReach = 0.84f;
+    const float grass_horizontal_radius = kMaximumWindLean + (actor_count ? kMaximumTrampledReach : 0.0f);
     frame.visibility_radius = std::hypot(grass_horizontal_radius, 0.25f);
     return frame;
 }
