@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('xess', 'streamline', 'fsr', 'directsr', 'directstorage')][string]$Sdk = 'xess',
+    [ValidateSet('streamline', 'fsr', 'directsr', 'directstorage')][string]$Sdk = 'streamline',
     [switch]$Offline,
     [switch]$PrintPath
 )

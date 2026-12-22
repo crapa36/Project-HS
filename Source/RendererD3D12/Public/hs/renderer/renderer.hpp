@@ -115,7 +115,7 @@ struct RendererPresentationStatus
 
 // Streamline's actual-present count since the preceding native GetState query.
 // This is SDK-reported presentation throughput, not physical display cadence.
-// FSR generated frames and XeSS queued frames are not interchangeable with it.
+// FSR generated frames are not interchangeable with it.
 struct RendererStreamlinePresentCount
 {
     std::uint64_t begin_qpc{}, end_qpc{}, qpc_frequency{};

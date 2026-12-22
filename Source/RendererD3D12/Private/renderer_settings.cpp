@@ -1,8 +1,6 @@
 #include "renderer_impl.hpp"
 #include "renderer_options.hpp"
 #include "renderer_packed_assets.hpp"
-#include "renderer_xess_fg.hpp"
-#include "renderer_xell.hpp"
 
 #include <hs/core/graphics_settings_request.hpp>
 
@@ -516,7 +514,7 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
         // admissions as values so policy edits never create SDK objects.
         NativeGraphicsCapabilitySnapshot discovered;
         discovered.output = output;
-        std::array<CapabilityAdmission, qualities.size()> dlss_quality{}, fsr_quality{}, xess_quality{}, dsr_quality{};
+        std::array<CapabilityAdmission, qualities.size()> dlss_quality{}, fsr_quality{}, dsr_quality{};
         auto &sl = impl_->streamline_session;
         const auto sl_admission = [&](StreamlineFeature feature) {
             return sl ? Admission(sl->Availability(feature), sl->FailureReason(feature)) :
@@ -564,25 +562,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
             fsr_quality.fill(fsr_sr);
         }
 
-        XessReconstruction xess;
-        const auto xess_probe = xess.ProbeDevice(impl_->device.Get());
-        auto xess_sr = Both(QueryAdmission(xess_probe, xess.Availability(), xess.FailureReason()), hdr_store);
-        for (std::size_t index = 0; index < qualities.size(); ++index)
-        {
-            xess_quality[index] = xess_sr;
-            if (xess_sr.available)
-            {
-                XessInputExtent extent;
-                const auto result = xess.QueryInputExtent(GraphicsModeId{std::string(qualities[index])}, output, extent);
-                xess_quality[index] = QueryAdmission(result, ReconstructionAvailability::Available, result.Message());
-            }
-        }
-        if (const auto released = xess.ResetAfterCompletion(); !released)
-        {
-            xess_sr = {false, CapabilityReason("unavailable", released.Message())};
-            xess_quality.fill(xess_sr);
-        }
-
         CapabilityAdmission directsr;
         for (std::size_t index = 0; index < qualities.size(); ++index)
         {
@@ -611,45 +590,26 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
             if (dlss_fg.available && sl_fg_cap.maximum_multiplier < 2)
                 dlss_fg = {false, GraphicsCapabilityReason::Unavailable};
         }
-        XellLatency xell;
-        const auto xell_probe = xell.Initialize(impl_->device.Get());
-        // Non-Intel XeLL Availability describes the current inactive FG pairing.
-        // Successful device-context admission is usable with future XeSS-FG.
-        auto xell_fg = xell_probe ? available : QueryAdmission(xell_probe, xell.Availability(), xell.FailureReason());
-        auto xell_standalone = Both(xell_fg, xell.RequiresFrameGeneration() ? incompatible : available);
-        if (const auto released = xell.ResetAfterCompletion(true); !released)
-            xell_fg = xell_standalone = {false, CapabilityReason("unavailable", released.Message())};
-        XessFrameGeneration xess_fg;
-        XessFrameGenerationProperties xess_fg_cap;
-        const auto fg_probe = xess_fg.Probe(impl_->device.Get(), 1, xess_fg_cap);
-        auto intel_fg = Both(QueryAdmission(fg_probe, xess_fg.Availability(), xess_fg.FailureReason()), xell_fg);
 
         discovered.dlss_quality = dlss_quality;
         discovered.fsr_quality = fsr_quality;
-        discovered.xess_quality = xess_quality;
         discovered.dsr_quality = dsr_quality;
         discovered.dlss_sr = dlss_sr;
         discovered.fsr_sr = fsr_sr;
-        discovered.xess_sr = xess_sr;
         discovered.directsr = directsr;
         discovered.fsr_fg = fsr_fg;
         discovered.dlss_fg = dlss_fg;
         discovered.reflex = reflex;
-        discovered.xell_fg = xell_fg;
-        discovered.xell_standalone = xell_standalone;
-        discovered.intel_fg = intel_fg;
         discovered.dlss_fg_maximum_multiplier = sl_fg_cap.maximum_multiplier;
         discovered.dlss_fg_minimum_dimension = sl_fg_cap.minimum_dimension;
         discovered.dlss_fg_vsync_supported = sl_fg_cap.vsync_supported;
         discovered.dlss_fg_dynamic_supported = sl_fg_cap.dynamic_supported;
-        discovered.xess_fg_maximum_generated_frames = xess_fg_cap.maximum_generated_frames;
         discovered.valid = true;
         native = std::move(discovered);
     }
 
     const auto &dlss_quality = native.dlss_quality;
     const auto &fsr_quality = native.fsr_quality;
-    const auto &xess_quality = native.xess_quality;
     const auto &dsr_quality = native.dsr_quality;
     // Streamline can invalidate a feature after discovery when a native call
     // fails. Read its current CPU-side status without repeating SDK queries.
@@ -661,13 +621,9 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     const auto current_dlss_sr = current_sl_admission(StreamlineFeature::SuperResolution);
     const auto dlss_sr = Both(current_dlss_sr, native.dlss_sr);
     const auto fsr_sr = native.fsr_sr;
-    const auto xess_sr = native.xess_sr;
     const auto directsr = native.directsr;
     const auto fsr_fg = native.fsr_fg;
     const auto reflex = Both(current_sl_admission(StreamlineFeature::Reflex), native.reflex);
-    const auto xell_fg = native.xell_fg;
-    const auto xell_standalone = native.xell_standalone;
-    const auto intel_fg = native.intel_fg;
     auto dlss_fg = Both(current_sl_admission(StreamlineFeature::FrameGeneration), native.dlss_fg);
     if (dlss_fg.available && !impl_->streamline_queue_proxy)
         dlss_fg = {false, GraphicsCapabilityReason::Unavailable};
@@ -683,15 +639,12 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     for (const auto token : {"auto", "off", "native_taa", "internal_taau"}) provider("sr_provider", token, available);
     for (const auto token : {"dlss", "dlss_sr"}) provider("sr_provider", token, dlss_sr);
     for (const auto token : {"fsr", "fsr_sr"}) provider("sr_provider", token, fsr_sr);
-    for (const auto token : {"xess", "xess_sr"}) provider("sr_provider", token, xess_sr);
     provider("sr_provider", "directsr", directsr);
     provider("fg_provider", "off", available);
     provider("fg_provider", "auto", available);
     provider("fg_provider", "dlss", dlss_fg);
     provider("fg_provider", "fsr", fsr_fg);
-    provider("fg_provider", "xess", intel_fg);
     AddProvider(view, GraphicsProviderId{"reflex"}, reflex.available, reflex.reason);
-    AddProvider(view, GraphicsProviderId{"xell"}, xell_fg.available, xell_fg.reason);
 
     const auto option = [&](std::string_view category, std::string_view token, CapabilityAdmission admission) {
         AddOption(view, GraphicsModeId{std::string(category) + ":" + std::string(token)}, admission.available, admission.reason);
@@ -701,37 +654,31 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
         CapabilityAdmission admission = unsupported;
         if (sr_selected == "dlss" || sr_selected == "dlss_sr") admission = Both(current_dlss_sr, dlss_quality[index]);
         else if (sr_selected == "fsr" || sr_selected == "fsr_sr") admission = fsr_quality[index];
-        else if (sr_selected == "xess" || sr_selected == "xess_sr") admission = xess_quality[index];
         else if (sr_selected == "directsr") admission = dsr_quality[index];
         else if (sr_selected == "off" || sr_selected == "native_taa") admission = qualities[index] == "native" ? available : incompatible;
         else if (sr_selected == "internal_taau") admission = qualities[index] == "native" || qualities[index] == "quality" ||
             qualities[index] == "balanced" || qualities[index] == "performance" ? available : unsupported;
         option("reconstruction", qualities[index], admission);
     }
-    const auto selected_fg = [&](CapabilityAdmission dlss, CapabilityAdmission intel, CapabilityAdmission amd) {
-        return fg_requested == "auto" ? Either(Either(dlss, intel), amd) : fg_requested == "dlss" ? dlss :
-            fg_requested == "xess" ? intel : fg_requested == "fsr" ? amd : incompatible;
+    const auto selected_fg = [&](CapabilityAdmission dlss, CapabilityAdmission amd) {
+        return fg_requested == "auto" ? Either(dlss, amd) : fg_requested == "dlss" ? dlss :
+            fg_requested == "fsr" ? amd : incompatible;
     };
     option("frame_generation", "off", available);
-    option("frame_generation", "auto", selected_fg(dlss_fg, intel_fg, fsr_fg));
-    option("frame_generation", "fixed", selected_fg(dlss_fg, intel_fg, incompatible));
+    option("frame_generation", "auto", selected_fg(dlss_fg, fsr_fg));
+    option("frame_generation", "fixed", selected_fg(dlss_fg, incompatible));
     option("frame_generation", "dynamic", selected_fg(Both(dlss_fg,
-        native.dlss_fg_dynamic_supported ? available : incompatible), incompatible, incompatible));
+        native.dlss_fg_dynamic_supported ? available : incompatible), incompatible));
     // These are queried SDK limits even when generation is currently Off.
     // FSR has no maximum/requested-multiplier ABI, so no limit is invented.
-    const auto maximum_multiplier = fg_requested == "dlss" ? native.dlss_fg_maximum_multiplier :
-        fg_requested == "xess" ? native.xess_fg_maximum_generated_frames + (native.xess_fg_maximum_generated_frames ? 1u : 0u) :
-        fg_requested == "auto" ? std::max(native.dlss_fg_maximum_multiplier,
-            native.xess_fg_maximum_generated_frames + (native.xess_fg_maximum_generated_frames ? 1u : 0u)) : 0u;
+    const auto maximum_multiplier = (fg_requested == "dlss" || fg_requested == "auto")
+        ? native.dlss_fg_maximum_multiplier : 0u;
     for (std::uint32_t multiplier = 2; multiplier && multiplier <= maximum_multiplier; ++multiplier)
         option("frame_generation_multiplier", std::to_string(multiplier), selected_fg(
-            multiplier <= native.dlss_fg_maximum_multiplier ? dlss_fg : incompatible,
-            multiplier - 1 <= native.xess_fg_maximum_generated_frames ? intel_fg : incompatible, incompatible));
+            multiplier <= native.dlss_fg_maximum_multiplier ? dlss_fg : incompatible, incompatible));
     option("latency", "off", available);
     option("latency", "auto", available);
-    option("latency", "on", fg_requested == "xess" ?
-        cfg.presentation_request.mode == GraphicsFrameGenerationMode::Off ? xell_standalone : xell_fg :
-        fg_requested == "auto" ? Either(reflex, xell_standalone) : reflex);
+    option("latency", "on", reflex);
     for (const auto token : {"off", "auto", "gtao"}) option("ao", token, available);
     for (const auto token : {"off", "probe"}) option("gi", token, available);
     for (const auto token : {"off", "probe", "screen_space"}) option("reflection", token, available);

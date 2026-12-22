@@ -236,13 +236,14 @@ Result PresentationGuides::Prepare(ID3D12Device *device, D3D12MA::Allocator *all
     for (std::uint32_t i = 0; i < frameSlots; ++i)
     {
         auto &slot = next->slots[i];
-        for (auto [resource, extent, resourceFormat, renderTarget] : {
-            std::tuple{&slot.hudless, output, format, true}, std::tuple{&slot.ui, output, next->ui_format, true},
-            std::tuple{&slot.composite, output, format, true}, std::tuple{&slot.depth, capacity, DXGI_FORMAT_R32_FLOAT, false},
-            std::tuple{&slot.motion, capacity, DXGI_FORMAT_R16G16_FLOAT, false},
-            std::tuple{&slot.devtools, output, DXGI_FORMAT_R16G16B16A16_FLOAT, true}})
+        for (auto [resource, extent, resourceFormat, renderTarget, name] : {
+            std::tuple{&slot.hudless, output, format, true, L"Presentation.Hudless"}, std::tuple{&slot.ui, output, next->ui_format, true, L"Presentation.Ui"},
+            std::tuple{&slot.composite, output, format, true, L"Presentation.Composite"}, std::tuple{&slot.depth, capacity, DXGI_FORMAT_R32_FLOAT, false, L"Presentation.Depth"},
+            std::tuple{&slot.motion, capacity, DXGI_FORMAT_R16G16_FLOAT, false, L"Presentation.Motion"},
+            std::tuple{&slot.devtools, output, DXGI_FORMAT_R16G16B16A16_FLOAT, true, L"Presentation.DevTools"}})
         {
             if (auto result = CreateTexture(device, allocator, extent, resourceFormat, renderTarget, *resource); !result) return result;
+            HS_RENDERER_SET_DEBUG_NAME(resource->resource, name);
             next->bytes += resource->allocation->GetSize();
         }
         std::uint32_t colorIndex{};
@@ -510,18 +511,23 @@ Result PresentationGuides::RegisterTagImpl(RenderGraphBuilder &graph,const Prese
         return Failure(ErrorCode::InvalidArgument, "Presentation backbuffer version/format/extent does not match the resolved native chain.");
     auto tag=retained?*graph.BindPass(retained->pass_index,passId):
         graph.AddPass(passId,"SDK Frame Generation Prepare",QueueHint::Direct);
-    const bool intel = storage->provider == SdkPresentationOwner::Xess;
-    const auto access = intel ? Access::CopySource : Access::ComputeRead;
-    if(!retained){for (const auto &resource : {output.hudless, output.ui, output.depth, output.motion}) tag.Read(resource.version, access);
-        tag.Read(backBuffer.version, Access::Present);}
+    const bool fsr = storage->provider == SdkPresentationOwner::Fsr;
+    if (!retained)
+    {
+        tag.Read(output.hudless.version, fsr ? Access::Common : Access::ComputeRead);
+        tag.Read(output.ui.version, fsr ? Access::Common : Access::ComputeRead);
+        tag.Read(output.depth.version, fsr ? Access::Common : Access::ComputeRead);
+        tag.Read(output.motion.version, fsr ? Access::Common : Access::ComputeRead);
+        tag.Read(backBuffer.version, Access::Present);
+    }
     frame.hudless = output.hudless.resource; frame.ui = output.ui.resource;
     frame.depth = output.depth.resource; frame.motion = output.motion.resource; frame.back_buffer = backBuffer.resource;
     frame.output_format = storage->format; frame.color_space = storage->color_space;
     frame.output_rect = {0, 0, storage->output.width, storage->output.height};
     frame.render_rect = {0, 0, impl_->pending.active.width, impl_->pending.active.height};
     frame.maximum_luminance = impl_->pending.peak;
-    frame.hudless_state = frame.ui_state = frame.depth_state = frame.motion_state = intel ?
-        D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    frame.hudless_state = frame.ui_state = frame.depth_state = frame.motion_state = fsr ?
+        D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     frame.back_buffer_state = D3D12_RESOURCE_STATE_PRESENT; frame.owners.push_back(storage);
     tag.SetExecuteOnOwner([frame = std::move(frame), &presentation](RenderPassContext &context) -> Result {
         return presentation.RecordDirect(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), frame);

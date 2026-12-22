@@ -1,7 +1,5 @@
 #include "renderer_sdk_presentation.hpp"
 #include "renderer_fsr.hpp"
-#include "renderer_xell.hpp"
-#include "renderer_xess_fg.hpp"
 
 #include <Windows.h>
 #include <algorithm>
@@ -9,7 +7,6 @@
 #include <limits>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace hs
 {
@@ -44,22 +41,6 @@ std::string_view AvailabilityToken(ReconstructionAvailability availability)
     default: return "unavailable";
     }
 }
-Result WaitFence(ID3D12Fence *fence, std::uint64_t value)
-{
-    if (!fence || !value) return Failure(ErrorCode::InvalidState, "Presentation copy submission has no actual fence.");
-    auto completed = fence->GetCompletedValue();
-    if (completed == std::numeric_limits<std::uint64_t>::max())
-        return Failure(ErrorCode::TaskFailed, "Presentation copy fence reports device removal.");
-    if (completed >= value) return Result::Success();
-    const auto event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!event) return Failure(ErrorCode::TaskFailed, "Cannot create presentation copy completion event.");
-    const auto native = fence->SetEventOnCompletion(value, event);
-    const auto waited = SUCCEEDED(native) ? WaitForSingleObject(event, INFINITE) : WAIT_FAILED;
-    CloseHandle(event);
-    if (FAILED(native) || waited != WAIT_OBJECT_0 || fence->GetCompletedValue() == std::numeric_limits<std::uint64_t>::max())
-        return Failure(ErrorCode::TaskFailed, "Waiting for actual presentation source-copy completion failed.");
-    return Result::Success();
-}
 } // namespace
 
 struct SdkPresentation::Impl
@@ -70,26 +51,16 @@ struct SdkPresentation::Impl
     IDXGISwapChain4 *chain{}; // Borrowed. Actual owner is renderer or selected SDK.
     StreamlineSession *sl{};
     FsrSession *fsr{};
-    std::unique_ptr<XessFrameGeneration> xess;
-    std::unique_ptr<XellLatency> xell;
     SdkPresentationOwner owner{SdkPresentationOwner::None};
     SdkLatencyOwner latency{SdkLatencyOwner::None};
     SdkPresentationDisplay display;
-    bool prepared{}, submitted{}, drained{}, limiter{};
+    GraphicsFrameGenerationMode saved_active_mode{GraphicsFrameGenerationMode::Off};
+    bool prepared{}, submitted{}, drained{}, resizing{}, limiter{};
     SdkFrameIdentity identity;
-    struct Copy { ComPtr<ID3D12Fence> fence; std::uint64_t value{}; };
-    std::vector<Copy> copies;
     Result RequireOwner() const
     {
         return thread == GetCurrentThreadId() ? Result::Success() :
             Failure(ErrorCode::InvalidState, "SDK presentation and latency calls require their initialization thread.");
-    }
-    Result WaitCopies()
-    {
-        for (const auto &copy : copies)
-            if (auto result = WaitFence(copy.fence.Get(), copy.value); !result) return result;
-        copies.clear();
-        return Result::Success();
     }
 };
 
@@ -118,9 +89,6 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
         return Result::Success();
     if (!device || !gpuIdle || !NativeDisplay(display) || !std::isfinite(display.target_fps) || display.target_fps < 0)
         return Failure(ErrorCode::InvalidArgument, "Presentation resolution requires GPU idle, a native device and valid SDR/HDR10 display extents.");
-    if (request.provider.value != "auto" && request.provider.value != "dlss" && request.provider.value != "fsr" &&
-        request.provider.value != "xess" && request.provider.value != "off")
-        return Failure(ErrorCode::InvalidArgument, "Unknown native frame-generation provider.");
     auto next = std::make_unique<Impl>();
     next->device = device; next->sl = sl; next->fsr = fsr; next->display = display;
     const auto interval = request.frame_limit_fps ?
@@ -142,17 +110,10 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
         next->latency = SdkLatencyOwner::Reflex; next->limiter = interval != 0;
         return Result::Success();
     };
-    const auto xell = [&](bool forFg) -> Result {
-        next->xell = std::make_unique<XellLatency>();
-        if (auto result = next->xell->Initialize(device); !result) return result;
-        if (!forFg && next->xell->RequiresFrameGeneration())
-            return Failure(ErrorCode::InvalidState, "Native XeLL warning requires enabled XeSS-FG; standalone latency is unavailable.");
-        if (auto result = next->xell->SetModeAfterCompletion({true, interval}, true); !result) return result;
-        next->latency = SdkLatencyOwner::Xell; next->limiter = interval != 0;
-        return Result::Success();
-    };
     if (request.provider.value == "off" && request.mode != GraphicsFrameGenerationMode::Off)
         reject("Frame generation provider Off cannot enable a native generation mode.");
+    if (request.provider.value != "off" && !wants("dlss") && !wants("fsr"))
+        reject("Unknown native frame-generation provider.");
     if (request.mode != GraphicsFrameGenerationMode::Off && wants("dlss"))
     {
         StreamlineFrameGenerationCapabilities cap;
@@ -194,37 +155,6 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
             }
         }
     }
-    if (request.mode != GraphicsFrameGenerationMode::Off && next->owner == SdkPresentationOwner::None && wants("xess"))
-    {
-        XessFrameGenerationProperties cap;
-        next->xess = std::make_unique<XessFrameGeneration>();
-        Result result = request.mode == GraphicsFrameGenerationMode::Dynamic ?
-            Failure(ErrorCode::InvalidArgument, "Pinned XeSS-FG exposes fixed generated-frame count, not a Dynamic mode.") :
-            request.multiplier < 2 ? Failure(ErrorCode::InvalidArgument, "XeSS-FG needs at least one generated frame.") :
-            next->xess->Probe(device, request.multiplier - 1, cap);
-        if (result && request.low_latency == GraphicsAutoToggle::Off)
-            result = Failure(ErrorCode::InvalidArgument, "XeSS-FG requires its sole XeLL latency owner enabled.");
-        if (result) result = xell(true);
-        if (result)
-        {
-            next->owner = SdkPresentationOwner::Xess;
-            status_.effective_provider.value = "xess"; status_.maximum_multiplier = cap.maximum_generated_frames + 1;
-        }
-        else
-        {
-            reject(std::string(result.Message()), next->xess->Availability());
-            if (next->xell)
-            {
-                if (auto reset = next->xell->ResetAfterCompletion(true); !reset) { impl_ = std::move(next); return reset; }
-                next->xell.reset(); next->latency = SdkLatencyOwner::None; next->limiter = false;
-            }
-            // Probe destroys its CPU-only context before returning. If native
-            // Destroy itself failed, Reset is the explicit remaining boundary;
-            // retain this owner and stop selection when it cannot complete.
-            if (auto reset = next->xess->ResetAfterCompletion(true); !reset) { impl_ = std::move(next); return reset; }
-            next->xess.reset();
-        }
-    }
     if (request.mode != GraphicsFrameGenerationMode::Off && next->owner == SdkPresentationOwner::None && wants("fsr"))
     {
         std::vector<FsrVariant> fg, swap;
@@ -245,19 +175,9 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
     }
     if (next->latency == SdkLatencyOwner::None && request.low_latency == GraphicsAutoToggle::On)
     {
-        Result result = request.provider.value != "xess" ? reflex() :
-            Failure(ErrorCode::InvalidState, "Reflex is not selected by this request.");
-        if (!result && (wants("xess") || request.provider.value == "auto")) result = xell(false);
-        if (!result)
-        {
-            reject(std::string(result.Message()), next->xell ? next->xell->Availability() :
-                sl ? sl->Availability(StreamlineFeature::Reflex) : ReconstructionAvailability::Unavailable);
-            if (next->xell)
-            {
-                if (auto reset = next->xell->ResetAfterCompletion(true); !reset) { impl_ = std::move(next); return reset; }
-                next->xell.reset();
-            }
-        }
+        if (auto result = reflex(); !result)
+            reject(std::string(result.Message()),
+                   sl ? sl->Availability(StreamlineFeature::Reflex) : ReconstructionAvailability::Unavailable);
     }
     status_.low_latency_active = next->latency != SdkLatencyOwner::None;
     if (next->owner == SdkPresentationOwner::None && request.mode != GraphicsFrameGenerationMode::Off)
@@ -281,28 +201,21 @@ Result SdkPresentation::UpgradeCreationFactory(void **factory)
 Result SdkPresentation::CreateSwapChain(ID3D12CommandQueue *queue, IDXGIFactory2 *factory, HWND window,
     const DXGI_SWAP_CHAIN_DESC1 &description, DXGI_COLOR_SPACE_TYPE colorSpace, ComPtr<IDXGISwapChain4> &chain)
 {
-    if (!impl_ || impl_->owner == SdkPresentationOwner::None || impl_->owner == SdkPresentationOwner::Streamline)
-        return Failure(ErrorCode::InvalidState, "Only the selected Intel/AMD owner creates its SDK chain from a fresh description.");
+    if (!impl_ || impl_->owner != SdkPresentationOwner::Fsr)
+        return Failure(ErrorCode::InvalidState, "Only the selected AMD FSR owner creates its SDK chain from a fresh description.");
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (chain || impl_->chain || !queue || !factory || !window || description.Format != impl_->display.format ||
         description.Width != impl_->display.output_extent.width || description.Height != impl_->display.output_extent.height ||
         colorSpace != impl_->display.color_space)
         return Failure(ErrorCode::InvalidArgument, "Release the old chain; native creation must match the resolved output description.");
-    Result result = impl_->owner == SdkPresentationOwner::Fsr ?
-        impl_->fsr->CreatePresentationFromDescription(queue, factory, window, description, colorSpace, impl_->display.render_capacity) :
-        impl_->xess->InitializeFromDescription(impl_->device.Get(), queue, factory, window, description, colorSpace,
-                                             *impl_->xell, status_.requested.multiplier - 1, true);
+    Result result = impl_->fsr->CreatePresentationFromDescription(
+        queue, factory, window, description, colorSpace, impl_->display.render_capacity);
     if (!result) { status_.availability = "unavailable"; status_.fallback_reason = result.Message(); return result; }
-    result = impl_->owner == SdkPresentationOwner::Fsr ? impl_->fsr->SetFrameGenerationEnabled(true) : impl_->xess->SetEnabled(true);
+    result = impl_->fsr->SetFrameGenerationEnabled(true);
     if (!result) { status_.availability = "unavailable"; status_.fallback_reason = result.Message(); return result; }
-    chain = impl_->owner == SdkPresentationOwner::Fsr ? impl_->fsr->SwapChain() : impl_->xess->SwapChain();
+    chain = impl_->fsr->SwapChain();
     impl_->chain = chain.Get(); impl_->queue = queue;
-    if (impl_->owner == SdkPresentationOwner::Xess)
-    {
-        const auto &actual = impl_->xess->Properties();
-        status_.allocated_bytes = actual.temporary_buffer_bytes + actual.temporary_texture_bytes + actual.constant_buffer_bytes;
-    }
-    status_.active_mode = impl_->owner == SdkPresentationOwner::Xess ? GraphicsFrameGenerationMode::Fixed : GraphicsFrameGenerationMode::Auto;
+    status_.active_mode = GraphicsFrameGenerationMode::Auto;
     return Result::Success();
 }
 Result SdkPresentation::AttachSLChain(IDXGISwapChain4 *chain, ID3D12CommandQueue *queue)
@@ -330,7 +243,6 @@ Result SdkPresentation::BeforeReuse(std::span<ID3D12CommandQueue *const> queues)
         }
     }
     if (impl_->owner == SdkPresentationOwner::Fsr) return impl_->fsr->WaitForPresentationInputs();
-    if (impl_->owner == SdkPresentationOwner::Xess) return impl_->WaitCopies();
     return Result::Success();
 }
 Result SdkPresentation::RecordDirect(ID3D12GraphicsCommandList *commands, const SdkPresentationFrame &frame)
@@ -346,7 +258,6 @@ Result SdkPresentation::RecordDirect(ID3D12GraphicsCommandList *commands, const 
     {
     case SdkPresentationOwner::Streamline: return impl_->sl->PreparePresent(frame);
     case SdkPresentationOwner::Fsr: return impl_->fsr->PreparePresent(commands, frame);
-    case SdkPresentationOwner::Xess: return impl_->xess->TagFrame(commands, frame);
     default: return Result::Success();
     }
 }
@@ -359,11 +270,6 @@ Result SdkPresentation::NotifySubmission(const SdkFrameIdentity &identity, ID3D1
         return Failure(ErrorCode::InvalidState, "Presentation notification requires the exact once-submitted Direct tagging list/fence/identity.");
     Result result = Result::Success();
     if (impl_->owner == SdkPresentationOwner::Fsr) result = impl_->fsr->NotifyPrepareSubmission(identity, queue, fence, value);
-    if (impl_->owner == SdkPresentationOwner::Xess)
-    {
-        result = impl_->xess->NotifyTagSubmission(identity, queue, fence, value);
-        if (result) impl_->copies.push_back({ComPtr<ID3D12Fence>(fence), value});
-    }
     if (result) impl_->submitted = true;
     return result;
 }
@@ -379,8 +285,6 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
             return Failure(ErrorCode::InvalidState, "Present must match the exact prepared/submitted native proxy frame.");
     }
     if (auto result = Marker(identity, SdkLatencyMarker::PresentStart); !result) return result;
-    if (impl_ && impl_->owner == SdkPresentationOwner::Xess)
-        if (auto result = impl_->xess->SetPresentId(identity); !result) return result;
     Result sdk = Result::Success();
     HRESULT native = S_OK;
     std::uint32_t streamline_frames_actually_presented{};
@@ -393,13 +297,6 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
     }
     if (impl_ && impl_->owner == SdkPresentationOwner::Streamline)
         sdk = impl_->sl->PresentCompleted(identity, &streamline_frames_actually_presented, observation);
-    if (impl_ && impl_->owner == SdkPresentationOwner::Xess)
-    {
-        XessFrameGenerationPresentStatus actual;
-        sdk = impl_->xess->CompletePresent(identity, actual);
-        status_.observed_multiplier = actual.available ? actual.frames_queued : 0;
-        if (!actual.frame_generation_enabled) status_.active_mode = GraphicsFrameGenerationMode::Off;
-    }
     if (impl_ && impl_->owner == SdkPresentationOwner::Fsr) status_.observed_multiplier = impl_->fsr->ObservedFrameMultiplier();
     if (impl_ && impl_->owner == SdkPresentationOwner::Streamline && sdk)
         status_.observed_multiplier = streamline_frames_actually_presented;
@@ -423,16 +320,8 @@ Result SdkPresentation::DrainBeforeSwapChainMutation(bool abandonCompletedPrepar
     }
     if (impl_->owner == SdkPresentationOwner::Fsr)
         if (auto result = impl_->fsr->DrainPresentation(abandonCompletedPrepare); !result) return result;
-    if (impl_->owner == SdkPresentationOwner::Xess)
-    {
-        if (auto result = impl_->WaitCopies(); !result) return result;
-        if (auto result = impl_->xess->SetEnabled(false); !result) return result;
-        // This only stops generation and retires copied sources. The caller must
-        // release external refs and destroy the native SDK context before a new
-        // chain. Intel has no public internal present queue fence/drain API.
-    }
     impl_->prepared = impl_->submitted = false;
-    impl_->drained = true; status_.active_mode = GraphicsFrameGenerationMode::Off;
+    impl_->drained = true; impl_->resizing = false; status_.active_mode = GraphicsFrameGenerationMode::Off;
     return Result::Success();
 }
 Result SdkPresentation::DestroyAfterGpuCompletion(bool gpuIdle)
@@ -442,8 +331,6 @@ Result SdkPresentation::DestroyAfterGpuCompletion(bool gpuIdle)
     if (!gpuIdle) return Failure(ErrorCode::InvalidState, "SDK teardown requires all graph queues completed and unsubmitted lists reset.");
     if (impl_->owner == SdkPresentationOwner::Fsr)
         if (auto result = impl_->fsr->DestroyPresentationAfterCompletion(true); !result) return result;
-    if (impl_->xess)
-        if (auto result = impl_->xess->ResetAfterCompletion(true); !result) return result;
     if (impl_->owner == SdkPresentationOwner::Streamline && !impl_->drained)
     {
         if (auto result = impl_->sl->DrainPresentation(); !result) return result;
@@ -451,32 +338,63 @@ Result SdkPresentation::DestroyAfterGpuCompletion(bool gpuIdle)
     }
     if (impl_->latency == SdkLatencyOwner::Reflex)
         if (auto result = impl_->sl->ConfigureReflex(false); !result) return result;
-    if (impl_->xell)
-        if (auto result = impl_->xell->ResetAfterCompletion(true); !result) return result;
     impl_.reset(); status_.active_mode = GraphicsFrameGenerationMode::Off; status_.low_latency_active = false;
+    return Result::Success();
+}
+Result SdkPresentation::PrepareResize()
+{
+    if (!impl_ || impl_->owner == SdkPresentationOwner::None) return Result::Success();
+    if (auto result = impl_->RequireOwner(); !result) return result;
+    if (impl_->prepared || impl_->resizing || !impl_->chain)
+        return Failure(ErrorCode::InvalidState, "In-place SDK resize requires an active, idle, non-prepared swapchain.");
+    impl_->saved_active_mode = status_.active_mode;
+    if (impl_->owner == SdkPresentationOwner::Streamline)
+        if (auto result = impl_->sl->PrepareResize(); !result) return result;
+    if (impl_->owner == SdkPresentationOwner::Fsr)
+        if (auto result = impl_->fsr->PrepareResize(); !result) return result;
+    impl_->resizing = true;
+    impl_->drained = true;
+    status_.active_mode = GraphicsFrameGenerationMode::Off;
+    return Result::Success();
+}
+Result SdkPresentation::CompleteResize(ViewExtent output, ViewExtent render_capacity)
+{
+    if (!impl_ || impl_->owner == SdkPresentationOwner::None) return Result::Success();
+    if (auto result = impl_->RequireOwner(); !result) return result;
+    if (!impl_->resizing || !output.width || !output.height || !render_capacity.width || !render_capacity.height)
+        return Failure(ErrorCode::InvalidState, "SDK resize completion requires a prepared resize and nonzero extents.");
+    if (impl_->owner == SdkPresentationOwner::Streamline)
+    {
+        bool active{};
+        if (auto result = impl_->sl->CompleteResize(output,
+                impl_->display.dynamic_resolution ? render_capacity : ViewExtent{}, active); !result)
+            return result;
+        status_.active_mode = active ? impl_->saved_active_mode : GraphicsFrameGenerationMode::Off;
+    }
+    if (impl_->owner == SdkPresentationOwner::Fsr)
+    {
+        if (auto result = impl_->fsr->CompleteResize(output, render_capacity); !result) return result;
+        status_.active_mode = impl_->fsr->FrameGenerationEnabled() ? impl_->saved_active_mode : GraphicsFrameGenerationMode::Off;
+    }
+    impl_->display.output_extent = output;
+    impl_->display.render_capacity = render_capacity;
+    impl_->drained = false;
+    impl_->resizing = false;
     return Result::Success();
 }
 Result SdkPresentation::InputSleep(const SdkFrameIdentity &identity)
 {
     if (!impl_) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
-    switch (impl_->latency)
-    {
-    case SdkLatencyOwner::Reflex: return impl_->sl->InputSleep(identity);
-    case SdkLatencyOwner::Xell: return impl_->xell->Sleep(identity);
-    default: return Result::Success();
-    }
+    if (impl_->latency == SdkLatencyOwner::Reflex) return impl_->sl->InputSleep(identity);
+    return Result::Success();
 }
 Result SdkPresentation::Marker(const SdkFrameIdentity &identity, SdkLatencyMarker marker)
 {
     if (!impl_) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
-    switch (impl_->latency)
-    {
-    case SdkLatencyOwner::Reflex: return impl_->sl->Marker(identity, marker);
-    case SdkLatencyOwner::Xell: return impl_->xell->Mark(identity, marker);
-    default: return Result::Success();
-    }
+    if (impl_->latency == SdkLatencyOwner::Reflex) return impl_->sl->Marker(identity, marker);
+    return Result::Success();
 }
 const RendererPresentationStatus &SdkPresentation::Status() const noexcept { return status_; }
 void SdkPresentation::ReportFrameGenerationPolicy(const RendererPresentationRequest &requested, bool suppressed, bool allowed)

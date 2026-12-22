@@ -63,38 +63,6 @@
       ],
       "redistribution": "Prerelease Microsoft DirectX license has distribution and time-sensitive restrictions; this optional package supports local Windows development only, and is not established redistributable."
     },
-    "xess": {
-      "release": "3.0.2",
-      "commit": "8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0",
-      "repository": "https://github.com/intel/xess",
-      "archive_uri": "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip",
-      "archive_sha256": "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990",
-      "archive_sha256_origin": "https://github.com/intel/xess/releases/expanded_assets/v3.0.2",
-      "archive_sha256_verification": "publisher digest matched the pinned release archive",
-      "abi_document": "https://github.com/intel/xess/blob/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0/doc/xess_sr_developer_guide_english.md",
-      "platform": "windows-x64",
-      "minimum_shader_model": "6.4",
-      "headers": [
-        "inc/xess/xess.h",
-        "inc/xess/xess_d3d12.h",
-        "inc/xess_fg/xefg_swapchain.h",
-        "inc/xess_fg/xefg_swapchain_d3d12.h",
-        "inc/xess_fg/xefg_swapchain_debug.h",
-        "inc/xell/xell.h",
-        "inc/xell/xell_d3d12.h"
-      ],
-      "libraries": [],
-      "runtime": [
-        "bin/libxess.dll",
-        "bin/libxess_fg.dll",
-        "bin/libxell.dll"
-      ],
-      "notices": [
-        "LICENSE.txt"
-      ],
-      "documents": [],
-      "deployment_prerequisite": "Microsoft Visual C++ Redistributable 14.40.33810 or later"
-    },
     "streamline": {
       "release": "2.14.1",
       "commit": "2122257e0fce486f91b385aa63b9a09b0a34b363",

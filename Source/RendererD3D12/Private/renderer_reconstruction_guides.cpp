@@ -325,7 +325,6 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     constants.render_size = SizeConstants(active); constants.output_size = SizeConstants(storage->output_extent);
     constants.frame_info.y = inputs.transparent_guides_enabled ? 1u : 0u;
     constants.frame_info.z = storage->composition.resource ? 1u : 0u;
-    constants.frame_info.w = providerName == "xess" ? 1u : 0u;
     constants.reactive_parameters.z = inputs.screen_overlay_alpha.version.resource ? 1.0f : 0.0f;
     if (inputs.screen_overlay_alpha.version.resource &&
         !FitsTexture(inputs.screen_overlay_alpha, inputs.render_active, DXGI_FORMAT_R8_UNORM))

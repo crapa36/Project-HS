@@ -456,7 +456,6 @@ add_library(
     Source/RendererD3D12/Private/renderer_reconstruction.cpp
     Source/RendererD3D12/Private/renderer_reconstruction_provider.cpp
     Source/RendererD3D12/Private/renderer_reconstruction_guides.cpp
-    Source/RendererD3D12/Private/renderer_xess.cpp
     Source/RendererD3D12/Private/renderer_display.cpp
     Source/RendererD3D12/Private/renderer_display_options.cpp
     Source/RendererD3D12/Private/renderer_display_outputs.cpp

@@ -16,7 +16,6 @@ std::string_view ReconstructionProvider::ProviderId() const noexcept
 {
     switch (kind_)
     {
-    case Kind::Xess: return "xess";
     case Kind::Dlss: return "dlss";
     case Kind::Fsr: return "fsr";
     case Kind::DirectSr: return "directsr";
@@ -30,7 +29,6 @@ ReconstructionAvailability ReconstructionProvider::Availability() const noexcept
     if (!configured_) return availability_;
     if (kind_ == Kind::Dlss) return streamline_->Availability(StreamlineFeature::SuperResolution);
     if (kind_ == Kind::Fsr) return fsr_->Availability(FsrEffect::SuperResolution);
-    if (kind_ == Kind::Xess) return xess_->Availability();
     if (kind_ == Kind::DirectSr) return directsr_->Availability();
     return availability_;
 }
@@ -40,7 +38,6 @@ std::string_view ReconstructionProvider::FailureReason() const noexcept
     if (!failure_.empty()) return failure_;
     if (kind_ == Kind::Dlss && streamline_) return streamline_->FailureReason(StreamlineFeature::SuperResolution);
     if (kind_ == Kind::Fsr && fsr_) return fsr_->FailureReason(FsrEffect::SuperResolution);
-    if (kind_ == Kind::Xess && xess_) return xess_->FailureReason();
     if (kind_ == Kind::DirectSr && directsr_) return directsr_->FailureReason();
     return failure_;
 }
@@ -53,21 +50,7 @@ Result ReconstructionProvider::Prepare(std::string_view provider, ID3D12Device *
     device_ = device; quality_ = quality; output_ = output;
     streamline_ = streamline; fsr_ = fsr;
     Result result = Result::Success();
-    if (provider == "xess" || provider == "xess_sr")
-    {
-        kind_ = Kind::Xess;
-        xess_ = std::make_unique<XessReconstruction>();
-        result = xess_->Initialize(device, output, quality, {true, true, true});
-        if (result)
-        {
-            XessInputExtent range;
-            result = xess_->QueryInputExtent(quality, output, range);
-            input_ = {range.optimal, range.minimum, range.maximum};
-        }
-        availability_ = xess_->Availability(); failure_ = xess_->FailureReason();
-        configured_ = result.Succeeded();
-    }
-    else if (provider == "dlss" || provider == "dlss_sr")
+    if (provider == "dlss" || provider == "dlss_sr")
     {
         kind_ = Kind::Dlss;
         if (!streamline)
@@ -138,7 +121,6 @@ Result ReconstructionProvider::ConfigureAfterCompletion(ViewExtent capacity)
         configuration_attempted_ = true;
         if (kind_ == Kind::Dlss) result = streamline_->ConfigureReconstruction(quality_, output_);
         else if (kind_ == Kind::Fsr) result = fsr_->ConfigureUpscaling(capacity, output_);
-        else if (kind_ == Kind::Xess) result = xess_->Initialize(device_.Get(), output_, quality_, {true, true, true});
         else if (kind_ == Kind::DirectSr) result = directsr_->ConfigureAfterCompletion(capacity);
         else return ProviderFailure(ErrorCode::InvalidState, "Reconstruction candidate was not prepared.");
     }
@@ -147,7 +129,7 @@ Result ReconstructionProvider::ConfigureAfterCompletion(ViewExtent capacity)
         failure_ = result.Message();
         availability_ = kind_ == Kind::Dlss ? streamline_->Availability(StreamlineFeature::SuperResolution) :
             kind_ == Kind::Fsr ? fsr_->Availability(FsrEffect::SuperResolution) :
-            kind_ == Kind::DirectSr ? directsr_->Availability() : xess_->Availability();
+            directsr_->Availability();
         if (availability_ == ReconstructionAvailability::Available) availability_ = ReconstructionAvailability::Unavailable;
         return result;
     }
@@ -161,7 +143,6 @@ Result ReconstructionProvider::ResetAfterCompletion()
     Result result = Result::Success();
     if (kind_ == Kind::Dlss) result = streamline_->ReleaseReconstructionAfterCompletion();
     else if (kind_ == Kind::Fsr) result = fsr_->ReleaseReconstructionAfterCompletion(true);
-    else if (kind_ == Kind::Xess) result = xess_->ResetAfterCompletion();
     else if (kind_ == Kind::DirectSr) result = directsr_->ResetAfterCompletion();
     if (result) { configured_ = false; configuration_attempted_ = false; }
     return result;
@@ -181,17 +162,7 @@ Result ReconstructionProvider::Execute(ID3D12GraphicsCommandList *commands, cons
         if (!requirements.composition && !requirements.optional_composition) packet.composition = nullptr;
         return fsr_->ExecuteSuperResolution(commands, packet);
     }
-    XessReconstructionInputs inputs;
-    inputs.pre_exposed_color = frame.color; inputs.depth = frame.depth; inputs.motion = frame.motion;
-    inputs.responsive = frame.responsive; inputs.exposure_scale_texture = frame.exposure; inputs.output = frame.output;
-    inputs.active_rect = {frame.active.x, frame.active.y, frame.active.width, frame.active.height};
-    inputs.output_rect = {frame.output_rect.x, frame.output_rect.y, frame.output_rect.width, frame.output_rect.height};
-    inputs.jitter_pixels[0] = frame.camera.jitter_pixels[0]; inputs.jitter_pixels[1] = frame.camera.jitter_pixels[1];
-    inputs.reset_history = frame.camera.reset_history;
-    inputs.exposure_scale = frame.exposure_scale / frame.input_pre_exposure;
-    inputs.motion_scale[0] = static_cast<float>(frame.output_rect.width);
-    inputs.motion_scale[1] = static_cast<float>(frame.output_rect.height);
-    return xess_->Execute(commands, inputs);
+    return ProviderFailure(ErrorCode::InvalidState, "Reconstruction provider does not support direct execution.");
 }
 
 Result ReconstructionProvider::RegisterExternal(PassBuilder &pass, const SdkReconstructionFrame &frame,

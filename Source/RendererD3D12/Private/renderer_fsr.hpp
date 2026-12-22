@@ -96,6 +96,11 @@ class FsrSession
     // Disables FG and UI callbacks/HUDless/UI, flushes SDK interpolation and UI
     // work via Configure, then waits graph Prepare fences. Required before resize.
     [[nodiscard]] Result DrainPresentation(bool completed_prepare_abandoned = false);
+    // In-place resize contract: drain and destroy only the FG context while
+    // retaining the FrameGenerationSwapChain proxy across ResizeBuffers, then
+    // recreate the FG context with the resized output and render capacity.
+    [[nodiscard]] Result PrepareResize();
+    [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent maximum_render);
     // Stop submits, reset unsubmitted lists, complete graph uses and release every
     // borrowed proxy/backbuffer reference first. Failed destruction retains owners.
     [[nodiscard]] Result DestroyPresentationAfterCompletion(bool gpu_idle_acknowledged);

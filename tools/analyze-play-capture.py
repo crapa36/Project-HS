@@ -176,7 +176,7 @@ def presentation_report(data):
             "sdk_reported_present_fps": data["frames"] / data["seconds"] if data["seconds"] else None,
             "transition_or_window_observations_excluded": data["excluded"], "invalid_observations": data["invalid"],
             "physical_display_cadence_verified": False,
-            "source": "Streamline numFramesActuallyPresented since preceding native GetState; excludes FSR generated/XeSS queued counts"}
+            "source": "Streamline numFramesActuallyPresented since preceding native GetState; excludes FSR generated counts"}
 
 
 def frame_report(data):
@@ -681,7 +681,7 @@ def analyze(directory):
         "limits": [capture_build_limit(provenance),
                    "Foreground is sampled at each CPU frame; only consecutive frames with the same foreground state contribute to its split FPS. No focus history is inferred between samples.",
                    "FPS uses adjacent CPU frame QPC intervals, never GPU-duration inversion. Same-phase/config FPS excludes transition intervals; raw throughput includes them.",
-                   "Streamline reported-present FPS sums actual SDK counts over valid same-phase/config GetState QPC windows. It is separate from base FPS and does not verify physical display cadence. No nominal multiplier is applied; FSR generated/XeSS queued counts are excluded.",
+                   "Streamline reported-present FPS sums actual SDK counts over valid same-phase/config GetState QPC windows. It is separate from base FPS and does not verify physical display cadence. No nominal multiplier is applied; FSR generated counts are excluded.",
                    "CPU stage and per-pass recording/provider times are wall time. Parallel tasks overlap; their sum is not whole-frame CPU busy time.",
                    "Optional CPU subsets are already included in graph_build/graph_prepare. Unattributed residuals exclude the named subsets and may include cleanup after detailed scopes. Older 66-column captures leave these fields N/A.",
                    "GPU feature work sums pass durations; async queues overlap. Critical path, GPU busy percentage and marginal option savings are distinct.",
@@ -744,7 +744,7 @@ def write_outputs(directory, result):
     if not summary["source_render_ready_cadence"]:
         report.append("| N/A | N/A | N/A | N/A | 0 | N/A | N/A | N/A | N/A |")
     report += ["", "Streamline SDK-reported presentation throughput (separate from base FPS)", "",
-        "Counts come from numFramesActuallyPresented over their native GetState QPC windows. They are not physical display cadence, nominal multiplication, FSR generated frames or XeSS queued frames. Transition, overlapping and out-of-frame windows are excluded; unavailable data remains N/A.", "",
+        "Counts come from numFramesActuallyPresented over their native GetState QPC windows. They are not physical display cadence, nominal multiplication or FSR generated frames. Transition, overlapping and out-of-frame windows are excluded; unavailable data remains N/A.", "",
         "| Scope | Base QPC FPS | SDK-reported present FPS | Actual SDK count | Observed query seconds | Observations | Excluded / invalid |", "|---|---:|---:|---:|---:|---:|---:|"]
     for scope_name, scope in [("Playing", playing), ("overall", overall)] + [
             (f"Playing config {config['config_revision']}", config["playing"]) for config in summary["configurations"]]:

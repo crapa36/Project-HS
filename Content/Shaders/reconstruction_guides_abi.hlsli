@@ -15,7 +15,7 @@
  X(Float4,output_size,GuideOutputSize,{}) \
  X(Float4,jitter_uv,GuideJitterUv,{}) \
  X(Float4,reactive_parameters,GuideReactiveParameters,{1.0f, 1.0f, 0.0f, 0.0f}) /* Coverage and color-change gain, overlay alpha present. */ \
- X(Uint4,frame_info,GuideFrameInfo,{}) /* Previous view valid, transparent guides, composition output, unjittered RPM. */
+ X(Uint4,frame_info,GuideFrameInfo,{}) /* Previous view valid, transparent guides, composition output, unused. */
 
 // Per-frame-slot descriptor table entries: name, slot, HLSL resource type,
 // native view format (Exposure is a two-element structured buffer).

@@ -50,100 +50,50 @@ void ReconstructionGuidesCS(uint3 dispatch : SV_DispatchThreadID)
     GuideDepthOutput[pixel] = currentDepth;
     GuideMotionOutput[pixel] = motion;
 
-    // XeSS RPM has unjittered input coordinates; other SR masks align with the
-    // jittered color/depth sample. Never sample the capacity edge.
-    float2 maskUv = rasterUv + (GuideFrameInfo.w != 0 ? GuideJitterUv.xy : float2(0.0, 0.0));
-    int2 maskPixel = clamp(int2(maskUv * GuideRenderSize.xy), int2(0, 0), int2(GuideRenderSize.xy) - 1);
-    // Without the RPM offset the mask texel is normally this thread's texel;
-    // then every mask-side fetch below repeats a fetch already made above.
-    const bool maskIsPixel = all(maskPixel == pixel);
+    // All remaining SR providers align masks with the jittered color/depth
+    // sample. Reuse the fetches already made above for this pixel.
     float exposure = GuideCurrentExposure[0];
-    float3 composite = GuideComposite.Load(int3(maskPixel, 0)).rgb * exposure;
-    float3 opaque = GuideOpaque.Load(int3(maskPixel, 0)).rgb * exposure;
+    float3 composite = GuideComposite.Load(int3(pixel, 0)).rgb * exposure;
+    float3 opaque = GuideOpaque.Load(int3(pixel, 0)).rgb * exposure;
     float3 difference = abs(composite - opaque);
     float colorReactive = max(difference.r, max(difference.g, difference.b)) /
                           max(1.0, max(composite.r, max(composite.g, composite.b)));
-    const float2 mask_revealage = GuideRevealage.Load(int3(maskPixel, 0));
-    float coverage = 1.0 - saturate(mask_revealage.r);
-    bool maskTransparent = transparent;
-    bool maskSurface = surface;
-    if (!maskIsPixel)
-    {
-        float maskDepth;
-        maskTransparent = GuideSelectTransparent(maskPixel, GuideDepth.Load(int3(maskPixel, 0)), maskDepth);
-        maskSurface = maskTransparent || (maskDepth > 0.0 &&
-            (GuideMetadata.Load(int3(maskPixel, 0)) & HsSurfaceMetadataMaterialMask) != 0u);
-    }
-    float confidence = maskTransparent ? saturate(GuideTransparentHistory.Load(int3(maskPixel, 0)).y)
-        : maskSurface ? saturate(GuideSurfaceHistory.Load(int3(maskPixel, 0)).y) : 1.0;
-    bool maskMotionValid;
-    if (!maskSurface && maskIsPixel)
-    {
-        maskMotionValid = motionValid;
-    }
-    else if (!maskSurface)
-    {
-        float2 maskMotion;
-        maskMotionValid = GuideSkyMotion(rasterUv, maskMotion);
-    }
-    else if (maskIsPixel)
-    {
-        maskMotionValid = surfaceMotionFinite;
-    }
-    else
-    {
-        const float2 maskMotion = maskTransparent ? GuideTransparentMotion.Load(int3(maskPixel, 0))
-            : GuideNativeMotion.Load(int3(maskPixel, 0));
-        maskMotionValid = all(isfinite(maskMotion));
-    }
+    const float2 revealage = GuideRevealage.Load(int3(pixel, 0));
+    float coverage = 1.0 - saturate(revealage.r);
+    float confidence = transparent ? saturate(GuideTransparentHistory.Load(int3(pixel, 0)).y)
+        : surface ? saturate(GuideSurfaceHistory.Load(int3(pixel, 0)).y) : 1.0;
     float responsive = max(coverage * GuideReactiveParameters.x, colorReactive * GuideReactiveParameters.y);
-    float maskOverlay = 0.0;
+    float overlay = 0.0;
     if (GuideReactiveParameters.z > 0.0)
     {
-        maskOverlay = GuideScreenOverlayAlpha.Load(int3(maskPixel, 0));
-        responsive = max(responsive, maskOverlay);
+        overlay = GuideScreenOverlayAlpha.Load(int3(pixel, 0));
+        responsive = max(responsive, overlay);
     }
-    float maskOpacity = 0.0;
-    float maskTransportCoverage = 0.0;
-    if (maskTransparent)
+    float opacity = 0.0;
+    float transport_coverage = 0.0;
+    if (transparent)
     {
-        maskOpacity = GuideTransparentClassification.Load(int3(maskPixel, 0)).z;
-        const float2 transport = GuideTransparentTransport.Load(int3(maskPixel, 0));
-        maskTransportCoverage = transport.x;
-        responsive = max(responsive, maskOpacity * (1.0 - confidence));
+        opacity = GuideTransparentClassification.Load(int3(pixel, 0)).z;
+        const float2 transport = GuideTransparentTransport.Load(int3(pixel, 0));
+        transport_coverage = transport.x;
+        responsive = max(responsive, opacity * (1.0 - confidence));
         responsive = max(responsive, max(transport.x * colorReactive, transport.y * (1.0 - confidence)));
     }
-    if (GuideFrameInfo.y != 0 && mask_revealage.g > 0.0)
+    if (GuideFrameInfo.y != 0 && revealage.g > 0.0)
         responsive = 1.0;
     responsive = max(responsive, 1.0 - confidence);
-    if (!maskMotionValid || GuideFrameInfo.x == 0) responsive = 1.0;
+    if (!motionValid || GuideFrameInfo.x == 0) responsive = 1.0;
     GuideResponsiveOutput[pixel] = saturate(responsive);
     // FSR's composition mask identifies pixels whose color contains transparent
     // or refractive composition and should not retain ordinary opaque history.
     // Coverage is independent of the responsive/confidence/color-change mask.
     if (GuideFrameInfo.z != 0)
     {
-        // Branches rather than ?: so the repeated fetches are actually skipped.
-        float2 revealage = mask_revealage;
-        if (!maskIsPixel) revealage = GuideRevealage.Load(int3(pixel, 0));
-        float composition = 1.0 - saturate(revealage.r);
+        float composition = coverage;
         if (GuideReactiveParameters.z > 0.0)
-        {
-            float overlay = maskOverlay;
-            if (!maskIsPixel) overlay = GuideScreenOverlayAlpha.Load(int3(pixel, 0));
             composition = max(composition, overlay);
-        }
         if (transparent)
         {
-            // maskIsPixel implies maskTransparent == transparent, so the mask
-            // fetches above are the same texels.
-            float opacity = maskOpacity;
-            float transport_coverage = maskTransportCoverage;
-            if (!maskIsPixel)
-            {
-                opacity = GuideTransparentClassification.Load(int3(pixel, 0)).z;
-                transport_coverage = GuideTransparentTransport.Load(int3(pixel, 0)).x;
-            }
             composition = max(composition, saturate(opacity));
             composition = max(composition, saturate(transport_coverage));
         }

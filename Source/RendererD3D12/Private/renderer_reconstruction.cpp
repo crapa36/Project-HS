@@ -66,7 +66,7 @@ Result D3D12Renderer::Impl::PrepareReconstructionProvider(
             "Grid AA Off cannot be combined with external temporal reconstruction.");
     if (!request || !plan.temporal_enabled) return Result::Success();
     const auto &id = request->provider.value;
-    if (id != "auto" && id != "xess" && id != "xess_sr" && id != "dlss" && id != "dlss_sr" &&
+    if (id != "auto" && id != "dlss" && id != "dlss_sr" &&
         id != "fsr" && id != "fsr_sr" && id != "directsr") return Result::Success();
     D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R16G16B16A16_FLOAT};
     if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format))) ||
@@ -77,14 +77,13 @@ Result D3D12Renderer::Impl::PrepareReconstructionProvider(
         plan.fallback_reason = "Native reconstruction requires typed RGBA16F UAV stores.";
         return Result::Success();
     }
-    std::array<std::string_view, 4> attempts{id, {}, {}, {}};
+    std::array<std::string_view, 3> attempts{id, {}, {}};
     if (id == "auto")
     {
         DXGI_ADAPTER_DESC3 description{};
         if (adapter) adapter->GetDesc3(&description);
-        attempts = description.VendorId == 0x1002 ? std::array<std::string_view, 4>{"fsr", "xess", "dlss", "directsr"} :
-            description.VendorId == 0x8086 ? std::array<std::string_view, 4>{"xess", "fsr", "dlss", "directsr"} :
-            std::array<std::string_view, 4>{"dlss", "xess", "fsr", "directsr"};
+        attempts = description.VendorId == 0x1002 ? std::array<std::string_view, 3>{"fsr", "dlss", "directsr"} :
+            std::array<std::string_view, 3>{"dlss", "fsr", "directsr"};
     }
     std::string failures;
     auto automatic_availability = ReconstructionAvailability::CompiledOut;

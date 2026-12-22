@@ -378,7 +378,6 @@ DXC, ImGui and a loose font binary are not required for this runtime-only build;
 native renderer dependencies and the font license remain required.
 Optional SDK headers and build flags belong to their consuming renderer sources.
 The SDK lock supplies the DLLs and notices for both local deployment and installation.
-The Intel adapters deploy the selected SR, FG and XeLL DLLs. FG requires XeLL.
 DirectSR preview files are local to the build. DirectStorage DLLs are ordinary
 file dependencies so a missing runtime can be restored without relinking the renderer.
 The linker atomically replaces Content/content.hsp before updating its generated

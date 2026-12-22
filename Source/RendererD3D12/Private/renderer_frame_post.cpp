@@ -29,13 +29,6 @@ Result SelectViewJitter(const ViewJitterInputs &inputs, DirectX::XMFLOAT2 &jitte
         return value;
     };
     std::uint64_t sequence_length = kNativeJitterPhaseCount;
-    if (inputs.provider && inputs.provider->ProviderId() == "xess")
-    {
-        // Pinned XeSS-SR guide: at least 8 * (targetWidth / inputWidth)^2
-        // samples, derived from the actual active extent rather than a preset.
-        const auto scale = static_cast<double>(inputs.width) / inputs.render_width;
-        sequence_length = static_cast<std::uint64_t>(std::max(8.0, std::ceil(8.0 * scale * scale)));
-    }
     const auto index = 1u + inputs.frame_number % sequence_length;
     jitter = {inputs.temporal ? (halton(index, 2) - 0.5f) * 2.0f / static_cast<float>(inputs.render_width) : 0.0f,
               inputs.temporal ? (0.5f - halton(index, 3)) * 2.0f / static_cast<float>(inputs.render_height) : 0.0f};

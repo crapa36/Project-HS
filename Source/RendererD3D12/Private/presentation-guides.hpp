@@ -81,7 +81,7 @@ class PresentationGuides
         std::uint32_t guides_pass_id, std::uint32_t devtools_pass_id, bool transparent_guides) const noexcept;
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const PresentationGuidesInputs &,
         PresentationGuidesOutputs &,const PresentationGuidesLayout &);
-    // First copy composite (SL/XeFG) or hudless (FSR) to the native backbuffer.
+    // First copy composite (Streamline) or hudless (FSR) to the native backbuffer.
     // Then register this with that resulting backbuffer version. It declares
     // SDK states and runs native tagging/PrepareV2 once on the Direct owner.
     [[nodiscard]] Result RegisterTagPass(RenderGraphBuilder &, const PresentationGuidesOutputs &,

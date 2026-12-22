@@ -316,6 +316,9 @@ int main(int argc, char **argv)
 
         bool persistent_scene_probe{};
         bool require_multi_queue{};
+        bool call_latency_markers{};
+        std::uint32_t resize_frame{};
+        std::uint32_t hdr_switch_frame{};
 
         for (int index = 1; index < argc; ++index)
         {
@@ -346,6 +349,30 @@ int main(int argc, char **argv)
             else if (arg == "--surface=visibility") config.surface_frontend = hs::SurfaceFrontend::VisibilityBuffer;
             else if (arg == "--persistent-scene-probe") persistent_scene_probe = true;
             else if (arg == "--require-multi-queue") require_multi_queue = true;
+            else if (arg.starts_with("--sr=")) {
+                const auto value = std::string(arg.substr(5));
+                config.temporal_reconstruction = true;
+                config.reconstruction_request = hs::RendererReconstructionRequest{
+                    hs::GraphicsProviderId{value}, hs::GraphicsModeId{"quality"},
+                    hs::GraphicsResolutionMode::ProviderQuality, 100.0f};
+            }
+            else if (arg.starts_with("--fg=")) {
+                const auto value = std::string(arg.substr(5));
+                config.frame_generation_allowed = true;
+                config.presentation_request.provider.value = value;
+                config.presentation_request.mode = value == "fsr"
+                    ? hs::GraphicsFrameGenerationMode::Auto
+                    : hs::GraphicsFrameGenerationMode::Fixed;
+                config.presentation_request.multiplier = 2;
+                config.presentation_request.low_latency = hs::GraphicsAutoToggle::Auto;
+                call_latency_markers = value == "dlss";
+            }
+            else if (arg.starts_with("--resize-frame=")) {
+                resize_frame = Number(arg.substr(15), 1, 600);
+            }
+            else if (arg.starts_with("--hdr-switch-frame=")) {
+                hdr_switch_frame = Number(arg.substr(19), 1, 300);
+            }
             else if (arg.starts_with("--resolution=")) {
                 const auto value = arg.substr(13);
                 const auto separator = value.find('x');
@@ -552,6 +579,7 @@ int main(int argc, char **argv)
         hs::RendererFrameResult frame_result;
         failure_code = "HS_RENDER_FRAME_FAILED";
         hs::RendererQueueStats queue_totals;
+        bool resize_executed{};
         for (std::uint32_t frame = 1; frame <= frames; ++frame)
         {
             MSG message;
@@ -560,6 +588,30 @@ int main(int argc, char **argv)
                 if (message.message == WM_QUIT) throw std::runtime_error("window closed");
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if (resize_frame && frame == resize_frame)
+            {
+                failure_code = "HS_RENDER_RESIZE_FAILED";
+                Require(renderer.Resize(config.width + 64, config.height + 36));
+                resize_executed = true;
+                failure_code = "HS_RENDER_FRAME_FAILED";
+            }
+            if (hdr_switch_frame && (frame == hdr_switch_frame || frame == hdr_switch_frame * 2))
+            {
+                failure_code = "HS_RENDER_HDR_SWITCH_FAILED";
+                hs::GraphicsSettings settings;
+                settings.hdr_mode = frame == hdr_switch_frame ? hs::GraphicsHdrMode::Off : hs::GraphicsHdrMode::On;
+                settings.reconstruction_provider = config.reconstruction_request
+                    ? config.reconstruction_request->provider : hs::GraphicsProviderId{"internal_taau"};
+                settings.frame_generation_provider = config.presentation_request.provider;
+                settings.frame_generation_mode = config.presentation_request.mode;
+                settings.frame_generation_multiplier = config.presentation_request.multiplier;
+                settings.low_latency = config.presentation_request.low_latency;
+                Require(renderer.RequestGraphicsSettings({.generation = frame, .requested = settings}));
+                receipt["hdr_switches"].push_back({{"frame", frame}, {"hdr_active",
+                    renderer.GetGraphicsSettingsStatus().actual_applied.hdr_mode == hs::GraphicsHdrMode::On},
+                    {"presentation", renderer.GetPresentationStatus().effective_provider.value}});
+                failure_code = "HS_RENDER_FRAME_FAILED";
             }
             pair.previous = pair.current;
             pair.previous.instances = previous;
@@ -609,6 +661,16 @@ int main(int argc, char **argv)
                     static_cast<std::int64_t>(frame) * 1000000000ll / 60);
 
             pair.current.instances = current;
+            if (call_latency_markers)
+            {
+                std::uint64_t input_identity{};
+                Require(renderer.BeginInputFrame(input_identity));
+                if (input_identity)
+                {
+                    Require(renderer.InputSampled(input_identity));
+                    Require(renderer.SimulationCompleted(input_identity));
+                }
+            }
             const hs::RenderPackage render_input{
                 .camera = pair.current.camera,
                 .snapshots = pair,
@@ -712,6 +774,21 @@ int main(int argc, char **argv)
             queue_totals.copy_batches == 0 ||
             queue_totals.cross_queue_waits == 0 || queue_totals.record_jobs == 0))
             throw std::runtime_error("Production fixture did not execute Direct+Copy queues and worker recording");
+
+        const auto reconstruction_status = renderer.GetReconstructionStatus();
+        const auto presentation_status = renderer.GetPresentationStatus();
+        receipt["reconstruction_effective"] = reconstruction_status.effective_provider.value;
+        receipt["reconstruction_fallback"] = reconstruction_status.fallback_reason;
+        receipt["presentation_effective"] = presentation_status.effective_provider.value;
+        receipt["presentation_active_mode"] = static_cast<unsigned>(presentation_status.active_mode);
+        receipt["presentation_fallback"] = presentation_status.fallback_reason;
+        receipt["resize_executed"] = resize_executed;
+        if (resize_executed)
+        {
+            receipt["resize_output_extent"] = {
+                reconstruction_status.output_extent.width,
+                reconstruction_status.output_extent.height};
+        }
 
         failure_code = "HS_RENDER_SHUTDOWN_FAILED";
         { Require(renderer.Shutdown()); }

@@ -17,8 +17,8 @@ Result InvalidRequest(const char *message)
 
 bool IsExternalProvider(std::string_view provider)
 {
-    return provider == "dlss" || provider == "dlss_sr" || provider == "xess" ||
-           provider == "xess_sr" || provider == "fsr" || provider == "fsr_sr" ||
+    return provider == "dlss" || provider == "dlss_sr" ||
+           provider == "fsr" || provider == "fsr_sr" ||
            provider == "directsr";
 }
 

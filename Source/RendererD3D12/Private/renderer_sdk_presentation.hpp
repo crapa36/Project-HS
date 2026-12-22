@@ -9,8 +9,8 @@
 namespace hs
 {
 class FsrSession;
-enum class SdkPresentationOwner : std::uint8_t { None, Streamline, Fsr, Xess };
-enum class SdkLatencyOwner : std::uint8_t { None, Reflex, Xell };
+enum class SdkPresentationOwner : std::uint8_t { None, Streamline, Fsr };
+enum class SdkLatencyOwner : std::uint8_t { None, Reflex };
 struct SdkPresentationDisplay
 {
     ViewExtent render_capacity, output_extent;
@@ -20,9 +20,9 @@ struct SdkPresentationDisplay
     float target_fps{};
 };
 
-// One concrete owner of native presentation. Shared SR sessions are borrowed;
-// XeSS-FG and its required XeLL context are owned here. Construction and the
-// default Off + Auto request load, initialize and allocate no SDK objects.
+// One concrete owner of native presentation. Shared SR sessions are borrowed.
+// Construction and the default Off + Auto request load, initialize and allocate
+// no SDK objects.
 class SdkPresentation
 {
   public:
@@ -42,8 +42,7 @@ class SdkPresentation
         Microsoft::WRL::ComPtr<IDXGISwapChain4> &);
     [[nodiscard]] Result AttachSLChain(IDXGISwapChain4 *, ID3D12CommandQueue *);
     // Invoke before ANY graph queue can overwrite guide inputs. SL queues wait
-    // its actual SDK fence; FSR waits SDK presents + graph fence. Intel ONLY_NOW
-    // source copies are waited; this does not claim its present queue is drained.
+    // its actual SDK fence; FSR waits SDK presents + graph fence.
     [[nodiscard]] Result BeforeReuse(std::span<ID3D12CommandQueue *const> graph_queues);
     [[nodiscard]] Result RecordDirect(ID3D12GraphicsCommandList *, const SdkPresentationFrame &);
     [[nodiscard]] Result NotifySubmission(const SdkFrameIdentity &, ID3D12CommandQueue *,
@@ -56,9 +55,12 @@ class SdkPresentation
     // queues first; native drain still retires SDK asynchronous work.
     [[nodiscard]] Result DrainBeforeSwapChainMutation(bool abandon_completed_prepare = false);
     // Caller completes ALL graph queues, resets unsubmitted lists, and releases
-    // every external chain/backbuffer reference first. Intel native Destroy is
-    // its internal present teardown boundary; XeLL is destroyed afterwards.
+    // every external chain/backbuffer reference first.
     [[nodiscard]] Result DestroyAfterGpuCompletion(bool gpu_idle_acknowledged);
+    // In-place resize contract: drain pending work without destroying the proxy
+    // swapchain, then re-enable/recreate only per-size SDK state after ResizeBuffers.
+    [[nodiscard]] Result PrepareResize();
+    [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent render_capacity);
     // Runtime calls these on this owner thread with one identity that is carried
     // through simulation/render/present. Sleep is before actual input sampling.
     [[nodiscard]] Result InputSleep(const SdkFrameIdentity &);

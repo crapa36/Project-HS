@@ -912,6 +912,7 @@ struct FrameGraphLayout
     struct EarlyKey
     {
         std::uint32_t frame_slot{}, render_width{}, render_height{}, output_width{}, output_height{};
+        DXGI_FORMAT output_format{};
         std::uint32_t material_sidecar_planes{};
         bool visibility{}, enhanced{}, skinned{}, previous_skin{}, static_scene_present{};
         bool exposure_initialization{}, ui_draw{}, temporal_initialization{};
@@ -1003,12 +1004,11 @@ struct NativeGraphicsCapabilitySnapshot
 
     bool valid{};
     ViewExtent output{};
-    std::array<Admission, 7> dlss_quality{}, fsr_quality{}, xess_quality{}, dsr_quality{};
-    Admission dlss_sr{}, fsr_sr{}, xess_sr{}, directsr{};
-    Admission fsr_fg{}, dlss_fg{}, reflex{}, xell_fg{}, xell_standalone{}, intel_fg{};
+    std::array<Admission, 7> dlss_quality{}, fsr_quality{}, dsr_quality{};
+    Admission dlss_sr{}, fsr_sr{}, directsr{};
+    Admission fsr_fg{}, dlss_fg{}, reflex{};
     std::uint32_t dlss_fg_maximum_multiplier{};
     std::uint32_t dlss_fg_minimum_dimension{};
-    std::uint32_t xess_fg_maximum_generated_frames{};
     bool dlss_fg_vsync_supported{};
     bool dlss_fg_dynamic_supported{};
 };

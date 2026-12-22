@@ -2,7 +2,6 @@
 
 #include "renderer_fsr.hpp"
 #include "renderer_streamline.hpp"
-#include "renderer_xess.hpp"
 #include "renderer_directsr.hpp"
 
 #include <wrl/client.h>
@@ -11,9 +10,9 @@
 
 namespace hs
 {
-// One selected reconstruction path. XeSS-SR is private to this owner; DLSS and
-// FSR borrow the renderer's single sessions also used by presentation. Preparing
-// a candidate never replaces either shared session's live reconstruction state.
+// One selected reconstruction path. DLSS and FSR borrow the renderer's single
+// sessions also used by presentation. Preparing a candidate never replaces
+// either shared session's live reconstruction state.
 class ReconstructionProvider
 {
   public:
@@ -40,12 +39,11 @@ class ReconstructionProvider
     [[nodiscard]] std::string_view ProviderId() const noexcept;
     [[nodiscard]] ViewExtent RenderCapacity() const noexcept { return capacity_; }
   private:
-    enum class Kind { None, Xess, Dlss, Fsr, DirectSr };
+    enum class Kind { None, Dlss, Fsr, DirectSr };
     Kind kind_{Kind::None};
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     StreamlineSession *streamline_{};
     FsrSession *fsr_{};
-    std::unique_ptr<XessReconstruction> xess_;
     std::unique_ptr<DirectSrReconstruction> directsr_;
     GraphicsModeId quality_;
     ViewExtent output_, capacity_;

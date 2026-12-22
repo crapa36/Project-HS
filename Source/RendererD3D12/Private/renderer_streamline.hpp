@@ -104,6 +104,12 @@ class StreamlineSession
     // must run while the DXGI/D3D12 objects and their proxy code are still alive.
     // Detach sets native FG Off before resize/fullscreen/destroy operations.
     [[nodiscard]] Result DetachPresentationAfterCompletion();
+    // In-place resize contract: drain pending leases, clear eValidUntilPresent
+    // tags and pause DLSS-G while keeping the upgraded swapchain proxy intact,
+    // then restore DLSS-G options after ResizeBuffers succeeds.
+    [[nodiscard]] Result PrepareResize();
+    [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent dynamic_resolution_optimal,
+                                        bool &frame_generation_active);
     // Shuts down SDK plugins but retains the DLL and native device owner.
     [[nodiscard]] Result ShutdownAfterCompletion();
     // After Shutdown, release every renderer-held SL device/factory/queue/

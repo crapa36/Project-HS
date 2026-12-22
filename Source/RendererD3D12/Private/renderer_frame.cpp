@@ -2714,6 +2714,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const bool source_output_ready = full_timing_capture || impl_->sdk_presentation.IsEnabled();
     const FrameGraphLayout::EarlyKey early_key{
         frame_slot, owned_view.render_width, owned_view.render_height, owned_view.width, owned_view.height,
+        owned_view.display_state.format,
         impl_->material_sidecar_layout.plane_count,
         use_visibility, impl_->enhanced, have_skinned_instances,
         previous_skin_frame_valid, static_scene != nullptr,

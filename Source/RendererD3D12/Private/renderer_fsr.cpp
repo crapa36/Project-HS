@@ -57,11 +57,13 @@ bool Fits(ID3D12Resource *resource, SdkRect rect)
 }
 bool ReadState(D3D12_RESOURCE_STATES state)
 {
-    return state == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE ||
+    return state == D3D12_RESOURCE_STATE_COMMON ||
+        state == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE ||
         state == (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 uint32_t NativeState(D3D12_RESOURCE_STATES state)
 {
+    if (state == D3D12_RESOURCE_STATE_COMMON) return FFX_API_RESOURCE_STATE_COMMON;
     if (state == D3D12_RESOURCE_STATE_UNORDERED_ACCESS) return FFX_API_RESOURCE_STATE_UNORDERED_ACCESS;
     if (state == D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) return FFX_API_RESOURCE_STATE_COMPUTE_READ;
     if (state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) return FFX_API_RESOURCE_STATE_PIXEL_READ;
@@ -243,8 +245,8 @@ struct FsrSession::Impl
     FsrCompositionCallback composition{};
     void *composition_context{};
     std::shared_ptr<const void> composition_owner;
-    bool enabled{}, drained{true}, prepared{}, has_render_id{};
-    std::uint64_t last_render_id{}, prepared_id{};
+    bool enabled{}, drained{true}, prepared{}, has_render_id{}, resizing{}, resize_was_enabled{};
+    std::uint64_t last_render_id{}, prepared_id{}, generation_variant_id{};
     std::atomic<std::uint32_t> observed_multiplier{};
     std::atomic<ffxReturnCode_t> callback_result{FFX_API_RETURN_OK};
 
@@ -840,6 +842,7 @@ Result FsrSession::CreatePresentationFromDescription(ID3D12CommandQueue *queue, 
         return FsrFailure(ErrorCode::TaskFailed, "FSR proxy SetColorSpace1 failed with HRESULT " + std::to_string(color_result) + ".");
     impl_->display = {description.Width, description.Height};
     impl_->generation_maximum = maximum_render;
+    impl_->generation_variant_id = generation_variant_id;
     impl_->color_space = color_space;
     impl_->composition = composition;
     impl_->composition_context = composition_context;
@@ -1073,6 +1076,74 @@ Result FsrSession::DrainPresentation(bool completedPrepareAbandoned)
 #endif
 }
 
+Result FsrSession::PrepareResize()
+{
+#if !HS_WITH_FSR
+    return FsrFailure(ErrorCode::InvalidState, CompiledOutReason);
+#else
+    if (!impl_ || !impl_->presentation || !impl_->swapchain)
+        return FsrFailure(ErrorCode::InvalidState, "FSR presentation is not created.");
+    if (auto result = impl_->RequireOwner(); !result) return result;
+    std::lock_guard lock(impl_->api_mutex);
+    if (impl_->resizing || impl_->prepared)
+        return FsrFailure(ErrorCode::InvalidState, "Cannot prepare FSR resize while resizing or between Prepare and Present.");
+    impl_->resize_was_enabled = impl_->enabled;
+    if (impl_->generation)
+    {
+        if (auto drained = DrainPresentation(); !drained) return drained;
+        const auto code = impl_->generation_api.destroy(&impl_->generation, nullptr);
+        if (code != FFX_API_RETURN_OK)
+            return impl_->Fail(FsrEffect::FrameGeneration, "ffxDestroyContext(FrameGeneration for resize)", code);
+        impl_->generation = {};
+    }
+    impl_->resizing = true;
+    return Result::Success();
+#endif
+}
+
+Result FsrSession::CompleteResize(ViewExtent output, ViewExtent maximum_render)
+{
+#if !HS_WITH_FSR
+    static_cast<void>(output); static_cast<void>(maximum_render);
+    return FsrFailure(ErrorCode::InvalidState, CompiledOutReason);
+#else
+    if (!impl_ || !impl_->resizing || !impl_->presentation || !impl_->swapchain || impl_->generation)
+        return FsrFailure(ErrorCode::InvalidState, "FSR resize completion requires a prepared resize and retained swapchain proxy.");
+    if (auto result = impl_->RequireOwner(); !result) return result;
+    std::lock_guard lock(impl_->api_mutex);
+    if (!ValidExtent(output) || !ValidExtent(maximum_render) ||
+        output.width > static_cast<std::uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        output.height > static_cast<std::uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        maximum_render.width > output.width || maximum_render.height > output.height)
+        return FsrFailure(ErrorCode::InvalidArgument, "Invalid resized FSR output or maximum render extents.");
+    impl_->swapchain_desc.Width = output.width;
+    impl_->swapchain_desc.Height = output.height;
+    impl_->generation_desc.displaySize = {output.width, output.height};
+    impl_->generation_desc.maxRenderSize = {maximum_render.width, maximum_render.height};
+    impl_->generation_version = {};
+    impl_->generation_version.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION_VERSION;
+    impl_->generation_version.version = FFX_FRAMEGENERATION_VERSION;
+    impl_->generation_override = {};
+    impl_->generation_override.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+    impl_->generation_override.versionId = impl_->generation_variant_id;
+    impl_->generation_desc.header.pNext = &impl_->generation_version.header;
+    impl_->generation_version.header.pNext = impl_->generation_variant_id
+        ? &impl_->generation_override.header : &impl_->backend.header;
+    impl_->generation_override.header.pNext = &impl_->backend.header;
+    const auto code = impl_->generation_api.create(&impl_->generation, &impl_->generation_desc.header, nullptr);
+    if (code != FFX_API_RETURN_OK)
+        return impl_->Fail(FsrEffect::FrameGeneration, "ffxCreateContext(FrameGeneration after resize)", code);
+    if (auto result = impl_->Selected(FsrEffect::FrameGeneration, impl_->generation); !result) return result;
+    impl_->display = output;
+    impl_->generation_maximum = maximum_render;
+    impl_->enabled = impl_->resize_was_enabled;
+    impl_->drained = true;
+    impl_->resizing = false;
+    impl_->callback_result.store(FFX_API_RETURN_OK);
+    return Result::Success();
+#endif
+}
+
 Result FsrSession::DestroyPresentationAfterCompletion(bool gpu_idle_acknowledged)
 {
 #if !HS_WITH_FSR
@@ -1125,8 +1196,9 @@ Result FsrSession::DestroyPresentationAfterCompletion(bool gpu_idle_acknowledged
     impl_->composition = nullptr;
     impl_->composition_context = nullptr;
     impl_->composition_owner.reset();
-    impl_->enabled = impl_->prepared = impl_->has_render_id = false;
+    impl_->enabled = impl_->prepared = impl_->has_render_id = impl_->resizing = impl_->resize_was_enabled = false;
     impl_->drained = true;
+    impl_->generation_variant_id = 0;
     impl_->selected[EffectIndex(FsrEffect::FrameGeneration)].clear();
     impl_->selected[EffectIndex(FsrEffect::Presentation)].clear();
     return Result::Success();

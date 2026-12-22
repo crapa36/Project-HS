@@ -676,6 +676,24 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
                                std::string(result.Message()));
     }
 
+    PresentationGuidesCandidate presentation_guides_candidate;
+    const bool has_sdk_presentation = impl_->sdk_presentation.PresentationOwner() != SdkPresentationOwner::None;
+    if (has_sdk_presentation)
+        if (auto prepared = impl_->PreparePresentationGuides(impl_->config, {width, height}, capacity,
+                owned_view.display_state, impl_->sdk_presentation.PresentationOwner(),
+                presentation_guides_candidate); !prepared)
+            return prepared;
+
+    if (has_sdk_presentation)
+    {
+        if (auto prepared = impl_->sdk_presentation.PrepareResize(); !prepared)
+        {
+            (void)impl_->CountValidationErrors();
+            impl_->initialized = false;
+            return prepared;
+        }
+    }
+
     if (auto result = impl_->WaitForGpu(); !result)
     {
         (void)impl_->CountValidationErrors();
@@ -683,14 +701,14 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
         return result;
     }
 
-    if (impl_->sdk_presentation.PresentationOwner() != SdkPresentationOwner::None)
+    if (auto released = impl_->graph_queue_executor.ReleaseRecordersAfterCompletion(); !released)
     {
-        auto display = owned_view.display_state;
-        if (auto recreated = impl_->RecreatePresentation(impl_->config, {width, height}, capacity, display); !recreated)
-            return recreated;
+        (void)impl_->CountValidationErrors();
+        impl_->initialized = false;
+        return released;
     }
-    else
-    {
+    impl_->graph.Reset();
+
     // DXGI requires all direct back-buffer references to be released before
     // ResizeBuffers. Keep every other active resource until the new buffers
     // have been acquired; a failed ResizeBuffers leaves those resources valid.
@@ -759,9 +777,26 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
                                                "be reacquired: {}; renderer is unusable.",
                                                failure.Message(), recovery.Message()));
         }
+        if (has_sdk_presentation)
+        {
+            if (auto restored = impl_->sdk_presentation.CompleteResize(
+                    {owned_view.width, owned_view.height}, owned_view.state.render_capacity);
+                !restored)
+            {
+                (void)impl_->CountValidationErrors();
+                impl_->initialized = false;
+                return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                                       std::format("{}; restoring SDK presentation failed: {}",
+                                                   failure.Message(), restored.Message()));
+            }
+        }
         return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12",
                                std::string(failure.Message()));
     }
+
+    DXGI_SWAP_CHAIN_DESC1 actual_desc{};
+    if (SUCCEEDED(impl_->swap_chain->GetDesc1(&actual_desc)))
+        impl_->swap_chain_flags = actual_desc.Flags;
 
     if (auto result = acquire_back_buffers("Get resized swap-chain buffer"); !result)
     {
@@ -770,6 +805,28 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                std::format("{}; renderer is unusable.", result.Message()));
     }
+    impl_->back_buffer_completion = {};
+
+    if (has_sdk_presentation)
+    {
+        if (auto completed = impl_->sdk_presentation.CompleteResize({width, height}, capacity);
+            !completed)
+        {
+            (void)impl_->CountValidationErrors();
+            impl_->initialized = false;
+            return completed;
+        }
+        auto guides_commit = impl_->sdk_presentation.IsEnabled()
+            ? impl_->presentation_guides.Commit(std::move(presentation_guides_candidate),
+                                                impl_->graph_queue_executor.Completed())
+            : impl_->presentation_guides.ResetAfterCompletion(
+                impl_->graph_queue_executor.Completed());
+        if (!guides_commit)
+        {
+            (void)impl_->CountValidationErrors();
+            impl_->initialized = false;
+            return guides_commit;
+        }
     }
 
     // A failed native commit cannot expose a partially replaced view as ready.
