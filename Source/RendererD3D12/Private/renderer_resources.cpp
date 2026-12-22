@@ -284,7 +284,7 @@ Result D3D12Renderer::Impl::RecreatePresentation(const RendererConfig &candidate
     PresentationGuidesCandidate guides;
     if (attempted) attempted = PreparePresentationGuides(candidate, output, capacity, display,
         sdk_presentation.PresentationOwner(), guides);
-    if (attempted) attempted = sdk_presentation.IsEnabled()
+    if (attempted) attempted = sdk_presentation.PresentationOwner() != SdkPresentationOwner::None
         ? presentation_guides.Commit(std::move(guides), graph_queue_executor.Completed())
         : presentation_guides.ResetAfterCompletion(graph_queue_executor.Completed());
     if (attempted)
@@ -306,6 +306,41 @@ Result D3D12Renderer::Impl::RecreatePresentation(const RendererConfig &candidate
     }
     main_view.display_state = restored_display;
     return Result::Failure(ErrorCode::TaskFailed, "hs_renderer_d3d12", failure);
+}
+
+Result D3D12Renderer::Impl::ApplyFrameGenerationPolicy(bool allowed, bool cadence_suppressed)
+{
+    const bool active = allowed && !cadence_suppressed;
+    if (config.presentation_request.mode != GraphicsFrameGenerationMode::Off)
+    {
+        if (sdk_presentation.PresentationOwner() != SdkPresentationOwner::None)
+        {
+            if (active != sdk_presentation.IsEnabled())
+                if (auto switched = sdk_presentation.SetGenerationActive(active); !switched) return switched;
+        }
+        else if (active)
+        {
+            auto candidate = config;
+            candidate.frame_generation_allowed = allowed;
+            auto &main_view = *owned_views.at(kMainRenderViewId.value);
+            auto display = main_view.display_state;
+            if (auto recreated = RecreatePresentation(candidate, {main_view.width, main_view.height},
+                    main_view.state.render_capacity, display, cadence_suppressed); !recreated) return recreated;
+        }
+        sdk_presentation.ReportFrameGenerationPolicy(config.presentation_request, cadence_suppressed, allowed);
+    }
+    config.frame_generation_allowed = allowed;
+    auto_fg_cadence_suppressed = cadence_suppressed;
+    return Result::Success();
+}
+
+void D3D12Renderer::Impl::ResetAutoFgCadenceSamples() noexcept
+{
+    auto_fg_cadence_samples = {};
+    auto_fg_cadence_sequence = 0;
+    auto_fg_cadence_completed_sequence = 0;
+    auto_fg_cadence_sample_id = 0;
+    for (auto &frame : frames) frame.auto_fg_cadence_pending = false;
 }
 
 Result D3D12Renderer::Impl::CreateSwapChainAndTargets(OwnedView &view)

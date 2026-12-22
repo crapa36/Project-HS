@@ -141,6 +141,6 @@
   "auto_fg_cadence": {
     "disable_below_fps": 20,
     "reenable_above_fps": 30,
-    "minimum_samples": 8
+    "minimum_samples": 60
   }
 }

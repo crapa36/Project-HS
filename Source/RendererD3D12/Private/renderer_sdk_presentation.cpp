@@ -54,7 +54,8 @@ struct SdkPresentation::Impl
     SdkPresentationOwner owner{SdkPresentationOwner::None};
     SdkLatencyOwner latency{SdkLatencyOwner::None};
     SdkPresentationDisplay display;
-    GraphicsFrameGenerationMode saved_active_mode{GraphicsFrameGenerationMode::Off};
+    GraphicsFrameGenerationMode generating_mode{GraphicsFrameGenerationMode::Off};
+    std::string selection_reason;
     bool prepared{}, submitted{}, drained{}, resizing{}, limiter{};
     SdkFrameIdentity identity;
     Result RequireOwner() const
@@ -104,8 +105,9 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
         StreamlineReflexState state;
         if (auto result = sl->QueryReflexState(state); !result) return result;
         if (!state.low_latency_available) return Failure(ErrorCode::InvalidState, "Native Reflex state reports low latency unavailable.");
-        if (auto result = sl->ConfigureReflex(true, false, interval); !result) return result;
-        next->latency = SdkLatencyOwner::Reflex; next->limiter = interval != 0;
+        const auto reflex_interval = next->owner == SdkPresentationOwner::Fsr ? 0 : interval;
+        if (auto result = sl->ConfigureReflex(true, false, reflex_interval); !result) return result;
+        next->latency = SdkLatencyOwner::Reflex; next->limiter = reflex_interval != 0;
         return Result::Success();
     };
     if (request.provider.value == "off" && request.mode != GraphicsFrameGenerationMode::Off)
@@ -184,6 +186,7 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
         next->owner = SdkPresentationOwner::None; status_.effective_provider.value = "off";
     }
     status_.fallback_reason = std::move(rejected);
+    next->selection_reason = status_.fallback_reason;
     if (next->owner != SdkPresentationOwner::None || next->latency != SdkLatencyOwner::None) impl_ = std::move(next);
     return Result::Success();
 }
@@ -211,7 +214,7 @@ Result SdkPresentation::CreateSwapChain(ID3D12CommandQueue *queue, IDXGIFactory2
     if (!result) { status_.availability = "unavailable"; status_.fallback_reason = result.Message(); return result; }
     chain = impl_->fsr->SwapChain();
     impl_->chain = chain.Get(); impl_->queue = queue;
-    status_.active_mode = GraphicsFrameGenerationMode::Auto;
+    status_.active_mode = impl_->generating_mode = GraphicsFrameGenerationMode::Auto;
     return Result::Success();
 }
 Result SdkPresentation::AttachSLChain(IDXGISwapChain4 *chain, ID3D12CommandQueue *queue)
@@ -221,7 +224,8 @@ Result SdkPresentation::AttachSLChain(IDXGISwapChain4 *chain, ID3D12CommandQueue
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (auto result = impl_->sl->AttachPresentation(chain, queue); !result)
     { status_.availability = "unavailable"; status_.fallback_reason = result.Message(); return result; }
-    impl_->chain = chain; impl_->queue = queue; status_.active_mode = status_.requested.mode;
+    impl_->chain = chain; impl_->queue = queue;
+    status_.active_mode = impl_->generating_mode = status_.requested.mode;
     return Result::Success();
 }
 Result SdkPresentation::WaitUntilInputsReusable(std::span<ID3D12CommandQueue *const> queues,
@@ -241,7 +245,7 @@ Result SdkPresentation::WaitUntilInputsReusable(std::span<ID3D12CommandQueue *co
         }
     }
     if (impl_->owner == SdkPresentationOwner::Fsr)
-        if (auto result = impl_->fsr->WaitForPresentationInputs(); !result) return result;
+        if (auto result = impl_->fsr->RetirePresentedFrames(); !result) return result;
     reusable = PresentationInputsReusable{};
     return Result::Success();
 }
@@ -279,7 +283,8 @@ Result SdkPresentation::Present(IDXGISwapChain4 *chain, const SdkFrameIdentity &
     if (impl_)
     {
         if (auto result = impl_->RequireOwner(); !result) return result;
-        if (impl_->owner != SdkPresentationOwner::None && (chain != impl_->chain || !impl_->prepared || !impl_->submitted || !SameIdentity(identity, impl_->identity)))
+        if (impl_->owner != SdkPresentationOwner::None && (chain != impl_->chain ||
+                (IsEnabled() && (!impl_->prepared || !impl_->submitted || !SameIdentity(identity, impl_->identity)))))
             return Failure(ErrorCode::InvalidState, "Present must match the exact prepared/submitted native proxy frame.");
     }
     if (auto result = Marker(identity, SdkLatencyMarker::PresentStart); !result) return result;
@@ -345,7 +350,6 @@ Result SdkPresentation::PrepareResize()
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (impl_->prepared || impl_->resizing || !impl_->chain)
         return Failure(ErrorCode::InvalidState, "In-place SDK resize requires an active, idle, non-prepared swapchain.");
-    impl_->saved_active_mode = status_.active_mode;
     if (impl_->owner == SdkPresentationOwner::Streamline)
         if (auto result = impl_->sl->PrepareResize(); !result) return result;
     if (impl_->owner == SdkPresentationOwner::Fsr)
@@ -367,17 +371,34 @@ Result SdkPresentation::CompleteResize(ViewExtent output, ViewExtent render_capa
         if (auto result = impl_->sl->CompleteResize(output,
                 impl_->display.dynamic_resolution ? render_capacity : ViewExtent{}, active); !result)
             return result;
-        status_.active_mode = active ? impl_->saved_active_mode : GraphicsFrameGenerationMode::Off;
+        status_.active_mode = active ? impl_->generating_mode : GraphicsFrameGenerationMode::Off;
     }
     if (impl_->owner == SdkPresentationOwner::Fsr)
     {
         if (auto result = impl_->fsr->CompleteResize(output, render_capacity); !result) return result;
-        status_.active_mode = impl_->fsr->FrameGenerationEnabled() ? impl_->saved_active_mode : GraphicsFrameGenerationMode::Off;
+        status_.active_mode = impl_->fsr->FrameGenerationEnabled() ? impl_->generating_mode : GraphicsFrameGenerationMode::Off;
     }
     impl_->display.output_extent = output;
     impl_->display.render_capacity = render_capacity;
     impl_->drained = false;
     impl_->resizing = false;
+    return Result::Success();
+}
+Result SdkPresentation::SetGenerationActive(bool active)
+{
+    if (!impl_ || impl_->owner == SdkPresentationOwner::None || !impl_->chain || impl_->prepared || impl_->drained || impl_->resizing)
+        return Failure(ErrorCode::InvalidState, "Switching generation requires an active, idle, non-prepared SDK swapchain.");
+    if (auto result = impl_->RequireOwner(); !result) return result;
+    bool generating = active;
+    if (impl_->owner == SdkPresentationOwner::Streamline)
+    {
+        if (auto result = active ? impl_->sl->ResumeFrameGeneration(generating) : impl_->sl->PauseFrameGeneration(); !result)
+            return result;
+    }
+    else if (auto result = impl_->fsr->SetFrameGenerationEnabled(active); !result) return result;
+    status_.active_mode = generating ? impl_->generating_mode : GraphicsFrameGenerationMode::Off;
+    status_.observed_multiplier = 0;
+    status_.fallback_reason = impl_->selection_reason;
     return Result::Success();
 }
 Result SdkPresentation::InputSleep(const SdkFrameIdentity &identity)
@@ -407,4 +428,8 @@ SdkPresentationOwner SdkPresentation::PresentationOwner() const noexcept { retur
 SdkLatencyOwner SdkPresentation::LatencyOwner() const noexcept { return impl_ ? impl_->latency : SdkLatencyOwner::None; }
 bool SdkPresentation::IsEnabled() const noexcept { return status_.active_mode != GraphicsFrameGenerationMode::Off; }
 bool SdkPresentation::UsesFrameLimiter() const noexcept { return impl_ && impl_->limiter; }
+std::uint32_t SdkPresentation::OutputFramesPerRender() const noexcept
+{
+    return IsEnabled() ? std::max(status_.observed_multiplier, 1u) : 1u;
+}
 }

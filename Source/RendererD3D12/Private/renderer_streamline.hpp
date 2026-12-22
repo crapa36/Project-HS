@@ -77,6 +77,8 @@ class StreamlineSession
     [[nodiscard]] Result WaitForPresentationInputs(ID3D12CommandQueue *queue);
     [[nodiscard]] Result DrainPresentation();
     [[nodiscard]] Result DetachPresentationAfterCompletion();
+    [[nodiscard]] Result PauseFrameGeneration();
+    [[nodiscard]] Result ResumeFrameGeneration(bool &frame_generation_active);
     [[nodiscard]] Result PrepareResize();
     [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent dynamic_resolution_optimal,
                                         bool &frame_generation_active);

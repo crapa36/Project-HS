@@ -274,10 +274,7 @@ Result D3D12Renderer::Initialize(RendererConfig config)
     }
     impl_->auto_fg_cadence_suppressed = false;
     impl_->auto_fg_cadence_tracking = false;
-    impl_->auto_fg_cadence_sample_id = 0;
-    impl_->auto_fg_cadence_samples = {};
-    impl_->auto_fg_cadence_sequence = 0;
-    impl_->auto_fg_cadence_completed_sequence = 0;
+    impl_->ResetAutoFgCadenceSamples();
     if (auto loaded = MeasureStartupStep(RendererStartupStep::QualityProfiles, [&] { return impl_->LoadQualityProfiles(config); }); !loaded) return loaded;
     if (!config.packed_content)
         if (auto prepared = PrepareDevelopmentCatalog(config); !prepared) return prepared;
@@ -364,7 +361,7 @@ Result D3D12Renderer::Initialize(RendererConfig config)
         return result;
     }
     if (auto prepared = MeasureStartupStep(RendererStartupStep::HardwareTextureStreaming, [&] { return impl_->PrepareHardwareTextureStreaming(); }); !prepared) return prepared;
-    if (impl_->sdk_presentation.IsEnabled())
+    if (impl_->sdk_presentation.PresentationOwner() != SdkPresentationOwner::None)
     {
         PresentationGuidesCandidate guides;
         if (auto prepared = MeasureStartupStep(RendererStartupStep::PresentationGuides, [&] { return impl_->PreparePresentationGuides(impl_->config, {main_view.width, main_view.height},
@@ -813,12 +810,8 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
             impl_->initialized = false;
             return completed;
         }
-        auto guides_commit = impl_->sdk_presentation.IsEnabled()
-            ? impl_->presentation_guides.Commit(std::move(presentation_guides_candidate),
-                                                impl_->graph_queue_executor.Completed())
-            : impl_->presentation_guides.ResetAfterCompletion(
-                impl_->graph_queue_executor.Completed());
-        if (!guides_commit)
+        if (auto guides_commit = impl_->presentation_guides.Commit(std::move(presentation_guides_candidate),
+                impl_->graph_queue_executor.Completed()); !guides_commit)
         {
             (void)impl_->CountValidationErrors();
             impl_->initialized = false;
@@ -1148,11 +1141,7 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     {
         impl_->auto_fg_cadence_suppressed = false;
         impl_->auto_fg_cadence_tracking = false;
-        impl_->auto_fg_cadence_sample_id = 0;
-        impl_->auto_fg_cadence_samples = {};
-        impl_->auto_fg_cadence_sequence = 0;
-        impl_->auto_fg_cadence_completed_sequence = 0;
-        for (auto &frame : impl_->frames) frame.auto_fg_cadence_pending = false;
+        impl_->ResetAutoFgCadenceSamples();
     }
     impl_->config = std::move(feature_config);
     ++impl_->view_configuration_revision;
@@ -1173,19 +1162,7 @@ Result D3D12Renderer::SetFrameGenerationAllowed(bool allowed)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Frame generation policy changes require an input boundary or a completed simulation disabling FG.");
     if (impl_->config.frame_generation_allowed == allowed) return Result::Success();
-    auto &main_view = *impl_->owned_views.at(kMainRenderViewId.value);
-    if (impl_->config.presentation_request.mode == GraphicsFrameGenerationMode::Off)
-    {
-        impl_->config.frame_generation_allowed = allowed;
-        return Result::Success();
-    }
-    auto candidate = impl_->config;
-    candidate.frame_generation_allowed = allowed;
-    auto display = main_view.display_state;
-    if (auto recreated = impl_->RecreatePresentation(candidate, {main_view.width, main_view.height},
-            main_view.state.render_capacity, display); !recreated) return recreated;
-    impl_->config.frame_generation_allowed = allowed;
-    return Result::Success();
+    return impl_->ApplyFrameGenerationPolicy(allowed, impl_->auto_fg_cadence_suppressed);
 }
 
 Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
@@ -1198,13 +1175,7 @@ Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
         impl_->config.presentation_request.mode == GraphicsFrameGenerationMode::Auto &&
         impl_->quality_profiles && impl_->sdk_presentation.Status().availability == "available";
     if (!track_auto_fg_cadence && impl_->auto_fg_cadence_tracking)
-    {
-        impl_->auto_fg_cadence_samples = {};
-        impl_->auto_fg_cadence_sequence = 0;
-        impl_->auto_fg_cadence_completed_sequence = 0;
-        impl_->auto_fg_cadence_sample_id = 0;
-        for (auto &frame : impl_->frames) frame.auto_fg_cadence_pending = false;
-    }
+        impl_->ResetAutoFgCadenceSamples();
     impl_->auto_fg_cadence_tracking = track_auto_fg_cadence;
     if (track_auto_fg_cadence)
     {
@@ -1232,20 +1203,20 @@ Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
             newer = &sample;
         }
         if (seconds > 0.0) cadence.fps = static_cast<double>(cadence.intervals) / seconds;
+        const auto &request = impl_->config.presentation_request;
+        const auto output_frames = impl_->sdk_presentation.PresentationOwner() == SdkPresentationOwner::Streamline
+            ? request.multiplier : 2u;
+        const bool limit_starves_base_rate = request.frame_limit_fps != 0 &&
+            static_cast<float>(request.frame_limit_fps) <= policy.disable_below_fps * static_cast<float>(output_frames);
         if (cadence.intervals >= policy.minimum_samples && cadence.newest_frame_id > impl_->auto_fg_cadence_sample_id)
         {
             impl_->auto_fg_cadence_sample_id = cadence.newest_frame_id;
-            const bool suppress = impl_->auto_fg_cadence_suppressed
-                ? cadence.fps < policy.reenable_above_fps : cadence.fps < policy.disable_below_fps;
-            if (suppress != impl_->auto_fg_cadence_suppressed ||
-                (suppress && impl_->sdk_presentation.IsEnabled()))
+            const bool suppress = limit_starves_base_rate || (impl_->auto_fg_cadence_suppressed
+                ? cadence.fps < policy.reenable_above_fps : cadence.fps < policy.disable_below_fps);
+            if (suppress != impl_->auto_fg_cadence_suppressed)
             {
-                auto candidate = impl_->config;
-                auto display = main_view.display_state;
-                if (auto recreated = impl_->RecreatePresentation(candidate, {main_view.width, main_view.height},
-                        main_view.state.render_capacity, display, suppress); !recreated) return recreated;
-                impl_->auto_fg_cadence_suppressed = suppress;
-                impl_->sdk_presentation.ReportFrameGenerationPolicy(impl_->config.presentation_request, suppress, true);
+                if (auto applied = impl_->ApplyFrameGenerationPolicy(true, suppress); !applied) return applied;
+                impl_->ResetAutoFgCadenceSamples();
             }
         }
     }
@@ -1278,6 +1249,10 @@ Result D3D12Renderer::SimulationCompleted(std::uint64_t identity)
 bool D3D12Renderer::UsesNativeFrameLimiter() const noexcept
 {
     return impl_ && impl_->sdk_presentation.UsesFrameLimiter();
+}
+std::uint32_t D3D12Renderer::OutputFramesPerRender() const noexcept
+{
+    return impl_ ? impl_->sdk_presentation.OutputFramesPerRender() : 1u;
 }
 RendererPresentationStatus D3D12Renderer::GetPresentationStatus() const
 {

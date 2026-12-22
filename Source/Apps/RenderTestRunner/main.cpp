@@ -317,7 +317,7 @@ int main(int argc, char **argv)
         bool persistent_scene_probe{};
         bool require_multi_queue{};
         bool call_latency_markers{};
-        std::uint32_t resize_frame{};
+        std::uint32_t resize_frame{}, fg_pause_frame{}, fg_resume_frame{};
         std::uint32_t hdr_switch_frame{};
 
         for (int index = 1; index < argc; ++index)
@@ -367,6 +367,8 @@ int main(int argc, char **argv)
                 config.presentation_request.low_latency = hs::GraphicsAutoToggle::Auto;
                 call_latency_markers = value == "dlss";
             }
+            else if (arg.starts_with("--fg-pause-frame=")) fg_pause_frame = Number(arg.substr(17), 1, 600);
+            else if (arg.starts_with("--fg-resume-frame=")) fg_resume_frame = Number(arg.substr(18), 1, 600);
             else if (arg.starts_with("--resize-frame=")) {
                 resize_frame = Number(arg.substr(15), 1, 600);
             }
@@ -582,6 +584,14 @@ int main(int argc, char **argv)
                 if (message.message == WM_QUIT) throw std::runtime_error("window closed");
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if ((fg_pause_frame && frame == fg_pause_frame) || (fg_resume_frame && frame == fg_resume_frame))
+            {
+                failure_code = "HS_RENDER_FG_SWITCH_FAILED";
+                Require(renderer.SetFrameGenerationAllowed(frame == fg_resume_frame));
+                receipt["fg_switches"].push_back({{"frame", frame},
+                    {"active_mode", static_cast<unsigned>(renderer.GetPresentationStatus().active_mode)}});
+                failure_code = "HS_RENDER_FRAME_FAILED";
             }
             if (resize_frame && frame == resize_frame)
             {

@@ -1494,6 +1494,8 @@ struct D3D12Renderer::Impl
     [[nodiscard]] Result CreatePresentationChain(const RendererConfig &, ViewExtent output, DisplayState &);
     [[nodiscard]] Result RecreatePresentation(const RendererConfig &, ViewExtent output, ViewExtent capacity,
         DisplayState &, std::optional<bool> cadence_suppression = std::nullopt);
+    [[nodiscard]] Result ApplyFrameGenerationPolicy(bool allowed, bool cadence_suppressed);
+    void ResetAutoFgCadenceSamples() noexcept;
     [[nodiscard]] Result PreparePresentationGuides(const RendererConfig &, ViewExtent output, ViewExtent capacity,
         const DisplayState &, SdkPresentationOwner, PresentationGuidesCandidate &) const;
     [[nodiscard]] Result SubmitResidentUtilityUpload(ID3D12GraphicsCommandList *, ID3D12CommandAllocator *,

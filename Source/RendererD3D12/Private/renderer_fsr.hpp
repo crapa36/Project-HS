@@ -80,7 +80,7 @@ class FsrSession
     [[nodiscard]] Result NotifyPrepareSubmission(const SdkFrameIdentity &identity,
         ID3D12CommandQueue *queue, ID3D12Fence *fence, std::uint64_t value);
     [[nodiscard]] Result Present(std::uint32_t sync_interval, std::uint32_t flags, bool &native_presented);
-    [[nodiscard]] Result WaitForPresentationInputs();
+    [[nodiscard]] Result RetirePresentedFrames();
     [[nodiscard]] Result DrainPresentation(bool completed_prepare_abandoned = false);
     [[nodiscard]] Result PrepareResize();
     [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent maximum_render);

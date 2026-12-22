@@ -173,7 +173,8 @@ struct StreamlineSession::Impl
     bool sr_viewport_owned{};
     bool reflex_enabled{}, presentation_prepared{}, presentation_recreate_required{}, presented_without_fence{};
     bool has_frame{}, resizing{};
-    sl::DLSSGOptions resize_saved_fg_options{};
+    bool fg_paused{}, fg_output_supported{true};
+    sl::DLSSGOptions requested_fg_options{};
     SdkFrameIdentity identity;
     sl::FrameToken *frame_token{};
     sl::FrameToken *package_frame_token{};
@@ -230,6 +231,32 @@ struct StreamlineSession::Impl
     PFun_slPCLSetMarker *pcl_marker{};
     PFun_slPCLSetOptions *pcl_options{};
 
+    Result ApplyFrameGenerationOptions(const sl::DLSSGOptions &options, const char *operation)
+    {
+        const auto native = fg_set_options(sl::ViewportHandle(0u), options);
+        if (native != sl::Result::eOk) return Fail(StreamlineFeature::FrameGeneration, operation, native);
+        fg_options = options;
+        return Result::Success();
+    }
+    Result StopFrameGeneration(const char *operation, bool retain_resources)
+    {
+        if (!fg_set_options || fg_options.mode == sl::DLSSGMode::eOff) return Result::Success();
+        auto options = fg_options;
+        options.mode = sl::DLSSGMode::eOff;
+        if (retain_resources) options.flags |= sl::DLSSGFlags::eRetainResourcesWhenOff;
+        return ApplyFrameGenerationOptions(options, operation);
+    }
+    Result StartRequestedFrameGeneration(const char *operation, bool &active)
+    {
+        active = false;
+        fg_input = {};
+        fg_last_state_query_qpc = 0;
+        force_reset = true;
+        if (fg_paused || !fg_output_supported || requested_fg_options.mode == sl::DLSSGMode::eOff) return Result::Success();
+        if (auto applied = ApplyFrameGenerationOptions(requested_fg_options, operation); !applied) return applied;
+        active = true;
+        return Result::Success();
+    }
     Result ClearPresentationTags()
     {
         if (!has_frame || !fg_set_options) return Result::Success();
@@ -954,9 +981,10 @@ Result StreamlineSession::ConfigureFrameGeneration(GraphicsFrameGenerationMode m
     options.dynamicTargetFrameRate = target_fps;
     options.enableUserInterfaceRecomposition = sl::Boolean::eTrue;
     options.onErrorCallback = StreamlineAPIError;
-    const auto native = state.fg_set_options(sl::ViewportHandle(0u), options);
-    if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::FrameGeneration, "slDLSSGSetOptions", native);
-    state.fg_options = options;
+    if (auto applied = state.ApplyFrameGenerationOptions(options, "slDLSSGSetOptions"); !applied) return applied;
+    state.requested_fg_options = options;
+    state.fg_paused = false;
+    state.fg_output_supported = true;
     state.fg_last_state_query_qpc = 0;
     state.fg_input = {};
     state.presentation_recreate_required = true;
@@ -1164,6 +1192,13 @@ Result StreamlineSession::DetachPresentationAfterCompletion()
         const auto native = state.fg_set_options(sl::ViewportHandle(0u), options);
         if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::FrameGeneration, "slDLSSGSetOptions(detach Off)", native);
         state.fg_options = options;
+        if (state.fg_paused)
+        {
+            const auto released = state.free_resources(sl::kFeatureDLSS_G, sl::ViewportHandle(0u));
+            if (released != sl::Result::eOk)
+                return state.Fail(StreamlineFeature::FrameGeneration, "slFreeResources(paused DLSS-G)", released);
+            state.fg_paused = false;
+        }
     }
     state.presentation_fence.Reset();
     state.presentation_fence_value = 0;
@@ -1172,6 +1207,32 @@ Result StreamlineSession::DetachPresentationAfterCompletion()
     state.presentation_recreate_required = true;
     state.resizing = false;
     return Result::Success();
+}
+
+Result StreamlineSession::PauseFrameGeneration()
+{
+    if (!impl_) return StreamlineFailure(ErrorCode::InvalidState, std::string(kNotStarted));
+    auto &state = *impl_;
+    if (auto owner = state.RequireOwner(); !owner) return owner;
+    if (!state.swapchain || state.resizing)
+        return StreamlineFailure(ErrorCode::InvalidState, "Pausing DLSS-G requires an attached swapchain outside a resize.");
+    if (auto drained = DrainPresentation(); !drained) return drained;
+    if (auto cleared = state.ClearPresentationTags(); !cleared) return cleared;
+    if (auto stopped = state.StopFrameGeneration("slDLSSGSetOptions(pause)", true); !stopped) return stopped;
+    state.fg_paused = true;
+    return Result::Success();
+}
+
+Result StreamlineSession::ResumeFrameGeneration(bool &frame_generation_active)
+{
+    frame_generation_active = false;
+    if (!impl_) return StreamlineFailure(ErrorCode::InvalidState, std::string(kNotStarted));
+    auto &state = *impl_;
+    if (auto owner = state.RequireOwner(); !owner) return owner;
+    if (!state.swapchain || state.resizing)
+        return StreamlineFailure(ErrorCode::InvalidState, "Resuming DLSS-G requires an attached swapchain outside a resize.");
+    state.fg_paused = false;
+    return state.StartRequestedFrameGeneration("slDLSSGSetOptions(resume)", frame_generation_active);
 }
 
 Result StreamlineSession::PrepareResize()
@@ -1183,16 +1244,7 @@ Result StreamlineSession::PrepareResize()
         return StreamlineFailure(ErrorCode::InvalidState, "Streamline in-place resize requires an active attached swapchain.");
     if (auto drained = DrainPresentation(); !drained) return drained;
     if (auto cleared = state.ClearPresentationTags(); !cleared) return cleared;
-    state.resize_saved_fg_options = state.fg_options;
-    if (state.fg_set_options && state.fg_options.mode != sl::DLSSGMode::eOff)
-    {
-        auto options = state.fg_options;
-        options.mode = sl::DLSSGMode::eOff;
-        const auto native = state.fg_set_options(sl::ViewportHandle(0u), options);
-        if (native != sl::Result::eOk)
-            return state.Fail(StreamlineFeature::FrameGeneration, "slDLSSGSetOptions(resize Off)", native);
-        state.fg_options = options;
-    }
+    if (auto stopped = state.StopFrameGeneration("slDLSSGSetOptions(resize Off)", false); !stopped) return stopped;
     state.resizing = true;
     return Result::Success();
 }
@@ -1207,26 +1259,16 @@ Result StreamlineSession::CompleteResize(ViewExtent output, ViewExtent dynamic_r
     if (!state.resizing || !state.swapchain || !state.presenting_queue)
         return StreamlineFailure(ErrorCode::InvalidState, "Streamline resize completion requires a prepared in-place resize.");
     state.resizing = false;
-    state.fg_input = {};
-    state.fg_last_state_query_qpc = 0;
-    state.force_reset = true;
-    if (state.resize_saved_fg_options.mode == sl::DLSSGMode::eOff) return Result::Success();
-    if (output.width < state.fg_capabilities.minimum_dimension ||
-        output.height < state.fg_capabilities.minimum_dimension)
-        return Result::Success();
-    auto options = state.resize_saved_fg_options;
+    state.fg_output_supported = output.width >= state.fg_capabilities.minimum_dimension &&
+        output.height >= state.fg_capabilities.minimum_dimension;
+    auto &options = state.requested_fg_options;
     if ((options.flags & sl::DLSSGFlags::eDynamicResolutionEnabled) &&
         dynamic_resolution_optimal.width && dynamic_resolution_optimal.height)
     {
         options.dynamicResWidth = dynamic_resolution_optimal.width;
         options.dynamicResHeight = dynamic_resolution_optimal.height;
     }
-    const auto native = state.fg_set_options(sl::ViewportHandle(0u), options);
-    if (native != sl::Result::eOk)
-        return state.Fail(StreamlineFeature::FrameGeneration, "slDLSSGSetOptions(resize restore)", native);
-    state.fg_options = options;
-    frame_generation_active = true;
-    return Result::Success();
+    return state.StartRequestedFrameGeneration("slDLSSGSetOptions(resize restore)", frame_generation_active);
 }
 
 Result StreamlineSession::ShutdownAfterCompletion()
@@ -1347,6 +1389,10 @@ Result StreamlineSession::WaitForPresentationInputs(ID3D12CommandQueue *) { retu
 Result StreamlineSession::DrainPresentation() { return Result::Success(); }
 Result StreamlineSession::ReleaseReconstructionAfterCompletion() { return Result::Success(); }
 Result StreamlineSession::DetachPresentationAfterCompletion() { return Result::Success(); }
+Result StreamlineSession::PauseFrameGeneration()
+{ return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
+Result StreamlineSession::ResumeFrameGeneration(bool &)
+{ return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
 Result StreamlineSession::PrepareResize()
 { return StreamlineFailure(ErrorCode::InvalidState, std::string(kExcluded)); }
 Result StreamlineSession::CompleteResize(ViewExtent, ViewExtent, bool &frame_generation_active)

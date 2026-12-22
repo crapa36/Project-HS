@@ -21,7 +21,7 @@ struct SdkPresentationDisplay
     float target_fps{};
 };
 
-// Proof that the SDK finished reading last frame's guide inputs; graph completion alone does not show that.
+// Proof that this frame's guide writes are ordered after the SDK reads of the reused slot; graph completion alone does not show that.
 class PresentationInputsReusable
 {
     PresentationInputsReusable() = default;
@@ -55,6 +55,7 @@ class SdkPresentation
     [[nodiscard]] Result DestroyAfterGpuCompletion(bool gpu_idle_acknowledged);
     [[nodiscard]] Result PrepareResize();
     [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent render_capacity);
+    [[nodiscard]] Result SetGenerationActive(bool active);
     [[nodiscard]] Result InputSleep(const SdkFrameIdentity &);
     [[nodiscard]] Result Marker(const SdkFrameIdentity &, SdkLatencyMarker);
     [[nodiscard]] const RendererPresentationStatus &Status() const noexcept;
@@ -63,6 +64,7 @@ class SdkPresentation
     [[nodiscard]] SdkLatencyOwner LatencyOwner() const noexcept;
     [[nodiscard]] bool IsEnabled() const noexcept;
     [[nodiscard]] bool UsesFrameLimiter() const noexcept;
+    [[nodiscard]] std::uint32_t OutputFramesPerRender() const noexcept;
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

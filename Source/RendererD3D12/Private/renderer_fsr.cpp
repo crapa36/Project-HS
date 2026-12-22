@@ -278,6 +278,7 @@ struct FsrSession::Impl
         std::uint64_t graph_value{};
         bool submitted{}, presented{};
     };
+    static constexpr std::size_t kLaterFramesProvingCompositionComplete = 2;
     std::vector<std::shared_ptr<Lease>> leases;
 
     Result RequireOwner() const
@@ -420,6 +421,16 @@ struct FsrSession::Impl
             return FFX_API_RETURN_ERROR_RUNTIME_ERROR;
         }
         return FFX_API_RETURN_OK;
+    }
+    void RetireCompletedLeases()
+    {
+        std::lock_guard lock(lease_mutex);
+        while (leases.size() > kLaterFramesProvingCompositionComplete)
+        {
+            const auto &later = *leases[kLaterFramesProvingCompositionComplete];
+            if (!later.submitted || later.graph_fence->GetCompletedValue() < later.graph_value) return;
+            leases.erase(leases.begin());
+        }
     }
     Result WaitLeases(bool allow_cancelled)
     {
@@ -997,6 +1008,13 @@ Result FsrSession::Present(std::uint32_t sync_interval, std::uint32_t flags, boo
     if (!impl_ || !impl_->swapchain) return FsrFailure(ErrorCode::InvalidState, "FSR presentation is not created.");
     if (auto result = impl_->RequireOwner(); !result) return result;
     std::lock_guard lock(impl_->api_mutex);
+    if (!impl_->enabled && !impl_->prepared)
+    {
+        const HRESULT result = impl_->swapchain->Present(sync_interval, flags);
+        native_presented = result == S_OK;
+        return SUCCEEDED(result) ? Result::Success() :
+            FsrFailure(ErrorCode::TaskFailed, "FSR proxy Present failed with HRESULT " + std::to_string(result) + ".");
+    }
     const auto lease = impl_->FindLease(impl_->prepared_id);
     if (!impl_->prepared || !lease || !lease->submitted || lease->presented)
         return FsrFailure(ErrorCode::InvalidState, "FSR Present requires a matching submitted Prepare exactly once.");
@@ -1015,24 +1033,16 @@ Result FsrSession::Present(std::uint32_t sync_interval, std::uint32_t flags, boo
 #endif
 }
 
-Result FsrSession::WaitForPresentationInputs()
+Result FsrSession::RetirePresentedFrames()
 {
 #if !HS_WITH_FSR
     return Result::Success();
 #else
     if (!impl_ || !impl_->presentation) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
-    std::lock_guard lock(impl_->api_mutex);
     if (impl_->prepared)
         return FsrFailure(ErrorCode::InvalidState, "Present the submitted FSR frame before retiring its SDK leases.");
-    ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 wait{};
-    wait.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12;
-    const auto code = impl_->generation_api.dispatch(&impl_->presentation, &wait.header);
-    if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::Presentation, "ffxDispatch(SwapChainWaitForPresents)", code);
-    if (auto result = impl_->WaitLeases(false); !result) return result;
-    const auto callback_result = impl_->callback_result.load();
-    if (callback_result != FFX_API_RETURN_OK)
-        return impl_->Fail(FsrEffect::FrameGeneration, "FSR asynchronous presentation callback", callback_result);
+    impl_->RetireCompletedLeases();
     return Result::Success();
 #endif
 }
@@ -1064,6 +1074,7 @@ Result FsrSession::DrainPresentation(bool completedPrepareAbandoned)
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::Presentation, "ffxConfigure(UnregisterUiResource)", code);
     if (auto result = impl_->WaitLeases(completedPrepareAbandoned); !result) return result;
     impl_->drained = true;
+    impl_->observed_multiplier.store(0);
     const auto callback_result = impl_->callback_result.load();
     if (callback_result != FFX_API_RETURN_OK)
         return impl_->Fail(FsrEffect::FrameGeneration, "FSR asynchronous presentation callback", callback_result);

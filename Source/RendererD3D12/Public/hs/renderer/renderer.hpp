@@ -659,12 +659,13 @@ class D3D12Renderer
     [[nodiscard]] RendererPresentationStatus GetPresentationStatus() const;
     // Call on the renderer owner thread before input begins. A completed
     // simulation token may also disable FG before its first paused/menu frame.
-    // Changes drain/recreate the native presentation chain; requested settings survive.
+    // An existing SDK chain is kept and only stops generating; requested settings survive.
     [[nodiscard]] Result SetFrameGenerationAllowed(bool allowed);
     [[nodiscard]] Result BeginInputFrame(std::uint64_t &identity);
     [[nodiscard]] Result InputSampled(std::uint64_t identity);
     [[nodiscard]] Result SimulationCompleted(std::uint64_t identity);
     [[nodiscard]] bool UsesNativeFrameLimiter() const noexcept;
+    [[nodiscard]] std::uint32_t OutputFramesPerRender() const noexcept;
     [[nodiscard]] RendererLightingStatus GetLightingStatus() const;
     [[nodiscard]] std::vector<RendererCharacterAnimationClip> GetCharacterAnimationClips() const;
 #if defined(HS_DEVELOPMENT_TOOLS)

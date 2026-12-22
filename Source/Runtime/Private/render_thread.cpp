@@ -2203,7 +2203,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             if (active_frame_cap != 0 && realtime && !renderer.UsesNativeFrameLimiter())
             {
                 next_frame += std::chrono::nanoseconds(
-                    1'000'000'000ull / std::clamp(active_frame_cap, 1u, 1000u));
+                    1'000'000'000ull * renderer.OutputFramesPerRender() / std::clamp(active_frame_cap, 1u, 1000u));
                 render_sleeper.SleepUntil(next_frame);
                 if (std::chrono::steady_clock::now() > next_frame +
                                                                std::chrono::milliseconds(100))
