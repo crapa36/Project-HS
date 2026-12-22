@@ -27,7 +27,6 @@ Result BuildStreamingDemandViews(const FrameConstants &constants,
             columns.r[2], DirectX::XMVectorSubtract(columns.r[3], columns.r[2])};
         for (std::size_t plane = 0; plane < 6; ++plane)
             DirectX::XMStoreFloat4(&views.planes[index][plane], DirectX::XMPlaneNormalize(planes[plane]));
-        // Reverse-Z near plane: directional caster demand extends toward the light.
         if (index != 0) views.planes[index][5] = {0, 0, 0, 1};
     };
     store_planes(0, camera_view_projection);
@@ -171,8 +170,6 @@ EnvironmentGeometryDemand AccumulateEnvironmentGeometryDemand(const EnvironmentG
             if ((consumers & (1u << consumer)) == 0) continue;
             const float shadow_error = consumer == 0 ? 0.0f
                 : error * shadow_demand_projection[consumer - 1];
-            // A shadow view cannot raise the per-catalog maximum after a
-            // larger visible instance/view has already supplied its demand.
             if (consumer != 0 && shadow_error <= geometry_demand[ordinal]) continue;
             bool visible = true;
             if ((inside_consumers & (1u << consumer)) == 0)
@@ -239,7 +236,6 @@ EnvironmentGeometryDemand AccumulateEnvironmentGeometryDemand(const EnvironmentG
                 if (visibility == GeometryDemandCellVisibility::Inside) inside_consumers |= 1u << consumer;
             }
             if (!consumers) continue;
-            // Cells only prune work; the original float calculation still chooses the exact priority.
             for (const auto &point : cell.points)
                 accumulate(ordinal, point.position[0], point.position[1], point.position[2], point.scale,
                     point.wind, variant_radius, coarse_error, consumers, inside_consumers);
@@ -274,7 +270,6 @@ void DemandMaterialTextures(const MaterialTextureDemandInputs &inputs, RendererT
         return false;
     };
     const bool terrain_needs_demand = material_needs_demand(kTerrainMaterialOrdinal);
-    // Bound the minor ground-space pixel footprint through the unjittered view.
     float terrain_footprint = std::numeric_limits<float>::infinity();
     if (terrain_needs_demand && !inputs.grid_floor_probe && inputs.environment_textures_ready)
     {
@@ -332,9 +327,6 @@ void DemandMaterialTextures(const MaterialTextureDemandInputs &inputs, RendererT
         }
         if (!visible) return;
         environment_material_requested[ordinal] = true;
-        // Geometry has no authored UV density. Software conservatively requests
-        // the finest allowed mip for actual visible owners; raster hardware
-        // demand comes from real samples.
         demand_material(render_data::EnvironmentGeometryMaterialOrdinal(ordinal),
             std::bit_cast<UINT>(std::max(inputs.geometry.error[ordinal], 1.0f)));
     };
@@ -364,8 +356,6 @@ void DemandMaterialTextures(const MaterialTextureDemandInputs &inputs, RendererT
                 }
         }
     }
-    // Shadow casters can be outside the active camera/CSM views. Their opacity
-    // textures still have real VSM/local-shadow consumers even with CSM disabled.
     for (const auto &texture : inputs.shadow_opacity_textures)
     {
         if ((texture.materials & inputs.shadow_opacity_materials).none()) continue;
@@ -389,8 +379,6 @@ void DemandMaterialTextures(const MaterialTextureDemandInputs &inputs, RendererT
         }
     }
     else if (!inputs.grid_floor_probe && terrain_needs_demand && inputs.terrain_preferred)
-        // Sparse probe rays can all miss a narrow visible ground strip.
-        // Without a measured footprint retain the conservative source demand.
         demand_material(kTerrainMaterialOrdinal, std::bit_cast<UINT>(1.0f));
 }
-} // namespace hs
+}

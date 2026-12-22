@@ -91,12 +91,12 @@ struct PlayerState
 {
     Float2 position{};
     Float2 previous_position{};
-    DiscMotion2D tick_motion; // Derived collision cache, rebuilt before every CollisionHit phase.
+    DiscMotion2D tick_motion;
     Float2 aim{0.0f, 1.0f};
     Float2 facing{0.0f, 1.0f};
     Float2 move_target{};
     bool has_move_target{};
-    bool move_steering{}; // Right button held this tick: steer toward the cursor.
+    bool move_steering{};
     std::int32_t health{100};
     std::int32_t max_health{100};
     std::uint32_t level{1};
@@ -147,7 +147,6 @@ struct PlayerState
     Tick active_animation_start{};
     Tick active_animation_until{};
     float locomotion_blend{};
-    // Read-model presentation clock; no simulation decisions or checksum use it.
     Tick movement_stopped_tick{};
     bool locomotion_moving{};
     Tick retreat_followup_tick{};
@@ -214,7 +213,7 @@ struct AreaActor
     std::uint8_t safe_gap_count{};
     bool applies_burn{};
     bool dead{};
-    Tick pending_start_tick{}; // Presentation lifetime; does not alter simulation decisions.
+    Tick pending_start_tick{};
 };
 
 enum class ScheduledKind : std::uint8_t
@@ -223,6 +222,13 @@ enum class ScheduledKind : std::uint8_t
     Explosion,
     Area,
     Volley,
+};
+
+struct ChecksumExcludedVisual
+{
+    std::uint64_t owner_id{};
+    Tick started{};
+    float fan_angle{};
 };
 
 struct ScheduledAction
@@ -241,11 +247,7 @@ struct ScheduledAction
     std::uint64_t cast_id{};
     std::uint8_t source_upgrade{kNoSource};
     std::uint8_t source_relic{kNoSource};
-    // Cosmetic schedule identity, excluded from the deterministic checksum.
-    std::uint64_t visual_owner_id{};
-    Tick visual_started{};
-    // Scheduled member angle used to recover the frozen fan center at release.
-    float visual_fan_angle{};
+    ChecksumExcludedVisual visual{};
     std::uint64_t schedule_sequence{};
 };
 
@@ -278,7 +280,6 @@ struct BossAction
     float safe_gap_degrees{};
     std::uint64_t cast_id{};
     float half_width{};
-    // Presentation metadata for the warning signal emitted when this action is scheduled.
     Sequence warning_sequence{};
     Tick warning_started{};
     std::uint64_t schedule_sequence{};
@@ -311,7 +312,6 @@ struct PendingBossSpawn
     BossKind kind{};
     Float2 position{};
     Tick due{};
-    // Presentation ownership; excluded from simulation checksum.
     Sequence warning_sequence{};
     Tick warning_started{};
 };
@@ -322,7 +322,6 @@ struct PendingEnemySpawn
     Float2 position{};
     std::uint64_t random_key{};
     Tick due{};
-    // Presentation ownership; excluded from simulation checksum.
     Sequence warning_sequence{};
     Tick warning_started{};
 };
@@ -450,7 +449,7 @@ inline bool SegmentCircle(Float2 from, Float2 to, Float2 center, float radius) n
            radius * radius;
 }
 
-} // namespace hs::gameplay_detail
+}
 
 #include "simulation_state.hpp"
 
@@ -532,7 +531,6 @@ struct GameSimulation::SimulationWorld
     {
         return {rules.arena_obstacles.data(), rules.arena_obstacle_count};
     }
-    // A boss dash passes over obstacles; the tick after it resolves to the nearest free edge.
     std::span<const ArenaObstacle2D> EnemyObstacles(ConstEnemyRow enemy) const noexcept
     {
         if (enemy.life.boss && tick < enemy.action.dash_until) return {};
@@ -558,7 +556,6 @@ struct GameSimulation::SimulationWorld
     void RecordUpgradeDisplacement(SkillKind skill, std::uint8_t upgrade,
                                    Float2 before, Float2 after) noexcept;
     void QueueEnemyDisplacement(EnemyRow enemy, Float2 displacement) noexcept;
-    // A self-destruct windup holds its ground against crowd pushes and skill displacement.
     static bool HoldsSelfDestructWindup(ConstEnemyRow enemy) noexcept;
     float EffectiveMagnetRadius() const noexcept;
     static std::size_t EnemyTelemetryIndex(ConstEnemyRow enemy) noexcept;
@@ -649,7 +646,6 @@ struct GameSimulation::SimulationWorld
     std::uint8_t IncrementAreaHit(std::uint64_t area, std::uint64_t target);
     CastRuntime &FindOrCreateCastRuntime(std::uint64_t cast, SkillKind skill);
     CastRuntime *FindCastRuntime(std::uint64_t cast) noexcept;
-    // True means the remaining tick must be swept again in the new direction.
     bool OnProjectileHit(ProjectileRow projectile, EnemyRow enemy,
                          Float2 contact_position);
     void ExplodeProjectile(ProjectileRow projectile);
@@ -689,6 +685,7 @@ struct GameSimulation::SimulationWorld
     void RetireBalanceHitCauses();
     GameplayChecksum CalculateChecksum() const;
     [[nodiscard]] EnemyView EnemyReadView(ConstEnemyRow enemy) const;
+    [[nodiscard]] float BossProjectileRange() const { return rules.boss_common.projectile_range; }
     [[nodiscard]] BossActionView BossActionReadView(const BossAction &action) const;
     void HandleRadialBasicAttack(Tick release_ticks, std::uint64_t cast_id);
     void HandleMovementEcho(Tick release_ticks, std::uint64_t cast_id);
@@ -731,4 +728,4 @@ struct GameSimulation::SimulationWorld
     void AiIntentPhase();
 };
 
-} // namespace hs
+}

@@ -21,10 +21,9 @@ struct BulkRange
     std::array<std::byte, 32> expected_digest{};
 };
 
-// Its table index is a dense handle for this deployment only.
 struct RendererBulkDescriptor
 {
     AssetId asset_id;
     BulkRange range;
 };
-} // namespace hs::render_data
+}

@@ -26,7 +26,6 @@ function Initialize-HsMsvcEnvironment([string]$BuildRoot) {
     }
     $developerCommand = Join-Path $installation 'Common7/Tools/VsDevCmd.bat'
     if (!(Test-Path -LiteralPath $developerCommand -PathType Leaf)) { throw "Visual Studio developer command is unavailable at $developerCommand." }
-    # Import the developer environment once; subsequent commands need no nested shell quoting.
     $environmentLines = & $env:ComSpec /d /c "`"$developerCommand`" -no_logo -arch=x64 -host_arch=x64$vcvarsVersionArgument >nul && set"
     if ($LASTEXITCODE -ne 0) { throw 'Visual Studio developer environment initialization failed.' }
     $environmentNames = @{}

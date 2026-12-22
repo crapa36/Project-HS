@@ -29,4 +29,4 @@ std::filesystem::path MonsterTextures()
     return SourceRoot() / "ContentSource/Textures/Monsters/PBR";
 }
 
-} // namespace hs::content::paths
+}

@@ -69,8 +69,6 @@ HsSurfaceClosure HsMaterialMakeSurfaceClosure(float3 base_color, float3 normal,
     return result;
 }
 
-// Layers share the base normal. Tangent is in the same space as that normal;
-// the lighting consumer resolves both to world space before BSDF evaluation.
 HsSurfaceClosure HsMaterialApplyCoat(HsSurfaceClosure base, float weight, float roughness)
 {
     base.coat_weight = saturate(weight);
@@ -93,7 +91,6 @@ HsSurfaceClosure HsMaterialApplySheen(HsSurfaceClosure base, float weight, float
     return base;
 }
 
-// The tint scales base color; a leaf against the light is brighter than its reflected color.
 static const float HsThinTransmissionTintMax = 4.0;
 
 HsSurfaceClosure HsMaterialApplyThinTransmission(HsSurfaceClosure base, float weight, float3 color)
@@ -109,9 +106,6 @@ HsSurfaceClosure HsMaterialApplyEmission(HsSurfaceClosure base, float3 emission)
     return base;
 }
 
-// Optical distances are authored in metres; absorption is inverse metres.
-// The current profile validates uniform inputs and mutually exclusive thin,
-// subsurface and solid transport. The consumer owns diffusion/refraction.
 HsSurfaceClosure HsMaterialApplySubsurface(HsSurfaceClosure base, float weight,
                                           float3 radius_m, float thickness_m)
 {

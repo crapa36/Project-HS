@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+namespace hs::runtime_detail { struct VfxSessionState; }
+
 namespace hs::runtime_detail::vfx_birth_retirement
 {
 template <typename ShouldRetire>
@@ -52,7 +54,15 @@ inline std::size_t RetireCompatibilityBirthRows(std::vector<ParticleSpawnCommand
     });
 }
 
-inline std::size_t RetireGroundSuppressedBirthRows(std::vector<ParticleSpawnCommand> &rows,
+// Ground facts also retire status shards of the same sequence, so those rows must already be in the queue.
+class PersistentBurstsCommitted
+{
+    PersistentBurstsCommitted() = default;
+    friend struct ::hs::runtime_detail::VfxSessionState;
+};
+
+inline std::size_t RetireGroundSuppressedBirthRows(PersistentBurstsCommitted,
+    std::vector<ParticleSpawnCommand> &rows,
     std::size_t retained_prefix,
     std::span<const VfxGroundBirthSuppressionFacts> facts) noexcept
 {

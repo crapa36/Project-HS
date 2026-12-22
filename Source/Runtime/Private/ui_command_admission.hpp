@@ -5,8 +5,6 @@
 
 namespace hs::runtime_detail
 {
-// Resolve into a candidate. Publication is the commit point. Pure navigation
-// does not depend on either queue's capacity.
 inline bool AdmitPresentedUiInteraction(UiInteraction &interaction,
     PresentationUiState &candidate, const PresentationUiState &previous,
     const UiFrame &displayed,

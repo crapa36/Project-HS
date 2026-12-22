@@ -1,4 +1,3 @@
-// Environment colors use sRGB views; the Gaussian terrain source stays linear.
 #include "material_surface.hlsli"
 #include "shader_random.hlsli"
 #include "bsdf_metallic_roughness.hlsli"
@@ -31,7 +30,6 @@ float3 EnvDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1
 float3 EnvRNM(float3 n,float3 d) { float3 t=n+float3(0,0,1),u=d*float3(-1,-1,1); return normalize(t*dot(t,u)/max(t.z,0.001)-u); }
 struct EnvMaterial { float3 color; float3 normal; float3 detail; float roughness; float ao; float height; };
 #ifndef HS_GENERATED_ENVIRONMENT_MATERIAL
-// The generic PSOs retain the same context contract as authored material PSOs.
 HsMaterialSurface HsMaterialEvaluateSurface(HsMaterialContext ctx)
 {
     HsMaterialSurface material = (HsMaterialSurface)0;
@@ -112,8 +110,6 @@ float4(48,48,446,453),
 float4(1586,583,397,404)
 };
 static const uint LeafPages[18] = {0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,2,0};
-// Group lists keep a single leaf species on every canopy instance.
-// One packed list (maple [0,3), oak [3,7), oval [7,18)) costs a single indexed fetch per corner.
 static const uint FoliageSpeciesEntries[18]={0,9,11, 2,4,7,12, 1,3,5,6,8,10,13,14,15,16,17};
 uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
 {
@@ -122,9 +118,6 @@ uint FoliageEntry(uint mesh,uint seed_hash,uint seed,uint card)
     uint species=seed_hash%3;
     return FoliageSpeciesEntries[species==0?h%3:species==1?3+h%4:7+h%11];
 }
-// Per-card terms of a canopy or grass foliage card. A card is six consecutive
-// vertices, so the visibility resolve prepares them once per triangle; the
-// raster VS and the resolve share these exact expressions.
 struct HsFoliageCard
 {
     uint entry;
@@ -134,7 +127,6 @@ struct HsFoliageCard
 HsFoliageCard HsPrepareFoliageCard(uint mesh,uint seed,uint card)
 {
     HsFoliageCard result;
-    // The card-angle random and the leaf species share one seed hash.
     const uint seed_hash=EnvHash(seed);
     result.entry=FoliageEntry(mesh,seed_hash,seed,card);
     float angle=card*2.399963+((seed_hash&0xffffff)/16777216.0)*6.2831853;
@@ -146,7 +138,6 @@ HsFoliageCard HsPrepareFoliageCard(uint mesh,uint seed,uint card)
     result.center=mesh==HS_MESH_GRASS?float3(0,-0.5,0):float3(result.cosine_angle*0.28,0.18+(card%3)*0.22,result.sine_angle*0.28);
     return result;
 }
-// Corner table {(0,0),(1,0),(0,1),(0,1),(1,0),(1,1)} as bit masks: no indexed constant fetch.
 float2 HsFoliageCornerUv(uint corner) { return float2(float((0x32u>>corner)&1u),float((0x2Cu>>corner)&1u)); }
 void HsFoliageCardVertex(inout SceneInput input,uint corner,HsFoliageCard card,out uint entry)
 {
@@ -189,7 +180,6 @@ float3 HsMultiBounceAo(float ao, float3 albedo)
     return max(ao.xxx, ((ao * a + b) * ao + c) * ao);
 }
 
-// The no-probe fallback is one linear hemispherical sky for every lobe.
 static const float3 HsFallbackSkyBottom=float3(0.055,0.065,0.045);
 static const float3 HsFallbackSkyTop=float3(0.24,0.31,0.42);
 float3 EnvironmentSkyRadiance(float3 direction)
@@ -236,7 +226,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
     ambient_specular=0.0;
     [branch] if(HsBsdfCanUseCoatedIbl(closure))
     {
-        // The sampled lobe rejects a non-facing view; positive grazing uses the validated LUT.
         if(nv<=0.0) return;
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
         HsTranslucencyDiagnosticsAdd(28u);
@@ -293,8 +282,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
     if(closure.coat_weight>0.0 || closure.anisotropy!=0.0 ||
        (closure.sheen_weight>0.0 && any(closure.sheen_color>0.0)))
     {
-        // Use the existing matched mixture and its exact sample sequence;
-        // component separation changes neither PDFs nor null-sample accounting.
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
         HsTranslucencyDiagnosticsAdd(20u);
         uint valid_work_samples=0u;
@@ -307,7 +294,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
         const HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
         const float3 diffuse_field=local_diffuse?HsSceneProbeIrradiance(world,irr_n)*HsBsdfInvPi:0;
 #else
-        // One grid cell lookup serves both the specular blend and the diffuse field.
         HsProbeGridCell sampled_probe_cell=(HsProbeGridCell)0;
         if(local_specular || local_diffuse) sampled_probe_cell=HsLocateProbeCell(world);
         HsLocalProbeBlend local_probe_blend=(HsLocalProbeBlend)0;
@@ -333,7 +319,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             [branch] if(baseline_needed) baseline_sky=EnvironmentSkyRadiance(sample.wi);
             const float3 local_sky=local_specular ?
                 HsSceneProbeRadiance(world,sample.wi,local_probe_blend) : 0.0;
-            // The local diffuse field is constant over the samples, so it scales the sum once after the loop.
             const float3 diffuse_sky=local_diffuse ? 1.0.xxx : baseline_sky;
             float3 specular_sky=local_specular ? local_sky : baseline_sky;
             float3 weight=abs(dot(n,sample.wi))/sample.pdf;
@@ -341,7 +326,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             ambient_specular+=sample_specular*specular_sky*weight;
         }
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
-        // Publish per-invocation totals instead of serializing every sample on global atomics.
         HsTranslucencyDiagnosticsAdd(21u,sample_count);
         HsTranslucencyDiagnosticsAdd(22u,valid_work_samples);
         HsTranslucencyDiagnosticsAdd(23u,sample_count-valid_work_samples);
@@ -382,14 +366,11 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
                 sky_spec_occ=lerp(1.0,saturate(HsBsdfLuminance(irradiance)/max(HsBsdfLuminance(HsProbeIrradiance(irr_n)*HsBsdfInvPi),1e-4)),0.85);
 #endif
         }
-        // Entry/exit Schlick transmission, with cosine exit average20/21.
         const float3 albedo=base*(1-HsBsdfSchlickFresnel(F0,nv))*(1-F0)*(20.0/21.0)*dielectric;
         ambient_diffuse=albedo*irradiance*diffuse_ao;
     }
     if(diffuse_consumed && thinWeight>0.0)
     {
-        // A linear hemispherical sky integrates exactly over a cosine sheet
-        // lobe: E[wi.y] = -2*n.y/3. Dense vegetation needs no sample loop.
         float3 backSky=ProbeOptions.w>0.0 ?
 #ifdef HS_LOCAL_PROBE_CAPTURE
             HsSceneProbeIrradiance(world,-n)*HsBsdfInvPi :
@@ -397,10 +378,8 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
             (indirect_diffuse_enabled ? back_irradiance : HsProbeIrradiance(-n))*HsBsdfInvPi :
 #endif
             (HsFallbackSkyBottom+HsFallbackSkyTop)*0.5-(HsFallbackSkyTop-HsFallbackSkyBottom)*n.y/3.0;
-        // Tints above one shape the sun lobe; diffuse sky cannot leave brighter than the leaf.
         ambient_diffuse+=base*saturate(closure.transmission_color)*thinWeight*backSky*diffuse_ao;
     }
-    // The basic lobe uses the same sampled DFG as the authored GGX cube mips.
     float2 AB=EnvironmentBrdfLut.SampleLevel(LinearClamp,
         float2(sqrt(saturate(nv)),saturate(closure.roughness)),0).xy;
     float3 reflected=reflect(-v,n);float skyT=lerp(saturate(reflected.y*0.5+0.5),0.5,closure.roughness*closure.roughness);
@@ -419,7 +398,6 @@ void EnvironmentIndirectLightingComponents(bool diffuse_consumed,HsSurfaceClosur
     ambient_specular=sky*integrated_fresnel*spec_ao;
 }
 
-// The closure is already oriented to prepared.view at the shading entry point.
 void EnvironmentLightingComponents(bool diffuse_consumed,HsSurfaceClosure closure, float3 world,
     uint direct_light_mask, float visibility,
     float base_fresnel_override, HsBsdfDirectView prepared, float3 bent_normal,

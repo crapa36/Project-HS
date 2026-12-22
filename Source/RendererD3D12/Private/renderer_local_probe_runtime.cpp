@@ -192,7 +192,6 @@ void AppendStaticLayoutInstances(Identity &layout,std::span<const RenderInstance
 {
     using EncodedInstance=std::array<std::uint32_t,23>;
     static_assert(sizeof(EncodedInstance)==92 && std::endian::native==std::endian::little);
-    // Batch canonical 92-byte records instead of updating the hash for every scalar.
     std::array<EncodedInstance,32> batch;
     std::size_t count=0;
     for(const auto &instance:instances)
@@ -237,7 +236,6 @@ void AppendStaticLayoutInstances(Identity &layout,std::span<const RenderInstance
 #if defined(HS_OFFLINE_PROBE_BAKER)
 std::uint32_t PageOrdinal(const RenderInstance &instance)
 {
-    // All seven detail geometries share material15, but retain distinct complete pages.
     (void)MaterialOrdinal(instance);
     return rd::IsEnvironmentMesh(instance.mesh)
         ? rd::EnvironmentGeometryOrdinal(instance.mesh,instance.environment_variant)
@@ -279,8 +277,6 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
     Require(std::isfinite(length) && length>0,"Static capture shadow owner has invalid propagation direction");
     const auto forward=XMVectorScale(direction,1.0f/length);
     const auto up=std::abs(XMVectorGetY(forward))>.95f ? XMVectorSet(0,0,1,0) : XMVectorSet(0,1,0,0);
-    // Rotation-only light coordinates support arbitrary absolute world positions.
-    // Bounds and orthographic near/far below supply all scene translation.
     const auto light_view=XMMatrixLookToLH(XMVectorZero(),forward,up);
     XMFLOAT3 minimum{std::numeric_limits<float>::max(),std::numeric_limits<float>::max(),std::numeric_limits<float>::max()};
     XMFLOAT3 maximum{-minimum.x,-minimum.y,-minimum.z};
@@ -301,8 +297,6 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
             const bool terrain=instance.mesh==RenderMesh::Ground || instance.mesh==RenderMesh::DirtPatch;
             const float world_y=instance.position.y+y+(terrain ? instance.scale.y*.5f : 0.0f);
             const float world_z=instance.position.z-x*sine+z*cosine;
-            // Capture zeroes grass benders/time. BendGrass still adds its fixed
-            // world-space wind envelope: 0.035 X and 0.035*0.7 Z, at most.
             const float wind=render_data::HasEnvironmentWind(instance.mesh,instance.environment_variant)?.035f:0.0f;
             for(UINT wind_corner=0;wind_corner<(wind>0?4u:1u);++wind_corner)
             {
@@ -319,8 +313,6 @@ StaticShadowView MakeStaticShadowView(const std::shared_ptr<const StaticRenderSc
     const double diagonal=std::hypot(dx,dy,dz);
     const double coordinate=std::max({1.0,std::abs(double(minimum.x)),std::abs(double(minimum.y)),std::abs(double(minimum.z)),
         std::abs(double(maximum.x)),std::abs(double(maximum.y)),std::abs(double(maximum.z))});
-    // Two geometry-derived texels plus float transform rounding contain flat
-    // axes, raster edges and first-hit PCF taps without camera-dependent fitting.
     const float padding=static_cast<float>(std::max(diagonal*2.0/edge,
         coordinate*std::numeric_limits<float>::epsilon()*64.0));
     Require(diagonal>0 && std::isfinite(padding) && padding>0,"Static shadow geometry has no finite projection extent");
@@ -365,13 +357,11 @@ void FillFaceConstants(FrameConstants &c,const LocalProbeCaptureView &view,std::
     c.vfx_decal_count={0,0,0,0};
     c.particle_options={0,0,0,0}; c.authored_particle_clock={0,0,0,0}; c.lod_clock={0,0,0,0};
     c.skin_cache_options={0,0,0,generation}; c.lighting_options={0,0,1,1};
-    // Captured transport is independent of exposure, screen AO/contact, camera
-    // history, gameplay grass benders, VFX/decal lights and post/display settings.
     c.display_options={0,0,0,0}; c.post_options={0,0,0,0}; c.render_options={0,0,0,0};
     c.render_options.w=offline_previous_grid;
 }
 #endif
-} // namespace
+}
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
 struct LocalProbeNativeCapture
@@ -476,7 +466,6 @@ struct LocalProbeCaptureFrame
         ID3D12DescriptorHeap *heaps[]{descriptors.Get(),samplers.Get()}; list->SetDescriptorHeaps(2,heaps);
         list->SetGraphicsRootSignature(capture->native->root.Get());
         constexpr std::array<UINT, 5> roots{18, 20, 25, 28, 35};
-        // Source-base capture bypasses skin, VFX and instance-reference indirection.
         for (const auto root : roots) list->SetGraphicsRootShaderResourceView(root, 0);
         list->SetGraphicsRootConstantBufferView(15,
             constants.resource->GetGPUVirtualAddress()+UINT64(bank)*kConstantsStride);
@@ -558,8 +547,6 @@ struct LocalProbeCaptureFrame
         list->RSSetViewports(1,&viewport); list->RSSetScissorRects(1,&scissor);
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         const UINT defaults[2]{}; list->SetGraphicsRoot32BitConstants(6,2,defaults,0);
-        // Background is one global environment contribution. Depth is reversed;
-        // geometry replaces it and writes the radial first hit to MRT1.
         list->SetPipelineState(capture->native->sky.Get()); list->DrawInstanced(3,1,0,0);
         std::array<float,16> matrix{}; std::memcpy(matrix.data(),&view.view_projection,sizeof(matrix));
         const auto frustum=MakeLocalProbeFrustum(matrix);
@@ -616,13 +603,10 @@ std::span<const std::uint32_t> LocalProbeRuntime::CachedCaptureMaterialOrdinals(
 
 namespace
 {
-// Both capture paths clone the canonical mixed CBV/SRV/UAV table. Its layout
-// is initialized centrally by InitializeCanonicalDescriptors, including inactive features.
 void CopyCaptureDescriptors(ID3D12Device *device,D3D12_CPU_DESCRIPTOR_HANDLE destination,
     D3D12_CPU_DESCRIPTOR_HANDLE source)
 {
     device->CopyDescriptorsSimple(kCaptureDescriptorCount,destination,source,D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    // Static capture owns no dynamic history, view skin or contact map input.
     const auto stride=device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     destination.ptr+=SIZE_T(kCaptureSkinDescriptorOffset)*stride;
     D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
@@ -645,7 +629,6 @@ Result PrepareCapturePipelines(const std::shared_ptr<LocalProbeCaptureState> &ca
     auto *root=capture->native->root.Get();
     assert(selected.empty() || selected.size()==rd::kAuthoredMaterialNames.size());
     const auto selected_material=[&](std::size_t i) { return selected.empty() || selected[i]; };
-    // Each capture owner retains one root/bias variant for its lifetime.
     bool needs_material{},needs_shadow{};
     for(std::size_t i=0;i<rd::kAuthoredMaterialNames.size();++i)
     {
@@ -723,7 +706,6 @@ Result PrepareCapturePipelines(const std::shared_ptr<LocalProbeCaptureState> &ca
                 const auto shadow_pixel=ReadProduct(config,"lighting/producer/"+std::string(rd::kAuthoredMaterialNames[i])+"_probe_shadow.dxil");
                 auto depth=material; depth.RasterizerState.CullMode=Masked(i)?D3D12_CULL_MODE_NONE:D3D12_CULL_MODE_BACK; depth.PS={shadow_pixel.data(),shadow_pixel.size()}; depth.NumRenderTargets=0;
                 for(auto &format:depth.RTVFormats) format=DXGI_FORMAT_UNKNOWN;
-                // Virtual pages use zero constant bias; probes retain their directional bias.
                 depth.RasterizerState.DepthBias=depth_bias; depth.RasterizerState.SlopeScaledDepthBias=-HS_SHADOW_SLOPE_BIAS;
                 if(create_shadow)
                 {
@@ -808,10 +790,9 @@ Result PrepareCapturePipelines(const std::shared_ptr<LocalProbeCaptureState> &ca
 #endif
     return Result::Success();
 }
-} // namespace
+}
 
 #endif
-// All retained sources belong to the offline renderer until its queue is drained.
 #if defined(HS_OFFLINE_PROBE_BAKER)
 Result D3D12Renderer::Impl::PrepareSceneProbeBakeSources(SceneProbeBakeSources &sources)
 {
@@ -991,8 +972,6 @@ Result LocalProbeRuntime::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloc
         }
         capture->input_identity=rd::DeriveSceneProbeInputIdentity(package.description,package.probes,
             package.dependencies,source_inputs);
-        // Keep the four validated package baselines; native revisions below fold
-        // real retained scene/lights/parameters/products rather than forging them.
         if(config.packed_content)
         {
             for(const auto &source:config.packed_source_revisions)
@@ -1073,16 +1052,11 @@ Result LocalProbeRuntime::CurrentRevisions(const LocalProbeRuntimeFrameInputs &i
             }
         }
 #endif
-        // The retained scene is immutable; revalidate its layout only when its adoption or density changes.
         const bool layout_owner_changed=capture->revision_scene!=in.scene ||
             capture->revision_instance_generation!=in.static_instance_generation ||
             capture->revision_foliage_density!=in.foliage_density;
         if(layout_owner_changed)
         {
-            // Native Generation/instance ids validate resource compatibility but
-            // are not inputs to the sampled static layout. The baked package is
-            // adopted across the layout-only/baked Generation boundary, whose
-            // product closure and geometry are already hashed below.
             Identity layout; layout.Text("local-probe.static-scene-compatibility.v1");
             layout.Integer(in.scene->layout_abi,4);
             layout.Integer(in.scene->instances.size());
@@ -1104,8 +1078,8 @@ Result LocalProbeRuntime::CurrentRevisions(const LocalProbeRuntimeFrameInputs &i
         if(material_inputs_changed)
         {
             Identity material; material.Text("local-probe.material-compatibility.v2");
-            // Preserve the fixed zero slot in the baked v2 identity.
-            material.Integer(std::uint64_t{});
+            constexpr std::uint64_t kReservedIdentitySlot = 0;
+            material.Integer(kReservedIdentitySlot);
             for(const auto &page:page_facts)
             {
                 Require(page.generation&&page.index_count,"Capture geometry is not an actual complete page");
@@ -1113,16 +1087,11 @@ Result LocalProbeRuntime::CurrentRevisions(const LocalProbeRuntimeFrameInputs &i
                     "Capture geometry is missing its decoded source digest");
                 ValidateBounds(page.bounds);
             }
-            // Authored page payloads, including every LOD, are already covered
-            // by the scoped immutable Generation product digests. Keep the
-            // internal procedural cube in the semantic identity because it has
-            // no catalog product and is generated by renderer code.
             const auto &procedural=page_facts.back();
             material.Bytes(procedural.source_digest); material.Integer(procedural.index_count,4);
             for(float value:procedural.bounds.minimum) material.Float(value);
             for(float value:procedural.bounds.maximum) material.Float(value);
             for(float value:procedural.bounds.sphere) material.Float(value);
-            // Static capture evaluates surface lighting, never screen-space refraction (w).
             auto capture_material=material;
             capture_material.Float(quality.x); capture_material.Float(quality.y); capture_material.Float(quality.z);
             capture->material_revision_identity=capture_material.Finish();
@@ -1365,8 +1334,6 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
     if(impl_->pending_graph)return Failure("Local-probe runtime already has pending graph work");
     if(!in.scene)
     {
-        // No substitute scene or revisions. The service uploads/exports its
-        // real zero-count metadata and rejects prior scene publication.
         const LocalProbeInputs absent{nullptr,{}, {},{},in.completed,0,{},plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
         LocalProbeFramePlan service_plan;
         if(auto prepared=impl_->service.PrepareFrameRecordData(absent,service_plan);!prepared)return prepared;
@@ -1404,8 +1371,6 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
         frame->pages.assign(in.pages.begin(),in.pages.end()); frame->binding_owners=in.binding_owners;
         frame->static_instances=in.static_instances; frame->static_allocation=in.static_allocation;
         frame->generation=in.static_instance_generation; frame->base=*in.frame_constants;
-        // CurrentRevisions qualified these exact scene/page/light inputs. Capture time,
-        // benders and origin are fixed by FillFaceConstants for every private bank.
         frame->shadow=impl_->capture->revision_shadow;
         for(UINT cascade=0;cascade<3;++cascade)
         {
@@ -1481,13 +1446,12 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
             std::memcpy(frame->mapped+std::size_t(bank)*kConstantsStride,&constants,sizeof(constants));
             auto destination=frame->descriptors->GetCPUDescriptorHandleForHeapStart(); destination.ptr+=SIZE_T(bank)*kCaptureDescriptorCount*frame->stride;
             CopyCaptureDescriptors(device,destination,in.frame_srv_base);
-            auto shadow_descriptor=destination; shadow_descriptor.ptr+=3u*frame->stride; // Root5 begins at t2; ShadowMap is t5.
+            const bool writes_shadow_map=bank==kFaceCount;
+            auto shadow_descriptor=destination; shadow_descriptor.ptr+=3u*frame->stride;
             D3D12_SHADER_RESOURCE_VIEW_DESC shadow_srv{}; shadow_srv.Format=DXGI_FORMAT_R32_FLOAT;
             shadow_srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D; shadow_srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             shadow_srv.Texture2D.MipLevels=1;
-            // The opacity-only depth shader never reads ShadowMap. Its bank uses
-            // a typed null to avoid an SRV/DSV alias while the map is written.
-            device->CreateShaderResourceView(bank<kFaceCount?frame->shadow_map.resource.Get():nullptr,&shadow_srv,shadow_descriptor);
+            device->CreateShaderResourceView(writes_shadow_map?nullptr:frame->shadow_map.resource.Get(),&shadow_srv,shadow_descriptor);
         }
         if(auto certified=frame->constants.EnsureNativeContract(device);!certified)return certified;
         if(frame->shadow.enabled)
@@ -1725,7 +1689,6 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
         UINT sh_elements{};
         bool uploaded{};
     };
-    // Keep the submitted snapshot alive through the outer drain, including an unknown submission result.
     auto retained_grid = std::make_unique<std::shared_ptr<PreviousGrid>>();
     std::vector<std::byte> candidate;
     const auto run = [&]() -> Result {
@@ -2023,16 +1986,17 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
     if (owner.impl_->device)
         if (auto drained = owner.impl_->WaitForGpu(); !drained)
         {
-            // The one-shot sources and allocator must survive an unreliable drain together.
-            (void)sources.release();
-            (void)terrain_source.release();
-            (void)retained_grid.release();
-            (void)owner.impl_.release();
+            const auto leak_everything_the_gpu_may_still_use = [&] {
+                (void)sources.release();
+                (void)terrain_source.release();
+                (void)retained_grid.release();
+                (void)owner.impl_.release();
+            };
+            leak_everything_the_gpu_may_still_use();
             return Failure(std::string(result.Message()) + "; drain failed: " + std::string(drained.Message()));
         }
     sources.reset();
     terrain_source.reset();
-    // The drain succeeded; release the outer snapshot owner before Shutdown destroys its allocator.
     retained_grid.reset();
     const auto cleanup = owner.Shutdown();
     if (!cleanup) return Failure(std::string(result.Message()) + "; cleanup failed: " + std::string(cleanup.Message()));
@@ -2043,4 +2007,4 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
     return Result::Success();
 }
 #endif
-} // namespace hs
+}

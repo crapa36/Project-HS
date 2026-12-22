@@ -76,8 +76,6 @@ HsGeometryMeshDispatch HsPrepareGeometryMesh(uint3 group_id)
         dispatch.record.VisibleBase = HsShadowLoadDraw(PassValue).source_ref;
     }
     const uint group = group_id.x + group_id.y * 65535u;
-    // InstanceCount is the actual GPU-compacted count for indirect draws. The
-    // CPU capacity only chose a dispatch that fits; padded groups emit nothing.
     dispatch.active = record_id != 0u && dispatch.record.MeshletCount != 0u &&
         group < dispatch.record.MeshletCount * dispatch.record.InstanceCount;
     dispatch.descriptors = 1u + dispatch.record.PageSlot * 4u;

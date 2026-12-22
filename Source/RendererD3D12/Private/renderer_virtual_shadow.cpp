@@ -127,7 +127,7 @@ ShadowDemandFacts DemandFacts(const VirtualShadowInputs &in,const VirtualShadowC
     facts.draw_group_count=static_cast<std::uint32_t>(in.draw_groups.size());
     return facts;
 }
-} // namespace
+}
 
 struct VirtualShadowTargets
 {
@@ -137,7 +137,7 @@ struct VirtualShadowTargets
         AllocationResource indexed, mesh, counts, clear, page_draw_counts;
         std::byte *mapped{};
         CompletionSet completion;
-        std::uint64_t stable_revision{}, pending_stable_revision{};
+        StableCasterRevision stable_revision{}, pending_stable_revision{};
         std::vector<VirtualShadowDrawBatch> batches;
         std::array<std::size_t,2> batch_begins{},batch_counts{};
     };
@@ -158,7 +158,7 @@ struct VirtualShadowTargets
     ComPtr<ID3D12PipelineState> clear_pso, dynamic_seed_pso;
     ComPtr<ID3D12CommandSignature> clear_signature;
     CompletionSet lease;
-    bool banks_initialized{};
+    bool both_banks_cleared{};
     ~VirtualShadowTargets()
     {
         for (auto &f : frames)
@@ -335,10 +335,10 @@ struct VirtualShadowSystem::Impl
     VirtualShadowConstants successful{}, pending{};
     bool cpu_plan_prepared{};
     bool has_success{}, faulted{};
-    std::uint64_t stable_revision{}, stable_bounds_revision{};
+    StableCasterRevision stable_revision{}, stable_bounds_revision{};
     std::size_t stable_bounds_size{}, stable_bounds_groups{};
     std::vector<GpuCaster> stable_words;
-    std::uint64_t stable_demand_revision{};
+    StableCasterRevision stable_demand_revision{};
     std::size_t stable_demand_size{};
     Float4 stable_demand_right{}, stable_demand_up{};
     std::uint32_t stable_demand_groups{};
@@ -351,7 +351,7 @@ struct VirtualShadowSystem::Impl
     ShadowCommandDemand PrepareCommandDemand(const VirtualShadowInputs &in,const ShadowDemandFacts &facts)
     {
         const auto same_axis=[](Float4 a,Float4 b) { return a.x==b.x&&a.y==b.y&&a.z==b.z; };
-        if(!in.stable_caster_revision || stable_demand_revision!=in.stable_caster_revision ||
+        if(in.stable_caster_revision==StableCasterRevision::NotReusable || stable_demand_revision!=in.stable_caster_revision ||
             stable_demand_size!=in.casters.stable.size() || stable_demand_groups!=in.stable_draw_group_count ||
             !same_axis(stable_demand_right,facts.right) || !same_axis(stable_demand_up,facts.up))
         {
@@ -361,8 +361,6 @@ struct VirtualShadowSystem::Impl
             stable_demand_right=facts.right; stable_demand_up=facts.up;
         }
         const auto is_static=[](const VirtualShadowCaster &caster) { return caster.immutable_source&&!caster.skin; };
-        // Stable demand is cached against the stable group prefix; its non-static
-        // weights move to the live non-static segment base when combined.
         auto stable_facts=facts;
         stable_facts.draw_group_count=in.stable_draw_group_count;
         BuildShadowDemandBlocks(stable_facts,in.casters.stable,is_static,stable_blocks);
@@ -498,7 +496,7 @@ Result VirtualShadowSystem::Commit(VirtualShadowCandidate &&candidate, const Com
     }
     impl_->active = std::move(candidate.targets_);
     impl_->stable_blocks={}; impl_->swaying_window={};
-    impl_->stable_revision=0; impl_->stable_bounds_revision=0;
+    impl_->stable_revision=impl_->stable_bounds_revision=StableCasterRevision::NotReusable;
     impl_->stable_bounds_size=0; impl_->stable_bounds_groups=0;
     BeginFramePolicy();
     impl_->has_success = false; impl_->faulted = false;
@@ -564,8 +562,6 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         constants.clipmaps[level]=facts.clipmaps[level]; constants.windows[level]=facts.windows[level];
         reset |= impl_->has_success && impl_->successful.clipmaps[level].x != facts.clipmaps[level].x;
     }
-    // Z never follows camera near/far or jitter. Retain an epoch while all full
-    // world caster/receiver bounds fit; grow a quantized interval when necessary.
     const double center_z = Dot(in.view_origin, constants.light_forward);
     double minimum = center_z-in.depth_span*0.25, maximum = center_z+in.depth_span*0.25;
     const auto qualify = [&](std::span<const VirtualShadowCaster> casters,std::size_t group_limit,double &minimum,double &maximum) -> Result {
@@ -589,7 +585,7 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     }
     return Result::Success();
     };
-    if(!in.stable_caster_revision || impl_->stable_bounds_revision!=in.stable_caster_revision ||
+    if(in.stable_caster_revision==StableCasterRevision::NotReusable || impl_->stable_bounds_revision!=in.stable_caster_revision ||
         impl_->stable_bounds_size!=in.casters.stable.size() ||
         impl_->stable_bounds_groups!=in.stable_draw_group_count ||
         !Same(impl_->stable_forward,constants.light_forward))
@@ -647,7 +643,6 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
         if (!std::isfinite(span) || !std::isfinite(start) || span > std::numeric_limits<float>::max()/2)
             return Invalid("Virtual shadow stable depth interval exceeds finite shader precision.");
         constants.depth = {float(start), float(1.0/span), 0, float(span)};
-        // Expand for final float rounding rather than accepting clipped casters.
         if (minimum < constants.depth.x || maximum > double(constants.depth.x)+constants.depth.w)
         {
             span *= 2; start = std::round(midpoint/(span*0.25))*(span*0.25)-span*0.5;
@@ -765,9 +760,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     auto constants = plan.constants;
     const auto group_count = static_cast<std::uint32_t>(in.draw_groups.size());
     const auto segment_count = group_count*2;
-    // PrepareFrame owns this private partition. Its bounded planner (or equal
-    // fallback partition) already establishes the layout; the snapshot checks
-    // above keep the same target capacity and group span through registration.
     const bool reset = constants.options.x != 0;
     const auto rounded_width = UINT64((in.render_active.width+7u)&~7u);
     const auto feedback_rows = std::max<UINT64>(in.render_active.height, (in.receivers.size()+rounded_width-1)/rounded_width);
@@ -788,7 +780,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             head = static_cast<std::uint32_t>(i);
         return gpu;
     };
-    if(!in.stable_caster_revision || impl_->stable_revision!=in.stable_caster_revision)
+    if(in.stable_caster_revision==StableCasterRevision::NotReusable || impl_->stable_revision!=in.stable_caster_revision)
     {
         impl_->stable_words.resize(in.casters.stable.size());
         impl_->stable_head=UINT32_MAX;
@@ -796,7 +788,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             impl_->stable_words[i]=pack(in.casters.stable[i],i,impl_->stable_head);
         impl_->stable_revision=in.stable_caster_revision;
     }
-    const bool upload_stable=!in.stable_caster_revision || f.stable_revision!=in.stable_caster_revision;
+    const bool upload_stable=in.stable_caster_revision==StableCasterRevision::NotReusable || f.stable_revision!=in.stable_caster_revision;
     const auto stable_bytes=in.casters.stable.size()*sizeof(GpuCaster);
     if(upload_stable && stable_bytes) std::memcpy(bytes+t->caster_offset,impl_->stable_words.data(),stable_bytes);
     constants.limits.x=impl_->stable_head;
@@ -1006,7 +998,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         }
         else static_bank = pass.ReadWrite(static_bank, Access::DepthWrite);
         pass.SetExecuteChecked([t, slot=in.frame_slot, layer, callback=in.draw, outputs=out,
-            group_count=std::uint32_t(in.draw_groups.size()), initialize=!t->banks_initialized,
+            group_count=std::uint32_t(in.draw_groups.size()), initialize=!t->both_banks_cleared,
             dynamic_handle=dynamic_bank.resource](RenderPassContext &ctx) -> Result
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList()); auto &frame=t->frames[slot];
@@ -1086,21 +1078,17 @@ Result VirtualShadowSystem::CompleteSubmission(const RenderGraphBuilder &graph, 
         tracked.resource->graph_access = graph.FinalAccess(tracked.handle);
         tracked.resource->graph_queue = graph.FinalQueue(tracked.handle);
         tracked.resource->graph_completion = graph.ResourceCompletion(tracked.handle);
-        // On partial submission, retain every possible use through the executor's
-        // completion set. Resource states are discarded during fault recovery.
         tracked.resource->graph_completion.Merge(completion);
     }
     impl_->active->lease.Merge(completion);
     impl_->active->frames[impl_->pending_slot].completion = completion;
-    // Register always retains both bank passes, even with no requested pages.
-    // Whole-graph success therefore includes both first-use API clears.
     if (success)
     {
         impl_->active->frames[impl_->pending_slot].stable_revision=impl_->active->frames[impl_->pending_slot].pending_stable_revision;
         impl_->successful = impl_->pending;
         impl_->last_successful_slot = impl_->pending_slot;
         impl_->has_success = true;
-        impl_->active->banks_initialized = true;
+        impl_->active->both_banks_cleared = true;
     }
     else impl_->faulted = true;
     impl_->pending_graph = nullptr; impl_->tracked.clear(); return Result::Success();
@@ -1113,9 +1101,6 @@ Result VirtualShadowSystem::ResetAfterCompletion(const CompletionSet &completed)
     if (!impl_->active->lease.IsSatisfiedBy(completed)) return Invalid("Virtual shadow reset requires all bank/page-table readers to complete.");
     if (impl_->faulted)
     {
-        // A failed multi-queue submission can leave arbitrary intermediate
-        // states. Recreate resources after their lease rather than guessing a
-        // barrier state or treating the proposed depth epoch as successful.
         const auto old = impl_->active;
         VirtualShadowCandidate replacement;
         if (auto result=Prepare(old->device.Get(), old->allocator.Get(), old->profile, old->reader, replacement, old->cache); !result) return result;
@@ -1148,4 +1133,4 @@ std::array<const AllocationResource *, 7> VirtualShadowSystem::DiagnosticResourc
     return {&frame.metadata, &frame.pages, &storage.static_bank, &storage.dynamic_bank, &frame.counts,
         &frame.draws, &frame.indexed};
 }
-} // namespace hs
+}

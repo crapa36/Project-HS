@@ -4,8 +4,6 @@
 #include "shadow_data.hlsli"
 #include "scene_hlod_sampling.hlsli"
 
-// Descriptor zero is the frame's records. Each immutable page owns four raw
-// descriptors: canonical vertices, indices, meshlets and packed auxiliary.
 ByteAddressBuffer GeometryBuffers[HsGeometryDescriptorCount] : register(t0, space5);
 
 struct GeometryDrawRecord
@@ -40,7 +38,6 @@ GeometryDrawRecord LoadGeometryDrawRecord(uint id)
 
 uint GeometryShadowPass(uint local_instance)
 {
-    // Indexed shadow commands use a tagged record base and StartInstanceLocation 0.
     return HsShadowIsDraw(PassValue) ? PassValue + local_instance : PassValue;
 }
 

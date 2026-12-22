@@ -60,4 +60,4 @@ void ValidateCharacterAnimationBinding(
 void ValidateCharacterAnimationBinding(
     const CharacterAnimationExtensionData &animation,
     const CharacterPackageData &character, AssetId expected_character_asset_id);
-} // namespace hs::render_data
+}

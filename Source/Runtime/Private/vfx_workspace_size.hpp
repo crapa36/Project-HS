@@ -19,7 +19,6 @@ struct BirthRequest
     std::size_t storage{};
 };
 
-// The all-fit path leaves the scratch vector untouched.
 inline std::size_t SelectBirthRows(std::span<BirthRequest> requests,
     std::span<const std::size_t> row_bytes, std::size_t held_bytes,
     std::size_t budget_bytes, std::vector<std::size_t> &order)

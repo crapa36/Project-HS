@@ -81,4 +81,4 @@ template <typename T, std::size_t Capacity> class BoundedSpscQueue
     std::array<T, Capacity> values_{};
 };
 
-} // namespace hs
+}

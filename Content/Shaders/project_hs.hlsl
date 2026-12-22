@@ -11,8 +11,6 @@
 #include "display_transform.hlsli"
 #include "volumetric_sampling.hlsli"
 
-// Transparent transmission samples the opaque radiance before its camera
-// prefix. The native frame publishes this alongside the volumetric textures.
 Texture2D<float4> VmRawOpaqueHdr : register(t1, space24);
 
 bool HsFogEnabled()
@@ -41,7 +39,6 @@ float3 HsFogEmission(float3 raw, float3 world, float2 pixel)
     return HsFogPrefix(world, pixel).transmittance * raw;
 }
 
-// Terrain helper defaults remain usable by standalone material consumers.
 #define HS_MATERIAL_POM_STEPS uint(MaterialQualityOptions.x)
 #define HS_MATERIAL_POM_REFINEMENT_STEPS uint(MaterialQualityOptions.y)
 #define HS_MATERIAL_DETAIL_FADE_RANGE float2(f16tof32(asuint(MaterialQualityOptions.z) & 0xffffu), f16tof32(asuint(MaterialQualityOptions.z) >> 16u))
@@ -75,8 +72,6 @@ StructuredBuffer<float> GroundGapAngles : register(t11, space3);
 StructuredBuffer<uint> DrawAliveIndices : register(t13);
 RWByteAddressBuffer IndirectArguments : register(u1);
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
-// Diagnostic PS only: root4 is rebound to a separate bounded UAV, never the
-// particle indirect buffer. Layout is paired with renderer_translucency_diagnostics_math.hpp.
 void HsTranslucencyDiagnosticsAdd(uint counter,uint amount=1u)
 {
     uint previous;
@@ -179,7 +174,6 @@ struct SceneOutput
     float3 EnvironmentStableWorld : TEXCOORD9;
     nointerpolation uint AnimationClip : TEXCOORD10;
     nointerpolation float AnimationProgress : TEXCOORD11;
-    // Projection jitter leaves z/w unchanged, so this also supplies previous device depth.
     float4 PreviousUnjitteredClipPosition : TEXCOORD12;
     nointerpolation uint MaterialId : TEXCOORD13;
     nointerpolation uint SurfaceFlags : TEXCOORD14;
@@ -210,7 +204,6 @@ struct SceneOutput
 #endif
 #include "deferred_surface.hlsli"
 
-// The native temporal consumer binds the service's immutable combined table.
 Texture2D<float4> LayeredTranslucencyBackground : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_BACKGROUND);
 Texture2D<float> TranslucencyGuideDepth : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_GUIDE_DEPTH);
 Texture2D<float2> TranslucencyGuideMotion : HS_TRANSLUCENCY_SRV_REGISTER(HS_TRANSLUCENCY_SRV_GUIDE_MOTION);

@@ -40,18 +40,13 @@ void ReconstructionGuidesCS(uint3 dispatch : SV_DispatchThreadID)
         (GuideMetadata.Load(int3(pixel, 0)) & HsSurfaceMetadataMaterialMask) != 0u);
     float2 motion = transparent ? GuideTransparentMotion.Load(int3(pixel, 0))
         : surface ? GuideNativeMotion.Load(int3(pixel, 0)) : float2(0.0, 0.0);
-    // For surfaces this is also the mask's motion validity at the same texel.
     const bool surfaceMotionFinite = all(isfinite(motion));
     bool motionValid = surfaceMotionFinite;
     if (!surface) motionValid = GuideSkyMotion(unjitteredUv, motion);
     if (!motionValid) motion = 0.0;
-    // SDK low-resolution depth and MV describe the same nearest real surface.
-    // Both guides remain undilated in the jittered active rectangle.
     GuideDepthOutput[pixel] = currentDepth;
     GuideMotionOutput[pixel] = motion;
 
-    // All remaining SR providers align masks with the jittered color/depth
-    // sample. Reuse the fetches already made above for this pixel.
     float exposure = GuideCurrentExposure[0];
     float3 composite = GuideComposite.Load(int3(pixel, 0)).rgb * exposure;
     float3 opaque = GuideOpaque.Load(int3(pixel, 0)).rgb * exposure;

@@ -11,7 +11,6 @@
 
 namespace hs
 {
-// A small semantic value; its history points directly into the scoped actor owner.
 struct ProjectileReadValue
 {
     EntityId id{};
@@ -39,8 +38,6 @@ struct ProjectileReadValue
     Float2 launch_position{};
 };
 
-// Concrete semantic readers use fixed accessors into Gameplay's actual private groups.
-// They own no actor array and expose no private status/attribution container.
 template <typename Value> class TickRows
 {
   public:
@@ -136,4 +133,4 @@ struct TickReadView
     std::span<const DomainSignal> domain_signals;
 };
 
-} // namespace hs
+}

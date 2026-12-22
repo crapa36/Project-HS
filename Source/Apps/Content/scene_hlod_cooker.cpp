@@ -137,7 +137,6 @@ rd::ExpandedVertex Bake(rd::ExpandedVertex v, const RenderInstance &instance, fl
     v.position = TransformPosition(v.position, instance, sine, cosine);
     for (std::size_t lane = 0; lane < 3; ++lane) v.normal[lane] /= scale[lane];
     v.normal = Normalize(rotate(v.normal));
-    // Tangents transform covariantly; reflection also flips handedness.
     std::array tangent{v.tangent[0] * scale[0], v.tangent[1] * scale[1], v.tangent[2] * scale[2]};
     tangent = Normalize(rotate(tangent));
     for (std::size_t lane = 0; lane < 3; ++lane) v.tangent[lane] = tangent[lane];
@@ -274,8 +273,6 @@ void BakeInto(Representation &target, RepresentationErrors &errors, const BakedM
     const auto &record = member.record;
     const bool reflected = double(member.instance.scale.x) * member.instance.scale.y * member.instance.scale.z < 0;
     const auto sine = std::sin(member.instance.yaw), cosine = std::cos(member.instance.yaw);
-    // Expand in authored order, but transform each referenced source vertex
-    // only once. Unreferenced vertices remain untransformed, as before.
     std::vector<rd::ExpandedVertex> baked(geometry.vertices.size());
     std::vector<std::uint8_t> ready(geometry.vertices.size());
     for (std::size_t first = 0; first < geometry.indices.size(); first += 3)
@@ -423,8 +420,6 @@ private:
                                                        std::abs(double(bounds->maximum[lane])) * scale});
                         coordinate += std::max({std::abs(double(member.instance.position.x)),
                             std::abs(double(member.instance.position.y)), std::abs(double(member.instance.position.z))});
-                        // Bound float scale/rotation/translation rounding in both
-                        // transformed surfaces as well as the rotation norm.
                         const double margin = 32.0 * std::numeric_limits<float>::epsilon() * coordinate;
                         seed = std::nextafter(found->second * scale * rotation_norm + margin,
                                               std::numeric_limits<double>::infinity());
@@ -462,8 +457,6 @@ private:
         const auto simplify_start = profile_.enabled ? ProfileClock::now() : ProfileClock::time_point{};
         for (const auto &[key, vertices] : input) coarse[key] = Simplify(vertices, options_.reduction_ratio);
         if (profile_.enabled) profile_.simplify_ms += std::chrono::duration<double, std::milli>(ProfileClock::now() - simplify_start).count();
-        // Compare against what this cut actually draws: originals for leaves,
-        // already-published proxy indices for internal children.
         std::uint64_t child_draw_indices{};
         for (const auto child : children)
         {
@@ -476,9 +469,6 @@ private:
                     child_draw_indices += output_.scene.proxies[i].index_count;
         }
         if (TriangleCount(coarse) * 3u >= child_draw_indices) return children;
-        // Never publish a representation that requires an unbounded atomic
-        // residency set. Children remain complete roots when this parent does
-        // not fit; do this before the costly geometric-error qualification.
         const auto plan = PlanPages(coarse, options_.max_page_triangles);
         if (plan.page_count > options_.max_group_pages)
             return children;
@@ -511,7 +501,7 @@ private:
                         {
                             if (error_checks == GeometryErrorCheckMode::Normal &&
                                 row.fine.size() == row.coarse.size())
-                                continue; // Simplify's fallback is an exact expanded-input copy.
+                                continue;
                             row.measured = MeasureGeometryError(
                                 row.fine, row.coarse, {}, error_budget, error_checks);
                         }
@@ -532,9 +522,6 @@ private:
             const auto &measured = row.measured;
             Require(std::isfinite(measured.lower) && measured.lower >= 0 && measured.upper >= measured.lower,
                     "invalid qualified world error");
-            // A child contributes inherited error only to the same material
-            // representation. The union of its matching surfaces is bounded
-            // by the maximum of their individual certified errors.
             double inherited_error{};
             for (const auto child : children)
             {
@@ -604,8 +591,6 @@ private:
             directory.index_count = Count(page.indices.size()); directory.meshlet_count = Count(page.meshlets.size());
         }
         group.proxy_count = Count(output_.scene.proxies.size()) - group.first_proxy;
-        // Page spheres can differ from the full partition's sphere. Include
-        // their exact conservative bounds before publishing the hierarchy.
         std::vector<rd::GeometryBounds> bounds{group.bounds};
         for (std::uint32_t p = group.first_proxy; p < group.first_proxy + group.proxy_count; ++p)
             bounds.push_back(output_.scene.proxies[p].bounds);
@@ -623,7 +608,7 @@ private:
     std::vector<std::uint64_t> member_original_indices_;
     const std::map<std::uint64_t, double> &coarse_errors_;
 };
-} // namespace
+}
 
 CookedSceneHlod CookSceneHlod(AssetId scene_asset_id, std::uint32_t layout_abi,
     const std::array<std::byte, 32> &layout_digest, std::span<const SceneHlodCookMember> members,
@@ -721,8 +706,6 @@ CookedSceneHlod CookSceneHlod(AssetId scene_asset_id, std::uint32_t layout_abi,
         object.bounds = Union(bounds); spatial.push_back(std::move(object));
     }
     Builder(output, std::move(spatial), prefix, options, profile, coarse_errors).Run();
-    // Pages are emitted in postorder, so update ancestor spheres after page
-    // packing rather than trusting a different partition sphere center.
     for (auto &group : output.scene.groups)
     {
         if (group.child_count == 0) continue;
@@ -754,4 +737,4 @@ CookedSceneHlod CookSceneHlod(AssetId scene_asset_id, std::uint32_t layout_abi,
     }
     return output;
 }
-} // namespace hs::geometry_content
+}

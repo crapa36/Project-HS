@@ -17,7 +17,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMagic = 0x314c4853; // SHL1
+constexpr std::uint32_t kMagic = 0x314c4853;
 constexpr std::size_t kMaxRecords = 1'000'000;
 constexpr std::uint64_t kMaxBytes = 512ull * 1024 * 1024;
 void Require(bool value, std::string_view reason)
@@ -120,7 +120,7 @@ void HashWord(Sha256Stream &digest, std::uint32_t value)
 {
     std::array<std::byte, 4> bytes; Put(bytes, 0, value); digest.Add(bytes);
 }
-} // namespace
+}
 
 std::array<std::byte, 32> ComputeSceneHlodLayoutDigest(
     std::uint32_t layout_abi, std::span<const SceneHlodMember> members)
@@ -200,8 +200,6 @@ static void ValidateSceneHlod(const SceneHlod &s)
         for (std::uint32_t p = g.first_proxy; p < g.first_proxy + g.proxy_count; ++p)
         {
             Require(++proxy_owners[p] == 1, "overlapping proxy ownership"); Encloses(g.bounds, s.proxies[p].bounds);
-            // Scene aggregates are optional replacements. Exact original mesh
-            // roots retain coverage while any aggregate page is absent.
         }
         if (g.child_count == 0)
         {
@@ -290,7 +288,7 @@ void ValidateProxyPagePayload(const SceneHlodProxy &p, const GeometryData &page)
         }
     }
 }
-} // namespace
+}
 
 std::vector<std::byte> EncodeSceneHlodPage(const SceneHlod &s, std::uint32_t id,
     const GeometryData &page)
@@ -298,7 +296,6 @@ std::vector<std::byte> EncodeSceneHlodPage(const SceneHlod &s, std::uint32_t id,
     Require(id < s.pages.size(), "page ID range");
     const auto &directory = s.pages[id];
     ValidatePageDirectory(directory, page);
-    // The geometry codec checks topology before proxy ranges dereference it.
     auto bytes = BuildGeometryPage(MakeAssetId(directory.logical_id), s.dependencies, page);
     for (const auto &proxy : s.proxies)
         if (proxy.page_index == id) ValidateProxyPagePayload(proxy, page);
@@ -446,4 +443,4 @@ SceneHlod DecodeSceneHlod(std::span<const std::byte> b)
     { s.dependencies.push_back(read_id(Get(b, o), Get(b, o + 4))); o += 8; }
     Require(o + counts[7] == b.size(), "decoded size disagreement"); ValidateSceneHlod(s); return s;
 }
-} // namespace hs::render_data
+}

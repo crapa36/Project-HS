@@ -50,7 +50,6 @@ class RendererTextureFeedback
     [[nodiscard]] Result Consume(std::uint32_t frame, const CompletionSet &completed,
         std::uint64_t demand_frame, RendererTextureStreaming &);
 #ifdef HS_DEVELOPMENT_TOOLS
-    // Caller supplies a completed SubmittedFrame-validated bank; planes are borrowed until the next PrepareFrame.
     [[nodiscard]] Result ReadTerrainRequests(std::uint32_t frame, const CompletionSet &completed,
         std::span<std::uint32_t, HS_TERRAIN_PAGE_TILE_CAPACITY> words,
         std::span<const TextureStreamId> &planes) const;
@@ -67,4 +66,4 @@ class RendererTextureFeedback
     std::uint32_t pixel_phase_{};
     std::vector<std::shared_ptr<FeedbackFrame>> frames_;
 };
-} // namespace hs
+}

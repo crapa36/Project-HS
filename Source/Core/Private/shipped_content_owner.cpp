@@ -42,7 +42,7 @@ struct Event
     ~Event() { if (handle) CloseHandle(handle); }
 };
 #endif
-} // namespace
+}
 
 struct ShippedContentOwner::Impl
 {
@@ -175,4 +175,4 @@ Result ShippedContentOwner::Read(std::uint64_t offset, std::span<std::byte> outp
     }
     return digest && digest->Finish() != *expected_digest ? CorruptRead() : Result::Success();
 }
-} // namespace hs
+}

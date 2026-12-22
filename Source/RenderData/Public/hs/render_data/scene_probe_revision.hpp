@@ -9,9 +9,6 @@
 
 namespace hs::render_data
 {
-// Shader products that can contribute to local-probe capture or integration.
-// Kept narrower than renderer-wide material revision inputs so unrelated
-// screen-space shaders do not invalidate probe payload identity.
 [[nodiscard]] inline bool IsLocalProbeCaptureShaderProduct(std::string_view product_id)
 {
     constexpr std::array fixed_products{
@@ -42,11 +39,8 @@ namespace hs::render_data
     return false;
 }
 
-// Capture compatibility covers static environment products, not unrelated
-// character, decal or VFX products present only in the full runtime catalog.
 [[nodiscard]] inline bool IsLocalProbeMaterialRevisionProduct(std::string_view product_id)
 {
-    // Water normal maps are runtime-only, outside the opaque capture input set.
     if (product_id == "environment/environment_water_normal.dds" ||
         product_id == "render/texture/environment_water_normal.rpkg") return false;
     if (IsLocalProbeCaptureShaderProduct(product_id)) return true;
@@ -71,4 +65,4 @@ namespace hs::render_data
     }
     return true;
 }
-} // namespace hs::render_data
+}

@@ -2,14 +2,14 @@ cbuffer ScreenOverlayConstants : register(b0, space34)
 {
     float4 OverlayRenderSize;
     float4 OverlayOutputSize;
-    uint4 OverlayInfo; // command count, intensity float bits, gradient rows, reserved
+    uint4 OverlayInfo;
 };
 struct ScreenCommand
 {
     float4 color;
-    float4 appearance; // alpha, HDR, gradient age, envelope
-    float4 coverage; // clear radius, edge exponent, screen source direction xy
-    uint4 identity; // shape, gradient row, reserved
+    float4 appearance;
+    float4 coverage;
+    uint4 identity;
 };
 StructuredBuffer<ScreenCommand> OverlayCommands : register(t0, space34);
 Texture2D<float4> OverlayGradient : register(t1, space34);

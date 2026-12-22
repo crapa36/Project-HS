@@ -38,7 +38,6 @@ Float2 Normalize(Float2 v) noexcept
     const auto length = std::sqrt(LengthSquared(v));
     return length > .0001f ? Multiply(v, 1.0f / length) : Float2{0, 1};
 }
-// Visible tree/rock radius implied by the gameplay collision radius.
 float ObstacleVisualRadius(const ArenaObstacle2D &obstacle) noexcept
 {
     return obstacle.kind == ArenaObstacleKind::Tree ? obstacle.radius / 0.24f
@@ -74,7 +73,7 @@ void HashId(Sha256Stream &digest, std::uint64_t value)
     HashWord(digest, static_cast<std::uint32_t>(value));
     HashWord(digest, static_cast<std::uint32_t>(value >> 32));
 }
-} // namespace
+}
 
 GrassGround MeadowGrassGround(Float2 position, Float2 local, float landscape_scale) noexcept
 {
@@ -136,7 +135,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         else if (mesh == RenderMesh::GroundDetail &&
                  (variant == 17u || variant == 21u || variant == 24u || variant == 25u))
         {
-            // Long props follow the ground along and across their axis and rest on its lower end.
             const float inv_scale = 1.0f / landscape_scale;
             const float half_length = (variant == 24u ? 1.6f : variant == 17u ? 1.3f : 1.15f) * std::abs(scale.x);
             const float half_width = (variant == 21u ? .6f : .3f) * std::abs(scale.z);
@@ -176,7 +174,6 @@ EnvironmentLayout BuildEnvironmentLayout(
     const auto add_tree = [&](Float2 position, std::uint32_t variation, float size, std::uint64_t object_id) {
         const auto yaw = EnvironmentUnit(variation + 2) * 2.0f * kPi;
         const auto variant = variation % 5;
-        // Neighbours of one species differ in height against spread, so a row never repeats an outline.
         const float tall = .86f + .30f * EnvironmentUnit(variation + 5), wide = 1.14f - .5f * (tall - .86f);
         crowns.emplace_back(position, crown_radius(variant, size));
         if (variant >= 3u)
@@ -191,7 +188,6 @@ EnvironmentLayout BuildEnvironmentLayout(
                                 0xFFFFFFFFu, RenderMesh::TreeCanopy, 2u, object_id | 2u, object_id);
             return;
         }
-        // Sink the radial root tips into the hillside while keeping the joined canopy on the trunk.
         const Float3 base{position.x, -.11f * size, position.y};
         const auto scale = Float3{size * wide * species_scale[variant].x, size * tall * species_scale[variant].y,
                                   size * wide * species_scale[variant].z};
@@ -248,7 +244,6 @@ EnvironmentLayout BuildEnvironmentLayout(
     const auto worn_ground_coverage = [&](Float2 position, float clearance) {
         return MeadowWornGroundCoverage(Multiply(position, 1.0f / landscape_scale), -clearance / landscape_scale);
     };
-    // Fit bank-side clumps to the water edge, including blade reach, contact bending and wind.
     const auto grass_fit = [&](Float2 local, float width, float height) {
         const float reach = 1.33f * width + .79f * height;
         const float room = std::sqrt(MeadowWaterDistanceSquared(local)) * landscape_scale;
@@ -329,7 +324,6 @@ EnvironmentLayout BuildEnvironmentLayout(
             if (ContainsArenaPoint(boundary, position, footprint[variant] * size))
                 place_detail(position, variant, key, size, yaw);
         };
-        // The cart slipped off the verge; its bed sack rides on the authored cart placement.
         if (const auto cart_it = std::ranges::find(props.placements,
                 render_data::GroundDetailVariant("cart_broken"), &EnvironmentProp::variant);
             cart_it != props.placements.end())
@@ -366,7 +360,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         field_prop({21.54f, 17.42f}, -1.28f, 7u, 0x821006u, 1.46f);
         field_prop({22.79f, 17.08f}, .88f, 7u, 0x821007u, .86f);
         field_prop({19.08f, 13.53f}, -.72f, 2u, 0x821008u, 1.24f);
-        // Brush takes shelter behind the rail, leaving the worn center of the trail open.
         field_prop({9.80f, 8.70f}, .95f, 7u, 0x824000u, 1.66f);
         field_prop({11.45f, 10.00f}, -.40f, 7u, 0x824001u, 1.12f);
         field_prop({12.65f, 4.88f}, 2.10f, 7u, 0x824002u, 1.57f);
@@ -381,7 +374,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({10.80f, 4.60f}, 1u, 0x82400bu, .94f, 1.39f);
         place_detail({11.38f, 4.77f}, 0u, 0x82400cu, .89f, -.82f);
         place_detail({11.77f, 5.08f}, 1u, 0x82400du, .82f, 2.34f);
-        // Let the two tree bases read as uneven stands across the worn corridor.
         field_prop({14.90f, 11.67f}, -.86f, 7u, 0x82400eu, 1.72f);
         field_prop({15.91f, 12.93f}, .34f, 7u, 0x82400fu, 1.09f);
         field_prop({17.05f, 6.70f}, .70f, 7u, 0x824010u, 1.43f);
@@ -391,7 +383,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({9.31f, 7.63f}, 2u, 0x824014u, 1.27f, .72f);
         ground_covers.push_back({{12.80f, 9.25f}, Normalize({1.0f, .48f}), 6.65f, 1.84f, .50f});
         ground_covers.push_back({{14.54f, 5.60f}, Normalize({1.0f, .37f}), 6.09f, 1.77f, .46f});
-        // Short grass leaves the flower heads visible along each verge.
         ground_covers.push_back({{8.81f, 7.01f}, Normalize({2.12f, 1.33f}), 1.25f, 1.15f});
         ground_covers.push_back({{11.28f, 4.84f}, Normalize({.97f, .48f}), .54f, .88f});
         field_prop({10.84f, -33.19f}, -.96f, 5u, 0x82100bu, .89f);
@@ -409,7 +400,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         for (std::uint32_t i = 0; i < props.placements.size(); ++i)
             field_prop(props.placements[i].position, props.placements[i].yaw, props.placements[i].variant,
                        0x830000u + i, props.placements[i].size);
-        // Buttercups on the open field lip, violets beside the damp stump.
         place_detail({8.01f, .46f}, 1u, 0x820020u, .90f, .32f);
         place_detail({8.35f, .71f}, 1u, 0x820021u, .71f, -1.27f);
         place_detail({7.79f, .82f}, 1u, 0x820022u, .78f, 2.15f);
@@ -418,7 +408,6 @@ EnvironmentLayout BuildEnvironmentLayout(
         place_detail({-9.45f, 5.61f}, 2u, 0x820025u, .85f, 1.41f);
         place_detail({-9.77f, 5.80f}, 2u, 0x820026u, .72f, -.82f);
         place_detail({-9.84f, 6.24f}, 2u, 0x820027u, .66f, 2.30f);
-        // Sunlit pockets outside the wheel lanes, beside the abandoned cart and broken rail.
         detail_patch({1.35f, -2.54f}, 1u, 0x820028u, .82f, -.36f);
         detail_patch({1.88f, -2.85f}, 0u, 0x820029u, .75f, 1.46f);
         detail_patch({1.44f, -2.11f}, 2u, 0x82002au, .70f, -2.16f);
@@ -454,7 +443,6 @@ EnvironmentLayout BuildEnvironmentLayout(
                     ProvenanceId(9) | (object_base + index * 0x100u));
             }
         }
-        // Behind the north bend, small crowns overlap the boundary trunks in the low view.
         struct VistaTree { Float2 local; std::uint32_t variation; float size; };
         constexpr std::array<VistaTree, 9> north_grove{{
             {{-28.4f, 73.2f}, 602u, .98f}, {{-22.9f, 75.0f}, 691u, 1.19f},
@@ -468,7 +456,6 @@ EnvironmentLayout BuildEnvironmentLayout(
             add_tree(Multiply(vista_tree.local, landscape_scale), vista_tree.variation, vista_tree.size,
                      ProvenanceId(9) | (0x2000u + (std::uint64_t(i) << 8)));
         }
-        // Brush on the shoulders screens the ground beneath the trunks and leaves the track open.
         place_detail(Multiply({-13.2f, 63.6f}, landscape_scale), 7u, 0x826000u, 1.6f, .8f);
         place_detail(Multiply({-10.9f, 64.5f}, landscape_scale), 7u, 0x826001u, 1.15f, -.4f);
         place_detail(Multiply({-1.3f, 64.2f}, landscape_scale), 7u, 0x826002u, 1.45f, -.9f);
@@ -491,7 +478,6 @@ EnvironmentLayout BuildEnvironmentLayout(
                                 0xFFFFFFFFu, mesh, item.variant, id, mesh == RenderMesh::GroundDetail ? id : 0);
             }
         };
-        // Short shoots on the dirt lip. Leave long stretches and both wheel lines open.
         dress_verge(RenderMesh::Grass, .54f, {
             {{-6.18f,-9.7f},.31f,1.2f,2}, {{-5.89f,-9.32f},.17f,-.6f,0},
             {{-2.13f,-6.35f},.22f,-.8f,1}, {{-1.63f,-5.61f},.35f,.25f,3},
@@ -504,7 +490,6 @@ EnvironmentLayout BuildEnvironmentLayout(
             {{-7.82f,-17.3f},.31f,-1.2f,2}, {{-2.48f,-30.4f},.24f,.6f,0},
             {{5.04f,21.1f},.33f,.35f,1}, {{1.97f,30.7f},.23f,2.1f,2},
             {{34.4f,15.0f},.35f,-.42f,3}, {{43.8f,22.45f},.21f,1.9f,2}});
-        // Leaf drifts below the western tree and broken fence, then isolated twigs at the fork.
         dress_verge(RenderMesh::GroundDetail, 1.0f, {
             {{-5.50f,-7.74f},1.13f,-.74f,4}, {{-5.15f,-7.20f},.62f,1.93f,4},
             {{-4.90f,-6.64f},.83f,.28f,5}, {{-3.53f,-3.68f},.95f,-.62f,5},
@@ -544,7 +529,6 @@ EnvironmentLayout BuildEnvironmentLayout(
             {{17.15f,10.54f},.06f,1.4f,2}, {{24.12f,12.72f},.16f,-.61f,3},
             {{24.46f,12.52f},.09f,.34f,1}, {{24.59f,12.73f},.066f,1.7f,0},
             {{-1.84f,36.12f},.12f,-.43f,2}, {{-1.65f,35.91f},.073f,-1.1f,0},
-            // Stones exposed at the break in the western fence and the lip of the fork.
             {{-4.15f,-5.31f},.21f,-.53f,2}, {{-4.00f,-5.06f},.12f,1.66f,0},
             {{-4.28f,-5.74f},.085f,-1.13f,3}, {{-3.81f,-4.97f},.071f,.36f,1},
             {{-4.36f,-6.22f},.14f,1.14f,0}, {{-3.60f,-4.48f},.083f,-.25f,2},
@@ -559,7 +543,6 @@ EnvironmentLayout BuildEnvironmentLayout(
             {{-2.47f,-31.30f},.074f,.90f,3}, {{-2.01f,-30.59f},.091f,2.30f,1},
             {{3.41f,24.45f},.17f,-1.71f,0}, {{3.66f,24.09f},.11f,.57f,3},
             {{3.53f,24.38f},.065f,1.10f,1},
-            // Gravel deposited among the wet cuts below the cart.
             {{-.94f,-4.34f},.042f,.84f,2}, {{-.86f,-4.16f},.055f,1.59f,1},
             {{-.76f,-4.21f},.032f,-.24f,3}, {{-.69f,-4.25f},.038f,2.86f,2},
             {{-1.16f,-3.92f},.049f,-.86f,1}, {{-5.20f,-7.62f},.053f,.69f,3},
@@ -733,7 +716,6 @@ EnvironmentLayout BuildEnvironmentLayout(
     const auto grass_growth = [&](Float2 position) {
         return .5f + .5f * render_data::SeededNoiseValue(position.x / 5.0f, position.y / 5.0f, grass_seed);
     };
-    // Broadleaf plants come first, so the grass around them stays low enough to show their leaves.
     if (arena_half_extent >= 14.0f)
         for (const auto &grid_z : grass_axis)
             for (const auto &grid_x : grass_axis)
@@ -781,7 +763,6 @@ EnvironmentLayout BuildEnvironmentLayout(
                 const bool meadow = arena_half_extent >= 14.0f && MeadowContains(local);
                 if (!clear_grass(position, ground.path, variation)) continue;
                 float wear = meadow ? std::max(ground.path, MeadowPressed(local)) : ground.path;
-                // Props and planted ground cover leave shorter grass around their footprints.
                 for (const auto &cover : row_covers) {
                     const auto delta = Subtract(position, cover.center);
                     const float along = std::clamp(delta.x*cover.axis.x + delta.y*cover.axis.y,
@@ -902,7 +883,6 @@ EnvironmentLayout BuildEnvironmentLayout(
                          0.85f + EnvironmentUnit(variation + 1u) * 0.25f, angle);
         }
     }
-    // HLOD hashes canonical stable-ID order, independent of interleaved placement categories.
     std::ranges::sort(layout.eligible_static_members, {}, &EnvironmentStaticMember::stable_id);
     Sha256Stream digest;
     HashWord(digest, kEnvironmentLayoutAbi);
@@ -923,4 +903,4 @@ EnvironmentLayout BuildEnvironmentLayout(
     return layout;
 }
 
-} // namespace hs
+}

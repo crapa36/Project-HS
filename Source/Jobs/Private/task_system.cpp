@@ -22,7 +22,6 @@ namespace hs
 
 struct TaskGroup::State
 {
-    // Failure publication cannot allocate, including when handling bad_alloc.
     void RecordFailureLocked(ErrorCode code, const char *message) noexcept
     {
         if (failure_code == ErrorCode::None)
@@ -266,7 +265,6 @@ void TaskSystem::ParallelFor(std::shared_ptr<TaskGroup::State> state,
 
     try
     {
-        // Submit runs each chunk inline without an executor and skips it once stop is requested.
         auto shared_task =
             std::make_shared<std::move_only_function<void(std::size_t, std::size_t)>>(std::move(task));
         for (std::size_t begin = 0; begin < count;)
@@ -314,8 +312,6 @@ Result TaskSystem::Wait(std::shared_ptr<TaskGroup::State> state)
     std::lock_guard lock(state->mutex);
     if (state->failure_code != ErrorCode::None)
     {
-        // Materialize Result only after all completions. Allocation failure may
-        // propagate to this caller; it cannot strand pending work or an executor.
         return Result::Failure(state->failure_code, "hs_jobs", state->failure_message.data());
     }
     if (state->stop_source.stop_requested())
@@ -337,4 +333,4 @@ std::size_t TaskSystem::DefaultWorkerCount() noexcept
     return std::clamp<std::size_t>(available, 1, 8);
 }
 
-} // namespace hs
+}

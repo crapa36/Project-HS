@@ -28,9 +28,6 @@ struct ResidencyBudgetSnapshot
 
 enum class ResidencySegment : std::uint8_t { Local, NonLocal };
 
-// A finite, essential-only startup ceiling derived from adapter-reported
-// maximum physical capacity. It is not DXGI current availability and must
-// never be used for optional admission.
 class EssentialBootstrapAdmission
 {
   public:
@@ -97,8 +94,6 @@ class ResidencyManager
     void SampleAllocatorStats(D3D12MA::Allocator *,
         bool local_absorbed = false, bool nonlocal_absorbed = false) noexcept;
 
-    // Leave caller-selected headroom. Unknown or stale segment capacity defers
-    // optional native allocations until a successful observation arrives.
     [[nodiscard]] bool CanAdmit(std::uint64_t bytes, std::uint32_t reserve_percent = 10,
                                 ResidencySegment segment = ResidencySegment::Local) const noexcept;
     [[nodiscard]] bool CanStage(std::uint64_t bytes) const noexcept;
@@ -162,8 +157,6 @@ class ResidencyManager
     bool has_allocator_stats_{};
 };
 
-// A synchronous native-allocation transaction holds its peak admission until
-// all resulting resources have been registered. Failure releases the reservation.
 class ScopedGpuAdmission
 {
   public:
@@ -186,8 +179,6 @@ class ScopedGpuAdmission
         }
     }
     ~ScopedGpuAdmission() { if (ticket_) static_cast<void>(manager_.ReleaseNow(ticket_)); if (nonlocal_ticket_) static_cast<void>(manager_.ReleaseNow(nonlocal_ticket_)); }
-    // The native resources are now accounted as allocations; remove their
-    // provisional peak before another admission or budget observation.
     void Complete() noexcept
     {
         if (ticket_) static_cast<void>(manager_.ReleaseNow(ticket_));
@@ -205,4 +196,4 @@ class ScopedGpuAdmission
     bool valid_{true};
 };
 
-} // namespace hs
+}

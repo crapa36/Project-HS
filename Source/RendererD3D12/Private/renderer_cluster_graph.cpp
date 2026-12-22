@@ -32,8 +32,6 @@ ClusterFrameRecordData D3D12Renderer::Impl::PrepareClusterFrameRecordData(
     const auto &native=runtime.frames[frame_slot];
     record.runtime_generation=runtime.generation;
     record.page_upload=native.page_upload_pending;
-    // The graph registration occurs after this preflight. Enabled is the
-    // current prepared branch; registered still describes the prior graph.
     if(const auto *hlod=ActiveHlodView()) record.hlod_leaf=hlod->frames[frame_slot].enabled;
     for(std::uint32_t ordinal=0;ordinal<kClusterRuntimeCatalogs;++ordinal)
     {
@@ -207,8 +205,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
     }
     if (state.draws)
     {
-        // The extra immutable descriptor in each phase bank carries the
-        // generation-qualified scene HLOD leaf export (or typed null).
         for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
             if (state.cuts[ordinal].active)
                 for (std::uint32_t phase = 0; phase < kClusterOcclusionPhases; ++phase)
@@ -308,12 +304,9 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             {
                 if (!state.cuts[ordinal].active) continue;
                 auto &cut = cluster_runtime->frames[frame_slot].cuts[ordinal];
-                // Other scratch is written over its consumed prefix by the producing shader.
                 for (std::uint32_t i = 0; i < kClusterCutClearCount; ++i)
                     clear(ordinal, i, cut.*kClusterCutClearMembers[i]);
             }
-            // Complete all initialization before shader work so the next catalog's
-            // barriers cannot serialize an otherwise independent Count dispatch.
             for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
             {
                 if (!state.cuts[ordinal].active) continue;
@@ -344,8 +337,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                     if (stage == 0)
                     {
                         prefix->Read(cut.counts.version, Access::UnorderedRead);
-                        // Every readable active element is written by Prefix0;
-                        // invalid constants fault/return before any scratch reader.
                         cut.offsets.version = prefix->Write(cut.offsets.version, Access::UnorderedWrite);
                         cut.block_sums.version = prefix->Write(cut.block_sums.version, Access::UnorderedWrite);
                     }
@@ -648,27 +639,25 @@ Result D3D12Renderer::Impl::CommitClusterFrameGraph(OwnedView &owner, std::uint3
             const auto uploaded = graph.ResourceCompletion(page.buffer.handle);
             if (auto result = SubmitClusterPageUpload(page.logical_slot, uploaded); !result) return result;
         }
+    const auto hold_previous_slot_until_history_read = [&](const auto &cut, std::uint32_t ordinal) {
+        CompletionSet readers;
+        for (const auto *buffer : {&cut.previous_bits, &cut.previous_generations, &cut.previous_pages, &cut.previous_status})
+            readers.Merge(graph.ResourceCompletion(buffer->handle));
+        auto &previous = cluster_runtime->frames[cut.previous_frame_slot];
+        previous.completion.Merge(readers);
+        previous.cuts[ordinal].completion.Merge(readers);
+        frames[cut.previous_frame_slot].completion.Merge(readers);
+    };
     for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
         if (state.cuts[ordinal].active)
         {
             if (auto result = SubmitClusterCutReadback(frame_slot, ordinal,
                 graph.ResourceCompletion(state.cuts[ordinal].readback.handle)); !result) return result;
             const auto &cut = state.cuts[ordinal];
-            if (cut.previous_frame_slot != UINT32_MAX)
-            {
-                CompletionSet readers;
-                for (const auto *buffer : {&cut.previous_bits, &cut.previous_generations, &cut.previous_pages, &cut.previous_status})
-                    readers.Merge(graph.ResourceCompletion(buffer->handle));
-                // WaitForFrame and PrepareClusterFrame must include later GPU
-                // readers before this old frame slot can be rewritten/grown.
-                auto &previous = cluster_runtime->frames[cut.previous_frame_slot];
-                previous.completion.Merge(readers);
-                previous.cuts[ordinal].completion.Merge(readers);
-                frames[cut.previous_frame_slot].completion.Merge(readers);
-            }
+            if (cut.previous_frame_slot != UINT32_MAX) hold_previous_slot_until_history_read(cut, ordinal);
         }
     MarkClusterFrameUse(frame_slot, completion);
     cluster_runtime->frames[frame_slot].history_frame_id = owner.frame_number + 1u;
     return Result::Success();
 }
-} // namespace hs
+}

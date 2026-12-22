@@ -37,7 +37,6 @@ def material(name,paths,rect=None):
         lk.new(base.outputs['Alpha'],bs.inputs['Alpha'])
         if hasattr(m,'surface_render_method'):m.surface_render_method='DITHERED'
         m.use_backface_culling=False
-    # Source normal maps are provisional; retained exactly from the supplied pack.
     tex=ns.new('ShaderNodeTexImage');tex.image=image(paths['normal'],True);lk.new(uv,tex.inputs['Vector'])
     normal=ns.new('ShaderNodeNormalMap');lk.new(tex.outputs['Color'],normal.inputs['Color']);lk.new(normal.outputs['Normal'],bs.inputs['Normal'])
     rough=ns.new('ShaderNodeTexImage');rough.image=image(paths.get('surface_ra',paths.get('roughness')),True);lk.new(uv,rough.inputs['Vector'])
@@ -58,7 +57,6 @@ class Builder:
         for k,p in enumerate(points):
             tangent=(points[min(k+1,len(points)-1)]-points[max(0,k-1)]).normalized()
             if x is None:x=tangent.cross(Vector((0,1,0)) if abs(tangent.y)<.9 else Vector((1,0,0)))
-            # Carry the frame along the axis so a wandering branch never twists its rings.
             x=(x-tangent*x.dot(tangent)).normalized();y=tangent.cross(x).normalized()
             ring=[]
             for j in range(sides+1):
@@ -69,14 +67,12 @@ class Builder:
         tiles=max(1,round(2*math.pi*max(radii)))
         def uv(j,k):
             if cell is None:return (j/sides*tiles,lengths[k])
-            # An atlas cell cannot repeat, so it is mirrored around the stem and along it, folding on a ring.
             half=(sides+1)//2
             return (cell[0]+(cell[1]-cell[0])*(j/half if j<=half else (sides-j)/(sides-half)),cell[2]+(cell[3]-cell[2])*abs(k*cell[4]%2-1))
         page=int(cell is not None)
         for k in range(len(points)-1):
             for j in range(sides):
                 self.face([rings[k][j],rings[k][j+1],rings[k+1][j+1],rings[k+1][j]],[uv(j,k),uv(j+1,k),uv(j+1,k+1),uv(j,k+1)],page)
-        # Cap terminal branches; hidden embedded branch bases need no overlapping caps.
         end=points[-1]
         for j in range(sides):self.face([rings[-1][j],rings[-1][j+1],end],[uv(j,-1),uv(j+1,-1),uv(j+.5,-2)],page)
     def card(self,center,right,up,width,height,entry,flip_u=False):
@@ -92,7 +88,6 @@ class Builder:
         for poly,uv,mi in zip(mesh.polygons,self.uv,self.mat):
             poly.material_index=mi;poly.use_smooth=smooth
             for li,p in zip(poly.loop_indices,uv):layer.data[li].uv=p
-        # Weld matching positions while retaining UV seams in loop data.
         import bmesh
         bm=bmesh.new();bm.from_mesh(mesh)
         bmesh.ops.remove_doubles(bm,verts=list(bm.verts),dist=.00001)
@@ -100,13 +95,11 @@ class Builder:
         bm.to_mesh(mesh);bm.free();mesh.update()
         ASSETS.append(obj);return obj
 
-# Crown envelopes in metres: height of the first fork and of the straight leader, girth, and foliage masses (centre, radius, squash).
 TREES=(
     dict(group='oak_lobed',fork=1.20,leader=1.9,girth=.205,seed=911,crown=(0,0,3.45),extent=(1.75,1.75,1.70),masses=19,mass=(.50,.82),squash=.74),
     dict(group='maple_lobed',fork=1.25,leader=3.3,girth=.165,seed=1423,crown=(0,0,3.60),extent=(1.50,1.50,2.00),masses=19,mass=(.46,.76),squash=.84),
     dict(group='serrated_oval',fork=1.30,leader=5.0,girth=.130,seed=2281,crown=(0,0,4.00),extent=(1.58,1.40,2.50),masses=21,mass=(.28,.54),squash=.74))
 
-# Birches carry the slender crown, so their stems follow the same branches.
 BIRCH_BARK,TWIG_BARK=(.765,.985,.765,.945),(.765,.985,.515,.735)
 
 def foliage_masses(tree,rng):
@@ -157,7 +150,6 @@ def grow_tree(tree,rng):
         if parent>=0:children[parent].append(i)
     tips=[0]*len(nodes)
     for i in reversed(range(len(nodes))):tips[i]=max(1,sum(tips[c] for c in children[i]))
-    # Straighten the growth jitter; tips stay on the crown.
     for _ in range(3):
         nodes=[(node*2+nodes[parents[i]]+sum((nodes[c] for c in children[i]),Vector())/len(children[i]))/4
                if parents[i]>=0 and children[i] else node for i,node in enumerate(nodes)]
@@ -167,7 +159,6 @@ def build_tree(variant,level=0):
     tree=TREES[variant];rng=random.Random(tree['seed']);leaf_rng=random.Random(5300+variant);wood=Builder();leaf=Builder();birch=Builder()
     keep,enlarge=((1.0,1.0),(.5,1.36),(.2,2.05))[level];spray=0
     nodes,parents,children,tips,masses=grow_tree(tree,rng)
-    # Pipe model: a branch carries the cross-section of the twigs it feeds.
     radius=[max(.0055,tree['girth']*(count/tips[0])**.47) for count in tips]
     for i,node in enumerate(nodes):
         if node.z<tree['fork']:radius[i]*=1+.10*(1-node.z/tree['fork'])+.30*(1-node.z/tree['fork'])**8
@@ -202,7 +193,6 @@ def build_tree(variant,level=0):
         for _ in range(sprays):
             entry=leaf_rng.choice(entries);r=SPEC['foliage']['leaf']['entries'][entry]
             at=nodes[i]+Vector([leaf_rng.gauss(0,1) for _ in range(3)]).normalized()*(.21*leaf_rng.random()**.6)
-            # Leaves turn their faces to the open sky, away from the mass that shades them.
             facing=((at-mass).normalized()*.75+(at-heart).normalized()*.35+Vector((0,0,.28))+
                     Vector([leaf_rng.gauss(0,1) for _ in range(3)])*.44).normalized()
             hang=Vector((leaf_rng.uniform(-1,1),leaf_rng.uniform(-1,1),leaf_rng.uniform(-.2,1.2)))
@@ -224,7 +214,6 @@ def build_tree(variant,level=0):
     return a,b
 
 def round_grass_normals(mesh):
-    # The blade's two edges shade as a curved sheet without widening its silhouette.
     mesh.calc_tangents(uvmap='UVMap')
     uv = mesh.uv_layers.active.data
     normals = [None] * len(mesh.loops)
@@ -442,7 +431,6 @@ def build_rock(variant):
         v.co.y=q.y*(1+.12*n.y)*depth
         v.co.z=max(-.62,q.z*(height+.15*n.z))+.62
     obj.data.materials.append(ROCK)
-    # Rounded fracture edges preserve a deliberate weathered silhouette.
     for poly in obj.data.polygons:poly.use_smooth=True
     bpy.context.view_layer.objects.active=obj
     obj.select_set(True);bpy.ops.object.mode_set(mode='EDIT');bpy.ops.mesh.select_all(action='SELECT');bpy.ops.uv.smart_project(island_margin=.015);bpy.ops.object.mode_set(mode='OBJECT')

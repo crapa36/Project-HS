@@ -120,7 +120,6 @@ template <typename Enum>
     {
         return std::nullopt;
     }
-    // All Core enum domains are contiguous and have fewer than 16 entries.
     for (std::uint8_t index = 0; index < 16; ++index)
     {
         const auto value = static_cast<Enum>(index);
@@ -132,4 +131,4 @@ template <typename Enum>
     return std::nullopt;
 }
 
-} // namespace hs
+}

@@ -206,8 +206,6 @@ void AddShadowCommandDemand(const ShadowDemandFacts &f,const ShadowDemandWindow 
     window.x=align(window.x);window.y=align(window.y);window.side+=step;
     return window;
 }
-// Page-cell coverage of fixed casters summed per aligned step block. Aligned
-// windows are whole blocks, so their demand is a block sum instead of a rescan.
 struct ShadowDemandBlocks
 {
     std::int32_t side{};
@@ -249,7 +247,6 @@ void BuildShadowDemandBlocks(const ShadowDemandFacts &f,std::span<const Caster> 
         blocks.x=blocks.y=blocks.width=blocks.height=0;
         if(x0<=x1)
         {
-            // One block of margin absorbs rounding between the aggregate and each caster span.
             blocks.x=block(cell(std::ceil((x0-live.guard)/live.page_size)-1),step)-1;
             blocks.y=block(cell(std::ceil((y0-live.guard)/live.page_size)-1),step)-1;
             blocks.width=block(cell(std::floor((x1+live.guard)/live.page_size)),step)+2-blocks.x;

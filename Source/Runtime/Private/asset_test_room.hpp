@@ -18,8 +18,6 @@
 
 namespace hs::runtime_detail
 {
-// Room entries retain the actual renderer identities; the scene owns the spans
-// only until the current render call returns.
 struct AssetTestRoom
 {
     enum class Group : std::uint8_t { Animation, Model, Vfx };
@@ -84,8 +82,6 @@ struct AssetTestRoom
     static std::uint64_t OwnerId(std::size_t index, std::uint64_t cycle) noexcept
     { return 0x6000000000000000ull | ((std::uint64_t(index + 1) & 0xfffffull) << 32) | ((cycle + 1) & 0xffffffffull); }
 
-    // The caller supplies the current/previous real gameplay snapshots.  Their
-    // player instance and pose remain the camera/input owner in this gallery.
     void Prepare(double room_time, Tick current_tick, RenderSnapshotPair &pair)
     {
         previous_instances.swap(instances); previous_poses.swap(poses);
@@ -142,8 +138,6 @@ struct AssetTestRoom
                 projectile.scale = {.2f, .2f, .2f}; projectile.stable_id = 0x5500000000000000ull | (index + 1);
                 PopulateRenderInstanceRevisions(projectile); instances.push_back(projectile);
             }
-            // Persistent inputs have a real room-owned row so the existing
-            // burst retirement logic can retire the preceding station cycle.
             PersistentVfxVisual visual{};
             visual.kind = entry.owner_kind.value_or(static_cast<PersistentVfxKind>(0xff));
             visual.stable_id = owner_id; visual.entity_render_id = actor.stable_id;
@@ -208,7 +202,6 @@ struct AssetTestRoom
             const Float3 target{point.x + 3, point.y, point.z};
             const auto kind = effect.payload_kind;
             const bool moving = kind == hs::vfx_payload::Projectile || kind == hs::vfx_payload::ProjectilePath;
-            // Prepare placed each projectile immediately after its station actor.
             const auto projectile = moving ? instances[station_instances[index] + 1].position : point;
             const Float3 prior = moving
                 ? Float3{projectile.x, projectile.y, projectile.z - std::min(projectile.z - point.z, 1.0f / 60.0f)}
@@ -295,5 +288,5 @@ struct AssetTestRoom
         }
     }
 };
-} // namespace hs::runtime_detail
+}
 #endif

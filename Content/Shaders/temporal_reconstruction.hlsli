@@ -1,12 +1,6 @@
 #ifndef HS_TEMPORAL_RECONSTRUCTION_HLSLI
 #define HS_TEMPORAL_RECONSTRUCTION_HLSLI
 
-// Color textures contain working radiance: Cscene * current_pre_exposure.
-// Motion is previous_unjittered_uv-current_unjittered_uv, independent of jitter.
-// All render texture Loads are clamped to the active rectangle at origin zero;
-// allocation capacity can exceed render_extent. History textures use output_extent.
-// input.uv and stored output/history are unjittered logical coordinates. Only
-// current render samples use current_jitter_uv; history motion is unjittered.
 struct HsTemporalInput
 {
     float2 uv;
@@ -149,8 +143,6 @@ float3 HsSharpenTemporalTaps(float3 center, float3 north, float3 south, float3 e
     return max(clamp(sharpened, minimum, maximum), 0.0);
 }
 
-// Optional output-space sharpening is separate from reconstruction so provider
-// sharpening and this stage cannot both be enabled by the same resolved plan.
 float3 HsSharpenTemporal(Texture2D<float4> reconstructed, SamplerState linear_clamp,
                         float2 uv, uint2 output_extent, float strength)
 {

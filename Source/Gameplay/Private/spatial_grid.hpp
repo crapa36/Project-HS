@@ -48,7 +48,6 @@ struct EnemySpatialGrid
             offsets[cell] += offsets[cell - 1];
         rows.resize(offsets.back());
         auto cursor = offsets;
-        // Scatter the prepared ranges in actor order, including swept-cell repeats.
         for (const auto &entry : entries)
             for (auto y = entry.minimum_y; y <= entry.maximum_y; ++y)
                 for (auto x = entry.minimum_x; x <= entry.maximum_x; ++x)
@@ -71,7 +70,6 @@ inline int SpatialGridCoordinate(float value, float arena_half_extent) noexcept
                       0, kGridDimension - 1);
 }
 
-// Each query owns its marks and output, so nested skill queries cannot overwrite it.
 struct EnemyQuery
 {
     std::vector<std::size_t> rows;
@@ -95,4 +93,4 @@ struct EnemyQuery
     }
 };
 
-} // namespace hs::gameplay_detail
+}

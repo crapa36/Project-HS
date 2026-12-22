@@ -369,9 +369,7 @@ void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &acti
     if (action.kind == ScheduledKind::Area && action.skill == SkillKind::ArrowRain &&
         action.origin == EffectOrigin::Derived && action.source_upgrade == 0)
     {
-        // Keep the actual schedule's identity/clock without allocating an
-        // entity, emitting a success event, or changing damage/RNG state.
-        scheduled.visual_started = tick;
+        scheduled.visual.started = tick;
         std::uint64_t identity = 14695981039346656037ull;
         for (const auto value : {action.cast_id, static_cast<std::uint64_t>(action.due),
                                 std::uint64_t{0x4152524f57524149}})
@@ -380,13 +378,13 @@ void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &acti
                 identity ^= (value >> (byte * 8)) & 255u;
                 identity *= 1099511628211ull;
             }
-        scheduled.visual_owner_id = identity ? identity : 1;
+        scheduled.visual.owner_id = identity ? identity : 1;
     }
     if (action.kind == ScheduledKind::Explosion && action.skill == SkillKind::ExplosiveArrow &&
         action.source_upgrade == 1)
     {
-        scheduled.visual_started = tick;
-        scheduled.visual_owner_id = PendingSimulationSequence(event_sequence);
+        scheduled.visual.started = tick;
+        scheduled.visual.owner_id = PendingSimulationSequence(event_sequence);
         for (const auto stage : {UpgradeVisualStage::Spawn, UpgradeVisualStage::Telegraph})
         {
             DomainSignal signal;
@@ -395,9 +393,9 @@ void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &acti
             signal.position = {action.position.x, .15f, action.position.y};
             signal.upgrade_skill = static_cast<std::uint8_t>(action.skill);
             signal.upgrade_index = action.source_upgrade; signal.upgrade_stage = stage;
-            signal.upgrade_cast_id = action.cast_id; signal.upgrade_owner_id = scheduled.visual_owner_id;
+            signal.upgrade_cast_id = action.cast_id; signal.upgrade_owner_id = scheduled.visual.owner_id;
             signal.geometry = ExplosionGeometry(action.radius);
-            signal.geometry.source_id = scheduled.visual_owner_id;
+            signal.geometry.source_id = scheduled.visual.owner_id;
             signal.geometry.start_tick = tick; signal.geometry.end_tick = action.due;
             combat_state.domain_signals.push_back(signal);
         }
@@ -459,4 +457,4 @@ void GameSimulation::SimulationWorld::QueueAreaDamage(Float2 position, float rad
     }
 }
 
-} // namespace hs
+}

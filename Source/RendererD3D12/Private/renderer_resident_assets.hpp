@@ -8,8 +8,6 @@
 
 namespace hs
 {
-// Owned before ExecuteCommandLists. A failed post-work Signal/Wait leaves this
-// lease intact; only a real fence completion or device removal releases it.
 struct ResidentUtilitySubmission
 {
     std::vector<AllocationResource> uploads;
@@ -22,4 +20,4 @@ struct ResidentUtilitySubmission
     bool signaled{};
 };
 
-} // namespace hs
+}

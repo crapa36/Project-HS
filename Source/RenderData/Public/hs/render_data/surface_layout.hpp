@@ -30,8 +30,6 @@ struct DecodedSurfaceMetadata
     return {material, flags};
 }
 
-// Surface ABI 7 binds local packed SH coefficients and cell metadata in one buffer.
-// Logical material identity is distinct from a texture-array/atlas entry.
 struct SurfaceLayout
 {
     static constexpr std::uint32_t version = 7;
@@ -43,4 +41,4 @@ struct SurfaceLayout
     static constexpr std::uint32_t model_mask = 0xfeu;
     static constexpr std::uint32_t outline_shift = 16u;
 };
-} // namespace hs::render_data
+}

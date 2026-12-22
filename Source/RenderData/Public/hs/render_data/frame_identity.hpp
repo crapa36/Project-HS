@@ -21,4 +21,4 @@ struct FrameIdentity
     bool provider_token_known{};
 };
 
-} // namespace hs
+}

@@ -41,8 +41,6 @@ Result SubmitCaptureCopy(RendererImpl &impl, ID3D12CommandAllocator *allocator,
     return impl.SubmitResidentUtilityUpload(impl.command_list.Get(), allocator, retained);
 }
 
-// PNG is an SDR preview. HDR readback keeps its native packed representation
-// until PQ and the display primaries have been decoded here.
 float DecodePqNits(float value)
 {
     constexpr float m1 = 2610.0f / 16384.0f;
@@ -87,7 +85,7 @@ void HdrPreview(const std::byte *source, std::uint32_t source_pitch,
             pixel[3] = std::byte{255};
         }
 }
-} // namespace
+}
 
 Result D3D12Renderer::Impl::WritePng(const std::filesystem::path &path,
                                     const std::byte *pixels, std::uint32_t row_pitch, ViewExtent extent) const
@@ -477,7 +475,7 @@ struct CaptureNativeAccess
     result.push_back('"');
     return result;
 }
-} // namespace
+}
 
 Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &path)
 {
@@ -549,7 +547,6 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         else
             for (const auto &retired : impl_->retired_static_gpu_scenes)
                 if (uses_refs(retired)) { static_scene = retired; break; }
-        // Scratch supplies only source classification; values below come from GPU readback.
         dynamic_terrain_sources_current = dynamic_scene &&
             captured_frame->dynamic_input_ref_count == impl_->prepared_scene_package.ordered_instances.size();
     }
@@ -1568,7 +1565,7 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
         std::uint64_t draw_vertices{}, mesh_groups{};
         std::uint64_t argument_offset{};
     };
-    static_assert(kGeometryArgumentStride == 24); // Root constant + DRAW words and padding.
+    static_assert(kGeometryArgumentStride == 24);
     struct CutCapture
     {
         std::uint32_t ordinal{};
@@ -1613,9 +1610,6 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                         sizeof(capture.constants));
             const D3D12_RANGE no_write{};
             cut.constants.resource->Unmap(0, &no_write);
-            // The normal graph already copied this frame's status after Emit.
-            // Reuse that completed readback to bound argument copies, with no
-            // additional submission/wait or dependence on an older last_status.
             const auto status_offset = impl_->cluster_runtime->cpu.pages.size() *
                 sizeof(std::uint32_t);
             if (!cut.readback.resource || cut.readback.resource->GetDesc().Width <
@@ -1948,15 +1942,12 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
             const auto &arguments = buffers[cut.command_buffer_indices[view + 1]];
             cluster_commands_raw.insert(cluster_commands_raw.end(), mapped + arguments.offset,
                                         mapped + arguments.offset + arguments.size);
-            // Emit writes no inactive-view commands; those arguments are stale.
             if ((cut.constants.active_view_mask & (1u << (view == 4 ? 0u : static_cast<unsigned>(view)))) == 0u)
             {
                 if (command.published)
                     return fail_mapped("Cluster command diagnostic publishes an inactive view.");
                 continue;
             }
-            // Only same-frame committed prefixes were copied; unpublished
-            // allocation tails are neither copied nor interpreted as commands.
             for (std::uint32_t selection = 0; selection < cut.status.committed_records; ++selection)
             {
                 const auto *argument = mapped + arguments.offset +
@@ -2334,8 +2325,6 @@ Result D3D12Renderer::CaptureVisibilityDiagnostics(const std::filesystem::path &
                     return invalid(std::format(
                         "Classified bound pixel {} has invalid opaque material ordinal {}.",
                         pixel, opaque_ordinal));
-                // Match HsCharacterVisibilityVariantBegin in the producer contract:
-                // variant zero is the builtin path, followed by authored materials.
                 if (variant != 1u + kAuthoredMaterialNames.size() + opaque_ordinal)
                     return invalid(std::format(
                         "Classified bound pixel {} variant {} mismatches opaque ordinal {}.",
@@ -2465,4 +2454,4 @@ Result D3D12Renderer::Capture(const CaptureRequest &request)
     }
     return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Capture kind is invalid.");
 }
-} // namespace hs
+}

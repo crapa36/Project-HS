@@ -7,7 +7,6 @@
 #define HS_SSR_JOIN_INNER(a,b) a##b
 #define HS_SSR_JOIN(a,b) HS_SSR_JOIN_INNER(a,b)
 
-// Native layout and HLSL field order are the same ABI.
 #define HS_SSR_FIELDS(X) \
  X(Matrix,inverse_view_projection,SsrInverseViewProjection,Zero) \
  X(Matrix,world_to_view,SsrWorldToView,Zero) \
@@ -28,8 +27,6 @@
  X(SidecarCount,sidecar_count,SsrSidecarPlaneCount) \
  X(Reserved,reserved,SsrPassReserved)
 
-// Each row binds a shader slot to the native descriptor and graph version.
-// Buffer t9 is mirrored for the table but read through the material root SRV.
 #define HS_SSR_SRVS(X) \
  X(Texture,Depth,0,float,SurfaceDepth,inputs.depth.version,inputs.depth.resource,DXGI_FORMAT_R32_FLOAT) \
  X(Texture,Base,1,float4,GBufferBase,inputs.base.version,inputs.base.resource,DXGI_FORMAT_R8G8B8A8_UNORM) \
@@ -53,7 +50,6 @@
  X(Texture,Composed,5,float4,SsrComposed,composed,storage->composed.resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(Buffer,Hierarchy,6,float,SsrClosestDepth,hierarchy,storage->hierarchy.resource.Get(),DXGI_FORMAT_UNKNOWN)
 
-// Conditional lists are consumed only when the matching topology is present.
 #define HS_SSR_MATERIAL_READS(R) R(Base) R(Normal) R(Material) R(Parameters)
 #define HS_SSR_HIERARCHY_READS(R) R(Depth)
 #define HS_SSR_HIERARCHY_WRITES(W) W(Hierarchy)

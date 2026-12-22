@@ -77,8 +77,6 @@ std::vector<SceneProbeCell> BakeSceneProbeCells(const SceneProbeDescription &des
             auto &cell=cells[cx+(nx-1)*(cy+(ny-1)*cz)];
             cell.reachable[(x+4)%4+4*((y+4)%4)+16*((z+4)%4)]&=static_cast<std::uint8_t>(~(1u<<corner));
         };
-        // A closed shell observed from within presents opaque back faces.
-        // Near-contact samples are unreliable at the capture near clip.
         bool near_surface=false;
         unsigned exits=0;
         for(float hit:hits)
@@ -91,8 +89,6 @@ std::vector<SceneProbeCell> BakeSceneProbeCells(const SceneProbeDescription &des
             for(int z=-4;z<4;++z) for(int y=-4;y<4;++y) for(int x=-4;x<4;++x) occlude(x,y,z);
             continue;
         }
-        // Test subcell center plus conservative 2x2 texel footprint and signed back-face
-        // depth so thin single-sided walls or sub-texel seams cannot leak across subcells.
         for(int z=-4;z<4;++z) for(int y=-4;y<4;++y) for(int x=-4;x<4;++x)
         {
             const std::array<float,3> d{(x+.5f)*substep[0],(y+.5f)*substep[1],(z+.5f)*substep[2]};

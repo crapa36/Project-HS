@@ -26,4 +26,4 @@ struct SelectedGeneration
 [[nodiscard]] Result LoadSelectedGeneration(
     const std::filesystem::path &manifest_path, SelectedGeneration &generation);
 
-} // namespace hs
+}

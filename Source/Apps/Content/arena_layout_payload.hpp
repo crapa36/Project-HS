@@ -134,7 +134,7 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
     Fail("unknown obstacle kind");
 }
 
-} // namespace arena_layout_detail
+}
 
 [[nodiscard]] inline std::string EncodeArenaLayoutPayload(const ArenaLayoutPayload &payload)
 {
@@ -325,4 +325,4 @@ inline ArenaObstacleKind DecodeObstacleKind(std::uint32_t kind)
     return payload;
 }
 
-} // namespace hs::content
+}

@@ -8,8 +8,6 @@
 
 namespace hs::render_data::detail
 {
-// Little-endian fixed-width fields shared by the RenderData package codecs.
-// Out-of-range access throws std::runtime_error, which package readers already handle.
 inline void RequireByteField(std::size_t size, std::size_t offset, std::size_t width)
 {
     if (width > 8 || offset > size || width > size - offset)
@@ -44,4 +42,4 @@ inline void PutFloat(std::span<std::byte> bytes, std::size_t offset, float value
 {
     return std::bit_cast<float>(static_cast<std::uint32_t>(GetLe(bytes, offset, 4)));
 }
-} // namespace hs::render_data::detail
+}

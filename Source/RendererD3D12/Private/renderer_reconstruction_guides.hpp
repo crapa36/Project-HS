@@ -20,8 +20,6 @@ namespace hs
 {
 struct AllocationResource;
 
-// b0/space13. Absolute-world inverse VP supplies sky rays; previous VP projects
-// them as directions (w=0), so camera translation does not move infinitely far sky.
 #define HS_GUIDE_NATIVE
 #include "../../../Content/Shaders/reconstruction_guides_abi.hlsli"
 #undef HS_GUIDE_NATIVE
@@ -69,9 +67,6 @@ class ReconstructionGuidesCandidate
     std::shared_ptr<ReconstructionGuidesTargets> targets_;
     friend class ReconstructionGuidesSystem;
 };
-// Root owns native context initialization and GPU-drained shutdown. This system
-// owns native input guides, output textures, pipeline products and descriptor
-// leases; pass 9 calls the supplied adapter on its initialization thread.
 class ReconstructionGuidesSystem
 {
   public:
@@ -100,7 +95,6 @@ class ReconstructionGuidesSystem
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const ReconstructionGuidesInputs &,
         ReconstructionGuidesConstants,SdkReconstructionFrame,ExecuteReconstruction,
@@ -109,4 +103,4 @@ class ReconstructionGuidesSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

@@ -181,7 +181,7 @@ void ValidateValue(const T &value, SettingId id, double minimum, double maximum,
     }
 }
 
-} // namespace
+}
 
 #define HS_DEFINE_GRAPHICS_ENUM_TOKEN(type, ...)                                     \
     std::string_view GraphicsEnumToken(type value) noexcept                          \
@@ -294,4 +294,4 @@ std::vector<GraphicsSettingIssue> ValidateGraphicsSettings(const GraphicsSetting
     return issues;
 }
 
-} // namespace hs
+}

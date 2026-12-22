@@ -301,8 +301,6 @@ void WriteCookedParticleEffects(const std::filesystem::path &path, const Json &d
     std::memcpy(payload.data() + definitions.size() * sizeof(definitions.front()) +
                     emitters.size() * sizeof(emitters.front()),
                 cooked_sprites.data(), cooked_sprites.size() * sizeof(cooked_sprites.front()));
-    // The cooked ABI is a raw struct stream. Explicitly clear its unused padding
-    // before hashing so stack contents cannot change either bytes or payload_hash.
     constexpr auto definition_tail = offsetof(hs::CookedVfxDefinition, line_primitive) +
                                      sizeof(hs::VfxPrimitive);
     constexpr auto emitter_gap = offsetof(hs::CookedParticleEmitter, primitive) +
@@ -386,4 +384,4 @@ bool WriteVfxMaskArray(const std::filesystem::path &path, std::span<const std::s
     return true;
 }
 
-} // namespace hs::content
+}

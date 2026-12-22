@@ -116,7 +116,6 @@ enum class DomainSignalKind : std::uint8_t
     Count,
 };
 
-// Presentation-only activation stage; selected upgrades are not activation events.
 enum class UpgradeVisualStage : std::uint8_t { None, Spawn, Telegraph, Resolve };
 
 enum class DomainSignalFlag : std::uint8_t { None, HasTarget = 1u << 0 };
@@ -163,7 +162,6 @@ struct DomainSignal
     Float3 direction{0.0f, 0.0f, 1.0f};
     Float3 target{};
     float scale{1.0f};
-    // Optional authored context progress; leaves legacy particle scale intact.
     float vfx_ratio01{-1.0f};
     std::uint8_t flags{};
     // SkillKind/BossKind/other semantic source, depending on signal kind.
@@ -179,4 +177,4 @@ struct DomainSignal
     std::uint64_t upgrade_cast_id{}, upgrade_owner_id{};
 };
 
-} // namespace hs
+}

@@ -73,7 +73,6 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
         else if (available || !found->available) { found->available = available; found->reason = std::move(reason); }
     };
     const auto status = [&](SettingId id, std::string effective, std::optional<std::string> reason = std::nullopt) {
-        // Keep detailed native reasons in diagnostics; the settings page needs a short readable summary.
         if (!reason || (!reason->empty() && static_cast<unsigned char>(reason->front()) < 0x80))
         {
             const auto requested = GraphicsSettingToken(model->requested, id);
@@ -216,4 +215,4 @@ std::shared_ptr<const GraphicsSettingsUiModel> RendererGraphicsReceipt(
     return model;
 }
 
-} // namespace hs
+}

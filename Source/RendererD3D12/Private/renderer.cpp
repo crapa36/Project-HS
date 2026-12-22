@@ -154,9 +154,8 @@ Result D3D12Renderer::Impl::CommitViewFeaturePrefix(OwnedView &owner,
 
 D3D12Renderer::~D3D12Renderer()
 {
-    // Failed native retirement must retain the complete device/resource lease.
-    // Runtime calls Shutdown explicitly and reports its concrete failure.
-    if (!Shutdown()) (void)impl_.release();
+    const bool native_retirement_complete = static_cast<bool>(Shutdown());
+    if (!native_retirement_complete) (void)impl_.release();
 }
 
 void RendererConfig::UseRendererCatalog(std::shared_ptr<const render_data::RendererCatalogData> catalogue) noexcept
@@ -827,18 +826,15 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
         }
     }
 
-    // A failed native commit cannot expose a partially replaced view as ready.
     impl_->initialized = false;
     impl_->CommitOptionTargets(owned_view, targets);
     impl_->WriteDepthViews(owned_view);
     impl_->CommitUiResources(owned_view, ui_targets);
-    owned_view.transient_textures_common = impl_->enhanced;
+    owned_view.transient_textures_start_common = impl_->enhanced;
     owned_view.width = width;
     owned_view.height = height;
     if (auto committed = impl_->CommitReconstructionProvider(owned_view, provider, std::move(guides), capacity); !committed)
     {
-        // ResizeBuffers has succeeded; old native output dimensions cannot be
-        // restored into this swapchain. Report the failed configuration exactly.
         return committed;
     }
     owned_view.reconstruction_plan = std::move(reconstruction);
@@ -870,9 +866,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
         options.texture_budget_mib != impl_->config.texture_budget_mib;
 
     auto feature_config = impl_->config;
-    // Stage the complete projected configuration before any native prepare or
-    // commit work.  The final publication can then move this owned snapshot
-    // without allocating after a successful commit.
     ApplyProjectedRendererOptions(feature_config, options);
     const auto previous_features = impl_->ResolveFeatures(impl_->config);
     const auto next_features = impl_->ResolveFeatures(feature_config);
@@ -1059,7 +1052,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
             return committed;
         owned_view.temporal_history_valid = false;
     }
-    // Provider rejection may restore itself; partial feature replacement cannot.
     impl_->initialized = false;
     if (recreate_adaptive)
         if (auto committed = owned_view.adaptive_shading.Commit(std::move(adaptive),
@@ -1103,9 +1095,7 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     if (recreate_surfaces)
     {
         impl_->CommitOptionTargets(owned_view, targets);
-        // Candidate textures start in COMMON with Enhanced barriers. The next
-        // frame must import that state even if the previous frame did not.
-        owned_view.transient_textures_common = impl_->enhanced;
+        owned_view.transient_textures_start_common = impl_->enhanced;
         (void)UpdateViewState(owned_view.state, {owned_view.width, owned_view.height},
             {target_width, target_height}, reconstruction.render_active);
         owned_view.dynamic_resolution_controller.Reset();
@@ -1145,8 +1135,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     if (auto applied = impl_->texture_streaming.Configure(options.texture_quality,
             impl_->QualityProfileFor(options.texture_quality).texture_finest_mip,
             options.texture_budget_mib); !applied) return applied;
-    // Every operation above either fails without touching the active resources
-    // or completes before the effective options become visible to Render().
     if (options.material_quality != impl_->config.material_quality ||
         options.pom_quality != impl_->config.pom_quality)
     {
@@ -1156,9 +1144,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     feature_config.render_scale_percent = render_scale;
     feature_config.shadow_resolution = shadow_resolution;
     feature_config.particle_percentage = std::min(options.particle_percentage, 100u);
-    // All allocating projection work happened before native commit.  Move the
-    // fully staged snapshot into the active configuration at the publication
-    // boundary, keeping only scalar history/planning updates above.
     if (impl_->config.presentation_request.mode != feature_config.presentation_request.mode)
     {
         impl_->auto_fg_cadence_suppressed = false;
@@ -1445,9 +1430,6 @@ Result D3D12Renderer::Shutdown()
         result = impl_->WaitForGpu();
         if (!result && impl_->environment_brdf_init_pending)
         {
-            // Failed initialization retains submitted objects until this drain.
-            // If completion cannot be established, end this device's execution
-            // before releasing them. Keep the original failure result visible.
             impl_->environment_brdf_init_device->RemoveDevice();
         }
         if (!result && impl_->material_parameter_upload_pending)
@@ -1460,8 +1442,6 @@ Result D3D12Renderer::Shutdown()
     impl_->graph.Reset();
     impl_->texture_upload_graph.Reset();
     {
-        // IO and all GPU queues are complete. Destroy backing/maps/readback
-        // while their actual allocator and native device are still retained.
         RendererTextureFeedback retired_feedback;
         RendererTextureStreaming retired_textures;
         RendererAssetIo retired_io;
@@ -1719,7 +1699,7 @@ Result D3D12Renderer::Shutdown()
     impl_->sampler_heap.Reset();
     impl_->frame_sampler_written = {};
     impl_->geometry_page_descriptor_banks = {};
-    impl_->srv_heap.Reset();
+    impl_->srv_gpu_heap.Reset();
     impl_->srv_cpu_heap.Reset();
     impl_->sampler_stride = 0;
     impl_->ui_font_collection.Reset();
@@ -1943,4 +1923,4 @@ RendererQueueStats D3D12Renderer::LastQueueStats() const noexcept
     return {};
 #endif
 }
-} // namespace hs
+}

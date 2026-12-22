@@ -372,7 +372,6 @@ void ValidateNode(const MaterialGraph &graph, std::size_t index,
                 (node.op == MaterialOp::SampleGrad
                     ? type(4) == MaterialType::Float2 && type(5) == MaterialType::Float2
                     : type(4) == MaterialType::Float), "texture sample operand type mismatch");
-        // References may only originate from declarations, never arithmetic or casts.
         Require(graph.nodes[node.inputs[0]].op == MaterialOp::TextureRef &&
                 graph.nodes[node.inputs[1]].op == MaterialOp::SamplerRef,
                 "sample requires declaration references"); break;
@@ -654,7 +653,7 @@ std::vector<std::size_t> ClosureChain(const std::vector<MaterialNode> &nodes, st
         case MaterialOp::ThinTransmissionClosure: slot = 3; break;
         case MaterialOp::SubsurfaceClosure: slot = 4; break;
         case MaterialOp::SolidTransmissionClosure: slot = 5; break;
-        case MaterialOp::EmissionClosure: break; // Emission wrappers add radiance.
+        case MaterialOp::EmissionClosure: break;
         default: Require(false, "unsupported closure chain node " + node.id);
         }
         if (slot < scattering.size())
@@ -687,7 +686,7 @@ std::vector<std::size_t> ClosureChain(const std::vector<MaterialNode> &nodes, st
         case MaterialOp::SolidTransmissionClosure: rank = 1; break;
         case MaterialOp::SheenClosure: rank = 2; break;
         case MaterialOp::CoatClosure: rank = 3; break;
-        default: continue; // Terminals and additive emission have no scattering rank.
+        default: continue;
         }
         if (previous_scattering != kNoMaterialInput && rank < previous_rank)
             Require(false, "unsupported scattering order: node " + nodes[index].id +
@@ -1156,7 +1155,6 @@ std::string ContextExpression(const OptimizedGraph &graph, const MaterialGraph &
         Require(texture_slot_base != kNoMaterialInput, "terrain requires actual texture binding slots");
         for (std::size_t slot = 0; slot < 6; ++slot)
             result += ", " + std::to_string(texture_slot_base + graph.nodes[node.inputs[slot]].declaration_index) + "u";
-        // Meadow ground stores wetness and signed surface relief in its UV channel.
         return result + ", ctx.uv, ctx.shading_normal)";
     }
     case MaterialOp::TerrainField:
@@ -1218,7 +1216,7 @@ std::vector<bool> UniformNodes(const std::vector<MaterialNode> &nodes,
             for (std::size_t slot = 0; slot < MaterialInputCount(node.op, node.type); ++slot)
                 uniform[i] = uniform[i] && uniform[node.inputs[slot]];
             break;
-        default: break; // Every sampled value and context attribute is varying.
+        default: break;
         }
     }
     return uniform;
@@ -1262,7 +1260,7 @@ ClosureReflection ReflectClosure(const OptimizedGraph &graph,
             capability = MaterialClosureCapability::Emission; varying = MaterialClosureVarying::Emission; break;
         case MaterialOp::UnlitClosure:
             capability = MaterialClosureCapability::Unlit; varying = MaterialClosureVarying::Emission;
-            first = 0; count = 1; break; // Opacity is retained by raster coverage.
+            first = 0; count = 1; break;
         case MaterialOp::SubsurfaceClosure:
             capability = MaterialClosureCapability::Subsurface; count = first; break;
         case MaterialOp::SolidTransmissionClosure:
@@ -1292,7 +1290,7 @@ std::uint32_t ClosureSidecarBit(MaterialOp op)
     default: return 0;
     }
 }
-} // namespace
+}
 
 struct PreparedMaterial::Impl
 {
@@ -1546,8 +1544,6 @@ void ValidateMaterialSampleLayers(const PreparedMaterial &material,
             if (!result.empty() && std::uint64_t(interval.lo) <= std::uint64_t(result.back().hi) + 1)
                 result.back().hi = std::max(result.back().hi, interval.hi);
             else result.push_back(interval);
-        // Keep proof work bounded by the input graph limit. Coalescing to the
-        // enclosing interval is conservative; it never hides an invalid layer.
         if (result.size() > kMaxMaterialGraphNodes)
             return Domain{{result.front().lo, result.back().hi}};
         return result;
@@ -1593,7 +1589,7 @@ void ValidateMaterialSampleLayers(const PreparedMaterial &material,
             if (bool_cache[index]) return bool_cache[index];
             const auto &node = graph.nodes[index];
             Require(node.type == MaterialType::Bool, "sample layer condition is not bool");
-            unsigned char result = 3; // bit 0 false, bit 1 true
+            unsigned char result = 3;
             if (values[index]) result = values[index]->boolean ? 2 : 1;
             else if (node.op == MaterialOp::LogicalNot)
             {
@@ -1744,8 +1740,6 @@ std::string EmitEnvironmentMaterialContextHlsl(const PreparedMaterial &material,
             (graph.normal_space == MaterialNormalSpace::World ? "true" : "false") +
             ";\n    return result;\n}\n";
     result += surface_result;
-    // Raster coverage and shading share the opacity dependency nodes. Keep
-    // unrelated surface work after discard, including normal/POM sampling.
     result += "HsMaterialSurface HsMaterialEvaluateCoveredSurface(HsMaterialContext ctx)\n{\n";
     if (graph.kind == MaterialGraphKind::Masked)
     {
@@ -1817,9 +1811,6 @@ std::string EmitDecalMaterialContextHlsl(const PreparedMaterial &material,
     Require(graph.kind == MaterialGraphKind::Decal, "unexpected graph kind");
     const auto &optimized = material.impl_->optimized;
     const auto closure = optimized.representative[graph.closure_output];
-    // The producer assigns a dedicated texture register and symbol to each
-    // evaluator in its combined program. Decal ordinals never enter the
-    // geometry material or texture ABI.
     std::string result = "Texture2DArray<float4> HsMaterialTexture0 : register(t" +
         std::to_string(texture_register) + ", HS_DECAL_JOIN(space,HS_DECAL_SPACE));\n";
     result += EmitLibraryHelpers(optimized, material.impl_->surface_live) + EmitNormalHelpers();
@@ -1828,4 +1819,4 @@ std::string EmitDecalMaterialContextHlsl(const PreparedMaterial &material,
     result += "    HsSurfaceClosure result = n" + std::to_string(closure) + ";\n";
     return result + "    result.normal_is_world = true;\n    return result;\n}\n";
 }
-} // namespace hs::render_data
+}

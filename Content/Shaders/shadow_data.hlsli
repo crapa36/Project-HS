@@ -3,8 +3,6 @@
 #include "shadow_filter.hlsli"
 #include "virtual_shadow_abi.hlsli"
 
-// The graphics root uses its existing table32 suffix. Raw metadata reads use
-// HS_VSM_OFFSET_* from the ABI; this include adds no CBV/root DWORD.
 struct HsShadowPageEntry
 {
     int x, y;
@@ -14,7 +12,7 @@ struct HsShadowPageEntry
 struct HsShadowDrawRecord
 {
     uint geometry_record, source_ref, instance_index, instance_generation;
-    uint page_entry, layer, draw_group, view; // view: clipmap level for virtual draws, cube face for local draws.
+    uint page_entry, layer, draw_group, view;
 };
 HS_VSM_DECLARE_GRAPHICS_BINDINGS
 
@@ -89,20 +87,20 @@ float HsVirtualShadowGatherFilter(int2 center, uint samples, float2 inverse_exte
     float2 center_offset, float2 slope, float reference)
 {
     float sum = 0.0;
-    const uint group_count = samples == 16u ? 6u : 4u;
-    const uint group_base = samples == 16u ? 4u : 0u;
+    const uint group_count = samples == 16u ? HsShadowGatherCount16 : HsShadowGatherCount8Or12;
+    const uint group_base = samples == 16u ? HsShadowGatherCount8Or12 : 0u;
     [loop] for (uint group = 0u; group < group_count; ++group)
     {
-        const int4 footprint = HsShadowGatherFootprints[group + group_base];
-        const uint lane_mask = uint(samples == 12u ? footprint.w : footprint.z);
-        const float2 uv = (float2(center + footprint.xy) + 1.0) * inverse_extent;
+        const HsShadowGather footprint = HsShadowGathers[group + group_base];
+        const uint lane_mask = samples == 12u ? footprint.lanes_for_12 : footprint.lanes;
+        const float2 uv = (float2(center + footprint.upper_left) + 1.0) * inverse_extent;
 #if defined(HS_LOCAL_PROBE_CAPTURE)
         const float4 caster = HsShadowStaticBank.GatherRed(LinearClamp, uv);
 #else
         const float4 caster = HsShadowDynamicBank.GatherRed(LinearClamp, uv);
 #endif
         sum += HsVirtualShadowGatherLit(caster, lane_mask,
-            reference - dot(slope, center_offset + float2(footprint.xy)), slope);
+            reference - dot(slope, center_offset + float2(footprint.upper_left)), slope);
     }
     return sum;
 }
@@ -158,8 +156,6 @@ bool HsVirtualShadowLookupLevel(float3 light, uint level, float2 depth_gradient,
     visibility = sum / float(samples);
     return true;
 }
-// The per-pixel route reads the map bound for this frame; only callers holding
-// a separately published identity compare it.
 bool HsVirtualShadowLookup(float3 world, float2 depth_gradient, out float visibility)
 {
     visibility = 1.0;
@@ -187,8 +183,6 @@ bool HsVirtualShadowLookup(float3 world, uint2 stable_id, uint generation, out f
     return HsVirtualShadowLookup(world,0.0.xx,visibility);
 }
 #include "local_shadow.hlsli"
-// Shared geometry frontends retain the existing virtual route and add the
-// independent local route. No draw may set both reserved pass bits.
 bool HsShadowIsDraw(uint pass)
 {return HsVirtualShadowIsDraw(pass)||HsLocalShadowIsDraw(pass);}
 HsShadowDrawRecord HsShadowLoadDraw(uint pass)

@@ -18,7 +18,6 @@ bool IsTexture(ResourceVersion version)
 }
 }
 
-// The post chain is fixed; the FrameGraph owns resource dependencies and lifetimes.
 Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
                             const PostSubgraphTargets &targets,
                             PostSubgraphPlan &plan)
@@ -129,4 +128,4 @@ Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
     plan = std::move(candidate);
     return Result::Success();
 }
-} // namespace hs
+}

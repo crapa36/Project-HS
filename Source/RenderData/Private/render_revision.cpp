@@ -33,4 +33,4 @@ bool IsRendererMaterialRevisionProduct(std::string_view id)
             if (id.substr(7).starts_with(name)) return true;
     return false;
 }
-} // namespace hs::render_data
+}

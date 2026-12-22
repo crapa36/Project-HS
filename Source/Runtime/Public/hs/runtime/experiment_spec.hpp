@@ -75,4 +75,4 @@ struct ExperimentSpec
                                                  std::string_view start_utc,
                                                  std::string_view end_utc);
 
-} // namespace hs
+}

@@ -90,8 +90,6 @@ std::array<std::span<const VfxGroundRecipe>, 2> TwoSourceRecipes(
 bool SourceEnvelope(std::uint32_t knot_count, const std::array<float, 4> &knots,
                     float age, float &envelope) noexcept
 {
-    // Immutable knot validity and ordering are checked while preparing the
-    // image. Only live age and the envelope value remain frame-dependent.
     if (age < knots[0] || age >= knots[knot_count - 1]) return false;
     envelope = 1.0f;
     if (knot_count == 4)
@@ -276,7 +274,6 @@ void AppendWaveGroundOutputs(const VfxImage &image, const VfxContextPayload &con
     owner.circle.radius = context.scalar0;
     owner.circle.lifetime01 = owner.lifetime01 = age;
     owner.is_circle_preview = (recipes.front().admission_profiles & kVfxGroundEventWaveWarning) != 0;
-    // The pulse runs over the authored wave even when a timer renews its draw every two ticks.
     for (const auto source_rows : TwoSourceRecipes(recipes))
     {
         if (source_rows.empty() || !source_rows.front().wave_source_supported) continue;
@@ -669,7 +666,7 @@ void AppendChargedPulseGroundOutputs(const VfxEventInput &input, const VfxContex
             item.geometry.inner_radius = kCosmeticRadius - value;
             item.geometry.edge_width = value;
             item.geometry.spokes = 6;
-            item.geometry.rings = 1; // The renderer's explicit charge-segment mode.
+            item.geometry.rings = 1;
             item.geometry.progress = context.ratio01;
             item.geometry.animation_phase = age * recipe.seconds;
         }
@@ -734,8 +731,6 @@ void AppendPersistentEntityGroundOutputs(const VfxImage &image,
             {
                 std::uint32_t mask_slice = 0xffffffffu;
                 float mask_strength = 0.0f;
-                // Non-relic texture contracts are admitted by PrepareVfxGroundRecipes.
-                // Relic mask availability remains quality dependent.
                 bool textures_ok=true;
                 if(pickup_relic_idle)
                 {
@@ -1090,7 +1085,6 @@ void AppendPersistentGroundCommands(
             const auto source_recipes = TakeSourceRecipes(remaining_recipes);
             const auto &source = source_recipes.front();
             if (!source.source_outputs) continue;
-            // Persistent circles use owner timing without a source fade.
             if (!circle && !SourceEnvelope(source.knot_count, source.knots, owner.normalized_age, owner.alpha))
                 continue;
             if (source.source_outputs & GroundRepeatingChevron) AppendPersistentChevronOutputs(source_recipes, owner, result);
@@ -1240,7 +1234,7 @@ void AppendEventGroundCommands(
     }
 }
 
-} // namespace
+}
 
 VfxGroundEventAdmission ClassifyVfxTypedEventGroundAdmission(
     const VfxImage &image, const VfxEventInput &input) noexcept
@@ -1303,4 +1297,4 @@ void AppendVfxTypedEventGroundBirthSuppression(
                                   static_cast<double>(input.event_tick), output, &result);
 }
 
-} // namespace hs::runtime_detail
+}

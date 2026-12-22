@@ -30,7 +30,7 @@ struct VfxVolumeInput
     VfxVolumeShape shape{};
     VfxVolumeNoise noise{};
     std::uint32_t stable_seed{}, steps{}, minimum_quality{2}, half_resolution{};
-    float elapsed_seconds{}, source_age{}, source_envelope{1.0f}; // Live knot envelope; gradient alpha is sampled on GPU.
+    float elapsed_seconds{}, source_age{}, source_envelope{1.0f};
     float density{1.0f}, alpha{}, anisotropy{};
     // Explicit LocalVolume profile: extinction is 1 m^-1; authored density,
     // alpha and smoke_fade multiply it. Scattering albedo is authored linear
@@ -43,4 +43,4 @@ struct VfxVolumeInput
 };
 static_assert(std::is_trivially_copyable_v<VfxVolumeInput>);
 using VfxVolumeInputs = std::span<const VfxVolumeInput>;
-} // namespace hs
+}

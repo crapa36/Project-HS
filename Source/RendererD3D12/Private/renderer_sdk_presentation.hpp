@@ -4,6 +4,7 @@
 #include "renderer_streamline.hpp"
 #include <hs/renderer/renderer.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace hs
@@ -20,9 +21,13 @@ struct SdkPresentationDisplay
     float target_fps{};
 };
 
-// One concrete owner of native presentation. Shared SR sessions are borrowed.
-// Construction and the default Off + Auto request load, initialize and allocate
-// no SDK objects.
+// Proof that the SDK finished reading last frame's guide inputs; graph completion alone does not show that.
+class PresentationInputsReusable
+{
+    PresentationInputsReusable() = default;
+    friend class SdkPresentation;
+};
+
 class SdkPresentation
 {
   public:
@@ -30,8 +35,6 @@ class SdkPresentation
     ~SdkPresentation();
     SdkPresentation(const SdkPresentation &) = delete;
     SdkPresentation &operator=(const SdkPresentation &) = delete;
-    // Resolve only while detached and after application GPU idle. Auto checks
-    // actual native support; a rejected request stays Off with an explicit status.
     [[nodiscard]] Result Resolve(ID3D12Device *, const RendererPresentationRequest &,
         StreamlineSession *, FsrSession *, const SdkPresentationDisplay &, bool gpu_idle_acknowledged);
     // There must be no existing swapchain for this HWND. For Streamline, upgrade
@@ -41,28 +44,17 @@ class SdkPresentation
         const DXGI_SWAP_CHAIN_DESC1 &, DXGI_COLOR_SPACE_TYPE,
         Microsoft::WRL::ComPtr<IDXGISwapChain4> &);
     [[nodiscard]] Result AttachSLChain(IDXGISwapChain4 *, ID3D12CommandQueue *);
-    // Invoke before ANY graph queue can overwrite guide inputs. SL queues wait
-    // its actual SDK fence; FSR waits SDK presents + graph fence.
-    [[nodiscard]] Result BeforeReuse(std::span<ID3D12CommandQueue *const> graph_queues);
+    [[nodiscard]] Result WaitUntilInputsReusable(std::span<ID3D12CommandQueue *const> graph_queues,
+        std::optional<PresentationInputsReusable> &reusable);
     [[nodiscard]] Result RecordDirect(ID3D12GraphicsCommandList *, const SdkPresentationFrame &);
     [[nodiscard]] Result NotifySubmission(const SdkFrameIdentity &, ID3D12CommandQueue *,
                                          ID3D12Fence *, std::uint64_t value);
-    // This is the sole actual Present call. It adds Present markers once, calls
-    // native proxy Present, and records SDK completion/status even if DXGI fails.
     [[nodiscard]] Result Present(IDXGISwapChain4 *, const SdkFrameIdentity &, UINT sync_interval, UINT flags,
                                  bool &native_presented, RendererStreamlinePresentCount *observation);
-    // Abandoning a prepared frame requires actual completion of all graph
-    // queues first; native drain still retires SDK asynchronous work.
     [[nodiscard]] Result DrainBeforeSwapChainMutation(bool abandon_completed_prepare = false);
-    // Caller completes ALL graph queues, resets unsubmitted lists, and releases
-    // every external chain/backbuffer reference first.
     [[nodiscard]] Result DestroyAfterGpuCompletion(bool gpu_idle_acknowledged);
-    // In-place resize contract: drain pending work without destroying the proxy
-    // swapchain, then re-enable/recreate only per-size SDK state after ResizeBuffers.
     [[nodiscard]] Result PrepareResize();
     [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent render_capacity);
-    // Runtime calls these on this owner thread with one identity that is carried
-    // through simulation/render/present. Sleep is before actual input sampling.
     [[nodiscard]] Result InputSleep(const SdkFrameIdentity &);
     [[nodiscard]] Result Marker(const SdkFrameIdentity &, SdkLatencyMarker);
     [[nodiscard]] const RendererPresentationStatus &Status() const noexcept;
@@ -76,4 +68,4 @@ class SdkPresentation
     std::unique_ptr<Impl> impl_;
     RendererPresentationStatus status_;
 };
-} // namespace hs
+}

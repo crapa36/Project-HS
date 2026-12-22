@@ -3,8 +3,6 @@
 
 #include "light_list_abi.hlsli"
 
-// 96-byte record ABI from renderer_light_list.hpp. CPU converts authored units
-// to radiometric quantities; prepared radiometric Point inputs pass through.
 #define HS_LIGHT_LIST_SHADER_TYPE_Float4 float4
 #define HS_LIGHT_LIST_SHADER_TYPE_Uint4 uint4
 #define HS_LIGHT_LIST_SHADER_TYPE_Matrix float4x4
@@ -25,7 +23,7 @@ static const uint HsLightDirectionalMask = 1u;
 static const uint HsLightLocalMask = 6u;
 static const uint HsLightAllMask = 7u;
 static const uint HsLightHeaderBytes = HS_LIGHT_LIST_HEADER_BYTES;
-static const uint HsLightMaskWords = HS_LIGHT_LIST_MASK_WORDS; // The CPU rejects more than128 authoritative lights.
+static const uint HsLightMaskWords = HS_LIGHT_LIST_MASK_WORDS;
 
 #ifndef HS_LIGHT_LIST_BUILD
 #include "local_shadow.hlsli"
@@ -40,7 +38,6 @@ float HsLightShadowVisibility(HsGpuLightRecord light,float3 world,float3 normal,
 {
     return HsLocalShadowVisibility(light,world,normal);
 }
-// The header is followed by one complete128-bit local membership mask per cell.
 ByteAddressBuffer HsLightGridBuffer : register(t1, space19);
 
 struct HsLightGrid
@@ -52,19 +49,17 @@ struct HsLightGrid
     uint4 grid;
     uint4 limits;
 };
+// The CPU writes matrices transposed for constant buffers; raw buffer loads have to undo that.
+float4x4 HsLoadTransposedCpuMatrix(uint offset)
+{
+    return transpose(float4x4(asfloat(HsLightGridBuffer.Load4(offset)), asfloat(HsLightGridBuffer.Load4(offset + 16u)),
+        asfloat(HsLightGridBuffer.Load4(offset + 32u)), asfloat(HsLightGridBuffer.Load4(offset + 48u))));
+}
 HsLightGrid HsLoadLightGrid(uint4 dimensions, uint4 limits)
 {
     HsLightGrid grid;
-    // CPU stores transposed DirectX matrices for column-major CBVs. A raw SRV
-    // has no matrix layout, so reconstruct the same logical matrices explicitly.
-    grid.world_to_view = transpose(float4x4(asfloat(HsLightGridBuffer.Load4(HsLightOffset_world_to_view)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_world_to_view+16u)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_world_to_view+32u)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_world_to_view+48u))));
-    grid.projection = transpose(float4x4(asfloat(HsLightGridBuffer.Load4(HsLightOffset_projection)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_projection+16u)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_projection+32u)),
-        asfloat(HsLightGridBuffer.Load4(HsLightOffset_projection+48u))));
+    grid.world_to_view = HsLoadTransposedCpuMatrix(HsLightOffset_world_to_view);
+    grid.projection = HsLoadTransposedCpuMatrix(HsLightOffset_projection);
     grid.camera_origin_near = asfloat(HsLightGridBuffer.Load4(HsLightOffset_camera_origin_near));
     grid.extent_far_log = asfloat(HsLightGridBuffer.Load4(HsLightOffset_extent_far_log));
     grid.grid = dimensions;
@@ -88,8 +83,6 @@ HsLightQuery HsBeginLightQuery(float3 world, uint type_mask, bool force_world_qu
     query.mask = type_mask;
     query.world_query = force_world_query;
     if ((type_mask & HsLightAllMask) == 0u) return query;
-    // Directional-only consumers need just the partition boundary. Avoid
-    // loading local-grid dimensions and total-light limits on that path.
     if ((type_mask & HsLightLocalMask) == 0u)
     {
         query.directional_count = HsLightGridBuffer.Load(HsLightOffset_grid+12u);
@@ -125,7 +118,6 @@ HsLightQuery HsBeginLightQuery(float3 world, uint type_mask, bool force_world_qu
         const uint cell = (slice * grid.grid.y + tile.y) * grid.grid.x + tile.x;
         query.local_mask = HsLightGridBuffer.Load4(HsLightHeaderBytes + cell * HS_LIGHT_LIST_MASK_BYTES);
     }
-    // Invalid cell bounds retain all local bits; off-frustum queries scan all locals.
     query.local_cursor = query.world_query ? query.directional_count : 0u;
     return query;
 }
@@ -150,15 +142,12 @@ bool HsNextLight(inout HsLightQuery query, out uint light_index)
         {
             const uint word = query.local_mask[query.local_cursor];
             if (word == 0u) { ++query.local_cursor; continue; }
-            // Lowest word/bit first preserves the original stable record order.
             index = query.local_cursor * 32u + uint(firstbitlow(word));
             query.local_mask[query.local_cursor] = word & (word - 1u);
         }
 #ifdef HS_LOCAL_PROBE_CAPTURE
         if ((HsLightRecords[index].metadata.w & 8u) != 0u) continue;
 #endif
-        // An all-type query accepts every type HsLightIncident can light; its
-        // callers reject reserved types there, so skip the extra record read.
         bool accepted = (query.mask & HsLightAllMask) == HsLightAllMask;
         [branch] if (!accepted) accepted = (query.mask & (1u << HsLightRecords[index].identity.w)) != 0u;
         if (accepted)
@@ -170,9 +159,6 @@ bool HsNextLight(inout HsLightQuery query, out uint light_index)
     return false;
 }
 
-// Returns incident radiometric intensity after spatial/angular attenuation.
-// The positive finite emitter radius bounds inverse-square intensity at origin;
-// the zero-distance point itself has no incident direction and no surface lobe.
 bool HsLightIncident(HsGpuLightRecord light, float3 world, out float3 direction, out float3 incident)
 {
     direction = 0.0; incident = 0.0;
@@ -206,8 +192,6 @@ bool HsLightIncident(uint index, float3 world, out float3 direction, out float3 
     return HsLightIncident(HsLightRecords[index], world, direction, incident);
 }
 
-// Used only by artistic directional response controls. Direct surface energy
-// is evaluated by HsLightListEvaluateComponents below, not by this accessor.
 bool HsPrimaryDirectional(out float3 toward_light, out float3 incident)
 {
     const uint count = HsLightGridBuffer.Load(HsLightOffset_grid+12u);
@@ -233,14 +217,12 @@ void HsLightListEvaluateComponentsForView(HsSurfaceClosure closure, float3 world
     const float3 bsdf_normal = bsdf_prepared.normal;
     [loop] do
     {
-        // One record read serves attenuation, the shadow key and the owner bit.
         const HsGpuLightRecord record = HsLightRecords[index];
         float3 light, radiance;
         if (!HsLightIncident(record, world, light, radiance)) continue;
         if (HsBsdfThinTransmissionWeight(closure) <= 0.0 && dot(bsdf_normal, light) <= 0.0) continue;
         const float visibility = (record.metadata.w & 2u) != 0u ? primary_directional_visibility :
             HsLightShadowVisibility(record,world,closure.normal,world_query);
-        // A fully shadowed light contributes exactly zero; skip its BSDF lobe.
         if (visibility <= 0.0) continue;
         float3 light_diffuse, light_specular;
         HsBsdfEvaluateComponentsOpticalView(closure, bsdf_view, bsdf_normal,
@@ -284,8 +266,6 @@ float3 HsLightListEvaluate(HsSurfaceClosure closure, float3 world, float3 camera
 }
 #endif
 
-// Volumetric smoke keeps its authored six-way response rather than inventing a
-// surface BSDF. It shares the same candidate traversal and incident-light units.
 float3 HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward,
     float3 positive_response, float3 negative_response, uint type_mask, bool world_query)
 {
@@ -304,5 +284,5 @@ float3 HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward,
     }
     return result;
 }
-#endif // HS_LIGHT_LIST_BUILD
-#endif // HS_LIGHT_LIST_HLSLI
+#endif
+#endif

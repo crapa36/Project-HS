@@ -16,7 +16,6 @@ struct ResourceAlias
     std::uint32_t index{}, group{};
 };
 
-// First occurrence labels preserve alias patterns when native allocations rotate.
 inline void CanonicalizeResourceAliases(std::span<ResourceAlias> aliases)
 {
     std::sort(aliases.begin(), aliases.end(), [](const ResourceAlias &a, const ResourceAlias &b) {
@@ -37,9 +36,6 @@ inline void CanonicalizeResourceAliases(std::span<ResourceAlias> aliases)
     }
 }
 
-// Resource indices are dense in [0, resource_count), matching the graph's
-// logical-resource vector. The ordered list remains authoritative for order;
-// the bitset is only a per-batch membership index and its owner retains storage.
 inline bool AppendUniqueBatchResource(std::vector<std::uint32_t> &ordered,
     std::vector<std::uint64_t> &membership, std::uint32_t resource,
     [[maybe_unused]] std::size_t resource_count)

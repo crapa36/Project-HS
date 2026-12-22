@@ -4,9 +4,6 @@
 
 namespace hs::content
 {
-// Narrow BC7 mode5 repair, not a replacement texture compressor. Keep an
-// existing unrotated mode5 RGB payload verbatim; otherwise fit only this block.
-// Mode5 has independent RGB7/A8 endpoints and two independent 2-bit index sets.
 using CharacterBc7Block = std::array<std::uint8_t,16>;
 using CharacterBc7Texels = std::array<CharacterTexel,16>;
 namespace character_bc7_detail
@@ -65,8 +62,6 @@ inline double ColorError(const CharacterBc7Texels &source,const Colors &endpoint
 }
 inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::array<unsigned,16> &indices)
 {
-    // Deterministic farthest-pair seed and bounded endpoint coordinate search.
-    // Optimize RGB in linear light; alpha is independently hard-constrained.
     double farthest=-1;unsigned first{},last{};
     for(unsigned a=0;a<16;++a) for(unsigned b=a;b<16;++b)
     {
@@ -96,7 +91,7 @@ inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::arr
     // BC7 fixes the high index bit of texel0 to zero, independently per stream.
     if(indices[0]>=2) { std::swap(endpoints[0],endpoints[1]);for(auto &index:indices) index=3-index; }
 }
-} // namespace character_bc7_detail
+}
 
 [[nodiscard]] inline bool EncodeCharacterBc7CoverageBlock(const CharacterBc7Texels &source,
     CharacterAlphaPolicy policy,const CharacterBc7Block &original,CharacterBc7Block &output)
@@ -113,8 +108,6 @@ inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::arr
         minimum=std::min(minimum,alpha);maximum=std::max(maximum,alpha);
         covered|=pixel[3]>=policy.cutoff;uncovered|=pixel[3]<policy.cutoff;
     }
-    // Reference is the semantic float mip, not its R8 wire quantization. If
-    // that quantization crossed cutoff, include the closest byte on its proper side.
     if(uncovered && minimum>=threshold) minimum=threshold-1;
     if(covered && maximum<threshold) maximum=threshold;
     std::array<unsigned,16> alpha_indices{};
@@ -132,7 +125,7 @@ inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::arr
             const double delta=double(decoded)-alpha,error=delta*delta;
             if(error<best) { best=error;alpha_indices[pixel]=index;found=true; }
         }
-        if(!found) return false; // No silent approximation of zero/body/opaque anchors.
+        if(!found) return false;
     }
     if(alpha_indices[0]>=2)
     { std::swap(minimum,maximum);for(auto &index:alpha_indices) index=3-index; }
@@ -140,7 +133,7 @@ inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::arr
     if(rgb_retained) output=original;
     else
     {
-        output={};Bits(output,0,6,0x20); // mode5, rotation0
+        output={};Bits(output,0,6,0x20);
         Colors endpoints{};std::array<unsigned,16> indices{};FitColor(source,endpoints,indices);
         unsigned bit=8;
         for(unsigned channel=0;channel<3;++channel) for(unsigned endpoint=0;endpoint<2;++endpoint)
@@ -155,4 +148,4 @@ inline void FitColor(const CharacterBc7Texels &source,Colors &endpoints,std::arr
     { const unsigned count=pixel?2:1;Bits(output,bit,count,alpha_indices[pixel]);bit+=count; }
     return true;
 }
-} // namespace hs::content
+}

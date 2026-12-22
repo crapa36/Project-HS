@@ -7,9 +7,6 @@
 
 namespace hs
 {
-// Wire format: little-endian uint32 words, IEEE754 float32; never native struct dumps.
-// Header: magic HSV4, format=5, schema, engine contract, minimum runtime,
-// section count, payload bytes, FNV1a payload checksum; directory entries: kind,count,offset,bytes.
 enum class VfxSourceType : std::uint32_t { Direct, ProjectileFollow, BallisticCollision, CurlMotes, ImpactSprite, HistoryRibbon, VolumeLocal };
 
 enum class VfxParameterType : std::uint32_t { Float, Int, Bool, Enum, CurveRow };

@@ -41,14 +41,14 @@ std::string_view AvailabilityToken(ReconstructionAvailability availability)
     default: return "unavailable";
     }
 }
-} // namespace
+}
 
 struct SdkPresentation::Impl
 {
     DWORD thread{GetCurrentThreadId()};
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
-    IDXGISwapChain4 *chain{}; // Borrowed. Actual owner is renderer or selected SDK.
+    IDXGISwapChain4 *chain{};
     StreamlineSession *sl{};
     FsrSession *fsr{};
     SdkPresentationOwner owner{SdkPresentationOwner::None};
@@ -69,8 +69,6 @@ SdkPresentation::~SdkPresentation()
 {
     if (impl_)
     {
-        // An omitted teardown cannot prove that an SDK's internal queues or
-        // callbacks stopped. Keep native code/leases alive rather than infer it.
 #if defined(HS_DEVELOPMENT_TOOLS)
         OutputDebugStringW(L"SDK presentation requires explicit GPU-completed teardown; preserving native owners.\n");
 #endif
@@ -133,8 +131,6 @@ Result SdkPresentation::Resolve(ID3D12Device *device, const RendererPresentation
                                                   display.dynamic_resolution ? display.render_capacity : ViewExtent{});
             if (!result)
             {
-                // A failed mutating SDK call is not a safe candidate fallback.
-                // Preserve the shared native owner for explicit teardown.
                 next->owner = SdkPresentationOwner::Streamline;
                 status_.availability = "unavailable"; status_.fallback_reason = result.Message();
                 impl_ = std::move(next); return result;
@@ -228,8 +224,10 @@ Result SdkPresentation::AttachSLChain(IDXGISwapChain4 *chain, ID3D12CommandQueue
     impl_->chain = chain; impl_->queue = queue; status_.active_mode = status_.requested.mode;
     return Result::Success();
 }
-Result SdkPresentation::BeforeReuse(std::span<ID3D12CommandQueue *const> queues)
+Result SdkPresentation::WaitUntilInputsReusable(std::span<ID3D12CommandQueue *const> queues,
+    std::optional<PresentationInputsReusable> &reusable)
 {
+    reusable.reset();
     if (!impl_) return Result::Success();
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (impl_->prepared) return Failure(ErrorCode::InvalidState, "Present the prepared frame before reusing its guide inputs.");
@@ -242,7 +240,9 @@ Result SdkPresentation::BeforeReuse(std::span<ID3D12CommandQueue *const> queues)
             if (auto result = impl_->sl->WaitForPresentationInputs(queue); !result) return result;
         }
     }
-    if (impl_->owner == SdkPresentationOwner::Fsr) return impl_->fsr->WaitForPresentationInputs();
+    if (impl_->owner == SdkPresentationOwner::Fsr)
+        if (auto result = impl_->fsr->WaitForPresentationInputs(); !result) return result;
+    reusable = PresentationInputsReusable{};
     return Result::Success();
 }
 Result SdkPresentation::RecordDirect(ID3D12GraphicsCommandList *commands, const SdkPresentationFrame &frame)
@@ -251,8 +251,6 @@ Result SdkPresentation::RecordDirect(ID3D12GraphicsCommandList *commands, const 
     if (auto result = impl_->RequireOwner(); !result) return result;
     if (!impl_->chain || impl_->prepared || impl_->drained || !commands || commands->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT)
         return Failure(ErrorCode::InvalidState, "One active chain and an unprepared Direct presentation list are required.");
-    // Keep state even on a partially successful SDK tag. Failed graph recording
-    // must be reset and explicitly torn down before another configuration.
     impl_->prepared = true; impl_->submitted = false; impl_->identity = frame.identity;
     switch (impl_->owner)
     {
@@ -409,4 +407,4 @@ SdkPresentationOwner SdkPresentation::PresentationOwner() const noexcept { retur
 SdkLatencyOwner SdkPresentation::LatencyOwner() const noexcept { return impl_ ? impl_->latency : SdkLatencyOwner::None; }
 bool SdkPresentation::IsEnabled() const noexcept { return status_.active_mode != GraphicsFrameGenerationMode::Off; }
 bool SdkPresentation::UsesFrameLimiter() const noexcept { return impl_ && impl_->limiter; }
-} // namespace hs
+}

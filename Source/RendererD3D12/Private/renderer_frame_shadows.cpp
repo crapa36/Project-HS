@@ -40,12 +40,9 @@ bool HasTranslucentSurface(std::span<const GeometryMaterialDomains, kGpuVisibili
     if (IsMonsterMesh(source.mesh))
         return domains[kMonsterVisibilityBucketBegin +
             static_cast<std::size_t>(source.mesh) - static_cast<std::size_t>(RenderMesh::MonsterMelee)].translucent;
-    // This existing forward-only draw has no material-table geometry bucket.
     return source.mesh == RenderMesh::EnemyProjectile;
 }
 
-// Camera shadow queries originate at raster surfaces, independently of
-// shadow-caster eligibility.
 Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstance &source, const GpuInstance *draw,
     std::size_t dynamic_index, std::vector<ShadowSurfaceReceiver> &destination,
     std::vector<VirtualShadowReceiver> &forward_receivers, const render_data::GeometryBounds *proxy_bounds = nullptr)
@@ -63,7 +60,7 @@ Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstan
         for(unsigned axis=0;axis<3;++axis)
         { lo[axis]=std::min(lo[axis],double(bounds.minimum[axis]));hi[axis]=std::max(hi[axis],double(bounds.maximum[axis])); }
     };
-    if(proxy_bounds) merge_local(*proxy_bounds); // HLOD pages contain baked world-space vertices.
+    if(proxy_bounds) merge_local(*proxy_bounds);
     else if(environment)
     {
         const auto &box=inputs.environment_bounds[render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant)];
@@ -71,9 +68,6 @@ Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstan
     }
     else if(source.mesh==RenderMesh::Archer)
     {
-        // The exact prepared palette is the SkinCache input. Every
-        // nonnegative weighted matrix result is inside this bone/AABB
-        // envelope; the source codec admits weight sums 1 +/- .001.
         const auto &slots=inputs.archer_palettes.slots;
         if(dynamic_index>=slots.size()||slots[dynamic_index]==UINT32_MAX)
         return Result::Success();
@@ -141,7 +135,6 @@ Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstan
             const double extent=std::max(std::abs(lo[0]),std::abs(hi[0]))+std::max(std::abs(lo[1]),std::abs(hi[1]));
             lo[0]=lo[1]=-extent;hi[0]=hi[1]=extent;
         }
-        // Other placeholder operations only shrink the source box.
     }
     const double wind=render_data::HasEnvironmentWind(source.mesh,source.environment_variant)?inputs.wind_radius:0;
     const auto receiver=TransformShadowSurfaceBounds(lo,hi,{scale.x,scale.y,scale.z},
@@ -149,11 +142,8 @@ Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstan
     if(!receiver)
         return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","Camera shadow receiver bounds are unbounded.");
     destination.push_back(*receiver);
-    // Translucent surfaces do not appear in opaque-depth page feedback.
     if (HasTranslucentSurface(inputs.material_domains, source))
-        forward_receivers.push_back({
-            {receiver->minimum.x, receiver->minimum.y, receiver->minimum.z, 0},
-            {receiver->maximum.x, receiver->maximum.y, receiver->maximum.z, 1}});
+        forward_receivers.push_back(VirtualShadowReceiver::CameraSurface(receiver->minimum, receiver->maximum));
     return Result::Success();
 }
 
@@ -184,7 +174,7 @@ ShadowCasterGeometry ResolveShadowCasterGeometry(const ShadowCasterGeometryInput
     geometry.pass = geometry.bucket != UINT32_MAX
         ? (immutable ? inputs.static_passes[geometry.bucket][1] : inputs.dynamic_passes[geometry.bucket][1])
         : immutable ? inputs.ground_pass : geometry.terrain ? inputs.dynamic_terrain_pass : inputs.procedural_pass;
-    geometry.ordinal = geometry.environment ? render_data::EnvironmentGeometryMaterialOrdinal(geometry.bucket / 3)
+    geometry.ordinal = geometry.environment ? render_data::EnvironmentGeometryMaterialOrdinal(EnvironmentBucketOrdinal(geometry.bucket))
         : geometry.terrain ? kTerrainMaterialOrdinal : UINT32_MAX;
     geometry.material = geometry.ordinal < kAuthoredMaterialNames.size()
         ? (inputs.material_parameter_bases[geometry.ordinal] << 1) | 1u : kDefaultSceneDrawMaterial | 1u;
@@ -198,7 +188,6 @@ std::uint32_t ResolveShadowGroup(ShadowGroupTable &table, const ShadowCasterGeom
         geometry.page->page_slot;
     const auto binding_slot = ShadowCasterGroupSelector(geometry.bucket, kGpuVisibilityBucketCount, geometry.terrain);
     return ResolveShadowCasterGroup(table.indices[immutable ? 1u : 0u][binding_slot], table.groups, binding_key, [&] {
-        // The pipeline belongs to the draw group, not each static instance.
         const auto &group = inputs.group_templates[geometry.bucket != UINT32_MAX ? geometry.bucket : kGpuVisibilityBucketCount];
         table.groups.push_back({binding_key, group.frontend, geometry.page->index_count, 0, 0,
             geometry.page->meshlet_count});
@@ -227,7 +216,7 @@ void InheritShadowCasterHistory(VirtualShadowCaster &caster, const VirtualShadow
     caster.previous_immutable_source = old.immutable_source;
     caster.previous_skin = old.skin;
 }
-} // namespace
+}
 
 void CollectCsmLodWindows(std::span<const RenderViewSample> views,
     DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution,
@@ -417,7 +406,7 @@ Result RebindStaticShadowCasters(const StaticShadowRebindInputs &inputs, std::sp
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Virtual caster has no complete geometry record.");
         const auto cut_revision = (std::uint64_t(geometry.page->generation) << 32) | geometry.page->page_slot;
-        const auto shape = geometry.environment ? geometry.bucket / 3 : StaticShadowCasterBatch::kGeometryCount - 1;
+        const auto shape = geometry.environment ? EnvironmentBucketOrdinal(geometry.bucket) : StaticShadowCasterBatch::kGeometryCount - 1;
         auto &base = bases[caster.source_ref];
         if (!base.valid || base.geometry_revision != cut_revision ||
             inputs.previous.caster_spheres[shape] != batch.caster_spheres[shape])
@@ -512,13 +501,11 @@ Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, Shad
     }
     PruneShadowCasterStorage(outputs.current, inputs.preparation_epoch, prepared);
     assert(outputs.current.size() == prepared);
-    // Unique current keys matching every previous key prove that no caster was removed.
     if (inputs.new_session || matched_previous == inputs.previous.size()) return Result::Success();
     std::vector<const ShadowCasterMap::value_type *> removed;
     removed.reserve(inputs.previous.size() - matched_previous);
     for (const auto &entry : inputs.previous)
         if (!outputs.current.contains(entry.first)) removed.push_back(&entry);
-    // Keep the former ordered-map order when removed casters invalidate cached pages.
     std::ranges::sort(removed, {}, [](const auto *entry) { return entry->first; });
     for (const auto *entry : removed)
     {
@@ -528,4 +515,4 @@ Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, Shad
     }
     return Result::Success();
 }
-} // namespace hs
+}

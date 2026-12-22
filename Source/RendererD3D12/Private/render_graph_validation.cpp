@@ -104,7 +104,7 @@ bool Covered(std::span<const Interval> initialized, std::span<const Interval> ra
     return true;
 }
 
-} // namespace
+}
 
 Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo> passes,
                CompiledSchedule &schedule,
@@ -132,7 +132,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
         RangeSlice written;
         std::size_t first_reader{SIZE_MAX},last_reader{SIZE_MAX};
     };
-    // Immutable imports need no version chain or Debug-container allocation.
     std::vector<std::vector<VersionInfo>> versions;
     Intervals interval_arena;
     std::vector<UseInfo> reader_records;
@@ -195,14 +194,10 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                 return fail("RenderGraph names an invalid or nonexistent resource version.");
             const bool write_access = use.access == Access::RenderTarget || use.access == Access::DepthWrite ||
                 use.access == Access::UnorderedWrite || use.access == Access::CopyDest;
-            // Access value and resource-kind compatibility are validated by the
-            // builder before Compile; only the declaration shape is checked here.
             if (use.writes != write_access || (!use.writes && !use.reads))
                 return fail("RenderGraph read/write declaration disagrees with its access.");
             if (!QueueAccessCompatible(pass.queue, use.access))
                 return fail("RenderGraph access is incompatible with its pass queue.");
-            // One callback has one access/state for each physical resource. A
-            // disjoint range does not authorize simultaneous physical writers.
             if (state.seen_pass == index)
                 return fail("RenderGraph pass " + std::to_string(pass.id) + " declares resource " +
                     std::to_string(handle.value) + " (" + std::string(resource.name) +
@@ -212,12 +207,10 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
             state.first_use = i;
             const bool immutable = resource.initialized && !state.has_writes &&
                 use.predecessor.ordinal == 0;
-            // Positive resource extents already prove an unchanged whole-resource read is in bounds.
             if (immutable && std::holds_alternative<std::monostate>(use.range)) continue;
             const auto range_begin = interval_arena.size();
             if (!Normalize(resource, use, interval_arena, !immutable))
                 return fail("RenderGraph resource range is empty, out of bounds, or the wrong kind.");
-            // Initialized resources with no writers have no version hazards; range/access validation still applies.
             if (immutable) continue;
             const RangeSlice ranges{range_begin, interval_arena.size() - range_begin};
             if (state.chain == SIZE_MAX)
@@ -277,7 +270,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
             : std::span<const VersionInfo>{versions[chain_index]};
         const auto extent = r.kind == ResourceKind::Buffer ? r.buffer_size :
             std::uint64_t(r.mip_count) * r.array_count * r.plane_count;
-        // Initially complete resources retain full coverage across later writes.
         initialized.clear();
         std::uint32_t latest{};
         for (std::uint32_t ordinal = 0; ordinal < chain.size(); ++ordinal)
@@ -289,8 +281,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                     return fail("RenderGraph writes from a nonexistent predecessor version.");
                 latest = ordinal;
                 if (!r.initialized) Include(initialized, interval_slice(version.written));
-                // Physical resource writes remain ordered even when their
-                // logical ranges do not overlap (both barrier backends).
                 edge(chain[ordinal - 1].producer, version.producer);
             }
             else if (ordinal && version.first_reader != SIZE_MAX)
@@ -302,8 +292,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                 const auto reader_ranges = interval_slice(reader.ranges);
                 if (!r.initialized && !Covered(initialized, reader_ranges))
                     return fail("RenderGraph reads an undefined resource range.");
-                // Physical writes already form a chain; the nearest overlapping
-                // predecessor/successor orders every more distant writer too.
                 for (std::uint32_t writer = ordinal; writer > 0; --writer)
                 {
                     if (chain[writer].producer < 0 || !Overlaps(reader_ranges, interval_slice(chain[writer].written))) continue;
@@ -323,8 +311,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
                             (!r.initialized && !Covered(initialized, Intervals{{0, extent}}))))
             return fail("RenderGraph final access requires the latest fully initialized version.");
     }
-    // Multiple resources/explicit ordering may name the same edge. Finalize
-    // once before topology so it contributes exactly one indegree decrement.
     for (std::uint32_t before = 0; before < pass_count; ++before)
     {
         auto &next = successors[before];
@@ -354,8 +340,6 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
     {
         if (ready_passes.empty())
         {
-            // Follow remaining predecessor edges until a pass repeats. This
-            // reports an actual cycle instead of every blocked downstream pass.
             std::vector<std::uint32_t> chain;
             auto current = std::uint32_t{};
             while (indegree[current] == UINT32_MAX) ++current;
@@ -422,16 +406,12 @@ Result Compile(std::span<const ResourceInfo> resources, std::span<const PassInfo
         for (const auto after : successors[before])
             if (passes[before].queue != passes[after].queue)
             {
-                // A later signal on the same producer queue, waited by an
-                // earlier consumer on its queue, already orders this edge.
-                // Keep boundary markers from splitting every async pass.
                 const auto queue = static_cast<std::size_t>(passes[after].queue);
                 const bool dominated = earliest_consumer[before][queue] < queue_positions[after] ||
                     later_producer_consumer[before][queue] <= queue_positions[after];
                 if (dominated) continue;
                 schedule.cross_queue_dependencies.push_back({before, after});
             }
-    // Only surviving handoffs need execution ordering; most edges are dominated.
     std::sort(schedule.cross_queue_dependencies.begin(), schedule.cross_queue_dependencies.end(),
         [&](const auto &left, const auto &right) {
             if (left.producer != right.producer)
@@ -479,7 +459,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
         auto &latest = waits[after][static_cast<std::size_t>(passes[before].queue)];
         if (latest == UINT32_MAX || queue_position[latest] < queue_position[before]) latest = before;
     }
-    // FIFO order and accepted cross-queue waits need only three progress counters.
     std::vector<std::array<std::uint32_t, 3>> completed(passes.size());
     for (const auto pass : schedule.execution_order)
     {
@@ -511,7 +490,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
             if (!use.predecessor.resource || use.predecessor.resource.value > resources.size())
                 return fail("RenderGraph alias planner received an invalid resource use.");
             const auto resource = use.predecessor.resource.value - 1;
-            // Imported/initialized resources never enter transient alias groups.
             if (resources[resource].initialized) continue;
             auto &lifetime = users[resource];
             const auto queue = static_cast<std::size_t>(passes[pass].queue);
@@ -539,7 +517,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
     });
 
     const auto can_follow = [&](std::uint32_t before, std::uint32_t after) {
-        // Each queue orders its other uses before its last / after its first use.
         for (const auto first : users[before].last)
             for (const auto second : users[after].first)
             {
@@ -558,8 +535,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
     for (const auto resource : candidates)
     {
         const auto &info = resources[resource];
-        // A final export must retain its own backing block. It participates in
-        // memory accounting, but never becomes an alias successor.
         if (info.final_set)
         {
             AliasGroup group;
@@ -577,7 +552,6 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
         {
             auto &candidate = plan.groups[group];
             if (candidate.heap_class != info.heap_class) continue;
-            // Earlier owners already precede every use of the last owner.
             const auto last = candidate.resources.back();
             if (resources[last].final_set || !can_follow(last, resource)) continue;
             const auto alignment = std::max(candidate.alignment, info.allocation_alignment);
@@ -615,4 +589,4 @@ Result PlanTransientAliases(std::span<const ResourceInfo> resources,
     return Result::Success();
 }
 
-} // namespace hs::render_graph
+}

@@ -221,7 +221,6 @@ int main(int argc, char **argv)
                 ap::Sha256File(selected) == found_digest->second,
                 "Selected terrain input digest mismatch: " + id);
             spec.inputs.push_back({"terrain-bake/" + id, selected, found_digest->second});
-            // Terrain bake consumes Meadow LOD0 and compute producers, not the runtime color shader or fallback LOD payloads.
             for (const auto &dependency : found_dependencies->second)
                 if (!((id == "render/material/terrain.rpkg" && dependency == "render/shader/terrain_scene.dxil") ||
                     (id == "render/meadow_ground.rpkg" && (dependency == "render/meadow_ground_lod1.rpkg" ||

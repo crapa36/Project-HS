@@ -64,7 +64,7 @@ void TestMainWake()
           "successful publication immediately before wait remains signaled");
     Check(!wake.PrepareWait([] { return true; }), "queued/stop work never enters a wait");
     const auto processed = wake.Sequence();
-    wake.Notify(); // Reader/callback completion after the owner's readiness/reclaim work.
+    wake.Notify();
     Check(!wake.PrepareWait([] { return false; }, processed),
           "a callback arriving during Main work cannot be swallowed by a later reset even without a queued item");
     auto channels = std::make_unique<hs::RuntimeChannels>(&wake);
@@ -141,7 +141,7 @@ void TestTypedAudioPcm(const std::filesystem::path &root)
           "typed audio initializes with its pack owner");
     Check(engine.Status().loaded_files == 1, "typed audio preloads only declared samples");
     Check(engine.PrepareCue(preload), "verified resident PCM remains ready without another load");
-    std::filesystem::remove(path); // Subsequent reads must use the held content handle.
+    std::filesystem::remove(path);
     const auto deadline = GetTickCount64() + 1000;
     while (!engine.PrepareCue(transition) && GetTickCount64() < deadline) Sleep(1);
     Check(engine.PrepareCue(transition) && engine.Status().loaded_files == 2,
@@ -165,7 +165,7 @@ void TestTypedAudioPcm(const std::filesystem::path &root)
     engine.Stop(transition);
     engine.UpdateListener({});
     (void)engine.PrepareCue(transition);
-    engine.Shutdown(); // Joins a queued/in-flight preparation before owner destruction.
+    engine.Shutdown();
     Check(engine.Status().loaded_files == 0, "shutdown releases typed PCM and pending preparation");
 }
 
@@ -242,7 +242,6 @@ void TestRendererReceiptsSurviveLaterFailure()
         frame.vfx_world_step_submitted = true;
     };
     set_native_receipt(5);
-    // Receipts describe accepted work even if Render later returns a failure.
     auto facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
     Check(facts.native_batch_accepted && !facts.ui_receipt_rejected &&
           !state.native_batch_active &&
@@ -277,7 +276,7 @@ void TestRendererReceiptsSurviveLaterFailure()
           "Present failure leaves UI unchanged while accepted world mutation stays acknowledged");
 }
 
-} // namespace
+}
 
 int main()
 {

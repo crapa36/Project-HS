@@ -10,8 +10,6 @@
 
 namespace hs
 {
-// The package boundary validates the remap permutation and material subranges.
-// Byte spans avoid alignment assumptions about the portable package storage.
 inline bool WriteGeometryRasterIndexSuffix(std::span<std::byte> destination,
     std::span<const std::byte> canonical, std::span<const std::byte> remap) noexcept
 {
@@ -26,7 +24,6 @@ inline bool WriteGeometryRasterIndexSuffix(std::span<std::byte> destination,
     }
     return true;
 }
-// Four existing raw descriptors address aligned slices of one immutable page.
 constexpr bool GeometryPageLayout(const std::array<std::uint64_t, 4> &sizes,
     std::array<std::uint64_t, 4> &offsets, std::uint64_t &total) noexcept
 {
@@ -48,8 +45,6 @@ inline constexpr std::uint32_t kGeometryArgumentStride = 24;
 inline constexpr std::uint32_t kGeometryMeshDispatchDimension = 65535;
 inline constexpr std::uint32_t kGeometryMeshDispatchGroupLimit = 1u << 22;
 
-// Byte-for-byte counterpart of GeometryDrawRecord in geometry.hlsli. Record 0
-// is invalid so packed geometry pass values never overlap legacy cascades 0..2.
 namespace renderer_detail
 {
 struct GpuGeometryDrawRecord
@@ -57,15 +52,12 @@ struct GpuGeometryDrawRecord
     std::uint32_t page_slot{}, first_index{}, index_count{}, first_meshlet{};
     std::uint32_t meshlet_count{}, visible_base{}, instance_count{}, flags{};
     std::uint32_t triangle_offset{}, remap_offset{}, geometry_generation{}, lod{};
-    // Keep the 64-byte wire record: low8 mesh semantic, high24 material-set header.
     std::uint32_t mesh_id{}, reserved0{}, reserved1{}, reserved2{};
 };
 static_assert(sizeof(GpuGeometryDrawRecord) == 64);
 static_assert(offsetof(GpuGeometryDrawRecord, instance_count) == 24);
-} // namespace renderer_detail
+}
 
-// The grid is padded to full rows. Its PRODUCT, including padded groups,
-// must satisfy DispatchMesh's limit, not only the number of real meshlets.
 [[nodiscard]] constexpr bool GeometryMeshDispatchFits(
     std::uint32_t meshlet_count, std::uint32_t instance_capacity) noexcept
 {
@@ -77,4 +69,4 @@ static_assert(offsetof(GpuGeometryDrawRecord, instance_count) == 24);
         (groups + kGeometryMeshDispatchDimension - 1) / kGeometryMeshDispatchDimension;
     return x * y <= kGeometryMeshDispatchGroupLimit;
 }
-} // namespace hs
+}

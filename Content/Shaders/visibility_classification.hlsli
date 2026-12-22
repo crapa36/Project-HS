@@ -5,8 +5,6 @@ bool HsClassifiedVariant(uint2 visibility, HsRasterRecord record,
                          GeometryDrawRecord geometry, out uint variant)
 {
     variant = HsRasterVariant(record);
-    // Multiple material slots share one draw. Classify each canonical primitive by
-    // its provoking vertex instead of a draw-wide material/variant guess.
     if (geometry.PageSlot >= HsGeometryPageCapacity || geometry.IndexCount == 0u ||
         record.pageGeneration != geometry.GeometryGeneration)
         return false;

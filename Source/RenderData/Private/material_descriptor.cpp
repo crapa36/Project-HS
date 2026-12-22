@@ -52,7 +52,7 @@ void Surface(MaterialSurfaceLayout layout)
 {
     (void)EncodeMaterialSurfaceLayout(layout);
 }
-} // namespace
+}
 
 bool IsMaterialDescriptorProduct(std::string_view product_id) noexcept { return !Name(product_id).empty(); }
 std::string MaterialProduct(std::string_view name)
@@ -114,7 +114,6 @@ MaterialDescriptorStorage CompileMaterialDescriptor(std::string_view product_id,
         result.value.domain = hero.domain;
         for (const auto &entry : hero.programs) program(entry);
         for (const auto &dependency : package.dependencies) static_cast<void>(BulkIndex(MakeAssetId(dependency), bulk_assets));
-        // Fixed Hero adapter textures are not declared material bindings.
         if (name == "monster_pbr")
             for (const auto *suffix : {"monster_basecolor", "monster_emissive", "monster_ram"})
             {
@@ -236,4 +235,4 @@ void ValidateMaterialDescriptor(const MaterialDescriptor &value, std::span<const
         ValidateRockMaterial(material);
     }
 }
-} // namespace hs::render_data
+}

@@ -18,9 +18,8 @@ namespace hs
             return MakeAssetId("audio.bgm.session");
         [[fallthrough]];
     default:
-        // Pause, character pages, and reward selection retain the session's track.
         return current;
     }
 }
 
-} // namespace hs
+}

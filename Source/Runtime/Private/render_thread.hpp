@@ -28,9 +28,6 @@
 namespace hs::runtime_detail
 {
 
-// Everything the Render thread may touch. Main owns every referenced object,
-// keeps the window pumping until render_ready, and joins the thread after
-// Simulation and before any of them is destroyed.
 struct RenderThreadContext
 {
     const ApplicationConfig &config;
@@ -64,17 +61,11 @@ struct RenderThreadContext
 #endif
 };
 
-} // namespace hs::runtime_detail
+}
 
 namespace hs
 {
 
-// Thread entry: initializes the D3D12 renderer, publishes render_ready, then
-// renders the latest Simulation snapshot until Simulation is done and stop is
-// requested, and shuts the renderer down.
-// A stop request on the owning std::jthread (its destructor while still
-// joinable, i.e. an exception unwinding RunApplication) raises the runtime stop
-// signals so the thread exits and the join cannot hang.
 void RunRenderThread(runtime_detail::RenderThreadContext context, std::stop_token stop);
 
-} // namespace hs
+}

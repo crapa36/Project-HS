@@ -58,7 +58,7 @@ void ShaBlock(std::array<std::uint32_t, 8> &state,
 }
 #endif
 
-} // namespace
+}
 
 #ifdef _WIN32
 namespace
@@ -228,4 +228,4 @@ std::array<std::byte, 32> Sha256(std::span<const std::byte> bytes)
     stream.Add(bytes);
     return stream.Finish();
 }
-} // namespace hs
+}

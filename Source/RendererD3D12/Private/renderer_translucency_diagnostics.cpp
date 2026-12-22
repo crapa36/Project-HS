@@ -62,7 +62,7 @@ UINT PipelineIndex(LayeredTranslucencyPhase phase, UINT)
 {
     return phase == LayeredTranslucencyPhase::Water ? 0u : 1u;
 }
-} // namespace
+}
 
 struct TranslucencyDiagnosticsCapture::Impl
 {
@@ -256,8 +256,6 @@ Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const La
     slot.shader_zero_handle = graph.ImportBuffer({slot.shader_zero.resource.Get(), slot.shader_zero.graph_completion,
         slot.shader_zero.graph_queue, {}, slot.shader_zero.NativeContract()},
         slot.shader_zero.graph_access, "TranslucencyDiagnostics.ShaderZeroUpload");
-    // Query results and visible arguments are separate graph destinations. The
-    // graph owns CopySource -> IndirectArgs hazards; no hand-written transitions.
     slot.arguments_handle = graph.ImportBuffer({slot.arguments.resource.Get(), slot.arguments.graph_completion,
         slot.arguments.graph_queue, {}, slot.arguments.NativeContract()},
         slot.arguments.graph_access, "TranslucencyDiagnostics.IndexedArgumentsReadback");
@@ -489,7 +487,7 @@ void TranslucencyDiagnosticsCapture::Record(ID3D12GraphicsCommandList *list, ID3
             list->EndQuery(slot.occlusion.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
             list->EndQuery(slot.statistics.Get(), impl_->statistics_type, query);
             list->EndQuery(slot.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query * 2 + 1);
-            throw; // failed graph never publishes this partial native query set
+            throw;
         }
         QueryPerformanceCounter(&end);
         list->EndQuery(slot.occlusion.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
@@ -500,8 +498,6 @@ void TranslucencyDiagnosticsCapture::Record(ID3D12GraphicsCommandList *list, ID3
         row.dispatch_mesh_calls = calls.dispatch_mesh;
         const UINT64 offset = contributor * kRowBytes;
         auto *readback = slot.readbacks[phase].resource.Get();
-        // Only queries begun/ended in this callback are resolved. CPU recording
-        // may be parallel; no final callback races against another phase's flags.
         list->ResolveQueryData(slot.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, query * 2, 2, readback, offset);
         list->ResolveQueryData(slot.statistics.Get(), impl_->statistics_type, query, 1, readback, offset + 16);
         list->ResolveQueryData(slot.occlusion.Get(), D3D12_QUERY_TYPE_OCCLUSION, query, 1, readback, offset + 128);
@@ -581,8 +577,6 @@ Result TranslucencyDiagnosticsCapture::Collect(const CompletionSet &completed, s
                 auto row = slot.rows[query];
                 const auto *bytes = static_cast<const std::byte *>(mapped) + contributor * kRowBytes;
                 std::memcpy(&row.gpu_begin, bytes, 8); std::memcpy(&row.gpu_end, bytes + 8, 8);
-                // Classic copies exactly88 bytes. The unused24 bytes remain zero
-                // in the value-initialized row and are explicitly unavailable.
                 std::memcpy(row.pipeline_statistics.data(), bytes + 16, impl_->statistics_bytes);
                 std::memcpy(&row.occlusion_samples, bytes + 128, 8);
                 row.timestamp_valid = row.gpu_end >= row.gpu_begin && row.gpu_frequency != 0;
@@ -593,7 +587,7 @@ Result TranslucencyDiagnosticsCapture::Collect(const CompletionSet &completed, s
                     TranslucencyDiagnosticsCalibrate(row.gpu_end, gpuAnchor, qpcAnchor, row.gpu_frequency,
                         row.cpu_qpc_frequency, row.calibrated_end_qpc);
                 row.indexed_arguments = arguments[contributor];
-                row.indirect_arguments_valid = true; // bytes were copied and read after completed submission
+                row.indirect_arguments_valid = true;
                 row.indirect_arguments_in_range = TranslucencyDiagnosticsIndexedArgumentsValid(row.indexed_arguments,
                     row.source.geometry_indices, row.source.candidate_instances);
                 const auto &header = headers[contributor];
@@ -611,7 +605,6 @@ Result TranslucencyDiagnosticsCapture::Collect(const CompletionSet &completed, s
                     std::uint64_t(row.shader_counters[20]) * 32 == row.shader_counters[21];
                 row.unique_pixels_available = row.shader_counters_valid;
                 row.layer_rejections_available = row.shader_counters_valid;
-                // Logical evaluator calls are exported; DCE-retained full instruction work and sampled mip remain unavailable.
                 if (!row.shader_counters_valid) ++impl_->status.shader_invalid_samples;
                 ready.push_back(std::move(row));
             }
@@ -629,7 +622,7 @@ RendererTranslucencyDiagnosticsStatus TranslucencyDiagnosticsCapture::Status() c
     for (const auto &slot : impl_->slots) if (slot->pending) ++status.pending_frames;
     return status;
 }
-} // namespace hs
+}
 #else
 namespace hs
 {
@@ -657,5 +650,5 @@ void TranslucencyDiagnosticsCapture::Submitted(const RenderGraphBuilder &, std::
 Result TranslucencyDiagnosticsCapture::Collect(const CompletionSet &, std::vector<RendererTranslucencyDiagnosticsSample> &output)
 { output.clear(); return Result::Success(); }
 RendererTranslucencyDiagnosticsStatus TranslucencyDiagnosticsCapture::Status() const { return {}; }
-} // namespace hs
+}
 #endif

@@ -12,7 +12,6 @@ namespace hs
 inline constexpr std::uint32_t kInvalidRasterId = UINT32_MAX;
 inline constexpr std::uint32_t kRasterRecordStride = 32;
 
-// Byte-for-byte counterpart of the future VisibilityBuffer raster record.
 struct GpuRasterDrawRecord
 {
     std::uint32_t geometry_record_id{};
@@ -54,7 +53,7 @@ struct VisibilityFrameBuffers
     AllocationResource raster_records;
     AllocationResource ranges_upload;
     std::vector<GpuRasterRange> ranges_cpu;
-    std::uint32_t raster_capacity{1}; // Raster record 0 is reserved.
+    std::uint32_t raster_capacity{1};
     std::uint32_t range_capacity{};
 
     void Clear() noexcept
@@ -76,4 +75,4 @@ struct VisibilityFrameBuffers
     ID3D12Device *device, D3D12MA::Allocator *allocator,
     VisibilityFrameBuffers &buffers);
 
-} // namespace hs
+}

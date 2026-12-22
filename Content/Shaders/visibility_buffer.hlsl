@@ -2,8 +2,6 @@
 #include "geometry.hlsli"
 #include "triangle_sample.hlsli"
 
-// Visibility resources use their own table so the raster and resolve passes
-// can share the scene root signature without disturbing the existing GBuffer.
 ByteAddressBuffer HsRasterRecords : register(t0, space7);
 StructuredBuffer<uint4> HsRasterRanges : register(t1, space7);
 ByteAddressBuffer HsStaticScene : register(t2, space7);
@@ -72,14 +70,11 @@ HsRasterRange HsLoadRasterRange(uint rangeIndex)
 
 uint HsRasterRefIndex(GeometryDrawRecord geometry, uint local)
 {
-    // Every ref SRV is rooted at the beginning of its complete source array;
-    // Geometry.VisibleBase selects the draw's span within that array.
     return geometry.VisibleBase + local;
 }
 
 uint HsRasterVariantForGeometry(GeometryDrawRecord geometry)
 {
-    // Geometry families keep their page ordinals; authored terrain uses variant 15.
     if ((geometry.Flags & HS_GEOMETRY_BUILTIN) != 0u && geometry.MeshId == HS_MESH_GROUND) return 15u;
     if ((geometry.Flags & HS_GEOMETRY_EXPLICIT_MATERIAL_BINDING) != 0u) return 1u + (geometry.Lod & 0xffffu);
     return (geometry.PageSlot < HsEnvironmentGeometryPageCount && (geometry.Flags & HS_GEOMETRY_BUILTIN) == 0u)
@@ -141,8 +136,6 @@ void ClearVisibilityCS(uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_Grou
 
     HsVisibilityWrite[pixel] = uint2(HsVisibilityInvalid, HsVisibilityInvalid);
     HsFrontFaceWrite[pixel] = 0u;
-    // Surface planes: ClassifyScatterCS clears uncovered pixels and
-    // Material.Resolve writes (or clears, on rejection) every classified one.
 }
 
 void HsClearSurfacePixel(uint2 pixel)
@@ -363,7 +356,6 @@ uint HsResolveVaryingDemand(uint variant, uint mesh)
     if ((mask & (HsContextDActualWorldDx | HsContextDActualWorldDy)) != 0u)
         demand |= HsResolveWorldGradients;
 #ifdef HS_GENERATED_CHARACTER_MATERIAL
-    // Character stable coordinates use the same deformed world basis.
     if ((mask & HsContextStableWorldPosition) != 0u)
         demand |= HsResolveWorld;
     if ((mask & (HsContextDStableWorldDx | HsContextDStableWorldDy)) != 0u)
@@ -375,7 +367,6 @@ uint HsResolveVaryingDemand(uint variant, uint mesh)
         demand |= HsResolveStable;
     if ((mask & (HsContextDStableWorldDx | HsContextDStableWorldDy)) != 0u)
         demand |= HsResolveStableGradients;
-    // Post-graph surface blocks read world position outside the authored graph.
     if (mesh == HS_MESH_GROUND_DETAIL || mesh == HS_MESH_TREE_CANOPY || mesh == HS_MESH_MEADOW_SURFACE ||
         mesh == HS_MESH_TREE_TRUNK || mesh == HS_MESH_ROCK)
         demand |= HsResolveWorld;
@@ -406,7 +397,6 @@ struct HsResolveInstanceParams
     uint environmentSeed;
     uint demand;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    // Canopy and grass card terms shared by all three corners of one card triangle.
     bool sharedFoliageCard;
     HsFoliageCard foliageCard;
 #endif
@@ -455,7 +445,6 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
     const uint2 pixel = uint2(linearPixel % width, linearPixel / width);
     const uint2 visibility = HsVisibility[pixel];
     const HsRasterRecord record = HsLoadRasterRecord(HsRasterRecords, visibility.x);
-    // Raster records and classification fix this pixel's records and variant.
     const GeometryDrawRecord geometry =
         LoadGeometryDrawRecord(record.geometryRecordId);
     const uint primitive = HsCanonicalPrimitive(geometry, visibility.y);
@@ -526,7 +515,6 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
 
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     {
-        // Same gates as EnvironmentVertex's canopy and grass card path.
         const uint foliageCard = indices.x / 6u;
         p.sharedFoliageCard = (instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) == 0u &&
             (mesh == HS_MESH_TREE_CANOPY || mesh == HS_MESH_GRASS) &&
@@ -573,10 +561,9 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
         if (mesh == HS_MESH_TREE_CANOPY && (instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) != 0u)
         {
-            const float bw = input0.BoneWeights.x * sample.barycentric.x +
-                input1.BoneWeights.x * sample.barycentric.y +
-                input2.BoneWeights.x * sample.barycentric.z;
-            input.Color.a = 1.0 - bw;
+            input.Color.a = 1.0 - (HsCanopySkyOcclusion(input0.BoneWeights) * sample.barycentric.x +
+                HsCanopySkyOcclusion(input1.BoneWeights) * sample.barycentric.y +
+                HsCanopySkyOcclusion(input2.BoneWeights) * sample.barycentric.z);
         }
 #endif
     }

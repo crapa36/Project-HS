@@ -10,8 +10,6 @@ def bake_foliage_page(group,page):
     for entry in SPEC['foliage'][group]['entries']:
         if entry[0]!=page:continue
         _,x,y,w,h,_=entry
-        # A physical leaf fold/midrib or grass curvature, in metres, preserves the
-        # photographed silhouette through source opacity while geometry supplies relief.
         nx=max(8,round(48*w/max(w,h)));ny=max(8,round(48*h/max(w,h)))
         start=len(highverts)
         for j in range(ny+1):
@@ -46,7 +44,6 @@ def bake_foliage_page(group,page):
     bpy.ops.object.select_all(action='DESELECT');hp.hide_set(False);low.hide_set(False);hp.select_set(True);low.select_set(True);bpy.context.view_layer.objects.active=low
     scene.render.bake.use_selected_to_active=True;scene.render.bake.use_clear=False;scene.render.bake.cage_extrusion=.05;scene.render.bake.max_ray_distance=.1;scene.render.bake.margin=8
     bpy.ops.object.bake(type='NORMAL')
-    # Atlas bake UV.v points upwards; game card localUV.v points downwards.
     import numpy as np
     pixels=np.empty(2048*2048*4,dtype=np.float32);im.pixels.foreach_get(pixels);pixels[1::4]=1-pixels[1::4];im.pixels.foreach_set(pixels)
     name='foliage_'+group+'_atlas_'+str(page)+'_normal.png';im.filepath_raw=str(PACK/'baked'/name);im.file_format='PNG';im.save()

@@ -47,7 +47,6 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
     float4 cascade_projections[3] = {float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0), float4(0.0, 0.0, 0.0, 0.0)};
     float cascade_weights[3] = {0.0, 0.0, 0.0};
     int coarsest = 2;
-    // A fully weighted finer cascade makes every coarser filter unobservable.
     [unroll] for (int cascade = 0; cascade < 3; ++cascade)
     {
         float4 projected = mul(float4(world, 1.0), ShadowViewProjection[cascade]);
@@ -57,13 +56,11 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
         if (!(all(uv >= 0.0) && all(uv <= 1.0) && projected.z >= 0.0 && projected.z <= 1.0))
             continue;
         const float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-        // Keep NDC and clip W for the receiver-plane derivative below.
         cascade_projections[cascade] = projected;
         cascade_weights[cascade] = smoothstep(0.02, 0.12, edge);
         if (cascade_weights[cascade] == 1.0) { coarsest = cascade; break; }
     }
     float visibility = 1.0;
-    // Preserve coarse-to-fine blending and the original edge/far fade.
     [unroll] for (int cascade = 2; cascade >= 0; --cascade)
     {
         if (cascade > coarsest || cascade_weights[cascade] == 0.0) continue;
@@ -79,7 +76,6 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
         const float3 ndc_dy = (projected_dy.xyz - projected.xyz * projected_dy.w) / projected.w;
         const float3 uv_dx = ndc_dx * float3(0.5, -0.5, 1.0);
         const float3 uv_dy = ndc_dy * float3(0.5, -0.5, 1.0);
-        // Receiver slope per atlas UV, hoisted out of the tap loop.
         const float2 gradient = HsShadowPlaneGradient(uv_dx, uv_dy) / tile.xy;
         float filtered = 0.0;
         const uint samples = uint(ShadowAtlasTexelSize.w);
@@ -94,7 +90,6 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
     }
     return visibility;
 }
-// Shared lighting for opaque family features and transparent jelly bodies.
 float3 VfxLocalLighting(float3 base, float3 normal, float3 world)
 {
     HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(base,normal,1.0,0.0,1.0,1.0);
@@ -158,7 +153,6 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
     const float3 world_dx = ddx_fine(world), world_dy = ddy_fine(world);
     const float3 normal_dx = ddx_fine(normal), normal_dy = ddy_fine(normal);
     const int2 quad = surface.pixel & ~1;
-    // Integer halves remain exact in float derivatives without cross-lane wave reads.
     const float4 metadata_facts = float4(surface.metadata & 0xffffu, surface.metadata >> 16u);
     const float4 metadata_dx = ddx_fine(metadata_facts), metadata_dy = ddy_fine(metadata_facts);
     const float validity = valid ? 1.0f : 0.0f;
@@ -216,7 +210,6 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
                 float3 shadow_world = world;
                 if (is_grass || HsBsdfThinTransmissionWeight(closure) > 0.0)
                 {
-                    // Cached shadow pages hold standing grass, so a trampled blade starts its ray above that canopy.
                     const float pressed = saturate(3.0 * length(HsSampleGrassPress(world.xz, false).lean));
                     shadow_world += sun_dir * ((is_grass ? 0.045 : 0.0) + 0.5 * pressed / max(sun_dir.y, 0.35));
                 }
@@ -254,4 +247,4 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
     return output;
 }
 
-#endif // HS_PROJECT_DEFERRED_LIGHTING_HLSLI
+#endif

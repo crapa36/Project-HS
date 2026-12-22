@@ -42,6 +42,9 @@ enum class Preparation
 
 using render_graph::ResourceUse;
 
+#if defined(HS_DEVELOPMENT_TOOLS)
+[[nodiscard]] constexpr bool AcceptsPixEvents(QueueHint queue) noexcept { return queue != QueueHint::Copy; }
+#endif
 [[nodiscard]] constexpr std::size_t QueueIndex(QueueHint queue) noexcept
 {
     return static_cast<std::size_t>(queue);
@@ -233,7 +236,6 @@ struct Pass
     using VoidRecord = std::move_only_function<void(RenderPassContext &)>;
     using CheckedRecord = std::move_only_function<Result(RenderPassContext &)>;
     struct OwnerRecord { CheckedRecord execute; };
-    // Keep the existing cache kinds: empty, worker void/result, owner, external.
     std::variant<std::monostate, VoidRecord, CheckedRecord, OwnerRecord,
                  std::shared_ptr<ExternalOperation>> execution;
 
@@ -308,8 +310,6 @@ unsigned ExecutionKind(const Pass &pass) noexcept
     return static_cast<unsigned>(pass.execution.index());
 }
 
-// Declaration values and compiled logical facts survive Reset. Current native
-// owners, callbacks and completion are validated on every binding.
 struct TopologyValues
 {
     struct Resource
@@ -430,7 +430,6 @@ struct TopologyValues
                 stored.execution_resources.push_back(resource_index);
                 auto &resource = resources[resource_index];
                 if (resource.first_use == UINT32_MAX) resource.first_use = position;
-                // Owner/provider callbacks can bridge read-only resources through COMMON.
                 if (p.External() || p.RecordsOnOwner()) resource.excludes_shared_reads = true;
                 if (p.External())
                 {
@@ -451,7 +450,6 @@ struct TopologyValues
                 passes[next].execution_kind < 3) previous.recording_successor = next;
         }
         ordering = current_ordering;
-        // Finish allocations before transferring declaration storage and redirecting borrows.
         for (std::size_t i = 0; i < current_resources.size(); ++i)
         {
             auto &current = current_resources[i];
@@ -707,7 +705,6 @@ struct BarrierBatch
     UINT buffer_count{}, texture_count{}, legacy_count{}, resource_count{};
     bool has_global{};
 
-    // Call before appending any barrier for `native`.
     void Touch(const void *native)
     {
         for (UINT index = 0; index < resource_count; ++index)
@@ -759,8 +756,6 @@ struct BarrierBatch
         if (legacy_count == legacy.size()) Flush();
         legacy[legacy_count++] = barrier;
     }
-    // Texture UAV hazards use global barriers. Their union covers every
-    // requested scope, so one merged barrier replaces one per texture.
     void Append(const D3D12_GLOBAL_BARRIER &barrier)
     {
         if (!has_global) { global = barrier; has_global = true; return; }
@@ -838,8 +833,6 @@ void Transition(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandList7 
         return;
     }
     if (before == after) return;
-    // UnorderedRead and UnorderedWrite share the same D3D12 state/layout. Their
-    // ordering is expressed with a UAV barrier below, never as a state transition.
     if (IsUavAccess(before) && IsUavAccess(after))
     {
         return;
@@ -874,8 +867,6 @@ void Transition(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommandList7 
             barrier.LayoutBefore = texture_layout(before);
             barrier.LayoutAfter = texture_layout(after);
             barrier.pResource = native;
-            // Conservative whole-resource state: the sentinel covers every
-            // mip, array slice and format plane, including 3D textures.
             barrier.Subresources = {D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, 0, 0, 0, 0, 0};
             if (batch) { batch->Append(barrier); return; }
             D3D12_BARRIER_GROUP group{D3D12_BARRIER_TYPE_TEXTURE, 1};
@@ -978,7 +969,7 @@ void EmitAliasBarrier(ID3D12GraphicsCommandList *commands, ID3D12GraphicsCommand
         commands->DiscardResource(native, nullptr);
 }
 
-} // namespace
+}
 
 struct TransientResourcePool::Impl
 {
@@ -1112,7 +1103,6 @@ struct RenderGraphBuilder::Impl
         render_graph::CompiledSchedule schedule;
         render_graph::AliasPlan aliases;
     };
-    // Current topology is newest; previous plans are ordered from most to least recently used.
     std::array<PreviousPlan, RenderGraphBuilder::RetainedPlanCapacity - 1> previous_plans;
     std::uint64_t next_plan_handle{1};
     bool restored_plan{};
@@ -1220,8 +1210,6 @@ struct RenderGraphQueueExecutor::Impl
     std::vector<ExternalRetention> external_retained;
     std::vector<std::pair<Microsoft::WRL::ComPtr<ID3D12CommandQueue>,
                           std::shared_ptr<RetirementTimeline>>> retirement_timelines;
-    // Only CPU values survive Execute; recording tasks join before these are reused.
-    // Keep synthesized batch capacity; Execute exposes only its current active prefix.
     std::vector<Batch> batches;
     std::size_t active_batch_count{};
     std::vector<RecordingBatch> recording_batches;
@@ -1248,9 +1236,8 @@ RenderGraphQueueExecutor::RenderGraphQueueExecutor() : impl_(std::make_unique<Im
 RenderGraphQueueExecutor::~RenderGraphQueueExecutor()
 {
     Clear();
-    // A live device with undrainable submissions cannot safely release native
-    // pointers. Preserve that exceptional quarantine through process teardown.
-    if (impl_ && impl_->device) static_cast<void>(impl_.release());
+    const bool undrained_submissions = impl_ && impl_->device;
+    if (undrained_submissions) static_cast<void>(impl_.release());
 }
 
 Result RenderGraphQueueExecutor::Initialize(ID3D12Device *device,
@@ -1337,9 +1324,6 @@ CompletionSet RenderGraphQueueExecutor::Completed() const noexcept
     if (!impl_) return completed;
     if (!impl_->reliable)
     {
-        // UINT64_MAX means unproven work on a terminally faulted timeline.
-        // A successful full drain proves all of it retired, but the timeline
-        // stays faulted: it cannot submit new work against these completions.
         if (impl_->fault_drained)
             for (const auto queue : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
                 completed.Include(queue, UINT64_MAX);
@@ -1413,8 +1397,6 @@ Result RenderGraphQueueExecutor::Drain()
     if (!impl_->device || !impl_->completion_event)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "RenderGraph queue executor is not initialized.");
-    // Drain provider queues before owned timelines. This also covers a callback
-    // that submitted work but returned no usable completion or failed to bridge.
     for (auto &retained : impl_->external_retained)
     {
         if (!retained.queue)
@@ -1436,8 +1418,6 @@ Result RenderGraphQueueExecutor::Drain()
                 impl_->completion_event, "RenderGraph provider drain");
             !waited) return waited;
     }
-    // Fresh signals also cover work on a supplied Direct queue and work whose
-    // original Signal failed. Only this complete drain restores safe teardown.
     CompletionSet drained;
     for (const auto queue : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
     {
@@ -1608,10 +1588,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     impl_->stats.alias_activation_count = g.alias_plan.alias_activation_count;
     impl_->stats.transient_bytes_without_aliasing = g.alias_plan.transient_bytes_without_aliasing;
     auto *tasks = options ? options->task_system : nullptr;
-    // Copy queues can own both buffer and texture COPY_SOURCE/COPY_DEST work.
-    // Cross-queue texture ownership follows the same Common release/acquire
-    // protocol as buffers; Legacy copy lists rely on Common promotion/decay,
-    // while Enhanced mode records COPY layout texture barriers explicitly.
     for (const auto &resource : g.resources)
         for (const auto queue : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
             if (resource.imported_completion.Required(queue) >= impl_->queues[QueueIndex(queue)].next_fence)
@@ -1624,7 +1600,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     using BarrierOperation = Impl::BarrierOperation;
     using PlannedBarrier = Impl::PlannedBarrier;
     using ResourceState = Impl::ResourceState;
-    // Legacy ownership, promotion and decay retain the single-queue path.
     const bool shared_readers = barriers == BarrierMode::Enhanced;
     auto &shareable = impl_->shareable;
     if (shared_readers)
@@ -1672,11 +1647,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     }
     const auto include_resource = [&](std::uint32_t batch, std::uint32_t resource) {
         auto &target = batch_storage[batch];
-        // A pass batch already contains each validated use in declaration order.
-        // Only synthesized batches need dynamic membership tracking.
         if (target.pass != UINT32_MAX) return;
-        // Use handles are one-based; every path below converts them to the
-        // zero-based index used by g.resources before reaching this helper.
         render_graph::AppendUniqueBatchResource(target.resources, target.resource_membership,
             resource, g.resources.size());
     };
@@ -1693,8 +1664,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         if (std::find(imports.begin(), imports.end(), resource) == imports.end()) imports.push_back(resource);
     };
     const auto join_readers = [&](std::uint32_t resource, ResourceState &state) {
-        // A release cannot run in one concurrent reader's list. Join all readers
-        // before a barrier-only list changes the shared SHADER_RESOURCE layout.
         const auto index = append_batch(state.queue);
         for (const auto reader : state.readers) depend(index, reader);
         include_resource(index, resource);
@@ -1745,8 +1714,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             if (state.read_entry != UINT32_MAX && shared_read)
             {
                 assert(state.logical == Access::ComputeRead && state.physical == Access::ComputeRead);
-                // This fence includes the writer/layout transition and imported
-                // completions, but does not wait for unrelated later readers.
                 depend(index, state.read_entry);
                 include_resource(index, resource);
                 state.readers[QueueIndex(pass.queue)] = index;
@@ -1807,7 +1774,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         submission_order.push_back(index);
         if (pass.External())
         {
-            // Outgoing barriers run only after the provider fence bridge.
             const auto tail_index = append_batch(pass.queue);
             batch_storage[tail_index].position = position;
             batch_storage[tail_index].external_finish = index;
@@ -1823,9 +1789,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     }
     for (const auto &dependency : g.schedule.cross_queue_dependencies)
         depend(dependency.consumer, dependency.producer);
-    // End every alias view in COMMON on its own last-use batch. This records
-    // the physical state that the next frame-slot activation will inherit and
-    // keeps activation queue-neutral after a cross-queue producer.
     for (std::uint32_t resource = 0; resource < g.resources.size(); ++resource)
     {
         const auto &logical = g.resources[resource];
@@ -1841,7 +1804,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         state.physical = Access::Common;
     }
     std::array<std::uint32_t, 3> final_reader_joins{UINT32_MAX, UINT32_MAX, UINT32_MAX};
-    std::array<std::uint32_t, 3> final_exports{UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    std::array<std::uint32_t, 3> exports_after_every_release{UINT32_MAX, UINT32_MAX, UINT32_MAX};
     for (std::uint32_t resource = 0; resource < g.resources.size(); ++resource)
     {
         const auto &logical = g.resources[resource];
@@ -1873,9 +1836,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         const auto queue = QueueAccessCompatible(state.queue, target) ? state.queue : QueueHint::Direct;
         const bool external_import = logical.imported_external_completion.native_fence_owner ||
             logical.imported_external_completion.resource_lease;
-        // An untouched import already in its final physical state needs no
-        // command list. Its imported completion and ownership remain intact.
-        // External leases still require their explicit fence/retention bridge.
         if (state.batch == UINT32_MAX && !external_import &&
             queue == state.queue && target == state.logical && target == state.physical)
             continue;
@@ -1883,7 +1843,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         if (state.batch == UINT32_MAX || queue != state.queue)
         {
             const auto previous = state.batch;
-            auto &shared_export = final_exports[QueueIndex(queue)];
+            auto &shared_export = exports_after_every_release[QueueIndex(queue)];
             auto export_index = external_import ? UINT32_MAX : shared_export;
             if (export_index == UINT32_MAX)
             {
@@ -1901,8 +1861,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         }
         else if (target != state.logical)
         {
-            // The final transition is inside the producer list, before any
-            // Legacy buffer decay at ExecuteCommandLists completion.
             batch_storage[state.batch].after.push_back({resource, state.logical, target, BarrierOperation::Transition});
         }
         state.logical = target;
@@ -1910,11 +1868,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             ? Access::Common : target;
         state.queue = queue;
     }
-    // These barriers touch distinct resources after their last use. Append
-    // them after all release/join batches, including ones discovered later in
-    // the resource loop, so every merged dependency has already been submitted.
-    // Ordinary pass boundaries (and Legacy decay) are unchanged.
-    for (const auto batch : final_exports)
+    for (const auto batch : exports_after_every_release)
         if (batch != UINT32_MAX) submission_order.push_back(batch);
     for (const auto queue : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
     {
@@ -1957,7 +1911,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         const auto &batch = batches[index];
         if (batch.pass != UINT32_MAX)
             pass_positions[batch.pass] = position;
-        // Completed or already queued waits add no new submission boundary.
         for (const auto queue : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
             if (queue != batch.queue && batch.imported.Required(queue) > std::max(
                     previously_completed.Required(queue),
@@ -1996,7 +1949,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         const auto index = submission_order[first];
         const auto &batch = batches[index];
         auto end = first + 1;
-        // Preserve Legacy decay and every existing wait/signal/provider boundary.
         if (barriers == BarrierMode::Enhanced && !standalone(index))
             while (end < submission_order.size())
             {
@@ -2026,8 +1978,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         }
         first = end;
     }
-    // No vectors or graph resource states change after this point until every
-    // recording task joins. Each recording range owns one allocator and command list.
     std::array<std::size_t, 3> recorder_counts{};
     for (const auto &range : recording_batches)
     {
@@ -2094,7 +2044,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 if (position != range.first)
                 {
                     if (cpu_timing) cpu_timing->cpu_record_begin_qpc = cpu_counter();
-                    // Preserve the initial command-list state each callback previously received.
                     if (batch.queue != QueueHint::Copy) commands->ClearState(nullptr);
                 }
                 const auto emit = [&](const PlannedBarrier &barrier) {
@@ -2105,7 +2054,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                         EmitUavBarrier(commands, enhanced, barriers, resource, batch.queue, barrier.before, barrier.after, &boundary_barriers);
                     else if (barrier.operation == BarrierOperation::Alias)
                     {
-                        // Activation must follow every earlier barrier on the shared memory.
                         boundary_barriers.Flush();
                         EmitAliasBarrier(commands, enhanced, barriers, resource, barrier.before,
                                          barrier.after, batch.queue);
@@ -2128,21 +2076,18 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                     if (queries && pass_has_queries)
                         commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query);
     #if defined(HS_DEVELOPMENT_TOOLS)
-                    // Copy lists are left unmarked because PIX may issue compute-only calls.
-                    if (batch.queue != QueueHint::Copy)
+                    if (AcceptsPixEvents(batch.queue))
                         PIXBeginEvent(commands, PIX_COLOR_DEFAULT, "%s", pass.Name().c_str());
     #endif
                     RenderPassContext context(commands, enhanced, barriers, &g, batch.queue);
                     record_results[index] = pass.Record(context);
     #if defined(HS_DEVELOPMENT_TOOLS)
-                    if (batch.queue != QueueHint::Copy) PIXEndEvent(commands);
+                    if (AcceptsPixEvents(batch.queue)) PIXEndEvent(commands);
     #endif
                     if (queries && pass_has_queries)
                         commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query + 1);
                 }
                 for (const auto &barrier : batch.after) emit(barrier);
-                // Epilogue barriers wait for the next pass's prologue unless
-                // something on this list must observe them first.
                 if (batch.external_finish != UINT32_MAX || batch.resolve_timestamps ||
                     position + 1 == range.end)
                     boundary_barriers.Flush();
@@ -2212,7 +2157,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         {
             for (std::size_t worker = 0; worker < recording_workers; ++worker)
             {
-                // Each accepted worker drains ranges; native lists and their submission boundaries stay unchanged.
                 if (!group.Submit([&](std::stop_token) {
                     for (auto index = next_recording.fetch_add(1, std::memory_order_relaxed);
                          index < recording_batches.size();
@@ -2225,14 +2169,11 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                 }
                 ++impl_->stats.record_jobs;
             }
-            // Dispatch recording workers before owner-only SDK recording can block dispatch.
             if (!dispatch_failure)
                 for (std::uint32_t index = 0; index < recording_batches.size(); ++index)
                     if (recording_batches[index].owner) record(index);
         }
         catch (...) { dispatch_failure = "RenderGraph recording task submission threw."; }
-        // join is mandatory even after a rejected/throwing submit. All lambda
-        // captures remain alive here, before any command list is submitted.
         Result joined = Result::Success();
         try { joined = group.Wait(); }
         catch (...) { joined = fail("RenderGraph recording task join threw."); }
@@ -2244,8 +2185,6 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     impl_->stats.cpu_record_us = measure_stage();
     for (const auto &result : record_results) if (!result) return result;
 
-    // Allocate completion/ownership storage before any submission. Callback
-    // failure must not leave retirement dependent on a later host allocation.
     const bool has_external_operations = std::ranges::any_of(batches, [&](const auto &batch) {
         return batch.pass != UINT32_MAX && g.passes[batch.pass].External();
     });
@@ -2258,6 +2197,12 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
     std::vector<std::size_t> operation_retention(has_external_operations ? batches.size() : 0, SIZE_MAX);
     impl_->external_retained.reserve(impl_->external_retained.size() +
         (has_external_imports ? g.resources.size() : 0) + (has_external_operations ? g.passes.size() : 0));
+    // Work may already be submitted when this runs, so it must not allocate.
+    const auto retain_in_reserved_slot = [&](Impl::ExternalRetention &&retention) noexcept {
+        assert(impl_->external_retained.size() < impl_->external_retained.capacity());
+        impl_->external_retained.push_back(std::move(retention));
+        return impl_->external_retained.size() - 1;
+    };
     for (std::size_t index = 0; index < batches.size(); ++index)
     {
         const auto &batch = batches[index];
@@ -2330,10 +2275,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         for (const auto resource : batch.external_imports)
         {
             if (import_retention[resource] == SIZE_MAX)
-            {
-                import_retention[resource] = impl_->external_retained.size();
-                impl_->external_retained.push_back(std::move(pending_imports[resource]));
-            }
+                import_retention[resource] = retain_in_reserved_slot(std::move(pending_imports[resource]));
             const auto &external = impl_->external_retained[import_retention[resource]].provider;
             if (!external.native_fence_owner) continue;
             const auto waited = state.queue->Wait(
@@ -2351,12 +2293,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             waits.Include(batches[producer].queue, signals[producer]);
         if (auto result = Join(waits, batch.queue); !result) return result;
         if (batch.pass != UINT32_MAX && g.passes[batch.pass].External())
-        {
-            // Prefix barriers already reference provider resources. Install
-            // durable ownership before submission, including a failed Signal.
-            operation_retention[index] = impl_->external_retained.size();
-            impl_->external_retained.push_back(std::move(pending_operations[index]));
-        }
+            operation_retention[index] = retain_in_reserved_slot(std::move(pending_operations[index]));
         lists.clear();
         for (auto position = first; position < end; ++position)
         {
@@ -2440,13 +2377,9 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             retained.bridged = true;
             if (!valid_provider) provider_result = fail("RenderGraph external callback returned an invalid owned fence completion.");
         }
-        // Commit only batches that were actually submitted and signaled. A
-        // later queue Wait failure preserves a usable partial completion and
-        // the exact resource state left by those successful batches.
         for (auto position = first; position < end; ++position)
         {
             const auto &submitted_batch = batches[submission_order[position]];
-            // Planning is complete; reuse its physical-state scratch for linear publication.
             for (const auto resource_index : submitted_batch.Resources())
                 states[resource_index].physical = g.resources[resource_index].current;
             for (const auto &barrier : submitted_batch.before)
@@ -2798,8 +2731,6 @@ void RenderGraphBuilder::Reset()
     }
     impl_->passes.clear();
     impl_->ordering_dependencies.clear();
-    // The last successful value-only plan survives frame construction. Ready
-    // guards prevent its use until this frame has validated and claimed storage.
     impl_->invalid_final = false;
 }
 
@@ -2997,9 +2928,6 @@ void RenderGraphBuilder::SetFinalAccess(ResourceVersion version, Access access)
 void *RenderGraphBuilder::Resolve(ResourceHandle handle) const noexcept
 {
     const auto *resource = impl_->Find(handle);
-    // Imports already have a native identity during graph construction. This
-    // lets native subgraphs validate caller handles before adding their passes;
-    // transient allocations become resolvable only after successful Prepare.
     if (!resource) return nullptr;
     switch (impl_->state)
     {
@@ -3049,7 +2977,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         return fail("RenderGraph transient pool has no allocator or device.");
     if (impl_->plan_device.Get() != pool.impl_->device.Get())
     {
-        // Detach declarations before destroying the plan that owns their storage.
         for (auto &resource : impl_->resources)
             if (resource.cached_name)
             {
@@ -3199,7 +3126,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
     std::sort(imported_identities.begin(), imported_identities.end());
     if (std::adjacent_find(imported_identities.begin(), imported_identities.end()) != imported_identities.end())
         return fail("RenderGraph imports one physical resource more than once; reuse its handle.");
-    // Nonempty, overflow-checked ranges need only their neighbor on each heap.
     std::sort(placed_imports.begin(), placed_imports.end(), [](const auto &a, const auto &b) {
         return a.heap == b.heap ? a.begin < b.begin : std::less<void *>{}(a.heap, b.heap);
     });
@@ -3369,14 +3295,12 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             }
         }
         capture_stage(captured_cpu.cpu_prepare_info_key_us);
-        // Only a topology miss builds compiler inputs and validates immutable uses.
         for (std::size_t index = 0; index < resource_infos.size(); ++index)
         {
             const auto &resource = impl_->resources[index];
             auto &info = resource_infos[index];
             info.name = resource.Name();
             if (resource.imported) continue;
-            // Allocation requirements derive from the device and retained descriptor contract.
             const auto desc = NativeDesc(resource.kind, resource.texture, resource.buffer);
             const auto allocation = pool.impl_->device->GetResourceAllocationInfo(0, 1, &desc);
             if (!allocation.SizeInBytes || allocation.SizeInBytes == UINT64_MAX || !allocation.Alignment)
@@ -3403,8 +3327,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         if (auto result = render_graph::PlanTransientAliases(resource_infos, pass_infos,
                                                               schedule, aliases); !result)
             return result;
-        // Publish only a fully validated compiler result. A failed candidate
-        // leaves the previous successful plan available for a later frame.
         const auto scratch_passes = std::max(impl_->passes.size(),
             impl_->previous_plans.back().topology.passes.size());
         if (impl_->reusable_pass_uses.size() < scratch_passes)
@@ -3414,7 +3336,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         compiled_topology.handle = impl_->next_plan_handle++;
         if (impl_->topology.valid)
         {
-            // Only the evicted value-only plan can release buffers still retained by cached plans.
             auto &retired = impl_->previous_plans.back().topology;
             for (std::size_t index = 0; index < retired.passes.size(); ++index)
             {
@@ -3436,7 +3357,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
     }
     if (reused) capture_stage(captured_cpu.cpu_prepare_info_key_us);
     capture_stage(captured_cpu.cpu_prepare_compile_us);
-    // Validation is complete before any allocation or command callback.
     auto &entries = pool.impl_->entries;
     std::size_t claimed_group_count{};
     impl_->claimed_backing_bytes = 0;
@@ -3497,18 +3417,14 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         found->claimed = true;
         impl_->claimed_backing_bytes += found->size;
         const auto pool_index = static_cast<std::size_t>(found - entries.begin());
-        // The prepared prefix already records every claim, including one whose frame later fails.
         impl_->resources[group.resources.front()].pool_index = pool_index;
         ++claimed_group_count;
         const bool alias_group = group.resources.size() > 1 &&
             impl_->alias_plan.resource_groups[group.resources.front()] != render_graph::AliasPlan::kExcluded;
-        // A previous export or partial submission can leave a view owned by a
-        // different queue in a non-COMMON state. The block is completed here;
-        // recreate those views so activation starts from a legal neutral state.
-        const bool neutral_views = !alias_group ||
+        const bool alias_views_all_common = !alias_group ||
             std::all_of(found->active_view_states.begin(), found->active_view_states.end(),
                         [](auto state) { return state == Access::Common; });
-        const bool reuse_views = neutral_views &&
+        const bool reuse_views = alias_views_all_common &&
             found->active_views.size() == member_resources.size() &&
             found->active_view_descs.size() == member_resources.size() &&
             found->active_view_states.size() == member_resources.size() &&
@@ -3661,4 +3577,4 @@ QueueHint RenderGraphBuilder::FinalQueue(ResourceHandle resource) const noexcept
     return logical ? logical->final_queue : QueueHint::Direct;
 }
 
-} // namespace hs
+}

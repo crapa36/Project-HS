@@ -1,8 +1,6 @@
 #ifndef HS_ENTITY_SURFACE_HLSLI
 #define HS_ENTITY_SURFACE_HLSLI
 
-// The selected authored 64-cubed noise product shares its existing resident
-// allocation. One suffix descriptor leaves the scene/root/sidecar ABI intact.
 Texture3D<float4> EntitySurfaceNoise : register(t0, space35);
 
 float4 HsEntitySurface(uint mesh, uint2 key, float3 world)

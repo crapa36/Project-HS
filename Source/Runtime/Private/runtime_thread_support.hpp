@@ -17,8 +17,6 @@
 namespace hs::runtime_detail
 {
 
-// Display-settings modal state. Main owns the transitions; Simulation reads it
-// to draw the modal and Main's click handler reads the drawn copy.
 enum class GraphicsUiPhase : std::uint8_t
 {
     Applied,
@@ -29,8 +27,6 @@ enum class GraphicsUiPhase : std::uint8_t
     ApplyFailed,
 };
 
-// Shared failure and stop signals for the Simulation and Render threads.
-// Every callback is safe to call from any runtime thread.
 struct RuntimeThreadControl
 {
     std::function<void(Result)> record_failure;
@@ -57,7 +53,6 @@ inline UiModel SettingsStatusText(std::string_view label, Float2 anchor,
     return model;
 }
 
-// Display-change confirmation modal buttons, shared by drawing and clicks.
 inline constexpr UiRect kDisplayKeepButton{650.0f, 600.0f, 260.0f, 64.0f};
 inline constexpr UiRect kDisplayCancelButton{1010.0f, 600.0f, 260.0f, 64.0f};
 
@@ -72,7 +67,6 @@ inline UiModel SettingsConfirmButton(std::string_view label, const UiRect &rect)
 }
 
 #ifdef HS_DEVELOPMENT_TOOLS
-// Best-effort diagnostic artifact; only development captures write files.
 inline void WriteText(const std::filesystem::path &path, std::string_view text)
 {
     std::ofstream stream(path, std::ios::trunc);
@@ -87,4 +81,4 @@ inline std::uint64_t ReadDiagnosticQpc() noexcept
 }
 #endif
 
-} // namespace hs::runtime_detail
+}

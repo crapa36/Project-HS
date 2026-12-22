@@ -218,9 +218,6 @@ Result DispatchVfxUpgradeEvents(const VfxProgramView &program,
                 binding->sequence.first, binding->sequence.count);
             if (std::find(sequence.begin(), sequence.end(), lookup->handle) == sequence.end())
             {
-                // Some upgrade areas apply a generic status in addition to
-                // their authored area recipe. That real status remains on its
-                // generic path and does not claim upgrade binding coverage.
                 auto generic = event;
                 generic.upgrade_stage = 0;
                 dispatched.push_back(generic);
@@ -249,9 +246,6 @@ Result DispatchVfxUpgradeEvents(const VfxProgramView &program,
             });
             if (supported_pair == activations.end())
             {
-                // The cooked catalog contains many upgrade bindings whose
-                // visual ingress is intentionally not implemented yet. Keep
-                // those events available to their existing presentation path.
                 dispatched.push_back(event);
                 continue;
             }

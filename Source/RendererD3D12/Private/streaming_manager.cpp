@@ -177,4 +177,4 @@ const StreamingPageSnapshot *StreamingManager::Find(StreamingRequestId request) 
     return found == pages_.end() ? nullptr : &found->second;
 }
 
-} // namespace hs
+}

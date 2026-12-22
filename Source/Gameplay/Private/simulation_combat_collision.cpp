@@ -131,7 +131,6 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
     {
         bleed = std::max<std::uint8_t>(bleed, 1);
     }
-    // Authored per-cast hit cap (PiercingShot 1, MultiShot 2); zero means unlimited.
     const auto authored_hit_limit = projectile.combat.skill < SkillKind::Count
         ? unsigned{rules.skills[static_cast<std::size_t>(projectile.combat.skill)].maximum_hits_per_target}
         : 0u;
@@ -461,7 +460,6 @@ bool GameSimulation::SimulationWorld::OnProjectileHit(ProjectileRow projectile,
                         Rotate(direction, split.angles_degrees[index]),
                         split.damage_multiplier, EffectOrigin::Derived,
                         projectile.combat.cast_id, 0, true, 2);
-                // Split children must not re-hit enemies the parent already struck.
                 child.combat.hit_ids = projectile.combat.hit_ids;
                 if (first_child_id == 0)
                 {
@@ -813,10 +811,6 @@ void GameSimulation::SimulationWorld::ExplodeProjectile(ProjectileRow projectile
                     fragment.motion.radius *= fragments.collision_radius_multiplier;
                     fragment.combat.pierce_remaining = static_cast<std::uint8_t>(fragments.pierce);
 
-                    // The shard visual is emitted only after the projectile has
-                    // been fully initialized.  Its owner is the actual child
-                    // projectile, so presentation can keep one stable identity
-                    // for the lifetime of this cosmetic activation.
                     DomainSignal signal;
                     signal.sequence = NextSimulationSequence(event_sequence);
                     signal.tick = tick;
@@ -918,7 +912,6 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
         std::uint32_t redirects{};
         for (;;)
         {
-            // Arena obstacles never stop attacks; projectiles fly over them.
             bool redirected{};
             if (projectile.combat.player_owned)
             {
@@ -948,13 +941,11 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
                     if (left.time != right.time) return left.time < right.time;
                     return left.id < right.id;
                 });
-                // Hit displacement is deferred over eight ticks; this segment's motion stays fixed.
                 for (const auto hit : hits)
                 {
                     auto enemy = actors.enemies[hit.enemy];
                     if (enemy.life.dead || AlreadyHit(projectile, enemy.id.value)) continue;
                     const auto actor_time = hit.time;
-                    // A return clears hit_ids, but its departure contact is not a new hit.
                     if (actor_time == 0.0f && enemy.id.value == redirect_target) continue;
                     if (actor_time <= 1.0f)
                     {
@@ -1001,7 +992,6 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
             if (projectile.combat.dead) break;
             if (redirected)
             {
-                // Stop at the last verified contact if zero-time redirects exhaust the bound.
                 if (++redirects >= 64 || remaining_seconds <= 0.0f) break;
                 segment_start = projectile.motion.position;
                 const auto step = Multiply(projectile.motion.velocity, remaining_seconds);
@@ -1579,4 +1569,4 @@ void GameSimulation::SimulationWorld::CollisionHitPhase()
     }
 }
 
-} // namespace hs
+}

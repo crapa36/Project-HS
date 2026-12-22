@@ -35,7 +35,7 @@ inline bool LocalShadowDynamicCasterChanged(const VirtualShadowCaster &c, bool c
 
 struct LocalShadowProfile
 {
-    std::uint64_t byte_budget{}; // Both depth banks, all frame buffers and native descriptor heaps.
+    std::uint64_t byte_budget{};
     std::uint32_t maximum_lights{}, face_resolution{}, max_casters{}, max_draw_groups{};
     std::uint32_t filter_samples{};
     std::uint32_t command_capacity{}, frame_slots{3};
@@ -43,25 +43,23 @@ struct LocalShadowProfile
 };
 struct alignas(16) LocalShadowMetadata
 {
-    DirectX::XMUINT4 counts{}; // Published record extent, selected count, tile count, enabled.
-    DirectX::XMFLOAT4 bank{}; // Width, height, columns, tile extent including guard.
-    DirectX::XMFLOAT4 options{}; // Inner resolution, guard, depth bias, normal bias metres.
-    DirectX::XMUINT4 frame{}; // Render ID lo/hi, overflow light count, unsupported light count.
+    DirectX::XMUINT4 counts{};
+    DirectX::XMFLOAT4 bank{};
+    DirectX::XMFLOAT4 options{};
+    DirectX::XMUINT4 frame{};
 };
 struct alignas(16) GpuLocalShadowRecord
 {
-    DirectX::XMUINT4 identity{}; // Full stable ID lo/hi, generation, LightType.
-    DirectX::XMUINT4 revision{}; // Full light revision lo/hi, reserved, face count.
+    DirectX::XMUINT4 identity{};
+    DirectX::XMUINT4 revision{};
     DirectX::XMFLOAT4 position_range{}, direction_cos_outer{}, parameters{};
-    // Absolute-world, untransposed DirectX row-vector matrices. HLSL uses row_major.
     std::array<DirectX::XMFLOAT4X4,kLocalShadowMaximumFaces> world_to_clip{};
-    std::array<DirectX::XMFLOAT4,kLocalShadowMaximumFaces> atlas_tiles{}; // Actual, possibly noncontiguous tile origin XY, inner resolution, guard.
-    DirectX::XMUINT4 state{}; // Published face mask, selected, reserved, reserved.
+    std::array<DirectX::XMFLOAT4,kLocalShadowMaximumFaces> atlas_tiles{};
+    DirectX::XMUINT4 state{};
 };
 static_assert(sizeof(LocalShadowMetadata)==HS_LOCAL_SHADOW_METADATA_BYTES);
 static_assert(offsetof(LocalShadowMetadata,counts)==HS_LOCAL_SHADOW_METADATA_COUNTS);
 static_assert(offsetof(LocalShadowMetadata,bank)==HS_LOCAL_SHADOW_METADATA_BANK);
-// t1 is a raw SRV with byte offsets decoded by local_shadow.hlsli.
 static_assert(sizeof(GpuLocalShadowRecord)==HS_LOCAL_SHADOW_RECORD_BYTES);
 static_assert(offsetof(GpuLocalShadowRecord,identity)==HS_LOCAL_SHADOW_RECORD_IDENTITY);
 static_assert(offsetof(GpuLocalShadowRecord,revision)==HS_LOCAL_SHADOW_RECORD_REVISION);
@@ -96,7 +94,6 @@ struct LocalShadowOutputs
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,kLocalShadowDescriptorCount> srvs{};
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,2> depth_views{};
     ID3D12Resource *indexed_arguments{}, *mesh_arguments{};
-    // Same pending graph/cache snapshot as records; valid until CompleteSubmission.
     std::span<const LocalShadowLightReference> light_records;
 };
 struct LocalShadowOpacityBinding
@@ -106,36 +103,34 @@ struct LocalShadowOpacityBinding
     std::uint32_t texture_id{}, first_mip{}, resident_mip{};
     bool operator==(const LocalShadowOpacityBinding &) const = default;
 };
+// The owner keeps the stable span alive; without one, or without a revision, nothing may be reused.
+struct StableCasterSnapshot
+{
+    std::shared_ptr<const void> owner;
+    StableCasterRevision revision{};
+    [[nodiscard]] bool Reusable() const noexcept { return owner && revision != StableCasterRevision::NotReusable; }
+    bool operator==(const StableCasterSnapshot &) const = default;
+};
 struct LocalShadowInputs
 {
     std::span<const LightView> lights;
     DirectX::XMFLOAT3 camera_position{};
     std::uint64_t rendered_frame_id{};
-    // Snapshot of actual shadow opacity bindings from the resident Generation.
     std::shared_ptr<const void> opacity_owner;
     std::vector<LocalShadowOpacityBinding> opacity_bindings;
     std::uint32_t frame_slot{};
     CompletionSet completed;
     bool reset_cache{};
-    // Same original leaf superset, geometry records, current SkinCache and common
-    // opacity bindings as VirtualShadow. Removed casters retain previous bounds.
     ShadowCasterRange casters;
-    // The owner retains the stable span; increment its nonzero revision for every
-    // change to the span, including advancing previous-caster history. Zero or
-    // an empty owner disables reuse.
-    std::shared_ptr<const void> stable_caster_owner;
-    std::uint64_t stable_caster_revision{};
-    std::uint32_t stable_draw_group_count{}; // Stable casters reference only this draw_groups prefix.
+    StableCasterSnapshot stable_caster_snapshot;
+    std::uint32_t stable_draw_group_count{};
     std::span<const VirtualShadowDrawGroup> draw_groups;
-    // A masked/unknown material may animate without changing caster revisions.
     std::vector<std::uint8_t> temporal_opacity_groups;
 };
 struct LocalShadowGraphInputs
 {
     std::span<const VirtualShadowNativeRead> native_reads;
-    std::vector<std::shared_ptr<const void>> owners; // Placed geometry/material backing, if not renderer-owned.
-    // Same 24B indexed / 16B mesh signatures and root6 DWORD0 as VirtualShadow.
-    // The local pass bit selects the projection; no new geometry allocation.
+    std::vector<std::shared_ptr<const void>> owners;
     std::function<Result(RenderPassContext &,const LocalShadowOutputs &,
         std::span<const VirtualShadowDrawBatch>)> draw;
     std::function<void(PassBuilder &)> declare_material_sampling;
@@ -143,8 +138,8 @@ struct LocalShadowGraphInputs
 struct LocalShadowLayout
 {
     std::uint64_t storage_generation{};
-    std::array<ResourceHandle,8> imports{}; // upload, five frame buffers, two banks
-    std::array<ResourceVersion,7> outputs{}; // five buffers, static and dynamic banks
+    std::array<ResourceHandle,8> imports{};
+    std::array<ResourceVersion,7> outputs{};
     std::uint32_t first_pass{};
     std::vector<VirtualShadowNativeRead> native_reads;
     bool initialized{}, material_sampling{};
@@ -167,12 +162,6 @@ class LocalShadowCandidate
     std::shared_ptr<LocalShadowStorage> storage_;
     friend class LocalShadowSystem;
 };
-// Passes220..223. Each selected Point owns six guarded faces, Spot one actual
-// cone projection, admitted from the same fixed physical tile pool.
-// Unknown/unpublished/overflow faces resolve to unshadowed
-// lighting; status reports that bounded fallback. Static depth is invalidated
-// by old AND new caster bounds/revisions; dynamic depth retains unchanged faces.
-// All output reads must be declared by opaque, transparent and world consumers.
 class LocalShadowSystem
 {
   public:
@@ -194,7 +183,6 @@ class LocalShadowSystem
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] LocalShadowStatus Status() const;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] bool MatchesLayout(const LocalShadowGraphInputs &,
         const LocalShadowFramePlan &,const LocalShadowLayout &) const noexcept;
@@ -204,4 +192,4 @@ class LocalShadowSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

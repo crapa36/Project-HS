@@ -47,4 +47,4 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
 hs::PresentationCatalog BuildPresentationCatalog(const ContentSources &sources, const hs::PresentationCamera &camera,
                                                  const ArenaLayoutPayload &layout);
 
-} // namespace hs::content
+}

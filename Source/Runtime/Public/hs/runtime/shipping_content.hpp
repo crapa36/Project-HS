@@ -19,8 +19,6 @@ struct ShippingRange
     std::array<std::byte,32> digest{};
 };
 enum class ShippingTable : std::size_t { Simulation, Presentation, Audio, Renderer, Count };
-// Emitted together with the immutable shipping image. The compiled header is
-// trusted; startup matches it before admitting the bounded binary table sections.
 struct ShippingImageInfo
 {
     std::array<std::byte, 64> header;
@@ -38,5 +36,5 @@ struct ShippingImageInfo
 // Failure leaves output attached to its previously opened file.
 [[nodiscard]] Result OpenImage(const std::filesystem::path &directory,
                                const ShippingImageInfo &expected, ShippedContentOwner &output);
-} // namespace shipping
-} // namespace hs
+}
+}

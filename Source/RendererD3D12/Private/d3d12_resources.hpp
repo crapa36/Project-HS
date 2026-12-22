@@ -98,7 +98,6 @@ struct AllocationResource
     }
 };
 
-// Per ordered dynamic instance, written by skin preparation and read until graph recording.
 struct DynamicSkinRows
 {
     std::vector<GpuSceneCanonicalInputs> canonical_inputs;
@@ -138,8 +137,6 @@ struct FrameContext
     std::vector<GpuSceneSerializedSlot> scene_serialization_scratch;
     std::vector<PersistentGpuSceneRange> scene_dirty_scratch;
     std::array<std::vector<PersistentGpuSceneRange>, kGpuSceneChannelCount> scene_channel_dirty_scratch;
-    // CPU-only per-view instance preparation. Reused only after this frame slot
-    // has been waited; these vectors do not escape the synchronous frame build.
     std::vector<GpuInstance> next_draw_instances_scratch;
     std::vector<GpuStaticDrawRef> dynamic_draw_refs_scratch;
     DynamicSkinRows dynamic_skin_scratch;
@@ -212,4 +209,4 @@ struct FrameContext
 #endif
 };
 
-} // namespace hs
+}

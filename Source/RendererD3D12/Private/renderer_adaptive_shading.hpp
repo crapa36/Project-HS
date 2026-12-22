@@ -9,9 +9,6 @@ namespace hs
 {
 struct AllocationResource;
 inline constexpr std::uint32_t kAdaptiveComputeTileSize=8;
-// Only an explicitly admitted opaque material may coarsen. Unknown IDs and
-// masked/thin/advanced/high-frequency domains stay full rate; flags are derived
-// from actual selected material bindings/layouts, never from a fallback closure.
 struct AdaptiveShadingMaterialPolicy{std::uint32_t material_id{},eligible{};};
 static_assert(sizeof(AdaptiveShadingMaterialPolicy)==8);
 struct AdaptiveShadingProfile
@@ -21,7 +18,6 @@ struct AdaptiveShadingProfile
     std::uint32_t frame_slots{3},maximum_materials{256};
     std::uint64_t byte_budget{32ull*1024*1024};
 };
-// Shared with the shader: constants, descriptor slots and policy offset.
 #define HS_AD_NATIVE
 #include "../../../Content/Shaders/adaptive_shading_abi.hlsli"
 #undef HS_AD_NATIVE
@@ -30,9 +26,9 @@ struct AdaptiveShadingInputs
     AmbientOcclusionGuide depth,normal,base,material,metadata,motion;
     ViewExtent render_active;
     DirectX::XMFLOAT4 depth_parameters{};
-    std::span<const AdaptiveShadingMaterialPolicy> material_policy; // Admitted by BuildAdaptiveMaterialPolicies.
+    std::span<const AdaptiveShadingMaterialPolicy> material_policy;
     std::uint32_t frame_slot{};
-    bool force_full_rate{}; // Camera cut/session discontinuity; no previous-history inference.
+    bool force_full_rate{};
     CompletionSet completed;
     std::vector<std::shared_ptr<const void>> owners;
 };
@@ -66,8 +62,6 @@ class AdaptiveShadingCandidate
     [[nodiscard]] AdaptiveShadingStatus Status()const{return status_;}
   private:std::shared_ptr<AdaptiveShadingStorage> storage_;AdaptiveShadingStatus status_;bool prepared_{};friend class AdaptiveShadingSystem;
 };
-// Bracket exactly the selected deferred pixel draw. Destruction restores1x1
-// and unbinds the image even if the draw callback exits with a failure.
 class AdaptiveShadingRasterScope
 {
   public:AdaptiveShadingRasterScope();~AdaptiveShadingRasterScope();
@@ -100,4 +94,4 @@ class AdaptiveShadingSystem
         AdaptiveShadingOutputs &,AdaptiveShadingLayout *,const AdaptiveShadingLayout *);
     struct Impl;std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

@@ -25,7 +25,6 @@ Result NativeFailure(const char *operation, HRESULT hr)
 {
     return Failure(std::string(operation) + " (HRESULT " + std::to_string(hr) + ").");
 }
-// Local VRAM pressure keeps 10% budget headroom over observed usage plus native growth.
 struct LocalPressure
 {
     std::uint64_t limit{}, usage{};
@@ -75,7 +74,7 @@ struct TileMapping
 struct MipBacking
 {
     std::uint32_t mip{};
-    AllocationResource memory; // allocation owns a heap range; resource is absent.
+    AllocationResource memory;
     ResidencyTicket ticket;
     std::vector<TileMapping> mappings;
 
@@ -156,8 +155,6 @@ struct TextureOwner
     bool software_transaction{};
     bool budget_coarsened{};
     CompletionSet last_use, publication;
-    // Mutable state of the pinned fallback allocation. The registration value
-    // remains the immutable state produced by its upload publication.
     Access fallback_access{Access::Undefined};
     Access active_access{Access::Undefined};
     QueueHint active_queue{QueueHint::Direct};
@@ -167,6 +164,11 @@ struct TextureOwner
     [[nodiscard]] bool IsStreamed() const noexcept
     {
         return reserved_published || software.resource.Get() != nullptr;
+    }
+    // A pending shrink may unmap finer tiles before it completes, so new frames already sample its target.
+    [[nodiscard]] std::uint32_t SafeResidentMip() const noexcept
+    {
+        return reserved_published && pending ? std::max(resident_mip, pending->target_mip) : resident_mip;
     }
 };
 static_assert(std::is_nothrow_move_constructible_v<TextureOwner>);
@@ -252,7 +254,6 @@ bool BuildSoftwareUploadWindowPlan(ID3D12Device *device, const TextureOwner &tex
     native_plan = std::move(planned_native);
     return true;
 }
-// Call only with no pending copy, or after its completion has been observed.
 void ReleaseSoftwareUploadWindow(TextureOwner &texture, ResidencyManager &residency) noexcept
 {
     if (texture.pending && texture.pending->software_upload_window)
@@ -270,8 +271,6 @@ bool MetadataReservationBytes(const TextureOwner &texture, std::uint64_t &bytes)
     const auto count = texture.registration.descriptor.subresources.empty()
         ? static_cast<std::uint64_t>(texture.registration.description.array_size) * texture.registration.description.mip_count
         : static_cast<std::uint64_t>(texture.registration.descriptor.subresources.size());
-    // Admission covers the view and peak upload-layout arrays; retained layouts
-    // stay reserved until GPU completion, after the payload/view can be freed.
     constexpr auto per_subresource = sizeof(render_data::TextureSubresourceView) +
         sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + 3 * sizeof(UINT) + sizeof(UINT64);
     if (count > (UINT64_MAX - sizeof(render_data::TexturePackageView)) / per_subresource)
@@ -306,7 +305,7 @@ HostTargetFit TextureTargetFitsHost(TextureOwner &texture, std::uint32_t target,
     return target >= texture.minimum_host_target_mip && target <= texture.tail_mip
         ? HostTargetFit::Fits : HostTargetFit::NoFit;
 }
-} // namespace
+}
 struct RendererTextureStreaming::Impl
 {
     ComPtr<ID3D12Device> device;
@@ -648,7 +647,6 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
         contract.resource_identity = resource_identity.Get();
         contract.device_identity = device_identity.Get();
         contract.description = texture.reserved->GetDesc();
-        // Every mapped mip owns a distinct D3D12MA allocation until unmapping completes.
         contract.backing = NativeBackingKind::OwnedReservedTiles;
         contract.generation = texture.revision;
         UINT total_tiles{}, count = texture.registration.description.array_size * texture.registration.description.mip_count;
@@ -658,7 +656,6 @@ Result RendererTextureStreaming::RegisterBatch(std::span<TextureStreamRegistrati
         if (!total_tiles || count != texture.tilings.size()) return Failure("Native selected texture tiling is incomplete.");
         if (!texture.packed.NumStandardMips)
         {
-            // A wholly packed chain cannot release tiles when requesting coarser mips.
             texture.reserved_contract = {};
             texture.reserved.Reset();
             texture.tilings.clear();
@@ -725,7 +722,6 @@ void RendererTextureStreaming::Demand(TextureStreamId id, std::uint32_t mip, std
     impl_->settled_preferred = false;
     if (!texture.demand_valid || texture.demand_frame != frame)
     {
-        // Recurring fine samples must survive the native camera jitter cycle.
         const bool keep_mip = texture.demand_valid && frame >= texture.observed_mip_frame &&
             frame - texture.observed_mip_frame < std::max({impl_->frame_count, kNativeJitterPhaseCount, kTextureFeedbackPixelPhaseCount});
         if (!keep_mip) texture.observed_mip = texture.tail_mip;
@@ -891,8 +887,6 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
     std::uint64_t backing_bytes{};
     if (batch->reserved)
     {
-        // Published tile backing covers the entire suffix starting at resident_mip.
-        // Before first publication the packed tail needs a single mapping per slice.
         const auto end = texture.reserved_published ? texture.resident_mip :
             (texture.packed.NumPackedMips ? texture.packed.NumStandardMips + 1u : package.description.mip_count);
         for (UINT mip = target; mip < end; ++mip)
@@ -917,9 +911,6 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         if (!backing_bytes)
             return Failure("Selected software texture candidate has no precomputed native mip cost.");
     }
-    // A reserved batch with no new mappings only changes tile mappings. Its
-    // requested mips already contain the package data, so keep the mapping
-    // batch independent of GPU upload admission.
     const bool upload_needed = !batch->reserved || !batch->maps.empty();
     const bool use_software_upload_window = !batch->reserved && texture.software_transaction &&
         texture.software_candidate.resource && texture.software_candidate_ticket &&
@@ -1008,14 +999,13 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         backing_bytes == UINT64_MAX || (use_software_upload_window &&
             upload_bytes > texture.software_upload_window_width))
         return Failure("Texture native backing/upload allocation size overflow.");
-    // Window chunks reuse the existing allocation; only the copy width changes.
     const auto upload_peak = upload_needed && !use_software_upload_window ? upload_info.SizeInBytes : 0u;
     if (!use_software_upload_window) SampleAllocatorStats(residency);
     ScopedGpuAdmission admission(residency,
         use_software_upload_window ? 0u : backing_bytes,
         use_software_upload_window ? 0u : upload_peak);
     if (!use_software_upload_window && (backing_bytes || upload_peak) && !admission)
-        return Result::Success(); // Keep non-window requests until both budgets admit their native peak.
+        return Result::Success();
     const bool candidate_created_here = !batch->reserved && !texture.software_candidate.resource;
     const auto rollback = [&] {
         for (auto &mapping : batch->maps) if (mapping.ticket) static_cast<void>(residency.ReleaseNow(mapping.ticket));
@@ -1095,10 +1085,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         }
         batch->footprints = std::move(footprints);
         batch->destinations = std::move(destinations);
-        // Publication cannot allocate: reserve both vectors before queue work.
         texture.backing.reserve(texture.backing.size() + batch->maps.size());
-        // Several textures may publish together. Every such retirement must
-        // already have capacity before any GPU command can start.
         retired.reserve(retired.size() + textures.size());
         const bool began = mapping_only_shrink
             ? streaming.BeginResidentTransfer(texture.request, texture.registration.generation)
@@ -1224,7 +1211,6 @@ Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture
         batch->copy_source_mips = source_description.MipLevels;
         batch->copy_destination_mips = destination_description.MipLevels;
 
-        // Reserve publication retirement before the copy can be submitted.
         retired.reserve(retired.size() + textures.size());
         if (!streaming.BeginResidentTransfer(texture.request, texture.registration.generation))
         {
@@ -1247,8 +1233,6 @@ Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture
 Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &completed,
     RendererAssetIo &io, StreamingManager &streaming, ResidencyManager &residency)
 {
-    // A completed optional working set needs no per-owner planning until a
-    // real budget threshold, host-fit, registration, quality or demand change.
     if (impl_->settled_preferred)
     {
         const auto pressure = residency.GpuPressureFacts();
@@ -1286,8 +1270,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
     {
         const auto batch = texture.pending;
         if (!batch || !batch->submitted || !batch->completion.IsSatisfiedBy(completed)) continue;
-        // A retained graph callback may still own the batch after its GPU work.
-        // Free the CPU layouts before releasing their host reservation.
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>{}.swap(batch->footprints);
         std::vector<UINT>{}.swap(batch->destinations);
         if (!streaming.TryPublish(batch->request, texture.registration.generation, completed))
@@ -1299,8 +1281,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 request->content_generation == texture.registration.generation)
                 return Failure("Completed selected texture upload could not publish from its current request state.");
             if (batch->reserved) return Failure("Completed selected texture upload was cancelled before publication.");
-            // The copy is complete, so a stale unpublished software candidate
-            // can now be discarded without releasing a live GPU lease.
             if (!batch->reserved && texture.software_candidate_ticket)
             {
                 batch->resource.Reset();
@@ -1337,13 +1317,11 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             {
                 texture.active_access = Access::Common;
                 texture.active_queue = QueueHint::Copy;
-                texture.last_use = {}; // Earlier readers belong to the still-pinned fallback allocation.
+                texture.last_use = {};
             }
         }
         else if (texture.software_transaction && !batch->software_final_chunk)
         {
-            // A completed chunk is privately resident in the candidate. Retire
-            // its request, retain the candidate, and continue the same fixed target.
             if (!streaming.Retire(batch->request, batch->completion))
                 return Failure("Completed software texture chunk could not retire its request.");
             texture.software_candidate = std::move(batch->candidate_owner);
@@ -1386,8 +1364,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         static_cast<void>(streaming.Retire(batch->request, batch->completion));
         texture.pending.reset(); texture.request = {};
     }
-    // Apply quality before the budget planner. With no feedback/view demand the
-    // real coarse tail remains resident, including on software adapters.
     const auto host_budget_snapshot = residency.HostAdmissionFacts().budget;
     const auto pressure = residency.GpuPressureFacts();
     const auto &observed = pressure.budget;
@@ -1406,9 +1382,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         };
         const bool demanded = texture.demand_valid && recent(texture.demand_frame);
         if (!demanded) texture.priority = texture.preferred ? 1u : 0u;
-        // Finer resident mips stay cached past a coarser or missing demand until
-        // the budget planner needs their memory, so demand oscillation never
-        // repeats the same read and upload.
         const bool cached = (texture.reserved_published || texture.software.resource) &&
             (texture.preferred || recent(texture.publication_frame));
         texture.wanted_mip = std::min(texture.tail_mip,
@@ -1443,13 +1416,10 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         const auto allowance = usage < limit
             ? physical > UINT64_MAX - (limit - usage) ? UINT64_MAX : physical + (limit - usage)
             : physical > usage - limit ? physical - (usage - limit) : 0u;
-        // A configured cap and observed global pressure both constrain detail.
-        // Required tails keep their authored fallback even when pressure leaves
-        // no discretionary allowance for new backing.
         budget = budget ? std::min(budget, allowance) : allowance;
         budget = std::max(budget, impl_->minimum_budget_bytes);
     }
-    else if (!budget) budget = UINT64_MAX; // The same unreported-budget contract as ResidencyManager.
+    else if (!budget) budget = UINT64_MAX;
     if (planned > budget)
     {
         auto &candidates = impl_->budget_candidates;
@@ -1461,7 +1431,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                 candidates.emplace_back(texture.priority, index);
         }
         std::ranges::sort(candidates);
-        // Cached mips go before any wanted detail.
         for (const bool cached_only : {true, false})
             for (const auto &candidate : candidates)
             {
@@ -1496,9 +1465,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         texture.transaction_target_mip = 0;
         texture.prepared_package = {}; texture.bytes.Reset();
     };
-    // Resolve no-payload shrink/fallback transitions globally before admitting
-    // any new texture payload reads in this pump. Pace reserved shrink dispatches
-    // so WDDM focus-transition budget shifts spread across frames without hitching.
     std::uint32_t prepared_shrinks{};
     const std::uint32_t max_shrinks_per_pump = global_pressure ? 8u : 4u;
     for (auto &texture : impl_->textures)
@@ -1506,10 +1472,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         if (texture.registration.pinned || texture.pending) continue;
         const bool fallback_target = texture.desired_mip == texture.registration.fallback_first_mip;
         const bool coarsening = texture.desired_mip > texture.resident_mip;
-        // A requested-but-not-submitted GPU copy borrows the published source.
-        // If the existing fallback/pressure policy drops that source, cancel
-        // this copy request first so the normal payload path can rebuild from
-        // the fallback instead of using a stale source plan.
         if (coarsening && (fallback_target || global_pressure) &&
             IsSoftwareCopyCoarsening(texture))
             abandon_software_transaction(texture);
@@ -1557,14 +1519,10 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             ++prepared_shrinks;
         }
     }
-    // Pace reads and upload preparation by one quantum per pump. One 4K BC7 mip
-    // fits it; a larger indivisible transfer may always go first.
     constexpr std::uint64_t transfer_quantum = 16ull * 1024 * 1024;
     constexpr std::uint32_t kMaxReservedUploadsPerPump = 6u;
     std::uint64_t prepared_upload_bytes{};
     std::uint32_t prepared_reserved_uploads{};
-    // Advance every already-admitted request and retry retained Prepared owners
-    // before allowing any new payload I/O to consume host budget.
     for (auto &texture : impl_->textures)
     {
         if (texture.registration.pinned || texture.pending || !texture.request) continue;
@@ -1675,7 +1633,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
         if (texture.request_reserved) ++prepared_reserved_uploads;
         if (auto result = impl_->Prepare(texture, texture.request_target_mip, residency, streaming); !result) return result;
     }
-    // Pace optional reads at ingress, before host allocation and later copy preparation.
     std::uint64_t remaining_read_bytes = transfer_quantum;
     auto owner_index = impl_->next_read_owner;
     for (std::size_t visited = 0; visited < impl_->textures.size(); ++visited)
@@ -1687,8 +1644,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             TextureSoftwareTransactionSuperseded(texture.transaction_target_mip, texture.desired_mip,
                 global_pressure || texture.budget_coarsened))
         {
-            // Pressure can obsolete a candidate, but expiring demand must not
-            // repeatedly cancel a multi-chunk transaction before it publishes.
             abandon_software_transaction(texture);
             continue;
         }
@@ -1778,7 +1733,6 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     return Failure("Selected texture prepared metadata size overflow.");
                 if (!texture.decode_ticket) texture.metadata_ticket_committed = false;
             }
-            // Each transaction owns a fixed target and only its authenticated subresource ranges.
         }
         const auto *page = streaming.Find(texture.request);
         if (!page) return Failure("Selected texture request ledger disappeared.");
@@ -1835,10 +1789,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
                     if (TextureReadChunkEnd(texture.transaction_subresources,
                             texture.registration.descriptor.subresources, texture.transaction_next,
                             intrinsic_payload_budget) != texture.transaction_next)
-                        continue; // Other admitted owners currently hold the remaining host capacity.
-                    // The intrinsic ceiling changed after the per-pump target
-                    // selection. Drop this unpublished candidate; next Pump
-                    // will clamp the demand using the new cached threshold.
+                        continue;
                     abandon_software_transaction(texture);
                     continue;
                 }
@@ -1956,13 +1907,8 @@ TextureStreamView RendererTextureStreaming::View(TextureStreamId id) const noexc
     const auto &texture = impl_->textures[id.value - 1];
     auto *resource = texture.reserved_published ? texture.reserved.Get()
         : texture.software.resource ? texture.software.resource.Get() : texture.registration.fallback.Get();
-    auto resident_mip = texture.resident_mip;
-    // New frames clamp before a shrink batch can unmap fine backing. Its graph
-    // import waits all older readers; growth publishes only after completion.
-    if (texture.reserved_published && texture.pending)
-        resident_mip = std::max(resident_mip, texture.pending->target_mip);
     auto completion = texture.last_use; completion.Merge(texture.publication);
-    return {resource, texture.registration.description, texture.first_mip, resident_mip,
+    return {resource, texture.registration.description, texture.first_mip, texture.SafeResidentMip(),
         texture.revision, completion, texture.active_access, texture.reserved_published,
         texture.registration.opacity_sampling, texture.registration.mip_feedback, texture.active_queue};
 }
@@ -2180,7 +2126,6 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
                 const auto &batch = upload.batch;
                 if (batch->software_copy)
                 {
-                    // Both complete array chains and the subresource span were admitted by Prepare.
                     for (UINT slice = 0; slice < batch->copy_array_size; ++slice)
                         for (UINT mip = 0; mip < batch->copy_destination_mips; ++mip)
                         {
@@ -2237,9 +2182,6 @@ void RendererTextureStreaming::MarkUse(TextureStreamId id, const CompletionSet &
 {
     if (!id || id.value > impl_->textures.size()) return;
     auto &texture = impl_->textures[id.value - 1]; texture.last_use.Merge(completion);
-    // A hardware reserved resource or software replacement owns the active
-    // view once published. Until then, sampling uses the registered fallback
-    // allocation and advances its mutable state as well.
     if (!texture.IsStreamed()) texture.fallback_access = Access::AllShaderRead;
     texture.active_access = Access::AllShaderRead;
     texture.active_queue = QueueHint::Direct;
@@ -2282,4 +2224,4 @@ std::uint64_t RendererTextureStreaming::Impl::PhysicalBytes(bool include_uploads
     for (const auto &entry : retired) if (entry.texture.allocation) bytes += entry.texture.allocation->GetSize();
     return bytes;
 }
-} // namespace hs
+}

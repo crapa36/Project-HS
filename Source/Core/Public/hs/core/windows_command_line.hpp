@@ -41,4 +41,4 @@ QuoteWindowsCommandLineArgument(std::wstring_view value)
     return quoted;
 }
 
-} // namespace hs
+}

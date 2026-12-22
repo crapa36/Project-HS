@@ -6,9 +6,6 @@
 namespace hs
 {
 
-// RendererOptions is deliberately private. Runtime and Core carry the full
-// GraphicsSettings snapshot; this is the renderer's native projection used by
-// the existing prepare/commit transaction.
 struct RendererOptions
 {
     float screen_overlay_intensity{1.0f};
@@ -60,9 +57,6 @@ struct RendererOptions
     const GraphicsSettings &, const RendererConfig &legacy_defaults,
     const render_data::QualityProfiles &);
 
-// Apply the private native projection to the legacy renderer configuration
-// before device/pipeline preparation. This keeps startup and the existing
-// render-thread ApplyOptions transaction on the same field mapping.
 void ApplyProjectedRendererOptions(RendererConfig &, const RendererOptions &);
 
-} // namespace hs
+}

@@ -9,8 +9,6 @@
 
 namespace hs::runtime_detail
 {
-// Capture is supplied by the actual presentation mesh projection. A position
-// match or a default RenderMesh is never a substitute for this instance.
 struct VfxEntitySurfaceEventCapture
 {
     const VfxEventInput &input;
@@ -27,9 +25,6 @@ struct VfxEntitySurfacePersistentCapture
     Tick owner_started_tick{}, owner_until_tick{};
 };
 
-// Converts only the two fixed boss transitions and the live phase-transition
-// emissive edge. The image must be prepared and immutable.
-// Caller owns event retention and snapshot/capture provenance.
 void AppendVfxTypedEntitySurfaceCommands(
     const VfxImage &image,
     std::span<const VfxEntitySurfaceEventCapture> events,
@@ -37,4 +32,4 @@ void AppendVfxTypedEntitySurfaceCommands(
     double current_tick,
     double death_current_tick,
     std::vector<VfxEntitySurfaceCommand> &result);
-} // namespace hs::runtime_detail
+}

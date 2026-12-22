@@ -11,8 +11,6 @@
 namespace hs::runtime_detail
 {
 
-// Birth-time compatibility layers that the typed builder actually accepted.
-// These facts filter matching legacy emitters before DrawCommand construction.
 struct VfxGroundBirthSuppressionFacts
 {
     Sequence sequence{};
@@ -28,11 +26,9 @@ struct VfxGroundEventAdmission
     bool replace_context_owner{};
 };
 
-// Applies the event/profile eligibility used before Ground profile retention.
 [[nodiscard]] VfxGroundEventAdmission ClassifyVfxTypedEventGroundAdmission(
     const VfxImage &image, const VfxEventInput &input) noexcept;
 
-// Builders require an immutable prepared and admitted image; live events and owners remain mutable.
 void AppendVfxTypedGroundCommands(const VfxImage &image,
     std::span<const VfxPersistentInput> inputs, Tick current_tick,
     std::vector<VfxGroundSpawnInput> &result, std::vector<float> &frame_gap_angles);
@@ -43,4 +39,4 @@ void AppendVfxTypedEventGroundBirthSuppression(
     const VfxImage &image, VfxEventView inputs,
     std::vector<VfxGroundBirthSuppressionFacts> &result);
 
-} // namespace hs::runtime_detail
+}

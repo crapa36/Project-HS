@@ -681,7 +681,7 @@ void Produce(const ShaderFamily &family, const fs::path &source_root,
     }
 }
 
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

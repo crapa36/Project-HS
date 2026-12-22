@@ -1,8 +1,6 @@
 #ifndef HS_AMBIENT_OCCLUSION_PROGRAMS_HLSLI
 #define HS_AMBIENT_OCCLUSION_PROGRAMS_HLSLI
 
-// Versioned products prevent pairing the old matrix constant layout with native coefficients.
-// Order matches the native pipeline roles; Main and Adaptive are separate cook families.
 #define HS_AO_PROGRAMS(X) \
  X(Horizon,Main,"gtao_horizon_v3_cs.dxil",L"GTAOHorizonCS",L"cs_6_0") \
  X(Temporal,Main,"gtao_temporal_v3_cs.dxil",L"GTAOTemporalCS",L"cs_6_0") \

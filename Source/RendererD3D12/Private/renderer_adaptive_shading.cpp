@@ -128,8 +128,6 @@ Result AdaptiveShadingSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *a
         "Tier1 mixed-material fullscreen DeferredLight stays1x1.":"Native Tier2 VRS image/compute prerequisites unavailable.";
     if(raster)
     {
-        // Admit the actual command-list ABI before creating an optional pool.
-        // This probe records/submits no GPU work and is absent when requestedOff.
         ComPtr<ID3D12CommandAllocator> commands;ComPtr<ID3D12GraphicsCommandList5> list;
         const auto allocator_result=device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&commands));
         const auto list_result=SUCCEEDED(allocator_result)?device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -337,4 +335,4 @@ Result AdaptiveShadingSystem::ResetAfterCompletion(const CompletionSet &complete
         return Failure(ErrorCode::InvalidState,"Adaptive reset requires all native image readers completed.");
     impl_->storage.reset();impl_->status={};return Result::Success();
 }
-} // namespace hs
+}

@@ -85,4 +85,4 @@ class Result
     std::source_location location_;
 };
 
-} // namespace hs
+}

@@ -28,7 +28,6 @@ class MainAudioSession
 
     void Drain(BoundedSpscQueue<QueuedAudioEvent, 1024> &simulation)
     {
-        // Select the latest session boundary, then consume its packets in producer order.
         std::size_t count{};
         auto newest = session_id_;
         bool saw_boundary = initialized_;
@@ -58,7 +57,6 @@ class MainAudioSession
         if (failure_ != MainAudioFailure::None) return;
         if (audio_.FailedNativeOperation() != AudioNativeOperation::None)
         { Fail(MainAudioFailure::Native, {}, "native_update"); return; }
-        // Both independent owner intents must retain their PCM before reclaim/eviction.
         const auto music_ready = pending_music_ ? audio_.RequestCue(pending_music_->asset) : AudioCueReadiness::Ready;
         const auto ambience_ready = pending_ambience_ ? audio_.RequestCue(pending_ambience_->asset) : AudioCueReadiness::Ready;
         audio_.UpdateListener(listener_);
@@ -69,8 +67,6 @@ class MainAudioSession
             const auto previous_music = active_music_;
             const bool must_stop_before_play = pending_music_restart_ ||
                 (previous_music.value && previous_music.value == pending_music_->asset.value);
-            // For a different cue, admission is the commit point: a Limited result
-            // leaves the current track and its owner intent intact for the next Update.
             if (must_stop_before_play && previous_music.value)
             { audio_.Stop(previous_music); active_music_ = {}; }
             const auto result = audio_.Play(*pending_music_);
@@ -129,10 +125,9 @@ class MainAudioSession
                 audio_.Stop(pending_music_->asset); pending_music_.reset();
                 pending_music_restart_ = false;
             }
-            CancelAmbience(); // Close old-session active/pending SFX ownership before its first new sound.
+            CancelAmbience();
             audio_.BeginSession(facts.session_id);
             session_id_ = facts.session_id; initialized_ = true;
-            // The new boundary precedes the first sound, never resets its clock afterwards.
             phase_ = SessionPhase::MainMenu;
         }
         tick_ = facts.tick; listener_ = facts.listener_position;
@@ -154,10 +149,7 @@ class MainAudioSession
         }
         if (phase_ == SessionPhase::Playing && !active_ambience_.value && !pending_ambience_)
         {
-            // arena is deliberately nonpreloaded SFX with two complete variants.
-            // Retain this one original event/sequence while its bytes prepare.
             pending_ambience_ = Event("audio.ambience.arena");
-            // Ready resident reuse preserves its original position before phase UI sounds.
             StartPreparedAmbience(audio_.RequestCue(pending_ambience_->asset));
         }
         else if (phase_ != SessionPhase::Playing) CancelAmbience();

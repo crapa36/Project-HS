@@ -10,7 +10,6 @@
 
 namespace hs
 {
-// Fixed catalog-authored material and mesh selection for an owned projectile mesh.
 struct VfxMeshRecipe
 {
     std::uint32_t effect_handle{}, source_index{}, output_index{}, source_stable_id{};

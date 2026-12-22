@@ -5,18 +5,13 @@
 #define HS_SSS_JOIN_INNER(a,b) a##b
 #define HS_SSS_JOIN(a,b) HS_SSS_JOIN_INNER(a,b)
 
-// The native and shader names share one field order. The last argument is an
-// array extent (or empty). Camera-relative reconstruction uses the row-vector
-// HLSL convention; bases select the surface producer's immutable material table.
 #define HS_SSS_FIELDS(X) \
  X(Matrix,inverse_view_projection,SssInverseViewProjection,) \
  X(Float4,render_size,SssRenderSize,) \
  X(Uint4,material_parameter_bases,SssMaterialParameterBases,[4]) \
  X(Uint4,character_material_parameter_bases,SssCharacterMaterialParameterBases,[2]) \
- X(Uint4,quality_options,SssQualityOptions,) /* x: maximum half-kernel samples. */
+ X(Uint4,quality_options,SssQualityOptions,)
 
-// Binding entries also specify the native resource and view format. These
-// expressions are used only by the native descriptor writer.
 #define HS_SSS_SRVS(X) \
  X(Depth,0,float,SssDepth,inputs.depth.resource,DXGI_FORMAT_R32_FLOAT) \
  X(Normal,1,float2,SssNormal,inputs.normal.resource,DXGI_FORMAT_R16G16_SNORM) \
@@ -28,8 +23,6 @@
  X(HorizontalOutput,0,float4,SssHorizontalOutput,storage->horizontal.resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(CorrectedOutput,1,float4,SssCorrectedOutput,storage->corrected.resource.Get(),DXGI_FORMAT_R16G16B16A16_FLOAT)
 
-// Graph versions correspond to the resource selected by each binding role.
-// MaterialParameters is the root SRV declared by material_parameters.hlsli.
 #define HS_SSS_GRAPH_Depth inputs.depth.version
 #define HS_SSS_GRAPH_Normal inputs.normal.version
 #define HS_SSS_GRAPH_Metadata inputs.metadata.version
@@ -39,7 +32,6 @@
 #define HS_SSS_GRAPH_Horizontal horizontal
 #define HS_SSS_GRAPH_HorizontalOutput horizontal
 #define HS_SSS_GRAPH_CorrectedOutput corrected
-// Imported guide versions retained by the layout, in layout order.
 #define HS_SSS_LAYOUT_GUIDES(R) R(Depth) R(Normal) R(Metadata) R(MaterialParameters) R(OriginalDiffuse) R(Hdr)
 #define HS_SSS_GUIDES(R) R(Depth) R(Normal) R(Metadata) R(MaterialParameters) R(OriginalDiffuse)
 #define HS_SSS_HORIZONTAL_WRITES(W) W(HorizontalOutput)

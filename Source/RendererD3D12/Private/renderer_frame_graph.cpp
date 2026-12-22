@@ -15,7 +15,7 @@ std::uint64_t HashImportName(std::string_view name) noexcept
     for (const unsigned char c : name) hash = (hash ^ c) * 1099511628211ull;
     return hash;
 }
-} // namespace
+}
 
 std::uint64_t ResourceWidth(const AllocationResource &owner) noexcept
 {
@@ -74,13 +74,10 @@ Result BuildFinalGraph(RenderGraphBuilder &graph, ResourceVersion back_buffer,
             graph.AddOrderingDependency(37, id);
         }
         graph.AddOrderingDependency(37, 38);
-        // This joins output ancestors through the back-buffer Present read;
-        // unrelated Copy work is deliberately not an end dependency.
         if (presentation) graph.AddOrderingDependency(904, 38);
     }
     else if (output_ready)
     {
-        // Tagging reads only guide producers; unrelated streaming/readback stays separate.
         if (presentation) graph.AddOrderingDependency(904, 38);
     }
     return Result::Success();
@@ -129,7 +126,6 @@ Result CollectTimestampPasses(const RenderGraphBuilder &graph, const RenderGraph
         if (endpoints_only)
         {
             if (pass_id != 37 && pass_id != 38) continue;
-            // The graph orders the begin pass before the end pass.
             const auto pair = passes.size();
             if (pair >= 2 || pass_id != 37u + pair)
                 return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
@@ -229,4 +225,4 @@ void DeclareGeometryPageReads(PassBuilder &pass, std::span<const GeometryPageGra
         pass.Read(entry.version, Access::VertexShaderRead);
     }
 }
-} // namespace hs
+}

@@ -77,7 +77,7 @@ Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, DXGI_FORM
     target.graph_access = Access::Common;
     return Result::Success();
 }
-} // namespace
+}
 
 struct ScreenReflectionsTargets
 {
@@ -481,8 +481,6 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
             commands->SetPipelineState(storage_ptr->pipelines[pipeline].Get());
             if (pipeline == 0)
             {
-                // The reflection pyramid is closest-depth MAX in reversed Z,
-                // rebuilt after the complete opaque surface, unlike culling HZB.
                 for (std::uint32_t level = 0; level < storage_ptr->hierarchy_count; level += 3)
                 {
                     if (level) context.UavBarrier(hierarchyHandle);
@@ -634,4 +632,4 @@ Result ScreenReflectionsSystem::ResetAfterCompletion(const CompletionSet &comple
     impl_->targets.reset();
     return Result::Success();
 }
-} // namespace hs
+}

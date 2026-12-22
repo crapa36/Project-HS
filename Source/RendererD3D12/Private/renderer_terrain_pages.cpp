@@ -90,7 +90,6 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
     if(recheck && !sections.empty() &&
         (registered_archive || RendererIsAdmittedRuntimeProduct(config,kTerrainArchive)))
     {
-        // Registered planes retain this generation's admitted page layout.
         try{tiles=render_data::BuildTerrainSurfaceTiles(sections);}
         catch(const std::runtime_error &){tiles.clear();}
         if(registered_archive)
@@ -163,7 +162,6 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
                 registration.generation=resource_generation_id; registration.logical_id=id;
                 registration.generation_lease=resident_generation_lease;
                 registration.description=expected; registration.descriptor=descriptor;
-                // Unpublished pages use the existing source material, without a second native mip suffix.
                 registration.fallback_mode=TextureStreamFallback::SourceMaterial;
                 registration.fallback_first_mip=4;
                 registration.opacity_sampling=false; registration.srgb_view=plane%3==0;
@@ -291,7 +289,6 @@ void D3D12Renderer::Impl::DemandTerrainPages(std::span<const RenderViewSample> v
             aspect, view.near_plane, view.far_plane);
         BoundingFrustum frustum;
         BoundingFrustum::CreateFromMatrix(frustum, projection);
-        // Include a full pixel of temporal jitter at either screen edge.
         frustum.LeftSlope *= 1.f + 2.f / view.render_active.width;
         frustum.RightSlope *= 1.f + 2.f / view.render_active.width;
         frustum.TopSlope *= 1.f + 2.f / view.render_active.height;
@@ -303,7 +300,6 @@ void D3D12Renderer::Impl::DemandTerrainPages(std::span<const RenderViewSample> v
         {
             const auto &box = terrain_tiles[index].bounds;
             if (!scene_frustum.Intersects(box)) continue;
-            // Distance to the padded 3D box lower-bounds eye distance for every terrain sample.
             const auto offset = XMVectorAbs(XMVectorSubtract(eye, XMLoadFloat3(&box.Center)));
             const auto outside = XMVectorMax(XMVectorSubtract(offset, XMLoadFloat3(&box.Extents)), XMVectorZero());
             const float nearest = XMVectorGetX(XMVector3Length(outside));
@@ -312,7 +308,6 @@ void D3D12Renderer::Impl::DemandTerrainPages(std::span<const RenderViewSample> v
             for (std::size_t plane = index*3; plane < index*3+plane_count; ++plane)
             {
                 terrain_plane_needed[plane] = true;
-                // Bootstrap only the tail; completed shader footprints merge finer demand before Pump.
                 texture_streaming.Demand(terrain_plane_stream_ids[plane], UINT_MAX, priority, frame_number);
             }
         }
@@ -409,4 +404,4 @@ Result D3D12Renderer::Impl::PublishTerrainStreaming(UINT frame_slot)
     bank.published_count=current;
     return Result::Success();
 }
-} // namespace hs
+}

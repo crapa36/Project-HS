@@ -62,4 +62,4 @@ static_assert(std::is_trivially_copyable_v<SettingsData> &&
 static_assert(std::is_trivially_copyable_v<UiCommand> &&
               std::is_standard_layout_v<UiCommand>);
 
-} // namespace hs
+}

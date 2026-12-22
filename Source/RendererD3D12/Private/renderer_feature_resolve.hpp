@@ -15,15 +15,11 @@ struct RendererFeatureHardware
     bool compute_shader60{};
 };
 
-// Probe hardware independently of requested settings, active service storage and
-// mesh shader support. Unsupported interfaces/features leave the capability off.
 [[nodiscard]] RendererFeatureHardware QueryRendererFeatureHardware(ID3D12Device *device) noexcept;
 
 struct RendererFeatureCapabilities
 {
     RendererFeatureHardware hardware;
-    // Explicit availability of integrated consumers, including their native
-    // prerequisites. Keep absent consumers false.
     bool adaptive_raster_consumer{}, adaptive_compute_consumer{};
 };
 
@@ -65,7 +61,6 @@ struct RendererFeaturePlan
     return {have_subsurface, plan.reflection_mode != GraphicsReflectionMode::Off};
 }
 
-// Pure resolution of validated raster/software requests; Auto AO uses GTAO.
 [[nodiscard]] RendererFeaturePlan ResolveRendererFeatures(const RendererFeatureRequest &request,
     const RendererFeatureCapabilities &capabilities) noexcept;
-} // namespace hs
+}

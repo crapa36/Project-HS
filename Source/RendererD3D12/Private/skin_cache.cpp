@@ -100,4 +100,4 @@ void SkinCache::Clear() noexcept
     active_count_ = 0;
 }
 
-} // namespace hs
+}

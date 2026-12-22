@@ -34,7 +34,7 @@ struct ScreenReflectionsInputs
     ScreenReflectionResource opaque_hdr, environment_specular, material_parameters;
     std::array<ScreenReflectionResource, 2> sidecars;
     std::uint32_t sidecar_plane_count{};
-    std::uint64_t frame_constants_address{}; // Live FrameConstants b0/space0, held by completed frame slot.
+    std::uint64_t frame_constants_address{};
     ViewExtent render_active;
     std::uint32_t frame_slot{};
     std::uint64_t frame_index{};
@@ -44,7 +44,6 @@ struct ScreenReflectionsInputs
     bool ambient_visibility_enabled{};
     ScreenReflectionResource precomputed_hierarchy;
 };
-// Shared by initial registration and retained-plan binding checks.
 [[nodiscard]] inline std::array<ResourceVersion, SsrSrvCount> ReflectionGuides(const ScreenReflectionsInputs &inputs)
 {
     return {{
@@ -81,9 +80,6 @@ class ScreenReflectionsCandidate
     friend class ScreenReflectionsSystem;
 };
 
-// Screen-space reflection service. Initial opaque lighting and its exact existing
-// indirect-specular contribution are separate graph inputs, so tracing cannot
-// form a lighting feedback cycle or add a second ambient reflection term.
 class ScreenReflectionsSystem
 {
   public:
@@ -115,7 +111,6 @@ class ScreenReflectionsSystem
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] std::array<const AllocationResource *, 3> DiagnosticResources(
         std::uint64_t frame_index) const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &, const ScreenReflectionsInputs &,
         ScreenReflectionsConstants, ScreenReflectionsOutputs &,
@@ -123,4 +118,4 @@ class ScreenReflectionsSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

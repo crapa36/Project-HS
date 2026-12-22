@@ -7,8 +7,6 @@
 #include <vector>
 namespace hs::runtime_detail
 {
-// Simulation-tick clock, independent of render submission/history. Missing
-// observations hold the last known HP frequency; they cannot invent HP samples.
 struct VfxLowHealthPulseState
 {
     std::uint64_t stable_id{}, owner_id{};
@@ -21,7 +19,6 @@ struct VfxLowHealthPulseState
     [[nodiscard]] float EntryFade(double display_tick) const noexcept;
 };
 [[nodiscard]] bool IsVfxTypedScreenEffect(const VfxImage &, VfxEffectHandle) noexcept;
-// The image must be prepared and remain immutable during consumption.
 [[nodiscard]] Result BuildVfxTypedScreenCommands(const VfxImage &,
     VfxEventView, std::span<const VfxPersistentInput>, Tick observation_tick,
     double display_tick,

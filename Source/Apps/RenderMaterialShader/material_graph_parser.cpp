@@ -318,7 +318,7 @@ rd::MaterialContextInput ParseContext(const Json &value)
 }
 
 
-} // namespace
+}
 
 static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Json &root,
                                                rd::MaterialGraphKind kind)
@@ -696,8 +696,6 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
         state[index] = 2;
     };
     visit(ids.at(closure.id));
-    // Validate dead nodes too, including their cycles and type constraints;
-    // the emitter prunes them separately for every output.
     for (std::size_t index = 0; index < pending.size(); ++index) visit(index);
     graph.closure_output = ordered_index[ids.at(closure.id)];
     if (kind == rd::MaterialGraphKind::Terrain)
@@ -795,4 +793,4 @@ MaterialDefinition ParseMaterialDefinition(std::string_view name, std::string_vi
     rd::ValidateRockMaterial(material);
     return {material, std::move(prepared)};
 }
-} // namespace hs::material_content
+}

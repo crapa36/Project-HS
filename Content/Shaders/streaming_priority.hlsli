@@ -1,11 +1,6 @@
 #ifndef HS_STREAMING_PRIORITY_HLSLI
 #define HS_STREAMING_PRIORITY_HLSLI
 
-// Geometry page demand is a priority ratio (projected error / allowed error)
-// stored as its float bits. Non-negative floats keep their order as uint, so
-// InterlockedMax and the CPU stream queues compare the bits directly.
-// HLOD priorities stay in (0, 1] and refinement priorities start at 1, so the
-// pool evicts an HLOD page before any page a refinement cut still demands.
 #define HS_STREAMING_PRIORITY_HLOD 0u
 #define HS_STREAMING_PRIORITY_REFINEMENT 1u
 #define HS_STREAMING_PRIORITY_HLOD_FLOOR float(1.0e-6)

@@ -14,7 +14,6 @@ cbuffer LightListConstants : register(b0, space19)
 #undef HS_LIGHT_LIST_SHADER_TYPE_Float4
 };
 RWByteAddressBuffer LightGrid : register(u0, space19);
-// Per-dispatch light/camera data is invariant across the group's 64 cells.
 groupshared float4 HsLightViewBounds[HsLightMaskWords * 32u];
 
 void HsClusterBounds(uint3 cell, out float3 lower, out float3 upper)
@@ -35,8 +34,6 @@ void HsClusterBounds(uint3 cell, out float3 lower, out float3 upper)
         const float3 near_corner = ray * (slice_near / ray.z), far_corner = ray * (slice_far / ray.z);
         lower = min(lower, min(near_corner, far_corner)); upper = max(upper, max(near_corner, far_corner));
     }
-    // Outward error bound covers float unprojection, logarithmic slicing and
-    // lookup at an adjacent pixel/slice boundary. It enlarges candidate sets.
     const float3 rounding_extent = max(abs(lower), abs(upper)) * 0.00002 + 0.00001;
     lower -= rounding_extent; upper += rounding_extent;
 }
@@ -63,7 +60,6 @@ void BuildLightLists(uint3 dispatch : SV_DispatchThreadID, uint lane : SV_GroupI
     {
         const float4 bounds = HsLightViewBounds[index];
         const float3 separation = max(max(lower - bounds.xyz, bounds.xyz - upper), 0.0);
-        // Invalid cell bounds conservatively retain every local light.
         if (!world_query && dot(separation, separation) > bounds.w) continue;
         membership[index / 32u] |= 1u << (index % 32u);
     }

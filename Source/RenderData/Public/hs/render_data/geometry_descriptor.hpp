@@ -68,4 +68,4 @@ void ValidateGeometryDescriptorMetadata(const GeometryDescriptor &, const Geomet
 [[nodiscard]] std::vector<ExpandedVertex> BuildGroundSupport(
     std::span<const ExpandedVertex> vertices, float ground_offset);
 [[nodiscard]] std::vector<std::array<float, 3>> OpticalAxisRatios(const GeometryData &geometry);
-} // namespace hs::render_data
+}

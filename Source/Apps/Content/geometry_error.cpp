@@ -30,7 +30,6 @@ struct Box {
 };
 double SegmentDistance2(V p,V a,V b){V ab=b-a;double n=Norm2(ab);double f=n>0?std::clamp(Dot(p-a,ab)/n,0.0,1.0):0.0;return Norm2(p-(a+ab*f));}
 double TriangleDistance2(V p,const T& t){
-    // Closed triangle closest point, including its edges and degenerate cases.
     V a=t.p[0],b=t.p[1],c=t.p[2],ab=b-a,ac=c-a,ap=p-a;
     double d1=Dot(ab,ap),d2=Dot(ac,ap);if(d1<=0&&d2<=0)return Norm2(ap);
     V bp=p-b;double d3=Dot(ab,bp),d4=Dot(ac,bp);if(d3>=0&&d4<=d3)return Norm2(bp);
@@ -65,8 +64,6 @@ struct Bvh {
             unsigned node;
             double lower_bound;
         };
-        // Build() bisects unsigned ranges: depth is at most the unsigned bit
-        // count, with at most one pending sibling per level.
         std::array<Entry, std::numeric_limits<unsigned>::digits + 1> pending_nodes;
         std::size_t pending = 0;
         pending_nodes[pending++] = {root, 0.0};
@@ -128,8 +125,6 @@ GeometryErrorBounds Directed(const std::vector<T>& source,const std::vector<T>& 
     for(auto t:target){grouped[t.material].push_back(t);identical.push_back(Key(t));for(V p:t.p)coordinateScale=std::max({coordinateScale,std::abs(p.x),std::abs(p.y),std::abs(p.z)});}
     std::sort(identical.begin(),identical.end());
     for(auto t:source)for(V p:t.p)coordinateScale=std::max({coordinateScale,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
-    // Practical double-precision allowance, separate from the geometric proof.
-    // This is deliberately much larger than one double ULP for these fixtures.
     const double numericMargin=coordinateScale*1e-9;
     std::map<unsigned,Bvh> surfaces;for(auto& [material,triangles]:grouped)surfaces.emplace(material,Bvh(std::move(triangles)));
     const auto check_query=[&](V point,unsigned material) {
@@ -145,8 +140,6 @@ GeometryErrorBounds Directed(const std::vector<T>& source,const std::vector<T>& 
         for(const auto &triangle:source)
         {
             check_query((triangle.p[0]+triangle.p[1]+triangle.p[2])*(1.0/3),triangle.material);
-            // The explicit adversarial corpus includes vertices and edge ties,
-            // including repeated points and zero-area/collinear triangles.
             for(unsigned i=0;i<3;++i) {
                 check_query(triangle.p[i],triangle.material);
                 check_query((triangle.p[i]+triangle.p[(i+1)%3])*0.5,triangle.material);
@@ -163,16 +156,6 @@ GeometryErrorBounds Directed(const std::vector<T>& source,const std::vector<T>& 
     std::priority_queue<Patch,std::vector<Patch>,Highest> patches(Highest{},std::move(storage));
     std::uint64_t serial=0,queries=0;double lower=0;
     auto insert=[&](T t,double parentUpper){auto found=surfaces.find(t.material);Require(found!=surfaces.end(),"authored LOD removes a complete material surface");V center=(t.p[0]+t.p[1]+t.p[2])*(1.0/3);const auto closest=found->second.Closest(center);double distance=closest.distance;++queries;lower=std::max(lower,std::max(0.0,distance-numericMargin));double radius=std::sqrt(std::max({Norm2(t.p[0]-center),Norm2(t.p[1]-center),Norm2(t.p[2]-center)}));
-        // The distance to any closed target set is 1-Lipschitz. Every point of
-        // this source triangle lies inside the centroid sphere, so d(q)+r is
-        // an upper bound for the complete triangle, not just sampled vertices.
-        // A tighter certified bound is available from one target triangle:
-        // distance to a closed convex triangle is convex, hence at any point
-        // of this source triangle it cannot exceed its maximum at the three
-        // source vertices. The selected target triangle is contained in the
-        // complete target surface, so this bounds surface distance as well.
-        // This is especially effective on coplanar, differently tessellated
-        // patches where the centroid Lipschitz radius was grossly pessimistic.
         const T& triangle=*closest.triangle;
         const double convexBound=std::sqrt(std::max({
             TriangleDistance2(t.p[0],triangle),
@@ -181,8 +164,6 @@ GeometryErrorBounds Directed(const std::vector<T>& source,const std::vector<T>& 
         const double certifiedBound=std::min(distance+radius,convexBound);
         double upper=std::min(parentUpper,std::nextafter(certifiedBound+numericMargin,INFINITY));patches.push({t,upper,serial++});};
     for(auto t:source)if(!std::binary_search(identical.data(),identical.data()+identical.size(),Key(t)))insert(t,INFINITY);
-    // Every source face needs initial coverage; a refinement budget cannot
-    // invalidate large but otherwise valid surfaces before that coverage exists.
     const auto initialQueries=queries;
     while(!patches.empty()&&patches.top().upper-lower>tolerance&&queries-initialQueries+4<=maxQueries){auto p=patches.top();patches.pop();V a=p.t.p[0],b=p.t.p[1],c=p.t.p[2],ab=(a+b)*0.5,bc=(b+c)*0.5,ca=(c+a)*0.5;
         insert(T{{a,ab,ca},p.t.material},p.upper);insert(T{{ab,b,bc},p.t.material},p.upper);insert(T{{ca,bc,c},p.t.material},p.upper);insert(T{{ab,bc,ca},p.t.material},p.upper);}
@@ -203,7 +184,7 @@ std::vector<T> Surface(std::span<const render_data::ExpandedVertex> vertices,
         out.push_back(t);
     }return out;
 }
-} // namespace
+}
 std::vector<SurfaceWitness> BuildSurfaceWitnesses(
     std::span<const render_data::ExpandedVertex> source,
     std::span<const render_data::ExpandedVertex> target)
@@ -232,7 +213,6 @@ std::vector<SurfaceWitness> BuildSurfaceWitnesses(
         if(va<=0 && d4-d3>=0 && d5-d6>=0 && d4-d3+d5-d6!=0) { const double w=(d4-d3)/(d4-d3+d5-d6); return std::array<double,3>{0,1-w,w}; }
         const double denom=va+vb+vc;
         if(denom>0) { const double v=vb/denom,w=vc/denom; return std::array<double,3>{1-v-w,v,w}; }
-        // Degenerate target faces use the closest point on one of their edges.
         std::array<double,3> best{1,0,0}; double distance=INFINITY;
         for(unsigned edge=0;edge<3;++edge) {
             const unsigned next=(edge+1)%3; const V delta=triangle.p[next]-triangle.p[edge];
@@ -292,4 +272,4 @@ GeometryErrorBounds MeasureGeometryError(std::span<const render_data::ExpandedVe
     const auto forward = Directed(a, b, tolerance, refinement_budget, checks);
     return {std::max(forward.lower,reverse.lower),std::max(forward.upper,reverse.upper)};
 }
-} // namespace hs::geometry_content
+}

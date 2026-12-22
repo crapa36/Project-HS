@@ -66,14 +66,12 @@ struct LayeredTranslucencyInputs
     bool has_water{}, has_slimes{};
     std::uint32_t frame_slot{};
     CompletionSet completed;
-    // Reserved suffix of the current native frame SRV heap. Root owns its lease.
     ID3D12DescriptorHeap *shader_heap{};
     D3D12_GPU_DESCRIPTOR_HANDLE table_gpu{};
     std::uint32_t descriptor_stride{};
     std::span<const LayeredTranslucencySceneRead> scene_reads;
     ResourceVersion previous_instances{}, previous_skin{};
     LayeredTranslucencyDraw draw;
-    // Used only by a capture_translucency_diagnostics target. Sources are copied at registration.
     std::span<const TranslucencyDiagnosticsContributorInput> work_contributors;
     TranslucencyDiagnosticsDraw work_draw;
     std::uint64_t submitted_frame{}, tick{};
@@ -86,7 +84,6 @@ struct LayeredTranslucencyOutputs
     ResourceVersion depth, motion, history, classification, metadata, transport;
     ID3D12Resource *depth_resource{}, *motion_resource{}, *history_resource{};
     ID3D12Resource *classification_resource{}, *metadata_resource{};
-    // RG16F transport = {solid transmission present, animated emissive present}.
     ResourceVersion water_hdr;
     ResourceVersion corrected;
     ID3D12Resource *corrected_resource{};
@@ -150,7 +147,6 @@ class TranslucencySystem
         LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
     [[nodiscard]] Result BindRetainedComposition(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
         const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
-    // Pure topology check for selecting a retained plan before RestorePlan.
     [[nodiscard]] bool MatchesShape(const LayeredTranslucencyLayout &, bool has_water, bool has_slimes,
         std::size_t diagnostic_contributor_count) const noexcept;
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
@@ -171,4 +167,4 @@ class TranslucencySystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

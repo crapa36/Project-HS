@@ -150,7 +150,6 @@ inline CharacterAssetSource SnapshotCharacterSource(
     return result;
 }
 
-// Native importer specifications for the output-driven character actions.
 inline std::array<CharacterAssetSource, 8> CharacterAssetSources(
     const std::filesystem::path &source_root)
 {
@@ -223,4 +222,4 @@ inline std::array<CharacterAssetSource, 8> CharacterAssetSources(
     }};
 }
 
-} // namespace hs::content
+}

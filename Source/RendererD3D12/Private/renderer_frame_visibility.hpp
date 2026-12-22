@@ -3,6 +3,7 @@
 #include "renderer_impl.hpp"
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -12,6 +13,16 @@ namespace hs
 {
 constexpr std::size_t kEnvironmentVisibilityBucketCount =
     kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount;
+template <std::unsigned_integral T>
+[[nodiscard]] constexpr T EnvironmentBucketOrdinal(T bucket) noexcept
+{
+    return bucket / static_cast<T>(render_data::kEnvironmentGeometryLodCount);
+}
+template <std::unsigned_integral T>
+[[nodiscard]] constexpr T EnvironmentBucketLod(T bucket) noexcept
+{
+    return bucket % static_cast<T>(render_data::kEnvironmentGeometryLodCount);
+}
 constexpr std::size_t kArcherVisibilityBucket = kEnvironmentVisibilityBucketCount;
 constexpr std::size_t kMonsterVisibilityBucketBegin = kArcherVisibilityBucket + 1;
 
@@ -28,14 +39,12 @@ struct VisibilityRangeInputs
     std::span<const std::pair<std::size_t, std::size_t>> dynamic_environment;
     std::pair<std::size_t, std::size_t> archer{};
     std::uint32_t archer_index_count{};
-    // Base LODs of the six families, then each family's two reduced LODs.
     std::span<const std::pair<std::size_t, std::size_t>, 18> monster_buckets;
     std::span<const MonsterAsset, 6> monster_assets;
     std::span<const std::array<GeometryPageGpu, 2>, 6> monster_reduced_geometry;
     std::span<const GeometryMaterialDomains, kGpuVisibilityBucketCount> material_domains;
 };
 
-// The trailing range of each table is reserved for the HZB metadata record.
 struct VisibilityRanges
 {
     std::array<GpuStaticVisibilityRange, kGpuVisibilityBucketCount + 1> static_ranges{}, dynamic_ranges{};
@@ -84,4 +93,4 @@ void CaptureSurfaceVersions(const SurfaceVersionRefs &surface, SurfacePassGraphL
 void DeclareSurfacePlaneWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, Access access,
     bool read_previous);
 void DeclareGBufferTargetWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, bool visibility, bool retest);
-} // namespace hs
+}

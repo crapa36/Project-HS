@@ -116,7 +116,7 @@ constexpr std::uint32_t kRangeRecordStride = sizeof(GpuRasterRange);
     upload.resource->Unmap(0, &written);
     return Result::Success();
 }
-} // namespace
+}
 
 Result EnsureVisibilityBuffers(ID3D12Device *device, D3D12MA::Allocator *allocator,
                               VisibilityFrameBuffers &buffers)
@@ -207,4 +207,4 @@ Result EnsureVisibilityBuffers(ID3D12Device *device, D3D12MA::Allocator *allocat
     buffers.range_capacity = next_range_capacity;
     return Result::Success();
 }
-} // namespace hs
+}

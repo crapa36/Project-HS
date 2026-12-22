@@ -70,7 +70,6 @@ file(REMOVE "${dependency_file}")
 string(JSON includes GET "${dependency_json}" Data Includes)
 set(dependency_lines)
 if(NOT includes STREQUAL "[]")
-    # Trim the JSON array before treating its encoded strings as a CMake list.
     string(REGEX REPLACE "^\\[[ \r\n\t]*|[ \r\n\t]*\\]$" "" includes "${includes}")
     string(REPLACE ";" "\\u003b" includes "${includes}")
     string(REPLACE "[" "\\u005b" includes "${includes}")

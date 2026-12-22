@@ -43,7 +43,7 @@ struct HlodViewRuntime
     bool participating{};
     std::uint32_t static_capacity{}, proxy_slot_base{};
     std::vector<std::uint32_t> group_priorities;
-    std::array<std::uint32_t, 16> last_status{}; // Completed telemetry for this view only.
+    std::array<std::uint32_t, 16> last_status{};
     std::shared_ptr<const StaticRenderScene> matching_scene;
     HlodSystem system;
     ResidencyTicket residency, upload_residency;
@@ -56,13 +56,10 @@ struct HlodRuntime
     std::string logical_id, content_generation;
     std::vector<RendererAssetSource> page_sources;
     std::vector<std::uint32_t> proxy_material_ordinals;
-    // IO admission is a nonoverlapping forest frontier. Draw selection remains
-    // GPU owned; these distinct page sets only reserve the shared stream pool.
     std::vector<std::vector<std::uint32_t>> group_pages;
     std::vector<std::uint32_t> group_priorities;
     std::vector<std::uint8_t> admitted_groups;
     std::uint32_t page_base{}, generation{};
-    // Shared union admission: groups, distinct pages, missing slots, optional cap.
     std::array<std::uint32_t, 4> admission_status{};
     std::map<std::pair<std::uint32_t, std::uint64_t>, std::unique_ptr<HlodViewRuntime>> views;
 };
@@ -80,11 +77,10 @@ struct HlodRuntimeFrameLayout
     std::uint32_t copy_pass{};
     HlodLayout selection;
 };
-// Keep this input object in place between preparation and registration.
 struct HlodRuntimeFrameRecordData
 {
     HlodViewRuntime *view{};
     HlodFrameInputs inputs;
     HlodFrameRecordData selection;
 };
-} // namespace hs
+}

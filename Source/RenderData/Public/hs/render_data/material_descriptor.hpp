@@ -18,7 +18,7 @@ struct MaterialProgramDescriptor
     MaterialProgramKind kind{};
     std::uint32_t bulk_index{};
     AssetId asset_id;
-    std::string_view product_id; // Canonical capture/reload identity; execution also has a dense bulk index.
+    std::string_view product_id;
 };
 struct MaterialTextureDescriptor
 {
@@ -38,11 +38,10 @@ struct MaterialDescriptor
     std::array<std::byte, 32> parameter_layout;
     std::span<const MaterialParameterSlot> defaults;
     std::span<const MaterialProgramDescriptor> programs;
-    // Declared bindings only; fixed Hero adapter textures retain their native owner.
     std::span<const MaterialTextureDescriptor> textures;
     float metallic{}, roughness_scale{1.0f};
     std::uint32_t flags{};
-    std::uint32_t opacity_texture_mask{}; // Declared environment texture slots only.
+    std::uint32_t opacity_texture_mask{};
     CharacterMaterialDomain domain{CharacterMaterialDomain::Opaque};
     DecalReceiverPolicy receivers;
 };
@@ -74,4 +73,4 @@ struct MaterialDescriptorStorage
     std::span<const AssetId> bulk_assets, std::span<const TextureDescriptor> textures);
 void ValidateMaterialDescriptor(const MaterialDescriptor &, std::span<const AssetId> bulk_assets,
     std::span<const TextureDescriptor> textures);
-} // namespace hs::render_data
+}

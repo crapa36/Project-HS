@@ -76,4 +76,4 @@ class PlaytestRecorder
 [[nodiscard]] Result LoadPlaytestReplay(const std::filesystem::path &directory,
                                         PlaytestReplay &replay);
 
-} // namespace hs
+}

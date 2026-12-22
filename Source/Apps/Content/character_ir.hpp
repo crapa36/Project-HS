@@ -7,7 +7,6 @@
 
 namespace hs::content
 {
-// Owned FBX import supplying the geometry, skeleton, animation and bindings.
 struct CharacterIR : render_data::CharacterPackageData
 {
     struct Material
@@ -28,4 +27,4 @@ struct CharacterIR : render_data::CharacterPackageData
         std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
         std::numeric_limits<float>::lowest()};
 };
-} // namespace hs::content
+}

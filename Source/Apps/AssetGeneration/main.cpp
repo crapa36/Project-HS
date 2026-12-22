@@ -402,8 +402,6 @@ std::vector<Product> ParseProducts(const Json &document,
 
 void RequireDependencyClosure(const std::vector<Product> &products)
 {
-    // Products are sorted by logical ID. Checking every selected product also
-    // checks the complete transitive closure of its declared dependencies.
     std::vector<std::uint8_t> state(products.size(), 0);
     std::vector<std::pair<std::size_t, std::size_t>> pending;
     pending.reserve(products.size());
@@ -967,7 +965,7 @@ void GarbageCollect(const fs::path &root)
     }
     std::cout << "generation.gc removed_product_sets=" << removed << '\n';
 }
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

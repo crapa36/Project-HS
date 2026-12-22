@@ -103,16 +103,12 @@ Result D3D12Renderer::Impl::ApplyDisplayOptions(const RendererOptions &options)
                                "Current display state does not match its swap-chain buffers; renderer is unusable.");
     }
 
-    // Only the UI pipeline depends on the swap-chain format. Reuse a matching
-    // pipeline; nits/metadata changes never rebuild the other renderer PSOs.
     ComPtr<ID3D12PipelineState> sdr_pipeline, hdr_pipeline;
     if (previous.format == DXGI_FORMAT_R8G8B8A8_UNORM) sdr_pipeline = ui_pipeline;
     else hdr_pipeline = ui_pipeline;
     if (candidate.format == DXGI_FORMAT_R10G10B10A2_UNORM && !hdr_pipeline)
         if (auto prepared = PrepareDisplayPipeline(candidate_config, candidate.format, hdr_pipeline); !prepared)
             return preparation_failure(prepared);
-    // ApplyDisplayState can negotiate a PQ candidate down to SDR. Prepare that
-    // format before touching any color-space, metadata, or back-buffer state.
     if (!sdr_pipeline)
         if (auto prepared = PrepareDisplayPipeline(candidate_config, DXGI_FORMAT_R8G8B8A8_UNORM,
                                                    sdr_pipeline); !prepared)
@@ -192,7 +188,6 @@ Result D3D12Renderer::Impl::ApplyDisplayOptions(const RendererOptions &options)
             back_buffer_completion = {};
             owner.last_presented_index = previous_presented_index;
         }
-        // Configuration, effective state and UI PSO were never published.
         return failure;
     };
     const auto recover_native_failure = [&](HRESULT result, std::string_view operation) -> Result {
@@ -225,8 +220,6 @@ Result D3D12Renderer::Impl::ApplyDisplayOptions(const RendererOptions &options)
         }
     }
 
-    // This is the sole GPU drain for a format transaction, including rollback.
-    // Graph/provider leases retire in WaitForGpu; the CPU graph owns no live work.
     if (auto drained = WaitForGpu(); !drained)
     {
         if (display_applied)
@@ -252,7 +245,6 @@ Result D3D12Renderer::Impl::ApplyDisplayOptions(const RendererOptions &options)
             candidate.format != DXGI_FORMAT_R8G8B8A8_UNORM || candidate.hdr_active)
             return recover(Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                            "Display negotiation returned an unexpected buffer format."));
-        // Negotiate exactly one SDR resize before acquiring any buffers or RTVs.
         const auto sdr_resized = swap_chain->ResizeBuffers(kFrameCount, owner.width, owner.height,
             candidate.format, previous_description.Flags);
         if (FAILED(sdr_resized))
@@ -279,4 +271,4 @@ Result D3D12Renderer::Impl::ApplyDisplayOptions(const RendererOptions &options)
     return Result::Success();
 }
 
-} // namespace hs
+}

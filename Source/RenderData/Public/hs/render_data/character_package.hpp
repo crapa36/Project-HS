@@ -15,9 +15,6 @@
 
 namespace hs::render_data
 {
-// Runtime-facing values are the existing character types. The package codec
-// writes and reads each scalar explicitly; their C++ object layout is not a
-// property of HSRPKG.
 struct CharacterPackageData
 {
     std::vector<SkinnedVertex> vertices;
@@ -78,8 +75,6 @@ struct CharacterMetadataPackageData
     std::optional<MonsterCharacterData> monster;
 };
 
-// Build-only import boundary, using the same strict scalar predicates as the
-// character codec before any geometry remap or publication.
 void ValidateCharacterSource(const CharacterPackageData &character,
                              bool validate_upper_body_mask = true);
 
@@ -105,4 +100,4 @@ void ValidateCharacterGeometry(const CharacterMetadataPackageData &character,
 void ValidateCharacterGeometry(const CharacterMetadataPackageData &character,
                                const GeometryMetadata &metadata, const PreparedGeometryPage &page);
 
-} // namespace hs::render_data
+}

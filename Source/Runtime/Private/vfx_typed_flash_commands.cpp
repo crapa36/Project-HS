@@ -258,11 +258,8 @@ void PrepareVfxPersistentFireSources(const VfxImage &image,
                 base.mask_slice = slices[owner.stable_seed % slices.size()];
                 base.mask_strength = recipe.mask_strength;
             }
-            // Births are integral ticks, so ceil(ordinal * 60 / rate) <= age
-            // is equivalent to ordinal <= floor(age) * rate / 60.
             const auto whole_elapsed = std::min(
                 static_cast<std::uint64_t>(std::floor(elapsed)), duration - 1);
-            // The admitted duration and rate each fit uint32, so their product fits uint64.
             const auto schedule_max = whole_elapsed * recipe.rate / 60;
             const auto legacy_max = elapsed * recipe.rate / 60;
             const auto eligible_ordinals = std::min(
@@ -446,4 +443,4 @@ void AppendVfxPersistentStatusStampCommands(
     }
 }
 
-} // namespace hs::runtime_detail
+}

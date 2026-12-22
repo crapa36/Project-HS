@@ -113,4 +113,4 @@ void D3D12Renderer::Impl::WriteMaterialSidecarDescriptors(OwnedView &owner, std:
             device->CreateUnorderedAccessView(resource, nullptr, &uav_view, srv);
     }
 }
-} // namespace hs
+}

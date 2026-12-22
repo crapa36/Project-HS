@@ -122,10 +122,6 @@ void RebuildVfxTypedDistortionCommands(const VfxImage&image,VfxEventView events,
   const float speed=std::hypot(projectile->velocity.x,projectile->velocity.y,projectile->velocity.z);
   if(!Finite(a.position)||!std::isfinite(speed)||speed<=.0001f)continue;
   a.direction={projectile->velocity.x/speed,projectile->velocity.y/speed,projectile->velocity.z/speed};
-  // Live projectiles have no predicted expiry. A zero owner age holds the cosmetic
-  // source at its nominal midpoint when gameplay timing supplies no seconds.
-  // Presence controls start/stop; no expiry or fade is forecast. Authored seconds,
-  // when available, gate source birth before holding its cosmetic midpoint.
   const float phase=in.normalized_age>0?in.normalized_age:(r.seconds>0?std::min(in.elapsed_seconds/r.seconds,.5f):.5f);
   run(recipes,a,phase,in.stable_id,in.stable_seed,in.quality,r.importance,true);
  }

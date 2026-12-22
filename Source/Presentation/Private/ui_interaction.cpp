@@ -482,4 +482,4 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
     return {};
 }
 
-} // namespace hs
+}

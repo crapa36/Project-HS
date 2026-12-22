@@ -67,7 +67,6 @@ Result D3D12Renderer::Impl::CreateEnvironmentBrdfLut(const RendererConfig &lut_c
                     static_cast<std::size_t>(row_size));
     upload.resource->Unmap(0, nullptr);
 
-    // Staging survives a failed drain; the immutable texture survives resize.
     if (!upload_batch)
     {
         result = frames[0].allocator->Reset();
@@ -122,8 +121,6 @@ void D3D12Renderer::Impl::WriteEnvironmentBrdfLutDescriptors()
     for (UINT frame = 0; frame < kFrameCount; ++frame)
     {
         auto handle = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        // Terrain height retains its resource and authored space4 binding.
-        // This replaces the unused legacy environment t4,space2 descriptor only.
         handle.ptr += static_cast<SIZE_T>(frame * kTextureDescriptorCount +
             kPostTextureDescriptorCount + kCharacterDescriptorCount +
             kMonsterPbrDescriptorCount + 4) * srv_stride;
@@ -131,4 +128,4 @@ void D3D12Renderer::Impl::WriteEnvironmentBrdfLutDescriptors()
     }
 }
 
-} // namespace hs
+}

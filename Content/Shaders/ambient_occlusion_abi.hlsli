@@ -5,7 +5,6 @@
 #define HS_AO_JOIN_INNER(a,b) a##b
 #define HS_AO_JOIN(a,b) HS_AO_JOIN_INNER(a,b)
 
-// The native and shader names share one field order and default contract.
 #define HS_AO_FIELDS(X) \
  X(Float4,view_xy,AoViewXY,Zero) \
  X(Float4,view_depth,AoViewDepth,Zero) \
@@ -23,8 +22,6 @@
  X(Uint4,sample_counts,AoSampleCounts,Zero) \
  X(Uint4,frame_info,AoFrameInfo,Zero)
 
-// Binding entries also specify the native resource and view format. These
-// expressions are used only by the native descriptor writer.
 #define HS_AO_SRVS(X) \
  X(Depth,0,float,AoDepth,inputs.depth.resource,DXGI_FORMAT_R32_FLOAT) \
  X(Normal,1,float2,AoNormal,inputs.normal.resource,DXGI_FORMAT_R16G16_SNORM) \
@@ -49,7 +46,6 @@
  X(WorkingDepthMip4,9,float,AoWorkingDepthMip4,storage->ao_enabled ? storage->working_depth.resource.Get() : nullptr,DXGI_FORMAT_R32_FLOAT,4)
 #define HS_AO_ADAPTIVE(X) X(Adaptive,6,33,uint,AdGtaoDensity,inputs.adaptive_density.resource,DXGI_FORMAT_R8_UINT)
 
-// Graph versions correspond to the resource selected by each binding role.
 #define HS_AO_GRAPH_Depth inputs.depth.version
 #define HS_AO_GRAPH_Normal inputs.normal.version
 #define HS_AO_GRAPH_Metadata inputs.metadata.version

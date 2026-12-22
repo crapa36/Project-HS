@@ -60,8 +60,6 @@ struct AssetReadCompletion
     ResidencyTicket storage;
 };
 
-// One owner for the async file reads.
-// No decoded package or GPU resource is published by this service.
 class RendererAssetIo
 {
   public:
@@ -74,7 +72,6 @@ class RendererAssetIo
     [[nodiscard]] Result Poll(StreamingRequestId, StreamingManager &, ResidencyManager &,
                               AssetReadCompletion &);
     void Cancel(StreamingRequestId, StreamingManager &) noexcept;
-    // Reclaim terminal cancelled owners without waiting or decoding them.
     [[nodiscard]] Result CollectCancelled(StreamingManager &, ResidencyManager &);
     [[nodiscard]] Result DrainSubmitted(StreamingManager &, ResidencyManager &);
     void SwapState(RendererAssetIo &) noexcept;
@@ -87,4 +84,4 @@ class RendererAssetIo
                                       AssetReadCompletion &, bool wait);
     bool wait_for_reads_{};
 };
-} // namespace hs
+}

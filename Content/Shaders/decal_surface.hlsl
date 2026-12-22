@@ -1,5 +1,3 @@
-// MaterialIR decal domain, binding ABI1. The root-table suffix uses space36;
-// it shares the renderer root signature without adding root parameters or MRTs.
 #include "surface_metadata.hlsli"
 #include "material_surface.hlsli"
 #define HS_DECAL_SHADER
@@ -7,7 +5,6 @@
 #undef HS_DECAL_SHADER
 SamplerState LinearClamp : register(s0);
 
-// Decal-only context fields leave the common geometry context ABI unchanged.
 struct HsDecalContext
 {
     float2 uv, d_uv_dx, d_uv_dy;
@@ -26,8 +23,6 @@ float3 HsDecalWorld(uint2 pixel, float depth)
     return h.xyz / h.w + DecalViewOrigin.xyz;
 }
 
-// Authored fracture math moved from the old lighting-local ground hook. Both
-// functions operate on explicit typed graph operands and return one Surface.
 float2 HsDecalCellRandom(float2 cell, uint seed)
 {
     const float2 value = float2(dot(cell, float2(127.1, 311.7)), dot(cell, float2(269.5, 183.3)));
@@ -186,9 +181,6 @@ void DecalSurfaceCS(uint3 dispatch : SV_DispatchThreadID, uint groupIndex : SV_G
     {
         normal = HsDecodeSurfaceNormal(packed_normal);
         const float ground_facing = smoothstep(0.45, 0.8, normal.y);
-        // Reconstruct neighboring positions at their own depth outside material
-        // and projector branches. A receiver discontinuity contributes zero
-        // derivative, so sampling cannot smear a distant surface into this one.
         const uint2 px = uint2(min(pixel.x + 1u, uint(DecalRenderSize.x) - 1u), pixel.y);
         const uint2 py = uint2(pixel.x, min(pixel.y + 1u, uint(DecalRenderSize.y) - 1u));
         const float depth_x = DecalDepth.Load(int3(px, 0)), depth_y = DecalDepth.Load(int3(py, 0));
@@ -208,7 +200,7 @@ void DecalSurfaceCS(uint3 dispatch : SV_DispatchThreadID, uint groupIndex : SV_G
                 const uint offset = index * HS_DECAL_COMMAND_STRIDE;
                 const float4 position_radius = asfloat(DecalCommands.Load4(offset));
                 const float4 slab = asfloat(DecalCommands.Load4(offset + 64u));
-                const uint4 identity = DecalCommands.Load4(offset + 80u); // gradient, slice, material ordinal, seed
+                const uint4 identity = DecalCommands.Load4(offset + 80u);
                 if (identity.z >= 2u || !HsDecalReceiver(metadata, DecalReceivers[identity.z]) ||
                     world.y < slab.x || world.y > slab.y) continue;
                 const float2 delta = (world.xz - position_radius.xz) / position_radius.w;

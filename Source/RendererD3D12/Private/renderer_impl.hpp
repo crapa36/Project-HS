@@ -131,7 +131,6 @@ namespace renderer_detail
 using Microsoft::WRL::ComPtr;
 
 constexpr std::uint32_t kFrameCount = 3;
-// Square CSM cascade tile; the shadow atlas holds 2x2 tiles.
 [[nodiscard]] constexpr std::uint32_t CsmShadowResolution(std::uint32_t requested) noexcept
 { return std::clamp(requested, 1024u, 2048u); }
 constexpr auto &kEnvironmentMaterialNames = render_data::kEnvironmentMaterialNames;
@@ -146,7 +145,7 @@ constexpr auto kTerrainMaterialOrdinal = render_data::kTerrainMaterialOrdinal;
 }
 constexpr std::uint32_t kVisibilityVariantCount = static_cast<std::uint32_t>(kResidentMaterialCount + 1);
 constexpr std::uint32_t kParticleCount = 10'000;
-constexpr std::uint32_t kParticleDrawBinCount = 9; // sprite, seven atlas meshes, legacy shell
+constexpr std::uint32_t kParticleDrawBinCount = 9;
 constexpr std::uint32_t kUiWidth = 1'920;
 constexpr std::uint32_t kUiHeight = 1'080;
 constexpr std::uint32_t kPostTextureDescriptorCount = 10;
@@ -246,13 +245,9 @@ constexpr std::uint32_t kEntitySurfaceNoiseDescriptorOffset = kVfxScreenReadDesc
 constexpr std::uint32_t kDecalSurfaceDescriptorOffset = kEntitySurfaceNoiseDescriptorOffset + 1;
 constexpr std::uint32_t kLayeredTranslucencyDescriptorOffset = kDecalSurfaceDescriptorOffset + kDecalSurfaceDescriptorCount;
 constexpr std::uint32_t kViewSkinDescriptorOffset = kLayeredTranslucencyDescriptorOffset + kLayeredTranslucencyDescriptorsPerFrame;
-// Previous scene, view skin and contact map for scene draws, then the same table shape for ribbons.
 constexpr std::uint32_t kTextureDescriptorCount = kViewSkinDescriptorOffset + 6;
 struct VolumetricFrameInputCopy { std::uint32_t target, source, count; };
 
-// Native latency token for the Main view, advanced in this order by
-// BeginInputFrame, InputSampled and SimulationCompleted; presenting Main or
-// shutting down returns it to Idle.
 enum class NativeInputPhase : std::uint8_t
 {
     Idle,
@@ -270,15 +265,13 @@ constexpr std::uint32_t kArcherGeometryPage =
     static_cast<std::uint32_t>(kEnvironmentMaterialNames.size() * render_data::kEnvironmentGeometryLodCount);
 constexpr std::uint32_t kMonsterGeometryPage = kArcherGeometryPage + 1;
 constexpr std::size_t kGpuVisibilityBucketCount = kMonsterGeometryPage + 18;
-constexpr std::size_t kGpuVisibilityViewCount = 4; // Camera and three light cascades.
+constexpr std::size_t kGpuVisibilityViewCount = 4;
 constexpr std::uint32_t kProjectileGeometryPage = kMonsterGeometryPage + 6;
 constexpr std::uint32_t kProceduralGeometryPage = kProjectileGeometryPage + 1;
 constexpr std::uint32_t kMonsterReducedGeometryPage = kProceduralGeometryPage + 1;
 constexpr std::uint32_t kMonsterReducedGeometryPageCount = 12;
 constexpr std::uint32_t kClusterGeometryPageBegin = kMonsterReducedGeometryPage + kMonsterReducedGeometryPageCount;
 static_assert(kClusterGeometryPageBegin < kGeometryPageCapacity);
-// Every slot below kClusterGeometryPageBegin is a startup page with a fixed
-// owner; cluster slots are physical pages the hierarchy streams in and out.
 enum class GeometryPageRange : std::uint8_t
 {
     Environment,
@@ -363,6 +356,7 @@ using Vertex = SkinnedVertex;
 #define HS_STATIC_VISIBILITY_NATIVE
 #include "../../../Content/Shaders/static_visibility_abi.hlsli"
 #undef HS_STATIC_VISIBILITY_NATIVE
+static_assert(kGeometryArgumentStride == HS_GEOMETRY_ARGUMENT_STRIDE);
 
 struct HzbLevelLayout
 {
@@ -401,17 +395,14 @@ struct alignas(16) GpuFresnelShell
     std::array<float, 16> current_transform{};
     std::array<float, 16> previous_transform{};
     DirectX::XMFLOAT4 color{};
-    DirectX::XMFLOAT4 geometry{}; // Footprint radius, source progress, elapsed seconds, HDR.
-    DirectX::XMFLOAT4 motion{};   // Rate, amplitude, inset fraction, crown rotation Hz.
-    DirectX::XMFLOAT4 signature{}; // Transition Fresnel power.
-    DirectX::XMUINT4 metadata{};  // Kind, sector count, end crack, gradient row.
-    DirectX::XMUINT4 identity{};  // Render-instance and effect stable IDs, split low/high.
+    DirectX::XMFLOAT4 geometry{};
+    DirectX::XMFLOAT4 motion{};
+    DirectX::XMFLOAT4 signature{};
+    DirectX::XMUINT4 metadata{};
+    DirectX::XMUINT4 identity{};
 };
 static_assert(sizeof(GpuFresnelShell) == 224);
 
-// One immutable resident page. The auxiliary buffer packs refs, local triangles,
-// then canonical remap; offsets are bytes. A missing page resolves its resident
-// fallback before constructing draw records or touching GPU resources.
 struct GeometryPageGpu
 {
     AssetId source_asset{};
@@ -696,10 +687,20 @@ struct UiTextLayout
     bool quads_valid{};
 };
 
-struct UiAtlasPage
+// Submitted draws keep reading the glyphs already stored, so a page only ever grows.
+class UiAtlasPage
 {
+  public:
     AllocationResource buffer;
-    std::uint32_t used{}, capacity{};
+
+    explicit UiAtlasPage(std::uint32_t capacity) noexcept : capacity_(capacity) {}
+    [[nodiscard]] std::uint32_t Capacity() const noexcept { return capacity_; }
+    [[nodiscard]] std::uint32_t Remaining() const noexcept { return capacity_ - used_; }
+    [[nodiscard]] std::uint32_t End() const noexcept { return used_; }
+    void Append(std::uint32_t bytes) noexcept { used_ += bytes; }
+
+  private:
+    std::uint32_t used_{}, capacity_{};
 };
 
 struct UiGlyph
@@ -803,7 +804,7 @@ constexpr std::array<Vertex, 36> kCubeVertices = {
     Vertex{{0.5f, -0.5f, -0.5f}, {0, -1, 0}},  Vertex{{0.5f, -0.5f, 0.5f}, {0, -1, 0}},
 };
 
-} // namespace renderer_detail
+}
 
 using namespace renderer_detail;
 
@@ -900,7 +901,7 @@ struct FrameGraphLayout
         D3D12_TEXTURE_LAYOUT layout{D3D12_TEXTURE_LAYOUT_UNKNOWN};
         D3D12_RESOURCE_FLAGS flags{D3D12_RESOURCE_FLAG_NONE};
         D3D12_HEAP_TYPE buffer_heap{D3D12_HEAP_TYPE_DEFAULT};
-        std::uint32_t alias_group{}; // Current equivalence pattern, never a retained pointer.
+        std::uint32_t alias_group{};
         [[nodiscard]] bool operator==(const ResourceShape &) const noexcept = default;
     };
     struct ImportSlot
@@ -908,7 +909,6 @@ struct FrameGraphLayout
         std::uint64_t name_hash{};
         ResourceHandle handle;
     };
-    // Fast rejection only; helper variants, import descriptors and use ranges must also match.
     struct EarlyKey
     {
         std::uint32_t frame_slot{}, render_width{}, render_height{}, output_width{}, output_height{};
@@ -992,8 +992,6 @@ struct FrameGraphLayout
     PresentationTagLayout presentation_tag;
 };
 
-// CPU/device discovery for one output extent. No SDK or device object is
-// retained; the option catalog is rebuilt from these values when policy changes.
 struct NativeGraphicsCapabilitySnapshot
 {
     struct Admission
@@ -1017,7 +1015,6 @@ struct ShadowOpacityTexture
     TextureStreamId id;
     std::bitset<kAuthoredMaterialNames.size()> materials;
 };
-// Material ordinals whose texture streams form the preferred working set.
 struct PreferredTextureSet
 {
     std::shared_ptr<const StaticRenderScene> scene;
@@ -1076,7 +1073,6 @@ struct DynamicTerrainSection
     std::size_t source_index;
     GpuTerrainSection row;
 };
-// Dynamic section indices follow the static sections; other sources keep their seed.
 [[nodiscard]] UINT DynamicTerrainSectionIndex(std::span<const DynamicTerrainSection> sections,
     std::size_t static_section_count, std::size_t source_index, const RenderInstance &source);
 struct StaticDrawData
@@ -1087,10 +1083,8 @@ struct StaticDrawData
         std::uint64_t geometry_revision{};
         bool valid{};
     };
-    // The leaf prefix is immutable until foliage density changes; HLOD owns only the tail.
     std::vector<GpuStaticDrawRef> refs;
     std::vector<ShadowCasterKey> shadow_keys;
-    // Indexed by the immutable leaf-reference prefix, without frame wind expansion.
     std::vector<ShadowBase> shadow_bases;
     std::size_t leaf_count{};
     std::array<std::pair<std::size_t, std::size_t>, kEnvironmentMaterialNames.size() * 3> ranges{};
@@ -1207,15 +1201,11 @@ struct D3D12Renderer::Impl
         std::size_t capacity{}, slot_count{}, entity_surface_bytes{};
         bool initialized{};
     };
-    // View targets/history; submission slots own the waited banks.
-    // Scene/assets/canonical deformation remain common owners.
     struct OwnedView
     {
         enum class HistoryReset : std::uint8_t
         {
-            // Frame was not committed: drop reprojection inputs only.
             FailedSubmission,
-            // Discontinuous camera: also restart exposure and the denoiser histories.
             CameraCut,
         };
         void ResetHistory(HistoryReset scope)
@@ -1306,13 +1296,14 @@ struct D3D12Renderer::Impl
         std::uint64_t last_submitted_frame_id{};
         std::uint32_t last_history_frame_slot{UINT32_MAX};
 #if defined(HS_DEVELOPMENT_TOOLS)
-        // Accepted shadow preparations over this view owner's lifetime.
         std::uint64_t static_membership_builds{}, static_binding_rebinds{};
 #endif
         std::uint32_t temporal_read_index{}, hzb_read_index{};
         bool exposure_initialized{}, view_targets_initialized{}, temporal_history_valid{},
             temporal_targets_initialized{}, hzb_history_valid{}, material_sidecars_initialized{},
-            visibility_targets_initialized{}, transient_textures_common{};
+            visibility_targets_initialized{}, transient_textures_start_common{};
+        [[nodiscard]] Access TransientImportAccess(Access left_by_previous_frame) const noexcept
+        { return transient_textures_start_common ? Access::Common : left_by_previous_frame; }
         std::chrono::steady_clock::time_point exposure_sample_time{}, render_submission_time{};
         DirectX::XMFLOAT4X4 previous_view_projection{}, previous_unjittered_view_projection{};
         DirectX::XMFLOAT4 previous_projection_depth{};
@@ -1582,7 +1573,6 @@ struct D3D12Renderer::Impl
     struct VolumetricMediaData
     {
         std::vector<VolumetricVolume> volumes;
-        // World AABBs of the non-Global volumes, fixed at decode for shadow receivers.
         std::vector<VirtualShadowReceiver> receiver_bounds;
         std::uint64_t revision{};
     };
@@ -1609,7 +1599,6 @@ struct D3D12Renderer::Impl
     };
     [[nodiscard]] Result PrepareViewFeatures(const OwnedView &, const RendererConfig &, ViewExtent capacity,
         ViewExtent output_extent, bool decal_work, ViewFeatureCandidates &) const;
-    // Additional shadows and volumetrics commit at the caller's publication boundaries.
     [[nodiscard]] Result CommitViewFeaturePrefix(OwnedView &, ViewFeatureCandidates &, const CompletionSet &);
     [[nodiscard]] RendererFeaturePlan ResolveFeatures(const RendererConfig &) const noexcept;
     [[nodiscard]] Result PrepareLightList(const OwnedView &, const RendererConfig &, ViewExtent, LightListCandidate &) const;
@@ -1766,9 +1755,7 @@ struct D3D12Renderer::Impl
     ComPtr<IDXGISwapChain4> swap_chain;
     UINT swap_chain_flags{};
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
-    ComPtr<ID3D12DescriptorHeap> srv_heap;
-    // Original/copy-source descriptors live here. srv_heap is GPU destination
-    // only; publish a complete waited frame bank once before graph recording.
+    ComPtr<ID3D12DescriptorHeap> srv_gpu_heap;
     ComPtr<ID3D12DescriptorHeap> srv_cpu_heap;
     ComPtr<ID3D12DescriptorHeap> sampler_heap;
     std::uint32_t sampler_stride{};
@@ -1799,8 +1786,6 @@ struct D3D12Renderer::Impl
     std::array<TextureStreamId, kEnvironmentTextureCount> environment_texture_stream_ids;
     std::vector<ShadowOpacityTexture> shadow_opacity_textures;
     std::array<TextureStreamId, kTextureFeedbackBindingCount> material_texture_stream_ids;
-    // Material membership is accumulated for the current immutable arena;
-    // the referenced stream IDs are rebuilt only when membership changes.
     PreferredTextureSet preferred_textures;
     ResidencyTicket environment_fallback_residency;
     std::array<EnvironmentGeometryStream, kEnvironmentMaterialNames.size()>
@@ -1813,8 +1798,6 @@ struct D3D12Renderer::Impl
     std::array<float, kEnvironmentMaterialNames.size()> environment_variant_radii{};
     PersistentGpuSceneSlots dynamic_scene_slots;
     std::array<ComPtr<ID3D12Resource>, kFrameCount> back_buffers;
-    // DXGI owns these swapchain surfaces independently of application placed heaps.
-    // Identities are borrowed from the matching back_buffers entry and rebuilt on acquisition.
     std::array<NativeResourceContract, kFrameCount> back_buffer_contracts{};
     std::array<std::uint64_t, kFrameCount> back_buffer_contract_generations{};
     std::array<ID3D12Device *, kFrameCount> back_buffer_contract_devices{};
@@ -1837,7 +1820,7 @@ struct D3D12Renderer::Impl
     AllocationResource vfx_mesh_atlas;
     std::array<std::uint32_t, 7> vfx_mesh_vertex_counts{};
     std::array<float, 7> vfx_mesh_transverse_radii{};
-    std::array<DirectX::XMFLOAT3, 7> vfx_mesh_longitudinal_bounds{}; // min, widest ring, max Z.
+    std::array<DirectX::XMFLOAT3, 7> vfx_mesh_longitudinal_bounds{};
     AllocationResource vfx_gradient;
     std::uint32_t vfx_gradient_rows{};
     AllocationResource ribbon_history;
@@ -1853,10 +1836,9 @@ struct D3D12Renderer::Impl
     Float3 previous_ribbon_eye{};
     VfxRibbonState ribbon_state;
     std::vector<GpuParticleSpawnCommand> ground_ring_scratch;
-    // Word counts of contact_map.hlsli. The tail is rebuilt every frame from the player's skinned body.
     static constexpr std::uint32_t kContactMapWords = 5'309'440, kContactBodyFirstWord = 5'242'880;
     AllocationResource contact_map;
-    std::optional<std::chrono::nanoseconds> contact_time; // Empty until the map holds marks of this session.
+    std::optional<std::chrono::nanoseconds> contact_time;
     Float2 contact_position{};
     AllocationResource particles;
     std::array<AllocationResource, 2> particle_alive;
@@ -2017,7 +1999,6 @@ struct D3D12Renderer::Impl
         std::vector<DynamicTerrainSection> dynamic_terrain;
         std::size_t additive_flash_count{};
         std::vector<RenderInstance> ordered_instances;
-        // Bound to owned ordered_instances, refreshed after packet ordering.
         RenderInstanceLookup instance_lookup;
         std::vector<std::uint64_t> skin_attachment_ids;
         std::vector<std::uint32_t> ordered_source_indices, order_scratch;
@@ -2064,9 +2045,6 @@ struct D3D12Renderer::Impl
     [[nodiscard]] const render_data::QualityProfile &QualityProfileFor(GraphicsQuality quality) const
     { return quality_profiles->profiles.at(static_cast<std::size_t>(quality)); }
     bool applied_graphics_available{};
-    // Canonical request that last completed the native transaction.  The
-    // detailed actual snapshot is derived on status query so allocation there
-    // cannot turn a committed transaction into a rejection.
     GraphicsSettings last_applied_graphics_request;
     bool last_applied_graphics_request_available{};
     std::uint64_t graphics_settings_generation_high_watermark{};
@@ -2081,7 +2059,6 @@ struct D3D12Renderer::Impl
     };
     mutable std::unordered_map<std::uint32_t, SourceTimingHistory> timing_previous_source_endpoints;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    // Capture-only pending completion snapshots. Both frame count and pass count are bounded.
     mutable std::vector<GpuPassTimings> pending_gpu_timings;
     mutable std::size_t pending_gpu_timing_passes{};
     mutable bool gpu_timing_stream_overflowed{};
@@ -2131,7 +2108,6 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12PipelineState> ribbon_args_pipeline;
     ComPtr<ID3D12PipelineState> ribbon_add_pipeline;
     ComPtr<ID3D12PipelineState> ribbon_oit_pipeline;
-    // Auxiliary bits: SSS=1, environment specular=2, indirect diffuse=4; valid masks 0,1,2,3,7.
     std::array<ComPtr<ID3D12PipelineState>, 4> deferred_pipeline;
     ComPtr<ID3D12PipelineState> composite_pipeline;
     ComPtr<ID3D12PipelineState> temporal_pipeline;
@@ -2151,7 +2127,7 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12CommandSignature> mesh_geometry_signature;
     struct MeshPipelinePair
     {
-        ID3D12PipelineState *indexed{}; // Owned by the corresponding existing PSO field.
+        ID3D12PipelineState *indexed{};
         ComPtr<ID3D12PipelineState> mesh;
     };
     std::vector<MeshPipelinePair> mesh_pipeline_pairs;
@@ -2230,4 +2206,4 @@ struct D3D12Renderer::Impl
     std::uint64_t render_session_id{};
 };
 
-} // namespace hs
+}

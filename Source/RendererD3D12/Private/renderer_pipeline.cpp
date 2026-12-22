@@ -72,7 +72,6 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     gradient_range.NumDescriptors = kVfxGradientDescriptorCount;
     gradient_range.BaseShaderRegister = 1;
     gradient_range.RegisterSpace = 3;
-    // Shared bindings can precede the graph pass that first samples these textures.
     gradient_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
     gradient_range.OffsetInDescriptorsFromTableStart =
         kCharacterDescriptorCount + kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount;
@@ -621,7 +620,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
             return read;
         }
     }
-    // Direct evaluation and the sampled LUT use the same immutable Generation.
     RendererAssetSource deferred_path;
     if (auto resolved = ResolveRendererAsset(pipeline_config, "render/shader/deferred_ps.dxil", deferred_path);
         !resolved) return resolved;
@@ -889,10 +887,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     shadow_state.NumRenderTargets = 0;
     std::fill(std::begin(shadow_state.RTVFormats), std::end(shadow_state.RTVFormats),
               DXGI_FORMAT_UNKNOWN);
-    // Reversed-Z stores larger depths toward the light. Bias casters away
-    // from the light, matching the GREATER_EQUAL comparison and reversed projection.
     shadow_state.RasterizerState.DepthBias = -800;
-    // Casters beyond the directional near plane can still shadow receivers inside it.
     shadow_state.RasterizerState.DepthClipEnable = FALSE;
     shadow_state.RasterizerState.SlopeScaledDepthBias = -HS_SHADOW_SLOPE_BIAS;
     {
@@ -914,8 +909,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
         const std::string_view name = kAuthoredMaterialNames[i];
         if (!(name.starts_with("leaf_") || name.starts_with("grass_") || name.starts_with("rock_")))
         {
-            // Cluster/HLOD mesh draws select by material; opaque materials
-            // share the existing depth-only PSO and its mesh frontend pair.
             pso_aliases.push_back({std::addressof(environment_material_shadow_pipelines[i]),
                 std::addressof(environment_opaque_shadow_pipeline)});
             continue;
@@ -948,7 +941,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
         enqueue_shadow_graphics(cluster_shadow, cluster_shadow_pipelines[i], "Create cluster shadow PSO");
     }
     auto hero_shadow = environment_shadow;
-    // CharacterShadowPS retains two-sided translucent shadow coverage.
     hero_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     hero_shadow.PS = {hero_shadow_pixel.data(), hero_shadow_pixel.size()};
     {
@@ -958,7 +950,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     if (config.surface_frontend == SurfaceFrontend::CompactDeferred)
     {
         auto hero_scene = scene;
-        // CharacterScenePS discards backfaces; cull them before pixel shading.
         hero_scene.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
         hero_scene.PS = {hero_scene_pixel.data(), hero_scene_pixel.size()};
         enqueue_graphics(pso_jobs, hero_scene, hero_scene_pipeline, "Create hero surface PSO");
@@ -1123,7 +1114,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     vfx_sprite_oit.PS = {vfx_sprite_oit_pixel.data(), vfx_sprite_oit_pixel.size()};
     vfx_sprite_oit.DepthStencilState.DepthEnable = FALSE;
     vfx_sprite_oit.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    // Transparent pass binds the shared DSV; soft depth uses the G-buffer position.
     enqueue_graphics(pso_jobs, vfx_sprite_oit, vfx_sprite_oit_pipeline, "Create VFX sprite OIT PSO");
 
     auto vfx_flash = scene;
@@ -1485,7 +1475,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     if (mesh_shader_enabled)
     {
         geometry_arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
-        // Both GPU geometry frontends emit a 24-byte command slot.
         signature.ByteStride = sizeof(UINT) + sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
         result = device->CreateCommandSignature(&signature, root_signature.Get(),
             IID_PPV_ARGS(&mesh_geometry_signature));
@@ -1556,12 +1545,10 @@ void D3D12Renderer::Impl::FillMaterialFrameConstants(renderer_detail::FrameConst
     const auto pom_row = pom_enabled ? static_cast<GraphicsQuality>(static_cast<unsigned>(config.pom_quality) - 1u) : GraphicsQuality::Low;
     const auto &pom = QualityProfileFor(pom_row);
     const auto &material = QualityProfileFor(config.material_quality);
-    // Z is bit-reinterpreted payload: positive binary16 fade start in the low
-    // half, fade end in the high half. HLSL decodes both with f16tof32.
     const auto fade_bits = UINT(DirectX::PackedVector::XMConvertFloatToHalf(material.terrain_detail_fade_start_m)) |
         (UINT(DirectX::PackedVector::XMConvertFloatToHalf(material.terrain_detail_fade_end_m)) << 16u);
     constants.material_quality_options = {pom_enabled ? float(pom.pom_max_steps) : 0.0f, pom_enabled ? float(pom.pom_refinement_steps) : 0.0f,
         std::bit_cast<float>(fade_bits), static_cast<float>(config.refraction_quality)};
 }
 
-} // namespace hs
+}

@@ -23,7 +23,6 @@ inline const AnimationPoseRef *FindLastRenderPose(std::span<const AnimationPoseR
     return result;
 }
 
-// Exact live inputs; supplied development revisions cannot conceal scalar edits.
 struct RenderPoseKey
 {
     std::array<std::uint64_t, 18> values{};
@@ -52,7 +51,6 @@ inline RenderPoseKey MakeRenderPoseKey(const RenderInstance &instance,
         std::bit_cast<std::uint32_t>(p.upper_body_weight)}};
 }
 
-// Sampling shares exact operands; per-instance history revisions remain in RenderPoseKey.
 struct RenderPoseSampleKey
 {
     std::array<std::uint64_t, 16> values{};
@@ -80,7 +78,6 @@ inline RenderPoseSampleKey MakeRenderPoseSampleKey(const RenderInstance &instanc
         std::bit_cast<std::uint32_t>(p.upper_body_weight)}};
 }
 
-// One immutable display sample is shared by the whole rendered package.
 class RenderSceneSample
 {
   public:
@@ -118,7 +115,6 @@ class RenderSceneSample
         {
             auto instance = current.instances[index];
             const auto *old = previous_.Find(instance.stable_id);
-            // A new identity is born at the current endpoint, never before it.
             if (instance.stable_id && !old) continue;
             const auto *pose = current_poses_[index];
             AnimationPoseRef evaluated_pose;
@@ -194,7 +190,6 @@ class RenderSceneSample
             if (instance.stable_id && !current_.Find(instance.stable_id))
                 append(instance, previous_poses_[index]);
         }
-        // Endpoint pose pointers only serve the interpolation above.
         current_poses_.clear();
         previous_poses_.clear();
     }
@@ -215,4 +210,4 @@ class RenderSceneSample
     bool endpoint_{};
 };
 
-} // namespace hs
+}

@@ -272,8 +272,8 @@ void CheckFrozenNativeBatches()
         command.tick = due; command.sequence = sequence; command.authored_birth_tick = birth;
         state.decoded.particle_spawns.push_back(command);
     };
-    particle(120, 1, 100); // A: activated at 100, authored delay 20.
-    particle(101, 2, 101); // B: activated at 101, immediate.
+    particle(120, 1, 100);
+    particle(101, 2, 101);
     hs::VfxLineSpawnCommand line;
     line.tick = 101; line.sequence = 4;
     state.decoded.effect_lines.push_back(line);
@@ -290,7 +290,6 @@ void CheckFrozenNativeBatches()
           "batch freezes only the due prefix and preserves absolute birth");
     const auto identity = batch->identity;
     particle(102, 3, 102);
-    // Mirror the app's retained-prefix sort before freezing newly delivered rows.
     state.decoded.SortNewParticleSpawns(1);
     auto *retry = state.PrepareNativeBatch(102, true);
     Check(retry == batch && retry->identity.sequence == identity.sequence &&

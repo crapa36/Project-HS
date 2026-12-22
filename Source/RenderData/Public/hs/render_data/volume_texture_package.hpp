@@ -11,8 +11,6 @@
 
 namespace hs::render_data
 {
-// TXV1 is deliberately separate from the established TXM1 2D metadata ABI.
-// The volume package is currently restricted to authored RGBA8 data.
 struct VolumeTextureDescription
 {
     std::uint32_t width{};
@@ -51,4 +49,4 @@ struct VolumeTexturePackageView
 [[nodiscard]] VolumeTexturePackageView ReadVolumeTexturePackage(
     std::span<const std::byte> package_bytes, AssetId expected_asset_id);
 [[nodiscard]] VolumeTexturePackageView ReadVolumeTexturePackage(const PackageView &package);
-} // namespace hs::render_data
+}

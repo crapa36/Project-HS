@@ -42,4 +42,4 @@ Result OpenImage(const std::filesystem::path &directory, const ShippingImageInfo
     output = std::move(candidate);
     return Result::Success();
 }
-} // namespace hs::shipping
+}

@@ -87,7 +87,7 @@ Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, DXGI_FORM
     texture.graph_access = Access::Common;
     return Result::Success();
 }
-} // namespace
+}
 
 struct AmbientOcclusionTargets
 {
@@ -525,8 +525,6 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         }
         if (capture) capture->resolved = resolved;
         bilateral.SetExecute(execute(2, active));
-        // The next graph imports the same physical histories; record a common
-        // shader-read layout even when the current frame has no history consumer.
         if (!retained)
         {
             graph.SetFinalAccess(history, Access::ComputeRead);
@@ -600,8 +598,6 @@ Result AmbientOcclusionSystem::CompleteSubmission(const RenderGraphBuilder &grap
     }
     else if (!success)
     {
-        // A failed graph can have submitted a prefix; states are no longer a
-        // reusable whole-frame contract. Retain leases/completion until drain.
         storage->history_valid = false; storage->usable = false;
     }
     pending.graph = nullptr;
@@ -626,4 +622,4 @@ Result AmbientOcclusionSystem::ResetAfterCompletion(const CompletionSet &complet
     impl_->targets.reset();
     return Result::Success();
 }
-} // namespace hs
+}

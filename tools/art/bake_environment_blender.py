@@ -31,20 +31,14 @@ def prepare(name):
     low=bpy.data.objects[name]
     low.location=(0,0,0)
     if name.startswith('trunk_'):
-        # Authored tiled bark retains its chart boundaries for HLOD simplification.
-        # Repacking into a unique atlas loses texel density and those boundaries.
         JOBS[name]={'low':low,'tiled_bark':True}
         return
     high=low.copy();high.data=low.data.copy();high.name='HP_'+name;SC.collection.objects.link(high)
-    # Reference UVs/materials remain on the high-poly source. Subdivision and real
-    # surface displacement provide a geometrical source for tangent-space baking.
     mod=high.modifiers.new('HighPolySurface','SUBSURF');mod.subdivision_type='CATMULL_CLARK';mod.levels=2;apply_modifier(high,mod.name)
     texture=bpy.data.textures.new('MicroRelief_'+name,type='CLOUDS');texture.noise_scale=.045 if name.startswith('trunk') else .13;texture.noise_depth=2
     dis=high.modifiers.new('GeometryRelief','DISPLACE');dis.texture=texture;dis.strength=.008 if name.startswith('trunk') else .028;dis.mid_level=.5;dis.texture_coords='GLOBAL';apply_modifier(high,dis.name)
-    # Preserve silhouettes in LOD0; bake UVs are uniquely packed, with no tiled overlap.
     select_only([low],low);bpy.ops.object.mode_set(mode='EDIT');bpy.ops.mesh.select_all(action='SELECT');bpy.ops.uv.smart_project(angle_limit=1.15192,island_margin=.012);bpy.ops.object.mode_set(mode='OBJECT')
     low.data.uv_layers.active.name='UV0'
-    # Bake both supplied normal scales into the high-to-low result once.
     for mat in high.data.materials:
         ns=mat.node_tree.nodes;lk=mat.node_tree.links
         if any(n.name=='CombinedReferenceNormals' for n in ns):continue
@@ -66,7 +60,6 @@ def bake(name,role):
     job=JOBS[name]
     if job.get('tiled_bark'):return
     low=job['low'];high=job['high'];target=job['target']
-    # Temporarily use emission for data/color channels, keeping high-poly reference UVs.
     saved=[]
     for mat in job['source_materials']:
         ns=mat.node_tree.nodes;lk=mat.node_tree.links;output=next(n for n in ns if n.type=='OUTPUT_MATERIAL');bs=next(n for n in ns if n.type=='BSDF_PRINCIPLED')
@@ -75,7 +68,6 @@ def bake(name,role):
             emission=ns.new('ShaderNodeEmission')
             if role=='basecolor':lk.new(bs.inputs['Base Color'].links[0].from_socket,emission.inputs['Color'])
             else:
-                # Bake supplied roughness and AO into R/G, without baking lighting.
                 tex=next(n for n in ns if n.type=='TEX_IMAGE' and n.image and ('surface_ra' in n.image.filepath))
                 lk.new(tex.outputs['Color'],emission.inputs['Color'])
             lk.new(emission.outputs[0],output.inputs['Surface']);saved.append((mat,output,previous,emission))
@@ -86,10 +78,7 @@ def bake(name,role):
     SC.render.bake.use_clear=True
     bpy.ops.object.bake(type='NORMAL' if role=='normal' else 'EMIT')
     for mat,out,previous,emission in saved:mat.node_tree.links.new(previous,out.inputs['Surface']);mat.node_tree.nodes.remove(emission)
-    # Runtime UV0 flips Blender V for top-left PNG sampling. Export recomputes the
-    # corresponding tangent basis, so +Y normal data must be converted here too.
     if role=='normal':
-        # Standard +Y Blender/FBX bake, before engine UV-basis conversion.
         fbxdir=OUT/'FBXTextures';fbxdir.mkdir(exist_ok=True)
         im.filepath_raw=str(fbxdir/(name+'_normal.png'));im.file_format='PNG';im.save()
         import numpy as np
@@ -99,8 +88,6 @@ def bake(name,role):
     stem=('bark' if name.startswith('trunk') else 'rock')+'_'+name.rsplit('_',1)[1]
     im.filepath_raw=str(BAKED/(stem+'_'+role+'.png'));im.file_format='PNG';im.save()
     if role=='normal':
-        # Main baked normal already includes high-poly and reference normal relief;
-        # a neutral detail map avoids applying that relief twice.
         flat=bpy.data.images.new('Detail_'+name,width=2048,height=2048,alpha=False)
         flat.generated_color=(.5,.5,1,1);flat.colorspace_settings.name='Non-Color';flat.filepath_raw=str(BAKED/(stem+'_detail.png'));flat.file_format='PNG';flat.save()
     job.setdefault('images',{})[role]=im
@@ -108,7 +95,6 @@ def bake(name,role):
     print(im.filepath_raw)
 
 def build_lods():
-    # Game-ready LODs preserve UV0 and tangent-space bake correspondence.
     for base in [o for o in SC.objects if o.type=='MESH' and o.name.startswith(('trunk_','leaf_','rock_','grass_')) and '_lod' not in o.name]:
         base.location=(0,0,0)
         if base.name.startswith(('grass_','trunk_','leaf_')):
@@ -122,7 +108,6 @@ def build_lods():
                 continue
             ob=base.copy();ob.data=base.data.copy();ob.name=base.name+'_lod'+str(level);SC.collection.objects.link(ob)
             mod=ob.modifiers.new('LODDecimation','DECIMATE');mod.ratio=ratio;mod.use_collapse_triangulate=True;apply_modifier(ob,mod.name)
-    # Conservative simple contact proxies, exported in metres at the same pivots.
     for name in ['trunk_'+str(i) for i in range(3)]+['rock_'+str(i) for i in range(4)]:
         if name.startswith('trunk'):
             bpy.ops.mesh.primitive_cylinder_add(vertices=12,radius=.30,depth=2.2,location=(0,0,1.1))
@@ -135,7 +120,6 @@ def finish():
     stats=[];records=[]
     for ob in assets:
         mesh=ob.data;mesh.calc_loop_triangles();is_baked=ob.name.startswith(('trunk','rock'))
-        # Keep working Blender UVs intact; temporary mesh uses runtime UV orientation.
         copy=mesh.copy()
         if is_baked:
             for loop in copy.uv_layers.active.data:loop.uv.y=1-loop.uv.y
@@ -151,7 +135,6 @@ def finish():
     (OUT/'asset_manifest.json').write_text(json.dumps({'units':'metres','assets':stats,'highpoly':[o.name for o in SC.objects if o.name.startswith('HP_')],'collision':[o.name for o in SC.objects if o.name.startswith('UCX_')]},indent=2),encoding='utf-8')
     material_path=PACK/'baked_materials.json'
     material=json.loads(material_path.read_text(encoding='utf-8')) if material_path.exists() else {"version":1}
-    # Blender's +Y normals need the same V-basis conversion as the mesh export.
     import numpy as np
     for role in ('normal','detail_normal'):
         source=bpy.data.images.load(str(PACK/'textures'/('mesh_bark_'+role+'.png')),check_existing=False)
@@ -179,7 +162,6 @@ def finish():
                 if role=='basecolor':lk.new(tex.outputs['Color'],bs.inputs['Base Color'])
                 else:
                     sep=ns.new('ShaderNodeSeparateColor');lk.new(tex.outputs['Color'],sep.inputs['Color']);lk.new(sep.outputs['Red'],bs.inputs['Roughness'])
-    # Dedicated FBX export converts local foliage UVs to full atlas coordinates.
     runpy.run_path(str(ROOT/'tools/art/export_environment_fbx.py'))
     for ob in SC.objects:
         if ob.name.startswith(('HP_','UCX_')) or '_lod' in ob.name:ob.hide_render=True;ob.hide_set(True)

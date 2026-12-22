@@ -10,7 +10,6 @@ using namespace gameplay_detail;
 struct ActorState
 {
     PlayerState player{};
-    // Tick-indexed ring, including tick zero; bounded by the authored echo age.
     std::vector<Float2> player_position_history;
     EnemyStore enemies;
     ProjectileStore projectiles;
@@ -47,25 +46,19 @@ struct CombatState
     bool boss_actions_dirty{};
     std::vector<CastHitRecord> cast_hits;
     std::vector<AreaHitRecord> area_hits;
-    // Derived lookup only; authoritative traversal and checksums use the vectors above.
     HitIndex cast_hit_index, area_hit_index;
     std::vector<std::uint64_t> live_area_ids;
     std::vector<CastRuntime> cast_runtimes;
     std::unordered_map<std::uint64_t, std::size_t> cast_runtime_index;
     CastCleanupMembership cast_cleanup;
     std::vector<DomainSignal> domain_signals;
-    // Presentation metadata only; intentionally excluded from the checksum.
-    // Fixed backing avoids allocation/order changes in the death phase. No
-    // visual TTL enters Gameplay; Runtime uses the cooked death source clock.
     std::array<BossDeathVisualView, kCosmeticOwnerCapacity> boss_death_visuals{};
     std::size_t boss_death_visual_count{};
     EnemySpatialGrid enemy_grid;
-    // Reused as scratch by the const NearestEnemy read overload.
     mutable EnemyQuery nearest_query;
     EnemyQuery area_query, chain_query, collision_query, explosion_query, knockback_query;
     struct ChainCandidate { float distance_squared; std::size_t query_ordinal; };
     std::vector<ChainCandidate> chain_candidates;
-    // Transient compact working set for the ordered separation pass; never authoritative.
     std::vector<Float2> separation_positions;
     struct CollisionHit { std::size_t enemy; float time; std::uint64_t id; };
     std::vector<CollisionHit> collision_hits;
@@ -117,4 +110,4 @@ struct TelemetryState
     const BalanceTelemetry &Metrics() const noexcept { return balance_observer.metrics; }
 };
 
-} // namespace hs
+}

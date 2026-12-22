@@ -27,7 +27,6 @@ struct VfxMeshAtlasDescriptor
     std::array<VfxMeshDescriptor, 7> meshes;
 };
 
-// Keep the HLSL-visible 25-word header and vertex layout unchanged.
 inline VfxMeshAtlasDescriptor CompileVfxMeshAtlasDescriptor(std::span<const std::byte> bytes, AssetId asset)
 {
     constexpr std::array<std::string_view, 7> names{
@@ -82,4 +81,4 @@ inline VfxMeshAtlasDescriptor CompileVfxMeshAtlasDescriptor(std::span<const std:
     if (next_vertex != vertex_count) throw std::runtime_error("Incomplete VFX mesh atlas table");
     return result;
 }
-} // namespace hs::render_data
+}

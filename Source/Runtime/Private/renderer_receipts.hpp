@@ -12,7 +12,6 @@ struct RendererReceiptFacts
     bool native_batch_accepted{};
 };
 
-// A later Render failure cannot undo a successful Present or accepted GPU work.
 [[nodiscard]] inline RendererReceiptFacts AcceptRendererReceipts(
     const RendererFrameResult &frame, UiDrawPackets &ui_packets,
     const std::shared_ptr<const UiFrame> &ui_frame, std::uint64_t session_id,

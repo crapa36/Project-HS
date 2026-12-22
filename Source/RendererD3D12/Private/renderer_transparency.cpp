@@ -32,7 +32,7 @@ bool FitsDepth(const LayeredTranslucencyGuide &guide, ViewExtent active)
         (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_D32_FLOAT ||
          desc.Format == DXGI_FORMAT_R32_FLOAT);
 }
-} // namespace
+}
 
 Result TranslucencySystem::RegisterLayers(RenderGraphBuilder &graph,
     const LayeredTranslucencyInputs &inputs, LayeredTranslucencyOutputs &outputs,
@@ -520,4 +520,4 @@ Result TranslucencySystem::CompleteSubmission(const RenderGraphBuilder &graph, c
     pending = {};
     return Result::Success();
 }
-} // namespace hs
+}

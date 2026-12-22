@@ -31,7 +31,6 @@ std::optional<StatusParticleBirthRange> StatusParticleBirths(
             current >= maximum_age_ticks ? current - maximum_age_ticks + 1 : Tick{});
         if (!reset) first = std::max(first, last_submitted + 1);
     }
-    // Avoid overflow in (birth + owner), including at the Tick boundary.
     const auto phase = (first % cadence + owner % cadence) % cadence;
     const auto advance = (cadence - phase) % cadence;
     if (advance > current - first) return {};

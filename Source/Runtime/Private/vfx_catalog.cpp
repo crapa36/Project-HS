@@ -59,8 +59,6 @@ Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative
     const auto *definition = FindEffect(event.asset);
     if (!definition)
     {
-        // The legacy emitter catalog is only the compatibility path. New v4
-        // events are decoded by the typed program and need no legacy emitter.
         const auto typed = std::lower_bound(image_.effect_lookup_by_id.begin(), image_.effect_lookup_by_id.end(),
             event.asset.value, [](const auto &effect, std::uint64_t id) { return effect.effect_id < id; });
         if (typed != image_.effect_lookup_by_id.end() && typed->effect_id == event.asset.value)
@@ -98,9 +96,6 @@ Result VfxCatalog::PrepareEvent(const PresentationEvent &event, float decorative
         prepared = candidate;
         return Result::Success();
     }
-    // The legacy release ring expands across safe gaps and disagrees with the
-    // authoritative wavefront. Keep its other accents while the typed snapshot
-    // owns this boundary for the area's entire lifetime.
     const bool typed_wavefront = event.asset.value == kShockwaveRelease.value &&
         event.geometry.kind == PresentationGeometryKind::RingGaps && image_.has_typed_wavefront;
     for (std::uint32_t index = 0; index < definition->emitter_count; ++index)
@@ -140,7 +135,6 @@ void VfxCatalog::RemoveReplacedEmitters(VfxPreparedLegacyEvent &prepared, std::s
         const auto &emitter = image_.emitters[index];
         return emitter.renderer == VfxRenderer::Mesh && (replace_shell || emitter.primitive != VfxPrimitive::ShockShell);
     });
-    // Each event owns its slice. Later events keep their offsets in the shared scratch.
     prepared.index_count = static_cast<std::size_t>(kept - indices.begin());
     if (!prepared.decorative) prepared.required_count = prepared.index_count;
     prepared.count = prepared.admitted_count = prepared.index_count - prepared.required_count;
@@ -235,4 +229,4 @@ Result VfxCatalog::AppendPreparedEvent(const VfxPreparedLegacyEvent &prepared,
     return Result::Success();
 }
 
-} // namespace hs
+}

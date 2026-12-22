@@ -54,7 +54,6 @@ struct RendererTranslucencyDiagnosticsPipeline
     std::string vertex_product, pixel_product;
     std::array<std::byte, 32> vertex_sha256{}, pixel_sha256{};
     std::string source_requested_flags;
-    // Native PSO values, including all active render-target blend descriptors.
     std::uint32_t cull_mode{}, fill_mode{}, depth_func{}, depth_write_mask{}, sample_count{}, sample_mask{};
     bool front_counter_clockwise{}, depth_clip_enabled{};
     std::int32_t depth_bias{};
@@ -81,12 +80,10 @@ struct RendererTranslucencyDiagnosticsSample
     std::uint32_t execute_indirect_calls{}, draw_indexed_calls{}, dispatch_mesh_calls{};
     bool timestamp_valid{}, calibration_valid{}, statistics_valid{}, mesh_statistics_available{},
         occlusion_valid{}, indirect_arguments_valid{}, indirect_arguments_in_range{};
-    // Exact instrumented-shader events, distinct from native PS/occlusion counts.
     std::array<std::uint32_t, kTranslucencyDiagnosticsShaderCounterNames.size()> shader_counters{};
     std::uint32_t shader_counter_flags{}, shader_bitmap_pixels{};
     bool shader_counters_available{}, shader_counters_valid{};
     TranslucencyDiagnosticsMode diagnostic_mode{TranslucencyDiagnosticsMode::Full};
-    // Logical evaluator call count is not DCE-retained instruction work.
     bool unique_pixels_available{}, full_material_evaluations_available{}, layer_rejections_available{}, sampled_mip_available{};
 };
 struct RendererTranslucencyDiagnosticsStatus
@@ -100,7 +97,6 @@ struct RendererTranslucencyDiagnosticsStatus
         shader_clear_commands{}, shader_copy_commands{};
     std::uint64_t shader_storage_limit_bytes{512ull * 1024 * 1024};
     bool shader_counters_enabled{};
-    // Readback allocator bytes are known; native opaque query-heap bytes are not.
     bool query_heap_bytes_available{};
 };
-} // namespace hs
+}

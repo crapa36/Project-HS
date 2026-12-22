@@ -13,7 +13,6 @@ struct VfxTextureSpec
     bool volume{};
 };
 
-// Zero height/array count is supplied by the cooked upstream DDS.
 inline constexpr VfxTextureSpec kVfxTextureSpecs[] = {
     {"vfx_authored_mask_array", {256, 256, 12, 9, render_data::kTextureFormatR8}},
     {"vfx_curve_lut", {256, 7, 1, 1, render_data::kTextureFormatR16Float}},
@@ -30,4 +29,4 @@ inline constexpr VfxTextureSpec kVfxTextureSpecs[] = {
     {"vfx_stbn_scalar", {64, 64, 64, 1, render_data::kTextureFormatR8}},
     {"vfx_masks", {512, 512, 0, 10, render_data::kTextureFormatBc4}, true},
 };
-} // namespace hs::asset_pipeline
+}

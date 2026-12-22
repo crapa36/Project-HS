@@ -22,8 +22,6 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
                     0, static_cast<CharacterAnimationClip>(clip.clip), {},
                     std::string(clip.character == 0 ? "Archer" : characters[clip.character - 1]) + " / " + legacy[clip.clip],
                     std::max(clip.duration_seconds, .001f)});
-        // Model stations reuse a real admitted clip for each character rather
-        // than assuming that every product exposes an Idle slot.
         const auto animation_count = entries.size();
         for (const auto mesh : {RenderMesh::Archer, RenderMesh::MonsterMelee, RenderMesh::MonsterRanged,
                                 RenderMesh::MonsterSuicide, RenderMesh::BossFiveMinute,
@@ -115,7 +113,6 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             entry.duration = std::isfinite(lifetime) && lifetime > 0 ? lifetime : 2;
             entries.push_back(std::move(entry));
         }
-        // Sort only layout indices: station IDs and all catalog ordinals remain stable.
         float row_front = 3.0f;
         constexpr float meadow_exhibit_half_extent = 12.0f;
         float min_x = 0.0f, max_x = 0.0f, max_z = 0.0f;
@@ -128,7 +125,6 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             for (std::size_t i = 0; i < entries.size(); ++i)
             {
                 const auto &entry = entries[i];
-                // The matching canopy shares its trunk's station footprint.
                 if (zone == 1 && entry.mesh == RenderMesh::TreeCanopy) continue;
                 const bool character = entry.mesh == RenderMesh::Archer ||
                     (entry.mesh >= RenderMesh::MonsterMelee && entry.mesh <= RenderMesh::BossFinal);
@@ -237,8 +233,6 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
                 entry.mesh == RenderMesh::BossFinal || entry.mesh == RenderMesh::TreeTrunk || entry.mesh == RenderMesh::TreeCanopy)
                 entry.capture_distance = 18;
         }
-        // Leave the two terrain exhibits open in the room floor.
-        // Leave enough ground around edge exhibits for the normal viewing camera.
         constexpr float floor_margin = 16.0f;
         const float floor_left = min_x - floor_margin;
         const float floor_right = max_x + floor_margin;
@@ -286,5 +280,5 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
         station_starts.resize(entries.size());
     }
 
-} // namespace hs::runtime_detail
+}
 #endif

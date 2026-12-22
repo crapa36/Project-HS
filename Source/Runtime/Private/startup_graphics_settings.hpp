@@ -24,7 +24,6 @@ namespace hs
         requested.graphics.volumetric_quality = *config.volumetric_quality;
         requested.graphics.preset = GraphicsPreset::Custom;
     }
-    // Smoke runs use process graphics defaults, independent of a saved profile.
     if (config.resolution_explicit || config.smoke)
     {
         requested.graphics.output_extent = GraphicsExtent{config.width, config.height};
@@ -49,4 +48,4 @@ namespace hs
     return effective;
 }
 
-} // namespace hs
+}

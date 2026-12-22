@@ -40,8 +40,6 @@ float3 SampleMonsterPbr(float2 uv, HsSceneGradients gradients, out float3 ram)
     return lit_base * metal_tint;
 }
 
-// Both passes share the facial alpha mask: replaced eyes must not leave opaque
-// depth behind the jelly, and the new marks must stay solid in the depth pass.
 float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
 {
     const float3 family_uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
@@ -73,7 +71,6 @@ float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
     if (region <= 0.0) return color;
     const float2 body_uv = float2((eye_center.x + (left_eye ? -0.09 : 0.09)) * 0.72 + 0.015,
                                 1.0 - eye_center.y);
-    // This is a fixed authored body-color anchor, not the varying surface UV.
     float4 body = FamilyDiffuse.SampleGrad(MaterialSampler,
                                            float3(body_uv, input.Mesh - HS_MESH_MONSTER_MELEE),
                                            float2(0.0, 0.0), float2(0.0, 0.0));
@@ -81,7 +78,6 @@ float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
     const float2 q = eye / float2(0.032, 0.073);
     const float2 q_dx = eye_dx / float2(0.032, 0.073);
     const float2 q_dy = eye_dy / float2(0.032, 0.073);
-    // Normalized diagonal strokes stay within the original eye's UV island.
     float stroke_distance;
     float stroke_dx;
     float stroke_dy;
@@ -188,7 +184,6 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
         else
         {
             if (need_color) color = ArcherDiffuse.SampleGrad(MaterialSampler, float3(input.Uv, slice), gradients.uvDx, gradients.uvDy);
-            // This atlas has no roughness channel; the authored material supplies it.
             if (need_shading_normal)
                 normal_map = float4(ArcherNormal.SampleGrad(MaterialSampler, float3(input.Uv, slice), gradients.uvDx, gradients.uvDy).xyz, 1.0);
         }
@@ -197,7 +192,6 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
         if (need_shading_normal)
         {
             float3 tangent_normal = normal_map.xyz * 2.0 - 1.0;
-            // Existing family UV.v conversion requires the Blender green-channel flip.
             if (family) tangent_normal.y = -tangent_normal.y;
             normal = normalize(tangent * tangent_normal.x + bitangent * tangent_normal.y + normal * tangent_normal.z);
         }
@@ -335,8 +329,6 @@ bool HsSceneCovered(SceneOutput input, bool front, bool environment_opaque,
     return true;
 }
 
-// Integral of a unit-period line centered at each integer. Integrating over
-// the explicit pixel footprint keeps the diagnostic itself free of aliasing.
 float2 HsGridLineIntegral(float2 position, float half_width)
 {
     const float2 phase = frac(position);
@@ -401,8 +393,6 @@ float HsSackBurlapHeight(float2 local, float3 world_pos)
     return folds * 0.65 + weave * 0.35;
 }
 
-// One motion/history convention for every G-buffer writer: MV is previous minus
-// current unjittered UV, History is previous NDC depth and scaled confidence.
 void HsWriteSurfaceHistory(inout GBufferOutput output, SceneOutput input, float confidence_scale)
 {
     const float2 current_uv = input.Position.xy * ScreenSize.zw - SurfaceJitterUv.xy;
@@ -458,7 +448,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
             : float4(SampleArcherNormal(input.Material, input.Uv, gradients), 0.3);
         roughness = normal_map.a;
         float3 tangent_normal = normal_map.xyz * 2.0 - 1.0;
-        // Blender +Y normals need a green flip after the cooker's UV.v flip.
         if (family) tangent_normal.y = -tangent_normal.y;
         const float3 tangent = normalize(input.WorldTangent.xyz -
             world_normal * dot(world_normal, input.WorldTangent.xyz));
@@ -534,14 +523,11 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         const float2 slant = float2(p.x + 0.62 * p.z + 0.35 * p.y, p.y * 1.3 - 0.48 * p.x + 0.55 * p.z);
                         const float weather = HsMacroValueNoise(p.xz * 1.15 + p.y * 0.7);
                         const float patches = HsMacroValueNoise(slant * 4.7) * 0.6 + HsMacroValueNoise(slant * 13.0) * 0.4;
-                        // Weathered stone keeps the scan's contrast but loses most of its hue.
                         const float luma = dot(m.color, float3(0.2126, 0.7152, 0.0722));
                         m.color = lerp(m.color, luma * float3(1.0, 0.985, 0.95), 0.72) * (0.60 / (1.0 + 1.5 * luma));
                         m.color *= 1.0 + 0.38 * patches;
-                        // Joints: the zero set of a warped noise gives long broken cracks.
                         const float joint = abs(HsMacroValueNoise(slant * 2.7 + 0.45 * patches) + 0.10 * patches);
                         const float crack = (1.0 - smoothstep(0.02, 0.075, joint)) * smoothstep(-0.75, -0.10, weather + patches);
-                        // Rain carries dirt down the steep faces.
                         const float steep = 1.0 - smoothstep(0.35, 0.80, m.normal.y);
                         const float streak = HsMacroValueNoise(float2((p.x - p.z) * 7.0, p.y * 0.9));
                         m.color *= 1.0 - 0.42 * steep * smoothstep(0.05, 0.75, streak);
@@ -571,7 +557,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     const float2 hoop_local = (input.Uv - HS_ATLAS_LICHEN_BARK) / cell;
                     if ((input.AnimationClip == HS_GROUND_DETAIL_BARREL_INTACT || input.AnimationClip == HS_GROUND_DETAIL_BARREL_BROKEN) && HsInGroundDetailCell(hoop_local))
                     {
-                        // Barrel hoops: dark forged iron under patchy rust.
                         const float rust = smoothstep(-0.35, 0.55, HsMacroValueNoise(saturate(hoop_local) * 70.0) * 0.6 + HsMacroValueNoise(saturate(hoop_local) * 260.0) * 0.4);
                         m.color = lerp(float3(0.115, 0.110, 0.105), float3(0.085, 0.040, 0.020), rust);
                         m.roughness = lerp(0.42, 0.86, rust);
@@ -584,7 +569,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     {
                         if (input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG)
                         {
-                            // Weathered end grain: growth rings, a dark heart and radial checks.
                             const float2 c = (saturate(cut_local) - 0.5) * 0.64;
                             const float r = length(c);
                             const float angle = atan2(c.y, c.x);
@@ -604,10 +588,8 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                     {
                         const uint prop_h = EnvHash(input.EnvironmentSeed ^ (input.AnimationClip * 2654435761u));
                         const float2 uv_off = float2((prop_h & 0xffu) / 255.0, ((prop_h >> 8u) & 0xffu) / 255.0);
-                        // Bark wraps a whole number of tiles around (x) so the cylinder closes without a seam.
                         const float2 span = plank ? 8.0.xx : input.AnimationClip == HS_GROUND_DETAIL_STUMP_ROOTS ? float2(2.0, 1.0) :
                             input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? float2(2.0, 4.0) : float2(2.0, 3.0);
-                        // Fallen logs keep rough bark; the smooth zelkova slice reads as stripped wood on them.
                         const uint bark_choices = input.AnimationClip == HS_GROUND_DETAIL_FALLEN_LOG || input.AnimationClip == HS_GROUND_DETAIL_LOG_ROTTEN ? HS_BARK_SLICE_SMOOTH : HS_BARK_SLICE_PLANK;
                         const float bark_slice = plank ? float(HS_BARK_SLICE_PLANK) : float((prop_h >> 16u) % bark_choices);
                         const float3 uv = float3((plank ? plank_local : bark_local) * span + uv_off, bark_slice);
@@ -619,7 +601,6 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
                         const float eye_dist = material_context.eye_distance > 0.0 ? material_context.eye_distance : rcp(max(input.Position.w, 1e-4));
                         const float detail_fade = 1.0 - smoothstep(20.0, 42.0, eye_dist);
                         const float3 combined_tn = EnvRNM(tn, normalize(lerp(float3(0.0, 0.0, 1.0), detail_n, detail_fade)));
-                        // Fallen wood greys as it weathers; fresh cuts (24) keep the living tone.
                         const float grey = plank ? 0.58 : (input.AnimationClip == HS_GROUND_DETAIL_LOG_FRESH ? 0.05 : 0.18);
                         m.color = lerp(albedo, dot(albedo, float3(0.2126, 0.7152, 0.0722)).xxx * float3(1.0, 0.96, 0.9), grey);
                         if (log_bark) m.color *= float3(0.68, 0.60, 0.52);
@@ -699,10 +680,9 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
         {
             surface.normal = world_normal;
             surface.normal_is_world = true;
-            if ((varying_mask & 1u) != 0u)
+            if ((varying_mask & HsSidecarTangent) != 0u)
             {
                 const float tangent_length_squared = dot(surface.tangent, surface.tangent);
-                // The zero authored direction has the BSDF's default tangent.
                 surface.tangent = tangent_length_squared > 0.0
                     ? surface.tangent * rsqrt(tangent_length_squared)
                     : HsBsdfTangent(world_normal);
@@ -726,7 +706,6 @@ GBufferOutput HsCharacterEvaluateSceneSurface(SceneOutput input, HsMaterialConte
     uint ordinal)
 {
     HsSurfaceClosure surface = HsCharacterClosureToWorld(HsCharacterEvaluateSurface(ctx, ordinal), ctx);
-    // Use the actual primary surface in both raster and Visibility evaluation.
     const float3 entity_world = HsReconstructSurfaceRelative(
         HsSurfaceRasterUv(int2(input.Position.xy)), input.Position.z) + SurfaceViewOrigin.xyz;
     const float4 entity_surface = HsEntitySurface(input.Mesh, input.InstanceKey, entity_world);
@@ -748,7 +727,7 @@ GBufferOutput HsCharacterEvaluateSceneSurface(SceneOutput input, HsMaterialConte
     HsWriteSurfaceHistory(output, input, 1.0 - entity_surface.a);
 #if HS_SURFACE_SIDECAR_PLANES > 0
     const uint varying_mask = CharacterMaterialVaryingMasks[ordinal / 4u][ordinal % 4u];
-    if ((varying_mask & 1u) != 0u)
+    if ((varying_mask & HsSidecarTangent) != 0u)
     {
         const float tangent_length_squared = dot(surface.tangent, surface.tangent);
         surface.tangent = tangent_length_squared > 0.0
@@ -836,7 +815,6 @@ void CharacterShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
         const int2 origin = int2(round((origin_uv * tile.xy + tile.zw) * ShadowAtlasTexelSize.z));
         texel = int2(texel.x - origin.x, origin.y - 1 - texel.y);
     }
-    // Hash logical texels so camera snaps and physical atlas moves preserve coverage.
     uint hash = asuint(texel.x) * 0x8da6b343u ^ asuint(texel.y) * 0xd8163841u;
     hash = HsLowbias32(hash);
     if (opacity <= float(hash >> 8u) * (1.0 / 16777216.0)) discard;
@@ -852,8 +830,6 @@ GBufferOutput ScenePSImpl(SceneOutput input, bool front, bool environment_opaque
     // Derivatives must be captured before coverage can diverge this raster
     // quad. Shared visibility paths pass their own explicit gradients.
     const HsSceneGradients gradients = RasterSceneGradients(input);
-    // Only authored masked raster evaluates coverage and surface together.
-    // Visibility/shadow keep their opacity-only evaluator and resolve stays unclipped.
     bool cover_environment_surface = false;
 #ifdef HS_GENERATED_ENVIRONMENT_MATERIAL
     cover_environment_surface = !environment_opaque && (input.Mesh == HS_MESH_TREE_CANOPY || input.Mesh == HS_MESH_GRASS);
@@ -880,4 +856,4 @@ GBufferOutput EnvironmentMaskedPS(SceneOutput input, bool front : SV_IsFrontFace
     return ScenePSImpl(input, front, false);
 }
 
-#endif // HS_PROJECT_SCENE_SURFACE_HLSLI
+#endif

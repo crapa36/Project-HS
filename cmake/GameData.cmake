@@ -33,8 +33,6 @@ foreach(mode IN ITEMS arena-layout simulation-payload presentation-payload gamep
     set(action_result "${CMAKE_CURRENT_BINARY_DIR}/Actions/game-data/${mode}/result.json")
     set(action_inputs)
     set(action_upstream)
-    # Fixed source inputs are recorded by the producer's depfile. The full
-    # identity also discovers new environment files and WAVs by directory scan.
     if(mode STREQUAL "content-identity")
         set(action_inputs ${HS_ENVIRONMENT_SOURCES} ${HS_AUDIO_SOURCES})
     elseif(mode STREQUAL "simulation-payload" OR mode STREQUAL "presentation-payload")

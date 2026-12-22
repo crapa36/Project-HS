@@ -80,8 +80,6 @@ constexpr std::uint64_t kMaximumFileBytes=256ull*1024*1024;
 constexpr std::size_t kHeaderBytes=128;
 constexpr std::array<std::byte,8> kMagic{std::byte{'H'},std::byte{'S'},std::byte{'P'},std::byte{'S'},
     std::byte{'O'},std::byte{'C'},std::byte{'0'},std::byte{'1'}};
-// Dedicated registration property. Its bytes are only a digest, never a root
-// pointer or ownership reference; native root destruction releases it.
 constexpr GUID kRootDigestGuid{0x52b5d9b8,0xe8f6,0x48ec,{0x9d,0xa4,0x9f,0x40,0x75,0x19,0x42,0xc1}};
 Result Failure(ErrorCode code,std::string message)
 {
@@ -112,8 +110,6 @@ struct ShaderOwnerKeyHash
         return value;
     }
 };
-// Explicit little-endian field serialization into SHA256: no object padding,
-// descriptor/string addresses or COM identities participate in persistent keys.
 class Key
 {
   public:
@@ -242,8 +238,6 @@ std::wstring GraphicsName(const D3D12_GRAPHICS_PIPELINE_STATE_DESC &description,
         Inputs(key,description.InputLayout); key.U32(description.IBStripCutValue);
     }
     OutputState(key,description);
-    // CachedPSO is a native compilation hint, not a pipeline semantic. It is
-    // excluded from identity; the unchanged native creation descriptor honors it.
     return Hex(key.Finish());
 }
 template<class DigestShader>
@@ -300,12 +294,10 @@ std::uint64_t Get(std::span<const std::byte> bytes,std::size_t offset,std::size_
     return result;
 }
 bool Unsupported(HRESULT native) { return native==DXGI_ERROR_UNSUPPORTED || native==E_NOINTERFACE || native==E_NOTIMPL; }
-} // namespace
+}
 
 struct RendererPipelineCache::Impl
 {
-    // Lifecycle mutations take this exclusively; PSO creation holds a shared
-    // lease so Reset/Flush cannot release device/library/shader owners mid-call.
     mutable std::shared_mutex lifecycle_mutex;
     mutable std::mutex mutex;
     std::unordered_map<std::wstring,std::shared_ptr<std::mutex>> key_mutexes;
@@ -501,8 +493,6 @@ Result RendererPipelineCache::Initialize(ID3D12Device *device,IDXGIAdapter *adap
             LARGE_INTEGER driver{}; native=adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice),&driver);
             if(Unsupported(native))
             {
-                // Driver identity is required for persistence. Memory caching
-                // remains valid; a guessed zero driver is never a persistent key.
                 HS_PSO_DIAGNOSTICS(impl_->IoFailure(ERROR_NOT_SUPPORTED); impl_->stats.last_cache_hresult=std::int32_t(native);)
             }
             else if(FAILED(native)) return NativeFailure("Query cache driver identity",native);
@@ -696,8 +686,6 @@ HRESULT RendererPipelineCache::CreateMesh(ID3D12Device2 *device,const D3D12_GRAP
     HS_PSO_DIAGNOSTICS(RecordCacheDuration(waiting, impl_->stats.mutex_wait_ns, &impl_->stats.mutex_wait_max_ns);)
     if(!impl_->initialized) return E_UNEXPECTED;
     if(!device) return E_INVALIDARG;
-    // The explicit Device2 argument must be the device owning this library.
-    // Different interface pointers of the same COM object are allowed.
     ComPtr<IUnknown> supplied_identity,cache_identity;
     auto native=device->QueryInterface(IID_PPV_ARGS(supplied_identity.ReleaseAndGetAddressOf()));
     if(FAILED(native)) return native;
@@ -817,7 +805,6 @@ Result RendererPipelineCache::Flush()
         if(!io_error && !MoveFileExW(temporary.c_str(),impl_->file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) io_error=GetLastError();
         if(io_error)
         {
-            // Remove only the exact temporary file owned by this Flush call.
             if(owns_temporary && !DeleteFileW(temporary.c_str()))
             {
                 HS_PSO_DIAGNOSTICS(const auto cleanup=GetLastError(); if(cleanup!=ERROR_FILE_NOT_FOUND && cleanup!=ERROR_PATH_NOT_FOUND) impl_->IoFailure(cleanup);)
@@ -830,5 +817,5 @@ Result RendererPipelineCache::Flush()
     catch(const std::bad_alloc &) { return NativeFailure("Allocate serialized pipeline library",E_OUTOFMEMORY); }
     catch(const std::exception &error) { return Failure(ErrorCode::TaskFailed,error.what()); }
 }
-} // namespace hs
+}
 #undef HS_PSO_DIAGNOSTICS

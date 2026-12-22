@@ -97,7 +97,7 @@ namespace fs = std::filesystem;
         throw std::runtime_error("cannot open Generation file: " + path.string());
     return Json::parse(input);
 }
-} // namespace
+}
 
 Result SelectedGeneration::Require(std::string_view logical_id,
                                    fs::path &path) const
@@ -261,4 +261,4 @@ Result LoadSelectedGeneration(const fs::path &manifest_path,
     }
 }
 
-} // namespace hs
+}

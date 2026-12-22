@@ -12,7 +12,7 @@ void RunGameplayCombatTests();
 void RunGameplayProgressionTests();
 void RunGameplayPresentationTests();
 
-} // namespace gameplay_test
+}
 
 using namespace gameplay_test;
 

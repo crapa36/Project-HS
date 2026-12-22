@@ -78,7 +78,7 @@ std::uint64_t Footprints(ID3D12Device *device,const D3D12_RESOURCE_DESC &descrip
         end=std::max(end,cube.footprints[i].Offset+UINT64(cube.footprints[i].Footprint.RowPitch)*cube.rows[i]);
     return end;
 }
-} // namespace
+}
 
 Result SelectProbeCubeStorage(ID3D12Device *device,float max_radiance,DXGI_FORMAT &format)
 {
@@ -103,7 +103,6 @@ void PackProbeCubeRow(std::byte *destination,const std::byte *source,std::uint32
         std::memcpy(destination,source,std::size_t(width)*16);
         return;
     }
-    // Package payloads can be unaligned; convert bounded aligned blocks without a second allocation.
     alignas(16) std::array<float,64*4> block;
     for(std::uint32_t x=0;x<width;x+=64)
     {
@@ -122,7 +121,6 @@ void PackProbeGrid(std::byte *destination,
     for (std::size_t node = 0; node < nodes; ++node)
     {
         std::array<Float4, render_data::kSceneProbeShCount> source;
-        // Wire payloads may be unaligned, and their unused W channels are not sampled.
         std::memcpy(source.data(), coefficients.data() + node * sizeof(source), sizeof(source));
         const auto packed = renderer_detail::PackProbeGridSh(source);
         std::memcpy(destination + node * sizeof(packed), packed.data(), sizeof(packed));
@@ -398,4 +396,4 @@ Result LightingProbeSystem::ResetAfterCompletion(const CompletionSet &completed)
         return Failure(ErrorCode::InvalidState,"Probe reset requires completed GPU leases.");
     impl_->storage.reset(); return Result::Success();
 }
-} // namespace hs
+}

@@ -64,4 +64,4 @@ struct InputFrame
     std::span<const UiAction> ui_actions{};
 };
 
-} // namespace hs
+}

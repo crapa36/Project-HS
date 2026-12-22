@@ -27,8 +27,6 @@ uint HsSurfaceModel(uint2 metadata)
 
 static const uint HsSurfaceMetadataMaterialMask = 0x0fffffffu;
 
-// ABI 2 relocates the original namespace nibble into physical bits 24-27.
-
 uint HsSurfaceMetadataTuple(uint flags)
 {
     if (flags == (HsSurfaceFlagValid | (HsSurfaceModelCel << HsSurfaceModelShift))) return 1u;
@@ -62,7 +60,6 @@ uint HsPackSurfaceMetadata(uint2 logical)
         (HsSurfaceMetadataTuple(logical.y) << 28u);
 }
 
-// Octahedral R16G16_SNORM normal shared by every G-buffer and guide producer/consumer.
 float2 HsSurfaceSignNotZero(float2 value)
 {
     return float2(value.x >= 0.0 ? 1.0 : -1.0,
@@ -84,7 +81,6 @@ float3 HsDecodeSurfaceNormal(float2 packed)
     return normalize(normal);
 }
 
-// Reversed-Z device depth to positive view depth from packed {_33,_34,_43,_44}.
 float HsDeviceToViewDepth(float device_depth, float4 parameters)
 {
     const float denominator = device_depth * parameters.y - parameters.x;

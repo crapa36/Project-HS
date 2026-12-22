@@ -22,7 +22,7 @@ using Microsoft::WRL::ComPtr;
 constexpr std::uint32_t kTilePixels = HS_LIGHT_LIST_TILE_PIXELS;
 constexpr std::uint32_t kSlices = HS_LIGHT_LIST_DEPTH_SLICES;
 constexpr std::uint32_t kMaxLights = HS_LIGHT_LIST_MAX_LIGHTS;
-static_assert(kLightShadowRequested == 1u); // Packed metadata.z reserves higher bits for record+1.
+static_assert(kLightShadowRequested == 1u);
 constexpr std::uint32_t kDescriptorCount = kLightListResourceCount, kHeaderBytes = sizeof(LightListConstants);
 constexpr std::uint64_t kMaxBufferBytes = UINT64(UINT32_MAX) & ~UINT64(3);
 
@@ -97,7 +97,6 @@ Result EncodeLight(const LightView &light, GpuLightRecord &record)
             light.inner_cone_radians < 0 || light.inner_cone_radians >= light.outer_cone_radians ||
             light.outer_cone_radians >= std::numbers::pi_v<float> * 0.5f)
             return LightFailure(ErrorCode::InvalidArgument, "Spot half angles require 0 <= inner < outer < pi/2.");
-        // Normalize the exact squared cosine ramp, including its fully lit cap.
         const float inner = std::cos(light.inner_cone_radians), outer = std::cos(light.outer_cone_radians);
         const double cosineWidth = double(inner) - outer;
         if (cosineWidth <= 0 || !std::isfinite(1.0 / cosineWidth) ||
@@ -171,7 +170,7 @@ void CreateUav(ID3D12Device *device, ID3D12Resource *resource, std::uint32_t str
     view.Buffer.Flags = stride ? D3D12_BUFFER_UAV_FLAG_NONE : D3D12_BUFFER_UAV_FLAG_RAW;
     device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
 }
-} // namespace
+}
 
 struct LightListTargets
 {
@@ -566,4 +565,4 @@ Result LightListSystem::ResetAfterCompletion(const CompletionSet &completed)
     impl_->targets.reset();
     return Result::Success();
 }
-} // namespace hs
+}

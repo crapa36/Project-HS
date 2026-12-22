@@ -15,7 +15,6 @@
 namespace hs
 {
 class RendererPipelineCache;
-// The service writes its suffix into a waited bank of the caller's main heap.
 #define HS_DECAL_NATIVE
 #include "../../../Content/Shaders/decal_surface_abi.hlsli"
 #undef HS_DECAL_NATIVE
@@ -23,14 +22,12 @@ class RendererPipelineCache;
 struct DecalSurfaceGuide { ResourceVersion version; ID3D12Resource *resource{}; };
 struct DecalSurfaceMaterial
 {
-    render_data::DecalMaterialPackageData package; // Receiver policy is admitted by the catalogue/package decoder.
+    render_data::DecalMaterialPackageData package;
     std::uint32_t parameter_base{}, parameter_count{};
 };
 struct DecalSurfaceInputs
 {
     DecalSurfaceGuide depth, metadata, base, normal, material;
-    // The existing admitted upload list contains six float4/uint4 rows, 96
-    // bytes per command. Metadata.z now selects the packaged decal material.
     DecalSurfaceGuide commands, parameters, gradient;
     std::array<DecalSurfaceGuide, 2> textures;
     std::array<DecalSurfaceMaterial, 2> materials;
@@ -39,7 +36,6 @@ struct DecalSurfaceInputs
     ViewExtent render_active;
     std::uint32_t frame_slot{};
     CompletionSet completed;
-    // The decal ranges are addressed relative to the main table.
     D3D12_GPU_DESCRIPTOR_HANDLE main_table_gpu{};
     ID3D12DescriptorHeap *main_heap{};
 };
@@ -71,9 +67,6 @@ class DecalSurfaceCandidate
     friend class DecalSurfaceSystem;
 };
 
-// The four out-of-place images form one common Surface packet. Empty frames
-// return the input packet and no emission guide; callers branch on active and
-// must not read an unwritten export. All GPU queue completions own lifetime.
 class DecalSurfaceSystem
 {
   public:
@@ -101,4 +94,4 @@ class DecalSurfaceSystem
     ResourceHandle pending_constants_{};
     std::uint32_t pending_slot_{};
 };
-} // namespace hs
+}

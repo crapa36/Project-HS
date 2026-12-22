@@ -12,8 +12,6 @@ namespace hs
 struct PresentationGuideResource { ResourceVersion version; ID3D12Resource *resource{}; };
 struct PresentationGuidesInputs
 {
-    // Display-linear Rec.709 after tone map/FXAA, without ANY UI.
-    // The UI target is premultiplied encoded sRGB BGRA8.
     PresentationGuideResource display_linear, encoded_ui, depth, motion;
     PresentationGuideResource transparent_depth, transparent_motion, transparent_classification, transparent_metadata;
     ViewExtent render_active;
@@ -23,7 +21,6 @@ struct PresentationGuidesInputs
     SdkCamera camera;
     bool motion_contains_sky{};
     bool transparent_guides_enabled{};
-    // Render ImGui onto a separate RGBA16F transparent UI surface on its owner.
     std::function<Result(ID3D12GraphicsCommandList *)> draw_devtools;
 };
 struct PresentationGuidesOutputs
@@ -57,9 +54,6 @@ class PresentationGuidesCandidate
     std::shared_ptr<PresentationGuidesTargets> targets_;
     friend class PresentationGuides;
 };
-// Created only for active FG. Native guide conversion is separate from SR:
-// undilated reversed device Z and PreviousUV-CurrentUV are copied exactly at the
-// render extent. Motion scaling remains the native adapter's responsibility.
 class PresentationGuides
 {
   public:
@@ -70,20 +64,15 @@ class PresentationGuides
         ViewExtent output, DXGI_FORMAT output_format, DXGI_COLOR_SPACE_TYPE,
         SdkPresentationOwner, std::uint32_t frame_slots, const ShaderReader &, PresentationGuidesCandidate &) const;
     [[nodiscard]] Result Commit(PresentationGuidesCandidate &&, const CompletionSet &completed);
-    // The coordinator's BeforeReuse must have run before this call: graph
-    // completion alone does not permit reuse of SL/FSR SDK inputs.
-    [[nodiscard]] Result Register(RenderGraphBuilder &, const PresentationGuidesInputs &,
+    [[nodiscard]] Result Register(RenderGraphBuilder &, PresentationInputsReusable, const PresentationGuidesInputs &,
         PresentationGuidesOutputs &, std::uint32_t color_pass_id, std::uint32_t guides_pass_id,
         std::uint32_t devtools_pass_id, PresentationGuidesLayout *layout=nullptr);
     [[nodiscard]] bool MatchesLayout(const PresentationGuidesInputs &,std::uint32_t color_pass_id,
         std::uint32_t guides_pass_id,std::uint32_t devtools_pass_id,const PresentationGuidesLayout &) const noexcept;
     [[nodiscard]] bool MatchesShape(const PresentationGuidesLayout &, std::uint32_t color_pass_id,
         std::uint32_t guides_pass_id, std::uint32_t devtools_pass_id, bool transparent_guides) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const PresentationGuidesInputs &,
+    [[nodiscard]] Result BindRetained(RenderGraphBuilder &, PresentationInputsReusable, const PresentationGuidesInputs &,
         PresentationGuidesOutputs &,const PresentationGuidesLayout &);
-    // First copy composite (Streamline) or hudless (FSR) to the native backbuffer.
-    // Then register this with that resulting backbuffer version. It declares
-    // SDK states and runs native tagging/PrepareV2 once on the Direct owner.
     [[nodiscard]] Result RegisterTagPass(RenderGraphBuilder &, const PresentationGuidesOutputs &,
         PresentationGuideResource back_buffer, SdkPresentationFrame frame, SdkPresentation &,
         std::uint32_t pass_id,PresentationTagLayout *layout=nullptr);
@@ -94,11 +83,8 @@ class PresentationGuides
         PresentationGuideResource back_buffer,SdkPresentationFrame,SdkPresentation &,
         const PresentationTagLayout &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
-    // Drain and destroy SDK presentation first, so its retained owners have
-    // actually retired, then complete all graph queues before calling reset.
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const PresentationGuidesInputs &,
         PresentationGuidesOutputs &,std::uint32_t,std::uint32_t,std::uint32_t,
@@ -109,4 +95,4 @@ class PresentationGuides
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

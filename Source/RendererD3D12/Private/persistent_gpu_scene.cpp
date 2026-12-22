@@ -211,8 +211,6 @@ PersistentGpuSceneSlot PersistentGpuSceneSlots::Upsert(
         if (content_changed) advance(next.revisions.content);
         if (pose_changed) advance(next.revisions.pose);
         content_changed_ |= material_changed || content_changed;
-        // A pose-only edit changes the canonical scene without uploading
-        // unchanged instance bytes. Deformation has its own physical backing.
         if (payload_changed)
         {
             std::uint8_t channels{};
@@ -266,14 +264,12 @@ void PersistentGpuSceneSlots::EndFrame()
     pending_content_revision_ = content_revision_;
     if (content_changed_ || !pending_removed_slots_.empty())
         if (++pending_content_revision_ == 0) ++pending_content_revision_;
-    // Native submission commits these owners; any allocation must fail before it.
     entries_.reserve(instances_.size());
     payload_slot_revisions_.resize(instances_.size());
     pending_payload_channels_.resize(instances_.size());
     free_slots_.reserve(free_slots_.size() + pending_removed_slots_.size());
     if (!pending_new_slots_.empty())
         slots_.reserve(reset_scene_ ? pending_new_slots_.size() : slots_.size() + pending_new_slots_.size());
-    // Destruction and free-slot reuse are published only after submission.
 }
 
 void PersistentGpuSceneSlots::Commit()
@@ -488,4 +484,4 @@ void PersistentGpuSceneSlots::RebuildDirtyRanges()
     dirty_ranges_valid_ = true;
 }
 
-} // namespace hs
+}

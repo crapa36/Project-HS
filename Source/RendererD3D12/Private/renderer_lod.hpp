@@ -8,7 +8,6 @@
 namespace hs
 {
 
-// Four view records of 32 bytes each are kept for every persistent scene slot.
 constexpr std::uint64_t kGpuLodStateBytesPerSlot = 32u * 4u;
 
 struct GpuLodStateBuffer
@@ -29,4 +28,4 @@ struct GpuLodStateBuffer
     std::vector<Retired> retired;
 };
 
-} // namespace hs
+}

@@ -65,4 +65,4 @@ inline bool PreferCharacterNormalBlock(const CharacterNormalBlockScore &candidat
     if(candidate.squared_angles!=current.squared_angles) return candidate.squared_angles<current.squared_angles;
     return candidate.rgba_squared<current.rgba_squared;
 }
-} // namespace hs::content
+}

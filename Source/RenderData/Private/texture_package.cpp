@@ -14,7 +14,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMetadataMagic = 0x314d5854; // TXM1
+constexpr std::uint32_t kMetadataMagic = 0x314d5854;
 constexpr std::uint32_t kMetadataVersion = 2;
 constexpr std::size_t kMetadataHeader = kTextureMetadataHeaderBytes;
 constexpr std::size_t kRecordStride = kTextureMetadataRecordBytes;
@@ -93,7 +93,7 @@ std::vector<LayoutRecord> Layout(TextureDescription description)
         }
     return records;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildTexturePackage(
     AssetId asset_id, std::span<const std::string> dependencies,
@@ -208,7 +208,6 @@ TextureDescriptorStorage CompileTextureDescriptor(
             const auto &subresource = view.subresources[i];
             const bool has_digest = descriptor.dimension == TextureDimension::Texture2DArray;
             std::array<std::byte, 32> digest{};
-            // ReadTexturePackage already authenticated these exact metadata digests.
             if (has_digest)
                 std::copy_n(package.chunks[0].bytes.begin() + kMetadataHeader + i * kRecordStride + 16,
                     digest.size(), digest.begin());
@@ -217,7 +216,7 @@ TextureDescriptorStorage CompileTextureDescriptor(
                 digest, has_digest});
         }
     };
-    if (magic == 0x31565854) // TXV1
+    if (magic == 0x31565854)
     {
         const auto view = ReadVolumeTexturePackage(package);
         const auto &volume = view.description;
@@ -313,7 +312,6 @@ TexturePackageView BindTextureDescriptor(std::span<const std::byte> bytes, const
     Require(descriptor.dimension == TextureDimension::Texture2DArray, "cannot bind volume as 2D texture");
     TexturePackageView view;
     view.description = descriptor.description;
-    // Admission checks semantics; this guard keeps index arithmetic defined even for a bad caller.
     Require(view.description.mip_count > 0 && view.description.mip_count <= 32, "invalid bound texture mip count");
     view.subresources.reserve(descriptor.subresources.size());
     for (std::size_t i = 0; i < descriptor.subresources.size(); ++i)
@@ -329,4 +327,4 @@ TexturePackageView BindTextureDescriptor(std::span<const std::byte> bytes, const
     }
     return view;
 }
-} // namespace hs::render_data
+}

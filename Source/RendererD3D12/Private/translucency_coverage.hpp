@@ -27,7 +27,6 @@ struct TranslucencyProjectedBounds
     std::int32_t left{}, top{}, right{}, bottom{};
 };
 
-// The caller supplies a current conservative view-space sphere, including deformation.
 inline TranslucencyProjectedBounds ProjectTranslucencySphere(const TranslucencyCoverageProjection &view,
     double x, double y, double z, double radius)
 {
@@ -41,8 +40,6 @@ inline TranslucencyProjectedBounds ProjectTranslucencySphere(const TranslucencyC
     const double depth_product = (z - radius) * (z + radius);
     const double inverse_depth_product = 1.0 / depth_product;
     const auto project_axis = [&](double center, double scale, double jitter) {
-        // The two tangent slopes solve (center - slope*z)^2 = radius^2 * (1 + slope^2).
-        // Recover the smaller root from their product to avoid cancellation near an axis.
         const double magnitude = std::abs(center);
         const double q = magnitude * z + radius * std::sqrt(magnitude * magnitude + depth_product);
         const double outer = q * inverse_depth_product;
@@ -67,4 +64,4 @@ inline TranslucencyProjectedBounds ProjectTranslucencySphere(const TranslucencyC
         static_cast<std::int32_t>(std::ceil(std::clamp(pixel_right, 0.0, double(view.width)))),
         static_cast<std::int32_t>(std::ceil(std::clamp(pixel_bottom, 0.0, double(view.height))))};
 }
-} // namespace hs::renderer_detail
+}

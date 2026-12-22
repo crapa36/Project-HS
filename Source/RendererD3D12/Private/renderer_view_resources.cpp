@@ -81,16 +81,12 @@ Result D3D12Renderer::Impl::PrepareExposureResources(OwnedView &owner)
     swap(owner.exposure_value, value);
     swap(owner.initial_exposure, initial);
     owner.exposure_initialized = false;
-    // The first frame graph copies the immutable upload into the value. No
-    // command submission or blocking startup upload occurs in resource creation.
     return Result::Success();
 }
 
 void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t frame,
                                               std::uint32_t read_history) noexcept
 {
-    // Both guide targets have stable RTV slots; read/write indices select the
-    // shader history and the frame's target bindings independently.
     auto shadow_null = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     shadow_null.ptr += (static_cast<SIZE_T>(frame) * kTextureDescriptorCount + kVirtualShadowDescriptorOffset) * srv_stride;
     for (UINT index = 0; index < kVirtualShadowDescriptorCount; ++index)
@@ -225,8 +221,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
 Result D3D12Renderer::Impl::PrepareDecalSurface(const RendererConfig &candidate_config,
     ViewExtent capacity, bool admitted_work, DecalSurfaceCandidate &candidate) const
 {
-    // Prepare produces a candidate independently; the selected OwnedView takes
-    // ownership when it commits the candidate after its own completion checks.
     return DecalSurfaceSystem{}.Prepare(device.Get(), allocator, root_signature.Get(), pipeline_cache, capacity, kFrameCount,
         admitted_work, [&](std::string_view name, std::vector<std::byte> &bytes) {
             if (candidate_config.packed_content && name == "decal_surface_cs.dxil")
@@ -279,4 +273,4 @@ Result D3D12Renderer::Impl::ResetOwnedViewsAfterCompletion()
     timing_previous_source_endpoints.clear();
     return Result::Success();
 }
-} // namespace hs
+}

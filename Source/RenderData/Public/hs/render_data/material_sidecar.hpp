@@ -24,4 +24,4 @@ struct MaterialSidecarLayout
 // Family word counts are {2, 1, 2, 2, 1}; only selected families occupy words.
 // Rejects unknown bits. No graphics API types or runtime dependencies are used.
 [[nodiscard]] MaterialSidecarLayout ComputeMaterialSidecarLayout(std::uint32_t mask);
-} // namespace hs::render_data
+}

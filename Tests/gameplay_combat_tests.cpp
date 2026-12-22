@@ -374,7 +374,6 @@ void TestRicochetClipsMovingTargetTime()
     }
     Check(before.id.value != 0 && std::abs(before.position.x - 10) < .001f,
           "moving ricochet fixture launches one ten-metre step");
-    // The first hit is at 0.38 ticks; replaying the second target's whole path misses it.
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 0, 0, {14, 0});
     Debug(simulation, hs::DebugCommandKind::SpawnEnemy, 1, 0, {11, 1.5f});
     const auto result = Tick(simulation, held);
@@ -437,7 +436,6 @@ void TestChargeBufferAndRecovery()
         const auto read = simulation.BorrowTickReadView();
         return read.View().player;
     };
-    // A charge started during windup replaces the pending basic projectile.
     {
         hs::GameSimulation simulation;
         auto data = QuietGameData(); data.arena_obstacle_count = 0;
@@ -471,7 +469,6 @@ void TestChargeBufferAndRecovery()
         }
         Check(simulation.Shutdown().Succeeded(), "charge cancel shutdown");
     }
-    // Skills cancel basic recovery while preserving the already released arrow.
     for (const auto skill : {hs::SkillKind::PiercingShot, hs::SkillKind::ChargedShot})
     {
         hs::GameSimulation simulation;
@@ -516,7 +513,6 @@ void TestChargeBufferAndRecovery()
         }
         Check(simulation.Shutdown().Succeeded(), "basic recovery shutdown");
     }
-    // Queue near charge cooldown completion; release either cancels intent or ends started charge.
     for (const bool release_before_ready : {true, false})
     {
         hs::GameSimulation simulation;
@@ -647,4 +643,4 @@ void RunGameplayCombatTests()
     TestHighFanoutChainsTerminate();
 }
 
-} // namespace gameplay_test
+}

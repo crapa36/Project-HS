@@ -58,16 +58,12 @@ Result WithdrawHlodPage(ClusterPageStream &stream, RendererAssetIo &io,
 {
     stream.hlod_admitted = false;
     stream.priority = 0u; stream.last_demand_epoch = 0u;
-    // Submitted/pending uploads and resident/retiring pages retain their
-    // existing GPU leases. They become normal shared-pressure victims later.
     if (!stream.request || stream.page || stream.upload_pending || stream.upload_submitted || stream.retiring)
         return Result::Success();
     const auto *request = streaming.Find(stream.request);
     if (!request || (request->state != StreamingPageState::Requested &&
         request->state != StreamingPageState::Reading && request->state != StreamingPageState::Decoded))
         return HlodFailure("Withdrawn HLOD page has an invalid pre-upload request state.");
-    // RendererAssetIo retains submitted reads until terminal completion. Only
-    // completed read storage and decoder staging belong to this stream here.
     io.Cancel(stream.request, streaming);
     for (const auto ticket : {stream.read_residency, stream.decoded_residency})
         static_cast<void>(residency.ReleaseNow(ticket));
@@ -160,8 +156,6 @@ Result D3D12Renderer::Impl::AppendHlodPages(ClusterRuntimeState &runtime)
             ClusterPageStream stream;
             stream.catalog = kClusterRuntimeCatalogs; stream.local_page = local;
             stream.logical_slot = hlod.page_base + local;
-            // Scene proxies are always optional. Original-member mesh
-            // hierarchy roots provide the mandatory complete fallback.
             stream.pinned = false;
             stream.source_id = hlod.logical_id; stream.logical_id = page.logical_id;
             stream.source = hlod.page_sources[local];
@@ -211,7 +205,6 @@ const HlodViewRuntime *D3D12Renderer::Impl::ActiveHlodView() const noexcept
     if (!hlod_runtime) return nullptr;
     const auto owner = owned_views.find(active_view_id.value);
     if (owner == owned_views.end()) return nullptr;
-    // Package admission retires the old session before publishing this view's context.
     const auto found = hlod_runtime->views.lower_bound({active_view_id.value, 0u});
     return found == hlod_runtime->views.end() || found->first.first != active_view_id.value
         ? nullptr : found->second.get();
@@ -248,8 +241,6 @@ Result D3D12Renderer::Impl::BeginHlodViewPackage(const RenderPackage &input, std
     auto &runtime = *hlod_runtime;
     const auto session = input.snapshots.current.header.session_id;
     const auto scene = input.snapshots.current.static_scene;
-    // A valid frame package owns participation. Dormant histories remain leased
-    // and reusable, while omitted views immediately withdraw IO qualification.
     for (auto &[key, view] : runtime.views)
     {
         const bool participating = key.second == session && std::ranges::any_of(views,
@@ -443,8 +434,6 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
         if (!snapshot.resident || snapshot.generation != runtime.generation) continue;
         const auto *page = FindClusterGeometryPage(snapshot.physical_page_slot);
         if (!page || page->generation != snapshot.page_version) continue;
-        // Native prefix pressure is an unavailable proxy range. Selection
-        // retains complete children/leaves instead of suppressing any member.
         if (frames[frame_slot].geometry_draw_records_cpu.size() >= kGeometryDrawRecordCapacity) continue;
         std::uint32_t packed{};
         const auto flags = render_data::kGeometryGpuSceneRefs | render_data::kGeometryStaticInstances | render_data::kGeometryExplicitMaterialBinding |
@@ -454,10 +443,8 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
         auto &record = frames[frame_slot].geometry_draw_records_cpu[packed >> 2u];
         record.first_index = proxy.first_index; record.index_count = proxy.index_count;
         record.first_meshlet = proxy.first_meshlet; record.meshlet_count = proxy.meshlet_count;
-        // Shared physical page slots carry no environment material ordinal.
-        // Preserve the same explicit surface identity used by cluster Emit.
         record.lod = render_data::kEnvironmentMaterialIdBase + material;
-        record.reserved1 = 4u; // Existing complete immutable static input refs.
+        record.reserved1 = 4u;
         binding.flags = kHlodProxyResident; binding.geometry_record_id = packed >> 2u;
         binding.physical_page_slot = page->page_slot; binding.page_version = page->generation;
     }
@@ -508,8 +495,6 @@ Result D3D12Renderer::Impl::PrepareHlodFrameRecordData(const RenderViewSample &v
     const auto &owner = *owned_views.at(active_view_id.value);
     const bool camera_cut = view_input.camera_cut;
     const bool scene_changed = owner.frame_number != 0u && owner.scene_lease != view.matching_scene;
-    // These increments match successful publication in renderer_frame/views.
-    // The cut frame cannot read history, but its output owns the new generation.
     inputs.history_generation = owner.history_generation + (camera_cut ? 1u : 0u) + (scene_changed ? 1u : 0u);
     inputs.history_valid = !camera_cut && !scene_changed && view.session_id == owner.view_session_id &&
         owner.previous_submission_valid;
@@ -554,7 +539,6 @@ Result D3D12Renderer::Impl::AddHlodFramePasses(std::uint32_t frame_slot,std::uin
     state.refs = static_refs.resource;
     if(prepared.view!=context||prepared.inputs.frame_slot!=frame_slot||prepared.inputs.active_view_mask!=active_view_mask)
         return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD prepared runtime frame changed.");
-    // Logical slots can be assigned cold after the CPU plan was prepared.
     prepared.inputs.geometry_records.version=geometry_records;prepared.inputs.static_scene.version=static_scene;
     prepared.inputs.proxy_refs.version=static_refs;
     if(retained&&!MatchesHlodFrameLayout(prepared,*retained))
@@ -605,7 +589,6 @@ void D3D12Renderer::Impl::ReadHlodFrame(PassBuilder &pass, const HlodFrameGraph 
         pass.Read(state.outputs.indexed_commands, Access::IndirectArgs);
         pass.Read(state.outputs.mesh_commands, Access::IndirectArgs);
         pass.Read(state.outputs.command_counts, Access::IndirectArgs);
-        // The owning pass declares shared scene refs once with its ordinary static draws.
     }
 }
 
@@ -624,8 +607,6 @@ Result D3D12Renderer::Impl::DrawHlodGeometry(ID3D12GraphicsCommandList *list,
         const auto &bucket = native.buckets[index]; const auto material = native.material_ordinals[index];
         ID3D12PipelineState *pipeline{};
         bool mesh = mesh_shader_enabled;
-        // A bucket is uniform by native material/frontend. The cooker page
-        // limit keeps every range in the mesh dispatch bound when enabled.
         for (const auto &binding : native.bindings)
             if (binding.bucket_index == index && (binding.flags & kHlodProxyResident) != 0u &&
                 (frames[frame_slot].geometry_draw_records_cpu[binding.geometry_record_id].flags & render_data::kGeometryMeshEligible) == 0u)
@@ -708,8 +689,6 @@ Result D3D12Renderer::Impl::PumpHlodDemand()
                 return HlodFailure("HLOD demand/status belongs to a stale Generation/rendered view frame.");
             const auto status_frame = static_cast<std::uint64_t>(view.last_status[10]) << 32u | view.last_status[9];
             if (frame.frame_id >= status_frame) view.last_status = status;
-            // Frame numbers order only this view/session. Omission or a layout
-            // mismatch invalidates qualification without destroying history.
             if (!view.participating || !view.matching_scene || frame.qualification_epoch != view.qualification_epoch) continue;
             if (frame.frame_id >= latest_frame_id && (latest_demand.empty() || frame.frame_id > latest_frame_id))
             {
@@ -757,8 +736,6 @@ Result D3D12Renderer::Impl::PumpHlodDemand()
         admitted[group] = 1u; frontier.push_back(group);
         admitted_pages += static_cast<std::uint32_t>(pages.size());
     };
-    // Keep qualified loading/resident groups before admitting new competitors;
-    // otherwise each new priority snapshot can evict another partial group.
     for (std::uint32_t group = 0; group < runtime.admitted_groups.size(); ++group)
         if (runtime.admitted_groups[group]) admit(group);
     const auto retained = admitted;
@@ -788,9 +765,6 @@ Result D3D12Renderer::Impl::PumpHlodDemand()
             if (auto result = DemandClusterPage(runtime.page_base + page, runtime.generation,
                 runtime.group_priorities[group]); !result)
             {
-                // A registration failure releases new reservations and their
-                // pre-upload requests, while retained groups and GPU leases
-                // remain intact. The failure is still reported to the caller.
                 if (auto rollback = apply(retained); !rollback) return rollback;
                 return result;
             }
@@ -810,4 +784,4 @@ void D3D12Renderer::Impl::ResetHlodResources() noexcept
         static_cast<void>(ResetHlodView(*view, residency, completed));
     hlod_runtime.reset();
 }
-} // namespace hs
+}

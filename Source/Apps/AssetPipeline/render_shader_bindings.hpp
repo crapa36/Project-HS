@@ -14,7 +14,6 @@
 
 namespace hs::shader_content
 {
-// The same ordered definitions enter compilation, dependency scans and ActionKey.
 [[nodiscard]] inline std::vector<std::pair<std::string, std::uint32_t>> RenderBindingDefines()
 {
     namespace rd = render_data;
@@ -99,4 +98,4 @@ inline void AppendRenderBindingArguments(std::vector<std::wstring> &arguments)
         arguments.push_back(L"-D" + std::wstring(name.begin(), name.end()) + L"=" + std::to_wstring(value));
 }
 
-} // namespace hs::shader_content
+}

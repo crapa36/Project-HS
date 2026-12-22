@@ -13,8 +13,6 @@
 
 namespace hs
 {
-// Clip-space jitter. The phase advances only after a successful render of the
-// view, and history resets keep the same phase convention.
 [[nodiscard]] DirectX::XMFLOAT2 ViewJitter(std::uint64_t frame_number, std::uint32_t render_width,
     std::uint32_t render_height, bool temporal) noexcept;
 
@@ -42,7 +40,6 @@ struct DevToolsDebugCommand
 struct DevToolsPanelInputs
 {
     const DevToolsFrameData &devtools;
-    // Pass names are the previous frame's compiled plan; this frame is not built yet.
     const RenderGraphBuilder &graph;
     D3D12MA::Allocator &allocator;
     DirectX::XMFLOAT4X4 label_view_projection{};
@@ -51,8 +48,6 @@ struct DevToolsPanelInputs
     std::uint32_t particle_count{}, particle_capacity{};
 };
 
-// Records one ImGui frame through ImGui::Render. Returns the simulation command
-// a button requested this frame.
 DevToolsDebugCommand DrawDevToolsPanel(const DevToolsPanelInputs &inputs, PreviewEditValues &preview);
 #endif
 
@@ -73,7 +68,6 @@ struct TranslucencyCoverageInputs
     const renderer_detail::TranslucencyCoverageProjection &projection;
     bool projection_valid{};
     const DirectX::XMMATRIX &view;
-    // Explicit work capture retains its diagnostic phases even for an empty raster domain.
     bool keep_outside_contributors{};
 };
 
@@ -95,7 +89,6 @@ struct RibbonDrawPass
     D3D12_GPU_VIRTUAL_ADDRESS outputs{};
     D3D12_GPU_VIRTUAL_ADDRESS previous{};
     D3D12_GPU_DESCRIPTOR_HANDLE skin_table{};
-    // Additive ribbons precede the first OIT ribbon.
     std::uint32_t additive_count{};
     std::uint32_t total_count{};
 };
@@ -104,4 +97,4 @@ void DrawRibbons(ID3D12GraphicsCommandList *list, const RibbonDrawPass &pass, bo
 
 void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindings,
     ID3D12PipelineState *pipeline, D3D12_CPU_DESCRIPTOR_HANDLE target, std::uint32_t width, std::uint32_t height);
-} // namespace hs
+}

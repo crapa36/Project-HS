@@ -44,4 +44,4 @@ RendererFeaturePlan ResolveRendererFeatures(const RendererFeatureRequest &reques
     }
     return plan;
 }
-} // namespace hs
+}

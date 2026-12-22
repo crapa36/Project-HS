@@ -109,4 +109,4 @@ Result BuildVfxTypedVolumeCommands(const VfxImage &image,VfxEventView events,
     }
     output.swap(commands);return Result::Success();
 }
-} // namespace hs::runtime_detail
+}

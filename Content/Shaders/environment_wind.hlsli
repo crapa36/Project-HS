@@ -1,7 +1,6 @@
 #ifndef HS_ENVIRONMENT_WIND_HLSLI
 #define HS_ENVIRONMENT_WIND_HLSLI
 #include "gpu_scene_abi.hlsli"
-// Bits 8..15 carry the archetype only for ground detail; hero animation uses the same field separately.
 bool HsEnvironmentWind(uint packed_mesh)
 {
     const uint mesh = HS_INSTANCE_MESH_ID(packed_mesh);
@@ -18,7 +17,6 @@ bool HsCanopyWind(uint packed_mesh)
     const uint variant = HS_INSTANCE_MESH_VARIANT(packed_mesh);
     return mesh == HS_MESH_TREE_CANOPY || (mesh == HS_MESH_GROUND_DETAIL && (variant == HS_GROUND_DETAIL_PINE_FIELD || variant == HS_GROUND_DETAIL_BIRCH_FIELD));
 }
-// Leaf shading, unlike wind sway, covers canopy cards and excludes grass.
 bool HsFoliageLeafSurface(uint mesh, uint variant)
 {
     return mesh == HS_MESH_TREE_CANOPY || (mesh == HS_MESH_GROUND_DETAIL &&

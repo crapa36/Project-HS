@@ -5,7 +5,6 @@
 
 namespace hs::runtime_detail
 {
-// One Main wait target; all producers publish their owned state before Notify.
 class MainWake
 {
   public:

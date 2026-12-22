@@ -6,8 +6,6 @@
 
 namespace hs
 {
-// Bounded, capture-only native storage. Each phase owns its own graph readback
-// destination, so instrumentation does not serialize otherwise independent phases.
 class TranslucencyDiagnosticsCapture
 {
   public:
@@ -34,4 +32,4 @@ class TranslucencyDiagnosticsCapture
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

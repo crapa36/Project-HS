@@ -58,7 +58,6 @@ def _wave_sample(kind: str, phase: float, rng: random.Random) -> float:
     if kind == "white-noise":
         return rng.uniform(-1.0, 1.0)
     if kind == "band-limited-noise":
-        # A deterministic, inexpensive one-pole low-pass noise source.
         return rng.uniform(-1.0, 1.0)
     raise ValueError(f"unknown waveform: {kind}")
 
@@ -85,7 +84,6 @@ def synthesize(*, duration: float, waveform: str = "sine", frequency: float = 44
     for i in range(count):
         t = i / SAMPLE_RATE
         if loop_seed:
-            # Exact periodic phase: a seeded cue always wraps at its duration.
             cycles = max(1, round(frequency * duration))
             phase = (i * cycles / count) % 1.0
             hz = cycles / duration
@@ -102,9 +100,6 @@ def synthesize(*, duration: float, waveform: str = "sine", frequency: float = 44
             cutoff = min(1.0, max(0.01, hz / SAMPLE_RATE * 8.0))
             filtered += cutoff * (value - filtered)
             value = filtered
-        # Attack and decay are deliberately simple and deterministic.
-        # Loop-seed cues use a constant periodic envelope; applying a one-shot
-        # fade here would create an amplitude discontinuity at the wrap.
         env = 1.0
         if not loop_seed:
             if attack > 0:

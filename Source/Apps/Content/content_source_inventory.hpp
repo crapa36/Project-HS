@@ -26,4 +26,4 @@ void ValidateGameDataDirectory();
 [[nodiscard]] std::uint64_t ScanSourceIdentity(bool include_presentation,
                                                std::vector<asset_pipeline::Input> &inputs);
 
-} // namespace hs::content
+}

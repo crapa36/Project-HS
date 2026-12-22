@@ -42,4 +42,4 @@ struct QualityProfiles
 void ValidateQualityProfiles(const QualityProfiles &);
 [[nodiscard]] std::vector<std::byte> EncodeQualityProfiles(const QualityProfiles &);
 [[nodiscard]] QualityProfiles DecodeQualityProfiles(std::span<const std::byte>);
-} // namespace hs::render_data
+}

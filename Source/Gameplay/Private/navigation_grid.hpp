@@ -35,7 +35,6 @@ struct NavigationGrid
     float cell_size{1.0f};
     int width{kNavigationGridDimension};
     int height{kNavigationGridDimension};
-    // Edge costs are 10/14; fifteen buckets preserve Dijkstra's cost order.
     std::array<std::vector<std::pair<int, int>>, 15> flow_pending;
     Float2 requested_target{};
     bool flow_dirty{};
@@ -152,7 +151,6 @@ struct NavigationGrid
     }
     Float2 NextWaypoint(Float2 from, Float2 fallback)
     {
-        // Use the cell-gate position, even if the player moved before this first query.
         if (flow_dirty) RebuildFlow(requested_target);
         const auto [x, y] = Cell(from);
         if (!In(x, y)) return fallback;
@@ -170,7 +168,7 @@ struct NavigationGrid
     }
 };
 
-// Earliest normalized sweep contact; 2 means no contact on this segment.
+inline constexpr float kNoSegmentHit = 2.0f;
 inline float SegmentDiscHitTime(Float2 from, Float2 to, Float2 center, float radius) noexcept
 {
     const float dx = to.x - from.x, dy = to.y - from.y;
@@ -178,19 +176,18 @@ inline float SegmentDiscHitTime(Float2 from, Float2 to, Float2 center, float rad
     const float c = ox * ox + oy * oy - radius * radius;
     if (c <= 0.0f) return 0.0f;
     const float a = dx * dx + dy * dy;
-    if (a <= 0.0f) return 2.0f;
+    if (a <= 0.0f) return kNoSegmentHit;
     const float b = ox * dx + oy * dy;
     const float discriminant = b * b - a * c;
-    if (b >= 0.0f || discriminant < 0.0f) return 2.0f;
+    if (b >= 0.0f || discriminant < 0.0f) return kNoSegmentHit;
     const float t = (-b - std::sqrt(discriminant)) / a;
-    return t >= 0.0f && t <= 1.0f ? t : 2.0f;
+    return t >= 0.0f && t <= 1.0f ? t : kNoSegmentHit;
 }
 
-// Derived within one tick. Projection/separation correct endpoints, not a swept route.
 struct DiscMotion2D
 {
     struct Segment { Float2 from, to; float begin{}, end{}; };
-    std::array<Segment, 4> segments{}; // Three solver contacts plus a stationary remainder.
+    std::array<Segment, 4> segments{};
     std::uint8_t count{};
     Float2 final_position{};
 
@@ -203,7 +200,6 @@ struct DiscMotion2D
     }
 };
 
-// Returns time local to the projectile's remaining [begin, 1] tick interval.
 inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motion,
                                float radius, float begin = 0.0f) noexcept
 {
@@ -215,7 +211,7 @@ inline float MovingDiscHitTime(Float2 from, Float2 to, const DiscMotion2D &motio
     const auto interpolate = [](Float2 a, Float2 b, float t) {
         return Float2{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
     };
-    auto first = 2.0f;
+    auto first = kNoSegmentHit;
     for (std::uint8_t index = 0; index < motion.count; ++index)
     {
         const auto &segment = motion.segments[index];
@@ -476,4 +472,4 @@ inline Float2 MoveDisc2D(Float2 from, Float2 delta, float radius,
     }
     return result;
 }
-} // namespace hs::gameplay_detail
+}

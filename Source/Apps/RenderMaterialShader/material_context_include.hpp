@@ -1,5 +1,4 @@
 #pragma once
-// Included inside each producer namespace after its Require/SemanticInput helpers.
 class PreparedMaterialInputs
 {
   public:

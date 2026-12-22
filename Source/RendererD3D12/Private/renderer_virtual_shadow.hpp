@@ -34,7 +34,7 @@ struct CascadedShadowViewFacts
 {
     DirectX::XMFLOAT4X4 light_view{};
     std::array<DirectX::XMFLOAT4X4,3> projections{};
-    std::array<DirectX::XMFLOAT4,3> bounds{}; // Light-view XY minimum and maximum.
+    std::array<DirectX::XMFLOAT4,3> bounds{};
     std::array<float,3> texels{};
 };
 inline constexpr std::array<float, 3> kShadowCascadeExtentRatios{32.0f / 160.0f, 64.0f / 160.0f, 1.0f};
@@ -113,16 +113,14 @@ enum class VirtualShadowFrontend : std::uint32_t { Indexed, Mesh };
 struct VirtualShadowProfile
 {
     bool enabled{};
-    std::uint64_t cache_budget_bytes{}; // Authored capacity for both native guarded depth banks.
-    std::uint64_t gpu_budget_bytes{}; // Entire service, including all frame buffers.
+    std::uint64_t cache_budget_bytes{};
+    std::uint64_t gpu_budget_bytes{};
     std::uint32_t physical_pages{}, max_casters{}, max_receivers{};
     std::uint32_t filter_samples{};
     std::uint32_t command_capacity{}, frame_slots{3};
     std::uint32_t virtual_side{};
     ViewExtent render_capacity;
 };
-// Each group has exactly one native geometry/material/scene binding and frontend.
-// Caller chooses its PSO and native IA/skin/material bindings using binding_key.
 struct VirtualShadowDrawGroup
 {
     std::uint64_t binding_key{};
@@ -133,7 +131,7 @@ struct VirtualShadowDrawGroup
 };
 struct VirtualShadowCaster
 {
-    DirectX::XMFLOAT4 current_bounds{}, previous_bounds{}; // Conservative world spheres.
+    DirectX::XMFLOAT4 current_bounds{}, previous_bounds{};
     RenderInstance::Revisions current_revisions{}, previous_revisions{};
     std::uint64_t current_cut_revision{}, previous_cut_revision{};
     std::uint32_t instance_index{}, instance_generation{}, previous_generation{};
@@ -142,10 +140,8 @@ struct VirtualShadowCaster
     bool immutable_source{}, previous_immutable_source{};
     bool skin{}, wind{}, grass{};
     bool previous_skin{};
-    std::uint32_t packed_half_extents{}; // Three UNORM10 world half extents relative to the current radius.
+    std::uint32_t packed_half_extents{};
 };
-// The immutable source prefix is retained between frames; only the dynamic suffix
-// is rebuilt. Iteration preserves one logical caster sequence without copying it.
 struct ShadowCasterRange
 {
     std::span<const VirtualShadowCaster> stable, dynamic;
@@ -165,13 +161,19 @@ struct ShadowCasterRange
     [[nodiscard]] Iterator begin() const noexcept { return {this,0}; }
     [[nodiscard]] Iterator end() const noexcept { return {this,size()}; }
 };
+// Bumped for every change to the stable caster span, including its previous-frame history.
+enum class StableCasterRevision : std::uint64_t { NotReusable = 0 };
 struct VirtualShadowReceiver
 {
-    // World AABB. minimum.w is reserved and must be 0.
-    // maximum.w: 0 world-query enclosure; 1 camera-only GPU feedback envelope
-    // whose CPU coverage proof is the independent actual-draw surface range.
-    // Only maximum.w 1 pages take dynamic casters. Keep the 32-byte GPU payload.
     DirectX::XMFLOAT4 minimum{}, maximum{};
+
+    [[nodiscard]] static VirtualShadowReceiver WorldQuery(const auto &low, const auto &high) noexcept
+    { return {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, kStaticCastersOnly}}; }
+    [[nodiscard]] static VirtualShadowReceiver CameraSurface(const auto &low, const auto &high) noexcept
+    { return {{low.x, low.y, low.z, 0}, {high.x, high.y, high.z, kDynamicCasters}}; }
+
+  private:
+    static constexpr float kStaticCastersOnly = 0, kDynamicCasters = 1;
 };
 struct alignas(16) GpuShadowPageEntry
 {
@@ -213,28 +215,24 @@ struct VirtualShadowInputs
 {
     ShadowSurfaceReceiverRange surface_receivers;
     ViewId view_id;
-    LightView light; // Currently selected requested Directional; lookup checks its stable identity.
+    LightView light;
     DirectX::XMFLOAT3 view_origin{};
-    DirectX::XMFLOAT4X4 inverse_view_projection{}; // Camera-relative, row-major.
+    DirectX::XMFLOAT4X4 inverse_view_projection{};
     std::array<float,kVirtualShadowLevels> coverage_extents{};
-    float depth_span{}; // Stable epoch span covering off-camera casters; not camera near/far.
+    float depth_span{};
     ViewExtent render_active;
     std::uint32_t frame_slot{};
     std::uint64_t rendered_frame_id{};
     CompletionSet completed;
     ResourceVersion depth;
-    ShadowCasterRange casters; // All world candidates; complete resident LOD/proxy.
-    std::uint64_t stable_caster_revision{}; // Nonzero, monotonically changed after submission settles.
-    std::uint32_t stable_draw_group_count{}; // Stable casters reference only this draw_groups prefix.
+    ShadowCasterRange casters;
+    StableCasterRevision stable_caster_revision{};
+    std::uint32_t stable_draw_group_count{};
     DirectX::XMFLOAT4 sway{};
     std::span<const std::uint32_t> swaying, sway_changed;
-    std::span<const VirtualShadowReceiver> receivers; // Visible transparent bounds + volume ranges.
+    std::span<const VirtualShadowReceiver> receivers;
     std::span<const VirtualShadowDrawGroup> draw_groups;
-    std::span<const VirtualShadowNativeRead> native_reads; // Canonical geometry/instances/SkinCache/material.
-    // Called once per bank after GPU indirect tile clear. Rebind the main root,
-    // table32 suffix and native resources; preserve the supplied full-bank DSV,
-    // viewport/scissor. Execute each batch using main-root signatures:
-    // root6 DWORD0 + DRAW_INDEXED (24B) / DISPATCH_MESH (16B). Only virtual mesh batches read a GPU command count.
+    std::span<const VirtualShadowNativeRead> native_reads;
     std::function<Result(RenderPassContext &, const VirtualShadowOutputs &,
         std::span<const VirtualShadowDrawBatch>)> draw;
     std::function<void(PassBuilder &)> declare_material_sampling;
@@ -253,7 +251,8 @@ struct VirtualShadowFramePlan
     ViewId view_id;
     std::array<float,kVirtualShadowLevels> coverage_extents{};
     float depth_span{};
-    std::uint64_t rendered_frame_id{}, stable_caster_revision{};
+    std::uint64_t rendered_frame_id{};
+    StableCasterRevision stable_caster_revision{};
     std::uint32_t frame_slot{};
     ShadowSurfaceReceiverRange surface_receivers;
     std::vector<ShadowCommandSegment> command_segments;
@@ -274,12 +273,11 @@ struct VirtualShadowLayout
 class VirtualShadowCandidate
 {
   public:
-    [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept; // GPU allocations only.
+    [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
     std::shared_ptr<VirtualShadowTargets> targets_;
     friend class VirtualShadowSystem;
 };
-// A partial submission faults the cache. Only a successful submission commits the epoch.
 class VirtualShadowSystem
 {
   public:
@@ -291,10 +289,7 @@ class VirtualShadowSystem
     [[nodiscard]] Result Prepare(ID3D12Device *,D3D12MA::Allocator *,const VirtualShadowProfile &,
         const ShaderReader &,VirtualShadowCandidate &,RendererPipelineCache *cache=nullptr) const;
     [[nodiscard]] Result Commit(VirtualShadowCandidate &&,const CompletionSet &completed);
-    // Per-frame CPU diagnostics only; committed native cache state is untouched.
     void BeginFramePolicy() noexcept;
-    // CPU views stay unchanged until Register; only graph/native resource versions
-    // may be supplied later. Register consumes this exact view/frame/slot plan.
     [[nodiscard]] Result PrepareFrame(const VirtualShadowInputs &, VirtualShadowFramePlan &);
     [[nodiscard]] Result Register(RenderGraphBuilder &,const VirtualShadowInputs &,
         const VirtualShadowFramePlan &,VirtualShadowOutputs &,VirtualShadowLayout *layout=nullptr);
@@ -308,7 +303,6 @@ class VirtualShadowSystem
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] std::uint32_t ActiveVirtualSide() const noexcept;
     [[nodiscard]] std::array<const AllocationResource *, 7> DiagnosticResources() const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] bool MatchesLayout(const VirtualShadowInputs &,
         const VirtualShadowFramePlan &,const VirtualShadowLayout &) const noexcept;
@@ -318,4 +312,4 @@ class VirtualShadowSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

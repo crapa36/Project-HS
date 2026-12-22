@@ -17,8 +17,6 @@ enum class VfxFresnelShellKind : std::uint8_t
     PlayerInvulnerable,
 };
 
-// Immutable fixed attributes admitted once with a VFX catalog. Command rows
-// refer to this table by index and carry only live owner/time data.
 struct VfxFresnelRecipe
 {
     std::uint32_t effect_handle{}, source_index{}, source_stable_id{}, output_index{}, min_quality{};

@@ -9,9 +9,6 @@
 
 namespace hs
 {
-// Sparse material payload appended to the existing split GPU scene buffer.
-// Instance.reserved contains relative group byte offset + 1; zero has no effect.
-// Relative offsets remain valid when the scene's slot capacity grows.
 class EntitySurfaceFrame
 {
   public:
@@ -24,4 +21,4 @@ class EntitySurfaceFrame
     std::vector<Binding> bindings_;
     std::vector<std::byte> bytes_;
 };
-} // namespace hs
+}

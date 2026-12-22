@@ -17,7 +17,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMagic = 0x31494847u; // GHI1
+constexpr std::uint32_t kMagic = 0x31494847u;
 constexpr std::uint32_t kMaxPageIdBytes = 512;
 
 void Require(bool condition, std::string_view reason)
@@ -221,7 +221,7 @@ void ValidatePagePayload(const GeometryHierarchy &hierarchy, std::uint32_t page_
             ValidateClusterPayload(group, cluster, page);
         }
 }
-} // namespace
+}
 
 std::vector<std::byte> EncodeGeometryHierarchyReference(std::uint16_t dependency_index,
     std::span<const std::string> dependencies, std::string_view main_product_id)
@@ -426,7 +426,6 @@ void ValidateGeometryHierarchyPages(const GeometryHierarchy &hierarchy,
     if (source.empty()) return;
     static_assert(std::is_trivially_copyable_v<ExpandedVertex> &&
                   sizeof(ExpandedVertex) == kExpandedVertexStride);
-    // All 76 bytes are explicitly sized fields; fixed arrays match the wire encoder.
     for (const auto &group : hierarchy.groups)
     {
         for (std::uint32_t primitive = 0; primitive < group.source_primitive_count; ++primitive)
@@ -608,4 +607,4 @@ GeometryHierarchy DecodeGeometryHierarchy(std::span<const std::byte> bytes)
     ValidateGeometryHierarchy(hierarchy);
     return hierarchy;
 }
-} // namespace hs::render_data
+}

@@ -24,4 +24,4 @@ inline std::filesystem::path CreateShaderSourceSnapshot(
     if (copied == 0) throw std::runtime_error("shader source dependency snapshot is empty");
     return snapshot;
 }
-} // namespace hs::shader_content
+}

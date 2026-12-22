@@ -129,7 +129,7 @@ Json SkillLoadout(const std::array<SkillKind, kPlayerSkillSlotCount> &loadout)
     return result;
 }
 
-} // namespace
+}
 
 struct PlaytestRecorder::Impl
 {
@@ -641,7 +641,6 @@ Result PlaytestRecorder::Finish(bool execution_valid)
     std::ofstream result(temporary_result_path, std::ios::trunc);
     result << output.dump(2) << '\n';
     const bool result_written = runtime_detail::FinishRecordingFile(result);
-    // A success receipt becomes visible only after its last buffered write closes.
     const bool result_published = result_written &&
         MoveFileExW(temporary_result_path.c_str(), result_path.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
@@ -756,4 +755,4 @@ Result LoadPlaytestReplay(const std::filesystem::path &directory,
     }
 }
 
-} // namespace hs
+}

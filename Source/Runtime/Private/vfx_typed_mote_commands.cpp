@@ -128,13 +128,11 @@ MoteOrdinals VisibleMoteOrdinals(double now, double start, std::uint32_t rate)
     if (!(last >= 0.0 && last <= max_ordinal)) return {};
     if (start == 0.0)
     {
-        // Rounded births live on integer ticks in (tick - lifetime, tick].
         const auto tick = static_cast<std::uint64_t>(now);
         const auto first = tick < kPersistentMoteLifetimeTicks ? 0 :
             (tick - kPersistentMoteLifetimeTicks) * rate / 60 + 1;
         return {first, tick * rate / 60 + 1};
     }
-    // With a fractional source offset the rounded birth decides visibility at the edges.
     const double first = (now - kPersistentMoteLifetimeTicks - start) * rate / 60.0;
     return {static_cast<std::uint64_t>(std::max(0.0, first)),
             static_cast<std::uint64_t>(last + 2.0) + 1};
@@ -416,7 +414,6 @@ void AppendVfxPreparedMoteBursts(std::span<const VfxPreparedMoteBurst> prepared,
                 result.push_back(mote);
                 continue;
             }
-            // Preserve the source ordinal and sampling order used by the legacy emitter.
             const auto phase = Random(mote.stable_seed, 0) * 2 * std::numbers::pi_v<float>;
             const float radius = burst.radius * burst.scale * (.35f + .65f * Random(mote.stable_seed, 1));
             mote.initial_offset = {std::cos(phase) * radius, 0, std::sin(phase) * radius};
@@ -605,8 +602,6 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
             if (!recipe || !(recipe->effect_routes & kVfxMoteSuicideCircle) ||
                 recipe->effect_id != input.geometry_effect_id)
                 continue;
-            // The fixed recipe retains its identity. Emission follows the real
-            // attack-telegraph owner, which RefreshVfxGroundEventOwner retires.
             const auto elapsed = current_tick - input.geometry_start_tick;
             const auto duration = input.geometry_end_tick - input.geometry_start_tick;
             AppendRateMotes(image, input, circle->center, circle->radius, effect,
@@ -626,8 +621,6 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
         const auto &effect = program.effects[input.effect_handle-1];
         const auto *identity = EffectRecipe(image, effect);
         if (!identity || !(identity->effect_routes & kVfxMoteSafeSector)) continue;
-        // Retain tick units for boundary decisions so exact 39-tick lifetimes do
-        // not gain a frame from subtracting independently rounded seconds.
         const double elapsed = static_cast<double>(current_tick-input.geometry_start_tick);
         const double duration = static_cast<double>(input.geometry_end_tick-input.geometry_start_tick);
         for (std::uint32_t si=effect.sources.first;si<effect.sources.first+effect.sources.count;++si)
@@ -635,11 +628,9 @@ void AppendVfxOwnedMoteCommands(const VfxImage &image,
             const auto &source_recipe = image.mote_source_recipes[si];
             if (!source_recipe.rate_route_valid) continue;
             auto *source_quota = source_recipe.cosmetic ? quota : nullptr;
-            // The authored parameter catalog defines rate as an integer count/second.
             const double rate = source_recipe.rate;
             const double start=source_recipe.knots[0]*duration, end=source_recipe.knots[1]*duration;
             if(elapsed<start) continue;
-            // Integer emission ordinal determines birth time; skipped frames never add duplicate particles.
             const double first_value=std::max(0.0,std::floor((elapsed-start-lifetime_ticks)*rate/60.0)+1);
             const double last_value=std::floor((std::min(elapsed,end)-start)*rate/60.0);
             if(first_value>last_value || last_value>std::numeric_limits<std::uint32_t>::max()) continue;
@@ -721,10 +712,6 @@ void AppendVfxPersistentMoteCommands(const VfxImage &image,
         if (!std::isfinite(elapsed_ticks) ||
             elapsed_ticks > static_cast<double>(std::numeric_limits<std::int64_t>::max() / 2)) continue;
         const double current_ticks = elapsed_ticks;
-        // Pickup presence has normalized_age == 0 for its whole live interval.
-        // It has no expiry: use indexed births from owner age and the existing
-        // 39-tick visible window. Never multiply a normalized knot by infinity.
-        // At the first sample of a finite status, only a zero-start source runs.
         const double duration_ticks = charged_overcharge
             ? static_cast<double>(owner.source_duration_seconds) * 60.0
             : owner.normalized_age > 0.000001f
@@ -836,7 +823,6 @@ void VfxPersistentSparkState::Append(
         return current_tick >= cursor.expires_tick;
     }) != 0) cursor_slots_.clear();
     if (owners.empty()) return;
-    // Runtime terminates on allocation failure, so retry copies are unnecessary.
     constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
     const auto hash_key = [](std::uint64_t owner_id, VfxEffectHandle effect,
                              std::uint32_t source) noexcept {

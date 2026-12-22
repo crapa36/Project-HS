@@ -110,7 +110,7 @@ std::vector<std::byte> ParameterLayoutBytes(
         const auto offset = bytes.size(); bytes.resize(offset + width); PutParameter(bytes, offset, value, width);
     };
     append(static_cast<std::uint32_t>(parameters.size()), 2);
-    append(1, 2); // identity encoding version
+    append(1, 2);
     for (std::size_t ordinal = 0; ordinal < parameters.size(); ++ordinal)
     {
         const auto &parameter = parameters[ordinal];
@@ -189,12 +189,12 @@ std::string_view ShaderMaterialName(std::string_view id, std::string_view suffix
                 "invalid shader material name");
     return name;
 }
-} // namespace
+}
 
 std::vector<std::byte> EncodeMaterialSurfaceLayout(MaterialSurfaceLayout layout)
 {
     std::vector<std::byte> bytes(kMaterialSurfaceLayoutStride);
-    Put(bytes, 0, 0x324c534du, 4); // MSL2
+    Put(bytes, 0, 0x324c534du, 4);
     Put(bytes, 4, layout.capability_mask, 4);
     Put(bytes, 8, layout.varying_mask, 4);
     Put(bytes, 12, layout.has_static_solid_transmission_profile ? 1u : 0u, 4);
@@ -498,7 +498,7 @@ void ValidateBindingSemantic(std::size_t slot, MaterialTextureSemantic semantic)
         (slot == 5 && semantic == MaterialTextureSemantic::Histogram),
         "texture semantic disagrees with immutable slot");
 }
-} // namespace
+}
 
 void ValidateMaterialTextureDefinitions(std::span<const MaterialTextureDefinition> textures)
 {
@@ -727,9 +727,6 @@ std::vector<MaterialProgram> DecodeMaterialPrograms(
 void ValidateDecalReceiverPolicy(const DecalReceiverPolicy &policy)
 {
     constexpr auto models = (1u << 1u) | (1u << 2u) | (1u << 3u);
-    // The Surface v1 ABI owns Valid, foliage classification and ThinSheet.
-    // Model bits and outline-group bits have separate meanings and cannot be
-    // used as arbitrary receiver flags.
     constexpr auto flags = 1u | (3u << 8u) | (1u << 10u);
     Require(policy.model_mask != 0 && (policy.model_mask & ~models) == 0 &&
             (policy.required_surface_flags & ~flags) == 0 &&
@@ -953,8 +950,6 @@ void ValidateRockMaterial(const RockMaterial &material)
 
 EnvironmentMaterialVariant ClassifyEnvironmentMaterial(const RockMaterial &material)
 {
-    // Version 1 metadata has no alpha bit. Its leaf and grass roles still use
-    // the established two-sided 0.5 alpha cutout path.
     const bool foliage = material.textures[0] == kEnvironmentTextures[2][0] ||
                          material.textures[0] == kEnvironmentTextures[3][0];
     return foliage || material.two_sided || material.alpha_mask
@@ -968,8 +963,8 @@ std::vector<std::byte> EncodeRockMaterial(
     ValidateRockMaterial(material);
     std::vector<std::byte> bytes(kMaterialMetadataStride);
     Put(bytes, 0, 5, 4);
-    Put(bytes, 4, 1, 4); // surface domain
-    Put(bytes, 8, 1, 4); // metallic-roughness model
+    Put(bytes, 4, 1, 4);
+    Put(bytes, 8, 1, 4);
     Put(bytes, 12, material.two_sided ? 1 : 0, 4);
     for (std::size_t i = 0; i < material.textures.size(); ++i)
     {
@@ -1042,4 +1037,4 @@ RockMaterial DecodeRockMaterial(
                 "historical metadata unexpectedly contains typed texture IDs");
     return material;
 }
-} // namespace hs::render_data
+}

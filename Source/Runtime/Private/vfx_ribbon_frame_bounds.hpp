@@ -29,8 +29,6 @@ struct VfxRibbonFrameBounds
     std::uint32_t persistent_sources{}, persistent_outputs{};
 };
 
-// Pure recipe-count calculation. Cache one result per handle when preparing an
-// image; this uses only native-free prepared spans and standard-library values.
 [[nodiscard]] inline VfxRibbonFrameBounds VfxRibbonFrameBoundsForEffect(
     const VfxImage &image, VfxEffectHandle handle)
 {
@@ -70,8 +68,6 @@ struct VfxRibbonFrameBounds
         return bound;
     };
 
-    // Persistent line sources may publish both the wake recipe and the
-    // captured-line link. Every other payload follows one exclusive builder route.
     Bound persistent_line{};
     if (handle <= image.ribbon_wake_effect_ranges.size())
     {
@@ -85,8 +81,6 @@ struct VfxRibbonFrameBounds
                 if (recipe.effect_handle == handle && recipe.min_quality <= quality &&
                     recipe.detail_min_quality <= quality)
                     add(eligible, 1);
-            // The builder accepts exactly one matching wake recipe. A second
-            // match rejects the whole row, so the realizable maximum is one.
             if (eligible == 1) include_max(persistent_line, {1, 1});
         }
     }

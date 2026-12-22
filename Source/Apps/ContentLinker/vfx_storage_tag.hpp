@@ -9,8 +9,6 @@
 
 namespace hs::shipping
 {
-// This short tag binds the compiled header to the physical VFX ranges. Full
-// per-range SHA256 verification remains the integrity check for their bytes.
 inline std::array<std::byte, 8> VfxStorageTag(const std::array<ShippingRange, 2> &ranges)
 {
     CanonicalBytes bytes("project-hs-shipping-vfx-storage", 1);
@@ -23,4 +21,4 @@ inline std::array<std::byte, 8> VfxStorageTag(const std::array<ShippingRange, 2>
     std::copy_n(digest.begin(), tag.size(), tag.begin());
     return tag;
 }
-} // namespace hs::shipping
+}

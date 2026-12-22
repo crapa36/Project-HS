@@ -32,10 +32,6 @@ enum class QueueHint : std::uint8_t
     Copy,
 };
 
-// Fence requirements carried by resources, frame slots, and external work.
-// Values are monotonic per queue; merging keeps the latest requirement on each
-// queue. Native provider fences are bridged onto these owned timelines; provider
-// fence values must never be placed directly in this set.
 struct CompletionSet
 {
     std::uint64_t direct{};
@@ -89,15 +85,12 @@ struct CompletionSet
     return false;
 }
 
-// Half-open byte interval. Zero length and out-of-bounds intervals are invalid.
 struct BufferRange
 {
     std::uint64_t offset{};
     std::uint64_t size{};
 };
 
-// Mip, array slice, and format plane counts are all nonzero. Transient textures
-// currently have one mip and one array slice; imports use their native extent.
 struct TextureSubresourceRange
 {
     std::uint32_t first_mip{};
@@ -122,10 +115,6 @@ struct BufferDesc
     std::uint32_t flags{};
 };
 
-// Opaque owners point to retained ID3D12CommandQueue/ID3D12Fence interfaces.
-// The optional lease owns provider command allocators/resources used in flight.
-// Each operation submits only on its declared queue; arbitrary SDK release tokens
-// and ranged external state handoffs are not supported.
 struct ExternalQueueCompletion
 {
     std::shared_ptr<void> native_fence_owner;
@@ -155,10 +144,6 @@ enum class NativeBackingKind : std::uint8_t
     OwnedReservedTiles,
 };
 
-// Issued by the current resource owner after validating native identity and
-// backing ownership. OwnedReservedTiles attests that the streaming owner gives
-// this reserved resource exclusive tile ranges for its mapping lifetime.
-// This is frame binding data, never part of a cached graph plan.
 struct NativeResourceContract
 {
     void *native_resource{};
@@ -190,7 +175,6 @@ struct GpuPassTiming;
 struct NativePassSubmission
 {
     std::uint32_t pass_index{};
-    // Proves handoff to a native queue; completion fences and lifetimes remain separate.
     bool submitted{};
 };
 
@@ -200,17 +184,14 @@ struct GraphExecutionOptions
     std::array<void *, 3> timestamp_query_heaps{};
     std::array<void *, 3> timestamp_readbacks{};
     std::uint32_t timestamp_base{};
-    // Critical capture stores the compiled positions of its two endpoint queries.
     std::optional<std::array<std::uint32_t, 2>> timestamp_endpoint_positions;
     TaskSystem *task_system{};
-    // Optional capture output in compiled execution order; each recording task owns a disjoint range.
     GpuPassTiming *cpu_pass_timings{};
     std::size_t cpu_pass_timing_count{};
 };
 
 struct GraphExecutionStats
 {
-    // Native ExecuteCommandLists calls, which may contain several Enhanced lists.
     std::uint32_t direct_batches{};
     std::uint32_t compute_batches{};
     std::uint32_t copy_batches{};
@@ -219,16 +200,11 @@ struct GraphExecutionStats
     std::uint32_t alias_activation_count{};
     std::uint64_t transient_bytes_without_aliasing{};
     std::uint64_t transient_backing_bytes{};
-    // Sequential wall time: planning/recorder admission, recording plus join,
-    // then retirement setup and native queue submission (including providers).
     std::uint64_t cpu_plan_us{}, cpu_record_us{}, cpu_submit_us{};
-    // Optional Prepare output: native checks, exact inputs/key, compile/aliases,
-    // then first/last use and transient claims. Published only on success.
     std::uint64_t cpu_prepare_validation_us{}, cpu_prepare_info_key_us{};
     std::uint64_t cpu_prepare_compile_us{}, cpu_prepare_transient_us{};
 };
 
-// One pool per frame slot. ResetCompletedClaims/Clear require that slot's GPU work to be complete.
 class TransientResourcePool
 {
   public:
@@ -236,7 +212,6 @@ class TransientResourcePool
     ~TransientResourcePool();
     TransientResourcePool(const TransientResourcePool &) = delete;
     TransientResourcePool &operator=(const TransientResourcePool &) = delete;
-    // Device must own the allocator and all resources imported into this pool.
     [[nodiscard]] Result Initialize(D3D12MA::Allocator *allocator, ID3D12Device *device);
     [[nodiscard]] Result ReserveTexture(const TextureDesc &description);
     void SetClaimCompletion(const CompletionSet &completion) noexcept;
@@ -250,7 +225,6 @@ class TransientResourcePool
     friend class RenderGraphBuilder;
 };
 
-// Owns the native Direct/Compute/Copy submission timelines for the render graph.
 class RenderGraphQueueExecutor
 {
   public:
@@ -259,9 +233,6 @@ class RenderGraphQueueExecutor
     RenderGraphQueueExecutor(const RenderGraphQueueExecutor &) = delete;
     RenderGraphQueueExecutor &operator=(const RenderGraphQueueExecutor &) = delete;
 
-    // An existing Direct queue may be supplied so swap-chain/render work and
-    // graph work share one Direct timeline. Compute and Copy queues are owned by
-    // this executor. Each queue has its own fence timeline.
     [[nodiscard]] Result Initialize(ID3D12Device *device,
                                     ID3D12CommandQueue *direct_queue = nullptr,
                                     std::uint32_t frame_slot_count = 3,
@@ -292,10 +263,6 @@ class RenderPassContext
     [[nodiscard]] void *Resolve(ResourceHandle handle) const noexcept;
     void UavBarrier(ResourceHandle handle) const noexcept;
     void UavBarriers(std::initializer_list<ResourceHandle> handles) const noexcept;
-    // Record a native SDK operation that tags whole resources using legacy
-    // resource states. Enhanced-barrier graphs are bridged through COMMON on
-    // both sides for default-heap buffers and textures; legacy graphs invoke
-    // the callback without extra barriers.
     [[nodiscard]] Result RecordLegacyResourceCommands(
         std::span<const ExternalResourceAccess> accesses,
         const std::function<Result()> &execute) const;
@@ -331,7 +298,6 @@ class RenderExternalPassContext
 class PassBuilder
 {
   public:
-    // Overloads without a range declare the entire resource.
     void Read(ResourceVersion version, Access access);
     void Read(ResourceVersion version, Access access, BufferRange range);
     void Read(ResourceVersion version, Access access, TextureSubresourceRange range);
@@ -343,18 +309,7 @@ class PassBuilder
     [[nodiscard]] ResourceVersion ReadWrite(ResourceVersion predecessor, Access access, TextureSubresourceRange range);
     void SetExecute(std::move_only_function<void(RenderPassContext &)> execute);
     void SetExecuteChecked(std::move_only_function<Result(RenderPassContext &)> execute);
-    // SDKs with initialization-thread affinity still record ordinary graph
-    // commands. Their checked callback runs on the Execute caller, while other
-    // passes retain worker recording; failure prevents submission of the graph.
     void SetExecuteOnOwner(std::move_only_function<Result(RenderPassContext &)> execute);
-    // Read/Write still declare graph hazards. Every whole-resource use needs
-    // exactly one physical boundary record. Buffers, Copy-queue resources and
-    // simultaneous-access textures enter/leave COMMON in both barrier modes;
-    // the provider owns transitions inside its submitted work. Outgoing access
-    // must hold even when the callback reports failure after submission.
-    // This callback runs on the submission owner after recording tasks join.
-    // Return any provider fence even on failure after submitting work. The graph
-    // also signals its own fence on the bound queue to establish safe retirement.
     void SetExternalExecute(ExternalQueueBinding binding,
         std::span<const ExternalResourceAccess> accesses,
         std::move_only_function<Result(RenderExternalPassContext &, ExternalQueueCompletion &)> execute);
@@ -372,7 +327,6 @@ class RenderGraphBuilder
 {
   public:
     using PlanHandle = std::uint64_t;
-    // Three submission banks retain independent UI, overlay and volumetric-history variants.
     static constexpr std::size_t RetainedPlanCapacity = 24;
     RenderGraphBuilder();
     ~RenderGraphBuilder();
@@ -381,10 +335,6 @@ class RenderGraphBuilder
     RenderGraphBuilder &operator=(const RenderGraphBuilder &) = delete;
 
     void Reset();
-    // Handles identify a retained value-only plan on this builder.
-    // The caller must select by its exact pass/resource/use topology; a miss
-    // leaves it free to Reset and declare a new topology. Current native imports,
-    // state, completion and callbacks must all be rebound before Prepare.
     [[nodiscard]] bool RestorePlan(PlanHandle handle);
     [[nodiscard]] PlanHandle PreparedPlan() const noexcept;
     [[nodiscard]] bool AllImportsCertified() const noexcept;
@@ -405,14 +355,10 @@ class RenderGraphBuilder
                                             std::string_view name);
     [[nodiscard]] ResourceVersion Version(ResourceHandle resource) const noexcept { return {resource, 0}; }
     [[nodiscard]] PassBuilder AddPass(std::uint32_t pass_id, std::string_view name, QueueHint queue);
-    // Explicit submission ordering for timing/provider boundaries that carry no
-    // artificial resource access. IDs must exist; cycles are compiler errors.
     void AddOrderingDependency(std::uint32_t producer_id, std::uint32_t consumer_id);
     [[nodiscard]] std::uint32_t DeclaredPassId(std::uint32_t index) const noexcept;
     void SetFinalAccess(ResourceVersion version, Access access);
 
-    // Null output performs no detailed timing clock reads. Non-null output is
-    // cleared at entry, with completed stage durations published only on success.
     [[nodiscard]] Result Prepare(TransientResourcePool &pool, GraphExecutionStats *capture_cpu = nullptr);
     [[nodiscard]] void *Resolve(ResourceHandle handle) const noexcept;
     [[nodiscard]] std::optional<D3D12_RESOURCE_DESC> ResourceDescription(ResourceHandle handle) const noexcept;
@@ -420,7 +366,6 @@ class RenderGraphBuilder
     [[nodiscard]] std::uint32_t CompiledPassId(std::uint32_t execution_index) const noexcept;
     [[nodiscard]] std::string_view CompiledPassName(std::uint32_t execution_index) const noexcept;
     [[nodiscard]] QueueHint CompiledPassQueue(std::uint32_t execution_index) const noexcept;
-    // Execution slots on the physical queue/resource path to this output pass.
     [[nodiscard]] std::vector<std::uint32_t> OutputDependencyClosureSlots(std::uint32_t pass_id) const;
     [[nodiscard]] bool OutputClosureImportsReady(std::span<const std::uint32_t> slots,
                                                  const CompletionSet &completed) const noexcept;
@@ -438,4 +383,4 @@ class RenderGraphBuilder
     friend class RenderGraphQueueExecutor;
 };
 
-} // namespace hs
+}

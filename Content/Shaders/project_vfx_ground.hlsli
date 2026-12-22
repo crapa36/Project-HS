@@ -1,6 +1,8 @@
 #ifndef HS_PROJECT_VFX_GROUND_HLSLI
 #define HS_PROJECT_VFX_GROUND_HLSLI
 
+static const uint HsExactRingPrimitive = 18u;
+
 struct ParticleOutput
 {
     float4 Position : SV_Position;
@@ -50,7 +52,6 @@ ParticleOutput ParticleVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
         saturate(1.0 - particle.PositionLife.w / max(particle.InitialVelocityMaxLife.w, 0.0001));
     float size = lerp(particle.SizeRotation.x, particle.SizeRotation.y, progress);
     float elapsed = particle.InitialVelocityMaxLife.w - particle.PositionLife.w;
-    // Segment SizeRotation.zw carries authored UV repeat/scroll metadata, not rotation.
     float rotation = renderer == 2u ? 0.0 : particle.SizeRotation.z + particle.SizeRotation.w * elapsed;
     float sine;
     float cosine;
@@ -96,7 +97,6 @@ ParticleOutput ParticleVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
 
     if (renderer == 3)
     {
-        // Keep the legacy ShockShell geometry until its dedicated surface-shell profile is implemented.
         uint selector = visual_metadata >> 24u;
         bool legacy_shell = selector == 0u && primitive == 11u;
         uint mesh = selector == 0u ? (primitive == 7u ? 0u : primitive == 10u ? 6u : 1u) : selector - 1u;
@@ -156,9 +156,7 @@ ParticleOutput ParticleVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
     output.Normal = normal;
     output.Renderer = renderer;
     output.Primitive = primitive;
-    // ExactRing stores gameplay-radius / quad-half-extent in the otherwise
-    // unused Ground stretch lane. Segment keeps its authored repeat/scroll.
-    output.SegmentMetadata = renderer == 1u && primitive == 18u
+    output.SegmentMetadata = renderer == 1u && primitive == HsExactRingPrimitive
         ? float2(particle.PhysicsMetadata.y, 0.0) : particle.SizeRotation.zw;
     output.GroundMotion = 0.0;
     output.GroundGradient = particle.Authored.x != 0 ? float2(particle.Authored.w, particle.CollisionMaterial.w) : 0.0;
@@ -169,8 +167,6 @@ ParticleOutput ParticleVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
     return output;
 }
 
-// Persistent ground outputs are drawn directly from the frame's command upload.
-// They do not consume a slot in the simulated particle pool.
 ParticleOutput GroundRingVS(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 {
     static const float2 corners[6] = {
@@ -202,7 +198,6 @@ ParticleOutput GroundRingVS(uint vertex_id : SV_VertexID, uint instance_id : SV_
         ? command.ShapeExtentSpeedMin.xy + command.ShapeExtentSpeedMin.z : is_line
         ? (is_cone ? command.ShapeExtentSpeedMin.xx : command.ShapeExtentSpeedMin.xy) + command.ShapeExtentSpeedMin.z : extent.xx;
     float2 local = corner * half_extent;
-    // Circumscribed outside, inscribed hole: the existing analytic mask keeps the exact radii.
     const bool bounded_annulus = (command.Metadata.z == 5u || command.Metadata.z == 6u) &&
         command.ShapeExtentSpeedMin.x > command.ShapeExtentSpeedMin.y * 0.45;
     if (bounded_annulus)
@@ -253,10 +248,6 @@ ParticleOutput GroundRingVS(uint vertex_id : SV_VertexID, uint instance_id : SV_
     return output;
 }
 
-// Authored owner-follow meshes use the same transient command upload as the
-// persistent ground outputs.  The packet's direction is a velocity in metres
-// per second; only its orientation is used here so the owner position remains
-// authoritative on the CPU side.
 ParticleOutput OwnerMeshVS(uint vertex_id : SV_VertexID, uint instance_id : SV_InstanceID)
 {
     const ParticleSpawnCommandGpu command = ParticleSpawnCommands[PassValue + instance_id];
@@ -322,7 +313,6 @@ struct OitOutput
     float4 Revealage : SV_Target1;
 };
 
-// Weighted-blended OIT weight; cubes are explicit multiplies (bases stay positive).
 float HsOitWeight(float alpha, float z)
 {
     const float coverage = min(1.0, alpha * 10.0) + 0.01;
@@ -396,7 +386,7 @@ OitOutput SlimePS(SceneOutput input)
     {
         const float3 uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
         base = SampleFamilyColor(input, gradients);
-        if (base.a >= 0.98) discard; // opaque eyes and ornaments wrote depth already
+        if (base.a >= 0.98) discard;
         const float4 normal_map = FamilyNormal.SampleGrad(MaterialSampler, uv, gradients.uvDx, gradients.uvDy);
         roughness = normal_map.a;
         float3 tn = normal_map.xyz * 2.0 - 1.0;
@@ -416,7 +406,6 @@ OitOutput SlimePS(SceneOutput input)
     const float3 color = HsFogSurface(
         JellyLighting(base.rgb, normal, input.WorldPosition, roughness, input.Charge, gradients.worldDx, gradients.worldDy),
         input.WorldPosition, input.Position.xy);
-    // Keep authored opaque features in the depth pass; the jelly body transmits the floor.
     const float alpha = base.a * 0.52;
     const float z = saturate(length(input.WorldPosition - CameraTime.xyz) / 180.0);
     const float weight = HsOitWeight(alpha, z);
@@ -430,7 +419,6 @@ float4 SampleVfxGradient(float row, float coordinate)
 {
     uint width, rows;
     VfxGradientLut.GetDimensions(width, rows);
-    // Texel-centred rows prevent style bleeding; X interpolates authored stops.
     const float2 uv = float2((saturate(coordinate) * (width - 1) + 0.5) / width,
                              (row + 0.5) / rows);
     return VfxGradientLut.SampleLevel(LinearClamp, uv, 0);
@@ -464,18 +452,18 @@ float GroundMarkerSegmentDistance(float2 p, float2 a, float2 b)
     return length(p - a - segment * saturate(dot(p - a, segment) / max(dot(segment, segment), 0.000001)));
 }
 
-// Signed angle difference wrapped to [-pi, pi]; equals atan2(sin(delta), cos(delta))
-// up to float rounding without the sin/cos/atan2 round trip.
 float HsWrapAngle(float delta)
 {
     return delta - 6.28318530718 * round(delta * 0.159154943092);
 }
 
+// Exact rings have no stretch, so that lane holds the hitbox radius relative to the quad.
+float GroundRingHitboxRadius(ParticleOutput input) { return input.SegmentMetadata.x; }
+
 float GroundExactRingMask(ParticleOutput input, out float gradient_coordinate)
 {
-    // ExactRing stores gameplay radius / quad half extent in SegmentMetadata.
     const float radius = length(input.LocalUv);
-    const float hitbox_radius = input.SegmentMetadata.x;
+    const float hitbox_radius = GroundRingHitboxRadius(input);
     const float half_width = (1.0 - hitbox_radius) * 0.5;
     const float aa = max(fwidth(radius), 0.0001) * 0.5;
     float mask = 1.0 - smoothstep(half_width - aa, half_width + aa,
@@ -529,13 +517,12 @@ float GroundBossSignatureMask(ParticleOutput input, out float gradient_coordinat
 {
     const float accent_time = smoothstep(0.0, 0.12, input.PreviewTiming.x) *
         (1.0 - smoothstep(0.65, 1.0, input.PreviewTiming.x));
-    if (input.Primitive == 18)
+    if (input.Primitive == HsExactRingPrimitive)
     {
-        // Keep the gameplay circle on the same exact-ring SDF as other ground rings.
         float border_coordinate;
         const float border = GroundExactRingMask(input, border_coordinate);
         const float radius = length(input.LocalUv);
-        const float gameplay_radius = input.SegmentMetadata.x;
+        const float gameplay_radius = GroundRingHitboxRadius(input);
         const float half_width = (1.0 - gameplay_radius) * 0.5;
         const float aa = max(fwidth(radius), 0.0001) * 0.5;
         const float accent_distance = abs(radius - gameplay_radius * 0.78);
@@ -767,8 +754,6 @@ float GroundClosedCrownMask(ParticleOutput input, out float gradient_coordinate)
     return rim * pulse;
 }
 
-// Each particle PSO passes a literal renderer class, so DXC folds the branches it
-// can never take and only the mesh PSO pays the light-list register budget.
 OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
 {
     const bool mesh = mesh_renderer && renderer == 3u;
@@ -809,7 +794,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
                                                  width * 0.5 + radial_aa, radial_distance);
             if (input.GapRange.y == 1)
             {
-                // Charge progress reveals the six existing ring segments in order.
                 const float coordinate = frac((atan2(p.y, p.x) + 3.14159265359) /
                     6.28318530718) * float(input.GapRange.x);
                 const float segment_index = floor(coordinate);
@@ -869,7 +853,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             const float inner = input.RingGeometry.x;
             const float outer = input.RingGeometry.y;
             const float half_angle = input.RingGeometry.w;
-            // Safety geometry remains authoritative: all decoration is clipped to it.
             if (radius < inner || radius > outer || angle > half_angle) discard;
             const float aa = max(fwidth(radius), 0.0001);
             const float radial_clip = saturate(min(radius - inner, outer - radius) / aa);
@@ -879,7 +862,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             const float2 local = p - float2(0, marker_radius);
             const float size = min(0.30, band * 0.15);
             const float width = input.RingGeometry.z;
-            // Fixed double chevrons point outwards along the authoritative direction.
             float arrow_distance = GroundMarkerSegmentDistance(local, float2(-size, -size * 0.3), float2(0, size * 0.7));
             arrow_distance = min(arrow_distance, GroundMarkerSegmentDistance(local, float2(size, -size * 0.3), float2(0, size * 0.7)));
             arrow_distance = min(arrow_distance, GroundMarkerSegmentDistance(local, float2(-size, -size * 1.1), float2(0, -size * 0.1)));
@@ -908,7 +890,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             const float final_radius = input.RingGeometry.y;
             const float width = input.RingGeometry.z;
             const float aa = max(fwidth(radius), 0.0001);
-            // Gaps remain in world space while the small tick offset settles.
             float gap_coverage = 1.0;
             for (uint gap = 0; gap < input.GapRange.y; ++gap)
             {
@@ -938,7 +919,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
                 const float tick_angle = round((angle - offset) / spacing) * spacing + offset;
                 const float2 radial = float2(cos(tick_angle), sin(tick_angle));
                 const float2 tangent = float2(-radial.y, radial.x);
-                // A 20 cm radial bar ends at the final boundary; width is 1.2 cm.
                 const float2 local = float2(dot(p, tangent), dot(p, radial) - (final_radius - 0.1));
                 const float2 q = abs(local) - float2(0.006, 0.1);
                 const float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
@@ -956,7 +936,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             const float band = outer - inner;
             const float distance_to_edge = inner > 0.0 ? min(radius - inner, outer - radius) : outer - radius;
             const float aa = max(fwidth(radius), 0.0001);
-            // Discard all safe-space pixels. Neither border glow nor body crosses a gap.
             if (radius < inner || radius > outer) discard;
             const float angle = atan2(p.y, p.x);
             float gap_coverage = 1.0;
@@ -972,7 +951,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             {
                 float leading = 1.0 - smoothstep(edge, edge + aa, outer - radius);
                 float trailing_edge = inner > 0.0 ? (1.0 - smoothstep(edge, edge + aa, radius - inner)) * 0.45 : 0.0;
-                // Authored wavefront keeps a short, 20 cm inward glow behind the leading edge.
                 float trailing_glow = 0.35 * exp(-max(0.0, outer - radius - edge) / 0.20);
                 float boundary = max(max(leading, trailing_edge), trailing_glow);
                 float phase = frac(CameraTime.w * input.GroundMotion.x);
@@ -1021,8 +999,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
         }
         else if (input.Primitive == 20 || input.Primitive == 21)
         {
-            // Local coordinates and extents are metres: neither endpoint nor
-            // width changes when the border/hatch pattern moves.
             const float2 half_extent = input.GroundMotion.xy;
             const float edge_width = input.GroundMotion.z;
             const float2 q = abs(p) - half_extent;
@@ -1054,7 +1030,7 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
         {
             mask = FlameDensity(p, input.Progress, true);
         }
-        else if (input.Primitive == 18)
+        else if (input.Primitive == HsExactRingPrimitive)
         {
             float gradient_coordinate;
             mask = GroundExactRingMask(input, gradient_coordinate);
@@ -1062,8 +1038,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
         }
         else if (input.Primitive == 19)
         {
-            // Slow inward flow is cosmetic and stays inside the exact boundary.
-            // The authored alpha/HDR keeps the body less prominent than its edge.
             const float radius = length(p);
             const float angle = atan2(p.y, p.x);
             const float phase = CameraTime.w * input.SegmentMetadata.x;
@@ -1171,7 +1145,6 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
             float fresnel_base = 1.0 - saturate(abs(dot(input.Normal, view_direction)));
             alpha *= 0.25 + 0.75 * (fresnel_base * sqrt(fresnel_base));
         }
-        // Lighting never feeds alpha; reject before the light-list walk.
         clip(alpha - 0.001);
         HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(input.Color.rgb,normalize(input.Normal),1.0,0.0,1.0,1.0);
         surface.normal_is_world=true;
@@ -1201,19 +1174,16 @@ OitOutput ShadeParticle(ParticleOutput input, uint renderer, bool mesh_renderer)
     return output;
 }
 
-// Pool quads (bin 0): camera sprites, ground decals and segments; never renderer 3.
 OitOutput ParticleBillboardPS(ParticleOutput input)
 {
     return ShadeParticle(input, input.Renderer, false);
 }
 
-// Pool meshes (bins 1..8): ParticleDrawBin routes every renderer-3 particle here.
 OitOutput ParticleMeshPS(ParticleOutput input)
 {
     return ShadeParticle(input, 3u, true);
 }
 
-// Persistent ground outputs: GroundRingVS always emits renderer 1.
 OitOutput ParticleGroundPS(ParticleOutput input)
 {
     return ShadeParticle(input, 1u, false);
@@ -1277,4 +1247,4 @@ OitOutput OwnerMeshPS(ParticleOutput input)
     return output;
 }
 
-#endif // HS_PROJECT_VFX_GROUND_HLSLI
+#endif

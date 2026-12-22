@@ -4,9 +4,6 @@
 #define HS_GUIDE_JOIN_INNER(a,b) a##b
 #define HS_GUIDE_JOIN(a,b) HS_GUIDE_JOIN_INNER(a,b)
 
-// b0: native and shader names share one field order; the last argument is the
-// native initializer. Matrices use the
-// row-vector HLSL convention; the previous matrix projects absolute-world rays.
 #define HS_GUIDE_FIELDS(X) \
  X(Matrix,inverse_unjittered_view_projection,GuideInverseUnjitteredViewProjection,{}) \
  X(Matrix,previous_unjittered_view_projection,GuidePreviousUnjitteredViewProjection,{}) \
@@ -14,11 +11,9 @@
  X(Float4,render_size,GuideRenderSize,{}) \
  X(Float4,output_size,GuideOutputSize,{}) \
  X(Float4,jitter_uv,GuideJitterUv,{}) \
- X(Float4,reactive_parameters,GuideReactiveParameters,{1.0f, 1.0f, 0.0f, 0.0f}) /* Coverage and color-change gain, overlay alpha present. */ \
- X(Uint4,frame_info,GuideFrameInfo,{}) /* Previous view valid, transparent guides, composition output, unused. */
+ X(Float4,reactive_parameters,GuideReactiveParameters,{1.0f, 1.0f, 0.0f, 0.0f}) \
+ X(Uint4,frame_info,GuideFrameInfo,{})
 
-// Per-frame-slot descriptor table entries: name, slot, HLSL resource type,
-// native view format (Exposure is a two-element structured buffer).
 #define HS_GUIDE_SRVS(X) \
  X(Depth,0,Texture2D<float>,DXGI_FORMAT_R32_FLOAT) \
  X(NativeMotion,1,Texture2D<float2>,DXGI_FORMAT_R16G16_FLOAT) \
@@ -35,7 +30,6 @@
  X(TransparentClassification,12,Texture2D<float4>,DXGI_FORMAT_R16G16B16A16_FLOAT) \
  X(TransparentMetadata,13,Texture2D<uint2>,DXGI_FORMAT_R32G32_UINT) \
  X(TransparentTransport,14,Texture2D<float2>,DXGI_FORMAT_R16G16_FLOAT)
-// Shared UAV entries, written once per target generation.
 #define HS_GUIDE_UAVS(X) \
  X(MotionOutput,0,RWTexture2D<float2>,DXGI_FORMAT_R16G16_FLOAT) \
  X(ResponsiveOutput,1,RWTexture2D<unorm float>,DXGI_FORMAT_R8_UNORM) \

@@ -24,8 +24,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
     view.view_id = kMainRenderViewId;
     view.width = std::max(config.width, 1u);
     view.height = std::max(config.height, 1u);
-    // Native feature admission is not known until the device capability query
-    // below, so this bootstrap plan must not allocate for requested DRS yet.
     ViewExtent capacity;
     if (auto resolved = ResolveNativeReconstruction(config, false, {view.width, view.height},
             view.reconstruction_plan, capacity); !resolved) return resolved;
@@ -75,7 +73,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
     const bool write_device_report = diagnostic_device && !config.artifact_directory.empty();
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred_settings))))
     {
-        // Ordinary play leaves crash instrumentation to Windows policy.
         const auto mode = diagnostic_device ? D3D12_DRED_ENABLEMENT_FORCED_ON
                                             : D3D12_DRED_ENABLEMENT_SYSTEM_CONTROLLED;
         dred_settings->SetAutoBreadcrumbsEnablement(mode);
@@ -177,9 +174,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
         }
     }
     adapter_architecture_observed = bootstrap_architecture_known;
-    // These DXGI descriptor fields are maximum adapter capacities, not current
-    // free memory. They bound essential bootstrap only; optional admission uses
-    // the independent dynamic budget observations.
     if (!essential_bootstrap_admission.Configure(
         adapter_memory_capacity_known && bootstrap_architecture_known
             ? (adapter_unified_memory ? adapter_description.SharedSystemMemory
@@ -236,7 +230,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
     view.render_height = capacity.height;
     (void)UpdateViewState(view.state, {view.width, view.height}, capacity,
         view.reconstruction_plan.render_active);
-    // GPU-validation PSOs stay in memory; other runs share device/driver cache identity.
     if (auto cached = pipeline_cache.Initialize(device.Get(), adapter.Get(),
                 config.gpu_validation ? std::filesystem::path{} :
                 !config.pipeline_cache_directory.empty() ? config.pipeline_cache_directory :
@@ -255,8 +248,6 @@ Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedVi
             const auto reason = std::string(configured.Message());
             if (auto released = view.reconstruction_provider->ResetAfterCompletion(); !released) return released;
             view.reconstruction_provider.reset();
-            // Targets have not been allocated yet, so initial native context
-            // failure can resolve the complete InternalTAAU fallback extent.
             if (auto resolved = ResolveNativeReconstruction(config, dynamic_resolution, {view.width, view.height},
                     view.reconstruction_plan, capacity); !resolved) return resolved;
             view.reconstruction_plan.requested_availability = unavailable;
@@ -527,8 +518,6 @@ void D3D12Renderer::Impl::UpdateResidencyBudget(std::chrono::milliseconds interv
 Result D3D12Renderer::Impl::PrepareFrameTimestamps(FrameContext &frame, std::uint32_t pass_count,
                                                    bool include_copy_queue)
 {
-    // Render has already waited this slot's complete producer/reader requirements.
-    // A topology change grows only this slot's query storage.
     include_copy_queue = include_copy_queue && copy_queue_timestamp_queries_supported;
     if (pass_count <= frame.timestamp_capacity &&
         (!include_copy_queue || frame.mapped_timestamps[static_cast<std::size_t>(QueueHint::Copy)]))
@@ -707,7 +696,7 @@ GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
             (frame.timing_mode != GpuTimingMode::Full || !copy_queue_timestamp_queries_supported))
         {
             pass.measured = false;
-            continue; // Copy queue timestamps require OPTIONS3 support and Full capture.
+            continue;
         }
         if (!pass.measured) continue;
         const auto queue_index = static_cast<std::size_t>(pass.queue);
@@ -776,8 +765,6 @@ GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
             }
         }
     }
-    // Preserve independent pass diagnostics even when the critical-path sample
-    // is unavailable. DRS requires critical_path_valid as well as completion.
     timings.pass_timings_valid = frame.timing_mode == GpuTimingMode::Full && pass_timings_valid;
     timings.valid = frame.timing_mode == GpuTimingMode::Full && pass_timings_valid;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -951,9 +938,6 @@ GpuFrameTiming D3D12Renderer::Impl::ReadFrameGpuTimings(const FrameContext &fram
     if (direct_frequency == 0 || end_pass.timestamp_frequency != direct_frequency)
         return publish();
 
-    // Both endpoints share the Direct queue clock. ReferenceGraphSpan is retained
-    // for explicit legacy diagnostics. OutputDependencyInterval ends at the
-    // Present read of the output and excludes unrelated work outside its closure.
     const auto begin = begin_pass.begin_ticks;
     const auto end = end_pass.end_ticks;
     if (end <= begin) return publish();
@@ -990,27 +974,21 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
     const auto heap_start = heap->GetCPUDescriptorHandleForHeapStart();
     auto destination = heap_start;
     const auto stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    // SRV is the default for texture/geometry slots. Root tables also declare
-    // CBVs and UAVs even when their feature is inactive; initialize those types
-    // below before a complete-bank copy can publish or clone the table.
     for (UINT index = 0; index < kTextureDescriptorCount; ++index)
     {
         device->CreateShaderResourceView(nullptr, &empty, destination);
         destination.ptr += stride;
     }
 
-    // These are the non-SRV slots of root table32 in CreatePipelines. Active
-    // services replace the nulls with their native resource views, retaining
-    // the existing waited frame-bank leases and immutable pass suffixes.
-    struct UavRange { UINT offset, count; };
-    constexpr std::array uav_ranges{
-        UavRange{kVisibilityUavDescriptorOffset, kVisibilityUavDescriptorCount},
-        UavRange{kTextureFeedbackDescriptorOffset + 1, 1},
-        UavRange{kDecalSurfaceDescriptorOffset + kDecalSurfaceUavOffset, kDecalSurfaceUavCount}};
-    D3D12_UNORDERED_ACCESS_VIEW_DESC empty_uav{};
-    empty_uav.Format = DXGI_FORMAT_R32_UINT;
-    empty_uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    empty_uav.Buffer.NumElements = 1;
+    struct UavSlots { UINT offset, count; };
+    constexpr std::array root_table_uav_slots{
+        UavSlots{kVisibilityUavDescriptorOffset, kVisibilityUavDescriptorCount},
+        UavSlots{kTextureFeedbackDescriptorOffset + 1, 1},
+        UavSlots{kDecalSurfaceDescriptorOffset + kDecalSurfaceUavOffset, kDecalSurfaceUavCount}};
+    D3D12_UNORDERED_ACCESS_VIEW_DESC typed_null_uav{};
+    typed_null_uav.Format = DXGI_FORMAT_R32_UINT;
+    typed_null_uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+    typed_null_uav.Buffer.NumElements = 1;
     const auto cpu = [&](UINT offset) {
         auto handle = heap_start;
         handle.ptr += SIZE_T(offset) * stride;
@@ -1070,22 +1048,23 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         create_null_texture(texture_offset++, kEnvironmentSrvDimensions[index],
                             kEnvironmentSrvFormats[index]);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2D,
-                        DXGI_FORMAT_R8G8B8A8_UNORM); // VfxGradientLut
+                        DXGI_FORMAT_R8G8B8A8_UNORM);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                        DXGI_FORMAT_R8G8B8A8_UNORM); // RibbonDetail
+                        DXGI_FORMAT_R8G8B8A8_UNORM);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                        DXGI_FORMAT_R8_UNORM); // VfxAuthoredMask
+                        DXGI_FORMAT_R8_UNORM);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2D,
-                        DXGI_FORMAT_R8G8B8A8_UNORM); // VfxNoiseBasis
+                        DXGI_FORMAT_R8G8B8A8_UNORM);
     for (UINT index = 0; index < 3; ++index)
         create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                             index == 2 ? DXGI_FORMAT_R16G16_FLOAT
-                                       : DXGI_FORMAT_R8G8B8A8_UNORM); // VfxSmoke
+                                       : DXGI_FORMAT_R8G8B8A8_UNORM);
 
-    device->CreateConstantBufferView(nullptr, cpu(kVolumetricDescriptorOffset));
-    for (const auto range : uav_ranges)
+    constexpr UINT root_table_cbv_slot = kVolumetricDescriptorOffset;
+    device->CreateConstantBufferView(nullptr, cpu(root_table_cbv_slot));
+    for (const auto range : root_table_uav_slots)
         for (UINT index = 0; index < range.count; ++index)
-            device->CreateUnorderedAccessView(nullptr, nullptr, &empty_uav, cpu(range.offset + index));
+            device->CreateUnorderedAccessView(nullptr, nullptr, &typed_null_uav, cpu(range.offset + index));
 
     for (UINT index = VmSrvDepth; index < VmSrvHeroes; ++index)
     {
@@ -1149,7 +1128,6 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
 
     InitializeNullTranslucencyDescriptors(device.Get(), cpu(kLayeredTranslucencyDescriptorOffset), stride);
 
-    // Every frame starts with the same typed descriptors in the CPU heap.
     for (UINT frame = 1; frame < kFrameCount; ++frame)
         device->CopyDescriptorsSimple(kTextureDescriptorCount, cpu(frame * kTextureDescriptorCount),
             heap_start, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1159,7 +1137,7 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
 {
     StartupOperationScope startup_timing(RendererStartupOperation::DescriptorWrite);
     auto source = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-    auto destination = srv_heap->GetCPUDescriptorHandleForHeapStart();
+    auto destination = srv_gpu_heap->GetCPUDescriptorHandleForHeapStart();
     const auto offset = static_cast<SIZE_T>(slot) * kTextureDescriptorCount * srv_stride;
     source.ptr += offset; destination.ptr += offset;
     const auto frame = [&](UINT index) { return D3D12_CPU_DESCRIPTOR_HANDLE{source.ptr + SIZE_T(index) * srv_stride}; };
@@ -1198,12 +1176,8 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
 Result D3D12Renderer::Impl::WaitForGpu()
 {
     StartupOperationScope startup_timing(RendererStartupOperation::GpuCompletionAdmission);
-    // Utility upload/capture work uses a separate Direct fence; destruction
-    // additionally requires the graph's Compute and Copy timelines to drain.
     if (graph_queue_executor.NativeQueue(QueueHint::Direct))
         if (auto result = graph_queue_executor.Drain(); !result) return result;
-    // Initialization may fail after creating a provider but before utility
-    // queue/fence creation. No utility submission can exist in that state.
     if (!queue || !fence) return Result::Success();
     const auto value = next_fence++;
     auto result = queue->Signal(fence.Get(), value);
@@ -1320,4 +1294,4 @@ void D3D12Renderer::Impl::TransitionBuffer(ID3D12Resource *resource,
 }
 
 
-} // namespace hs
+}

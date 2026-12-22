@@ -186,7 +186,6 @@ struct BossActionView
     float angle_offset{};
     float radius{};
     std::uint64_t cast_id{};
-    // Authored boss geometry copied from the scheduled rule action.
     float volley_range{};
     std::uint8_t safe_gap_count{};
     float safe_gap_degrees{};
@@ -215,9 +214,6 @@ struct MiniBombView
     Tick started{}, expires{};
 };
 
-// A pending area delivery is the actual admitted scheduled action, not an
-// additional damage projectile. Presentation may show its approach to the
-// landing circle; only Gameplay resolves the action into an AreaActor.
 struct ScheduledAreaDeliveryView
 {
     std::uint64_t owner_id{}, cast_id{};
@@ -228,8 +224,6 @@ struct ScheduledAreaDeliveryView
     std::uint8_t source_upgrade{0xFF};
 };
 
-// Uses the existing 64-owner cosmetic budget. Capture is authoritative data;
-// Presentation resolves the actual asset/pose through its normal enemy path.
 inline constexpr std::size_t kCosmeticOwnerCapacity = 64;
 struct BossDeathVisualView
 {
@@ -271,4 +265,4 @@ struct SessionSummaryView
         relic_effects{};
 };
 
-} // namespace hs
+}

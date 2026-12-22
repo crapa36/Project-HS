@@ -32,7 +32,7 @@ std::filesystem::path ErrorLogDirectory(const std::filesystem::path &configured)
     return directory;
 }
 
-} // namespace
+}
 #endif
 
 std::uint64_t RendererDiagnosticsCounter() noexcept
@@ -65,7 +65,6 @@ void RendererDiagnosticsRecorder::RecordCompleted(const GpuFrameTiming &timings)
         return frame.rendered_frame_id == timings.completed_frame_id &&
                frame.view_id == timings.view_id;
     });
-    // No metadata exists for generated frames, fabricated IDs, or evicted samples.
     if (entry != frames_.end()) entry->fence_completed = true;
 }
 
@@ -233,9 +232,6 @@ void D3D12Renderer::Impl::WriteDred(HRESULT reason) const
                 name.pop_back();
                 return name;
             };
-            // Retain the failure position and its nearby PIX contexts instead of
-            // reporting only that a breadcrumb list exists. Prioritize active work
-            // while keeping the number of detailed nodes bounded.
             std::size_t in_progress_count{}, pending_count{}, completed_count{};
             std::size_t total_nodes{};
             for (auto *node = breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
@@ -308,4 +304,4 @@ void D3D12Renderer::Impl::WriteDred(HRESULT reason) const
 }
 
 
-} // namespace hs
+}

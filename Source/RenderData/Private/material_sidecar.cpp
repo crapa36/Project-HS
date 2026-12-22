@@ -21,4 +21,4 @@ MaterialSidecarLayout ComputeMaterialSidecarLayout(std::uint32_t mask)
     result.plane_count = (result.word_count + 3u) / 4u;
     return result;
 }
-} // namespace hs::render_data
+}

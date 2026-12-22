@@ -33,4 +33,4 @@ class ProcessSceneLayout final
 {
     return owner ? std::shared_ptr<const StaticRenderScene>(owner, &owner->exported_view) : nullptr;
 }
-} // namespace hs
+}

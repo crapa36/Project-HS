@@ -33,7 +33,6 @@ inline constexpr float kEnvironmentSunIlluminanceLux = 7500.0f;
     return sun;
 }
 
-// Soil patches and worn path under the grass, matching the terrain material.
 struct GrassGround { float bare, path; };
 [[nodiscard]] GrassGround MeadowGrassGround(Float2 position, Float2 local, float landscape_scale) noexcept;
 // Positive where TerrainRoadMoisture floods the road mud.
@@ -80,4 +79,4 @@ struct EnvironmentLayout
 [[nodiscard]] EnvironmentLayout BuildEnvironmentLayout(
     float arena_half_extent, const ArenaBoundary &boundary,
     std::span<const ArenaObstacle2D> obstacles, const EnvironmentProps &props, std::uint64_t seed);
-} // namespace hs
+}

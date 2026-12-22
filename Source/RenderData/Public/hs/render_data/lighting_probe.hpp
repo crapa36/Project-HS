@@ -44,4 +44,4 @@ struct LightingProbePackageView
 // radiance, nonunit alpha, invalid SH/reserved fields and any layout ambiguity.
 [[nodiscard]] LightingProbePackageView ReadLightingProbePackage(
     std::span<const std::byte> package_bytes, AssetId expected_asset_id);
-} // namespace hs::render_data
+}

@@ -9,7 +9,6 @@
 namespace hs
 {
 using PostPassCallback = std::move_only_function<void(RenderPassContext &)>;
-// Index zero corresponds to stable pass ID 9, through ID 17 at index eight.
 using PostPassCallbacks = std::array<PostPassCallback, 9>;
 
 [[nodiscard]] Result BuildPostSubgraphs(RenderGraphBuilder &graph,
@@ -25,4 +24,4 @@ using PostPassCallbacks = std::array<PostPassCallback, 9>;
     const PostSubgraphInputs &inputs, const PostSubgraphTargets &targets,
     const PostSubgraphLayout &layout, PostPassCallbacks callbacks,
     PostSubgraphOutputs &outputs);
-} // namespace hs
+}

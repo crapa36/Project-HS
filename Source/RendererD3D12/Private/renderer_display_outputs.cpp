@@ -80,4 +80,4 @@ Result EnumerateRendererDisplays(std::vector<RendererDisplayOutput> &outputs)
     outputs = std::move(candidate);
     return Result::Success();
 }
-} // namespace hs
+}

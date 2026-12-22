@@ -12,14 +12,14 @@ namespace hs::audio_detail
 enum class SampleState : std::uint8_t { Empty, Queued, Ready, Failed };
 struct AudioSample
 {
-    std::filesystem::path path; // Developer adapter only; shipping uses the shared pack range.
+    std::filesystem::path path;
     std::vector<std::byte> bytes;
     std::span<const std::byte> pcm;
     WAVEFORMATEX format{};
     std::uint64_t data_offset{}, data_size{};
     const AudioPcmChunk *chunk{};
     std::atomic<SampleState> state{SampleState::Empty};
-    std::atomic<std::uint32_t> native_pins{}; // Transition buffers only.
+    std::atomic<std::uint32_t> native_pins{};
     Result (*read_developer)(AudioSample &){};
 };
 struct PreparedAudio

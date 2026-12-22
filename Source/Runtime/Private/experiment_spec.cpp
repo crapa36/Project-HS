@@ -309,7 +309,7 @@ void ValidateConfigOverrides(const Json &value)
     return Result::Failure(ErrorCode::InvalidArgument, "hs_experiment", std::move(message));
 }
 
-} // namespace
+}
 
 std::string_view ToString(ExperimentMode mode) noexcept
 {
@@ -757,4 +757,4 @@ Result FinalizeExperimentArtifacts(const ExperimentSpec &spec,
     }
 }
 
-} // namespace hs
+}

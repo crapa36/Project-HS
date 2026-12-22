@@ -69,8 +69,6 @@ inline void FilterRenderInstancesForOwnedVfx(std::vector<RenderInstance> &instan
     if(source_ordinals) source_ordinals->resize(survivors);
 }
 
-// Draw indices address sources; original ordinals preserve anonymous identity
-// when VFX replacement has compacted that span.
 [[nodiscard]] inline auto BuildRenderInstanceOrder(
     std::span<const RenderInstance> sources, float foliage_density,
     std::vector<std::uint32_t> &source_indices,
@@ -116,14 +114,10 @@ inline constexpr std::size_t kMonsterFamilyCount = kInstanceProjectileBucket - k
 struct MonsterLodInstanceOrder
 {
     std::array<std::pair<std::size_t, std::size_t>, kInstanceBucketCount> ranges{};
-    // Family-major, then LOD0/1/2. The three cuts still form each legacy
-    // family range, while source_indices retain their canonical identities.
     std::array<std::pair<std::size_t, std::size_t>,
         kMonsterFamilyCount * kMonsterLodCount> monster_lod_ranges{};
 };
 
-// The explicit LOD stream is indexed by canonical source index. Only monster
-// draw references are stably partitioned; every other bucket is unchanged.
 [[nodiscard]] inline std::optional<MonsterLodInstanceOrder> BuildRenderInstanceOrderWithMonsterLods(
     std::span<const RenderInstance> sources, std::span<const std::uint16_t> selected_lods,
     float foliage_density, std::vector<std::uint32_t> &source_indices,
@@ -164,4 +158,4 @@ struct MonsterLodInstanceOrder
     }
     return result;
 }
-} // namespace hs
+}

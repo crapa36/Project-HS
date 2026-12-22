@@ -162,7 +162,7 @@ void TestSpscQueueSize()
     Check(!failed.load(std::memory_order_relaxed), "SPSC observed size stays bounded");
 }
 
-} // namespace
+}
 
 int main()
 {

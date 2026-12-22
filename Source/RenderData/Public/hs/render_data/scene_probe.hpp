@@ -9,7 +9,6 @@
 
 namespace hs::render_data
 {
-// This is a separate SPB2 package, not a new interpretation of environment LPB1.
 inline constexpr std::uint32_t kSceneProbeVersion = 2;
 inline constexpr std::uint32_t kSceneProbeHeaderStride = 228;
 inline constexpr std::uint32_t kSceneProbeRecordStride = 128;
@@ -108,7 +107,7 @@ struct SceneProbeBakeData
     std::span<const Float4> radiance, prefiltered, cosine_sh;
     // Diagnostic layouts without a grid retain one distance per raw texel. Miss equals the
     // corresponding probe's capture_distance. Visibility is not baked into SH.
-    std::span<const float> first_hit_distance; // Reflection-only diagnostic layouts.
+    std::span<const float> first_hit_distance;
     std::span<const SceneProbeCell> cells;
 };
 
@@ -140,4 +139,4 @@ struct SceneProbePackageView
 // ambiguous layout, nonfinite/negative radiance or invalid distance/SH values.
 [[nodiscard]] SceneProbePackageView ReadSceneProbePackage(
     std::span<const std::byte> package_bytes, AssetId expected_asset_id);
-} // namespace hs::render_data
+}

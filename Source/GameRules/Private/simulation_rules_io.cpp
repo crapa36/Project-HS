@@ -114,4 +114,4 @@ Result LoadSimulationRules(const std::filesystem::path &path, SimulationRules &r
     if (content_hash) *content_hash = header.source_hash;
     return Result::Success();
 }
-} // namespace hs
+}

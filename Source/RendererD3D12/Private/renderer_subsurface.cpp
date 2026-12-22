@@ -60,7 +60,7 @@ std::array<ResourceVersion, 6> GuideVersions(const SubsurfaceInputs &inputs) noe
     return {HS_SSS_LAYOUT_GUIDES(HS_SSS_VERSION)};
 #undef HS_SSS_VERSION
 }
-} // namespace
+}
 
 struct SubsurfaceTargets
 {
@@ -72,7 +72,7 @@ struct SubsurfaceTargets
     AllocationResource constants, horizontal, corrected;
     std::byte *mapped{};
     ViewExtent capacity;
-    bool enabled{}, usable{true};
+    bool enabled{}, requires_replacement{};
     std::uint32_t frame_slot_count{}, descriptor_stride{};
     std::vector<CompletionSet> slot_completion;
     CompletionSet completion;
@@ -164,7 +164,6 @@ Result SubsurfaceSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *alloc
     parameters[SssRootSrvs].ParameterType = parameters[SssRootUavs].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[SssRootSrvs].DescriptorTable = {1, &ranges[0]};
     parameters[SssRootUavs].DescriptorTable = {1, &ranges[1]};
-    // MaterialParameters: t0/space8 in material_parameters.hlsli.
     parameters[SssRootMaterialParameters].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[SssRootMaterialParameters].Descriptor = {0, 8};
     D3D12_ROOT_SIGNATURE_DESC rootDescription{};
@@ -278,7 +277,7 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         if (capture) capture->valid = true;
         return Result::Success();
     }
-    if (impl_->pending.graph || !storage->usable)
+    if (impl_->pending.graph || storage->requires_replacement)
         return SssFailure(ErrorCode::InvalidState, "Subsurface submission is pending or its previous graph execution failed.");
     const auto active = inputs.render_active;
     if (!ValidExtent(active) || active.width > storage->capacity.width || active.height > storage->capacity.height ||
@@ -406,9 +405,7 @@ Result SubsurfaceSystem::CompleteSubmission(const RenderGraphBuilder &graph,
             imported.allocation->graph_queue = graph.FinalQueue(imported.handle);
         }
     }
-    // A failed graph may submit a prefix. Preserve target leases and fence
-    // requirements, then require a drain/replacement instead of guessing states.
-    if (!success) storage->usable = false;
+    if (!success) storage->requires_replacement = true;
     pending.graph = nullptr;
     pending.targets.reset();
     pending.imports.clear();
@@ -424,4 +421,4 @@ Result SubsurfaceSystem::ResetAfterCompletion(const CompletionSet &completed)
     impl_->targets.reset();
     return Result::Success();
 }
-} // namespace hs
+}

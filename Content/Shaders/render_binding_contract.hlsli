@@ -7,7 +7,6 @@
 #define HS_LIGHT_LIST_SRV_COUNT 2
 #define HS_CLUSTER_TRAVERSAL_WIDTH 1280u
 
-// Bits of FrameConstants LodClock.w.
 #define HS_FRAME_GRID_FLOOR_PROBE 1u
 #define HS_FRAME_GRID_AA_DISABLED 2u
 #define HS_FRAME_TRANSLUCENCY_GUIDES 4u
@@ -18,7 +17,6 @@
 #include "layered_translucency_abi.hlsli"
 
 #ifndef HS_RENDER_BINDING_NATIVE
-// Producers obtain these definitions from the public RenderData catalog.
 #if !defined(HS_RENDER_AUTHORED_MATERIAL_COUNT) || !defined(HS_RENDER_CHARACTER_MATERIAL_COUNT) || \
     !defined(HS_RENDER_ENVIRONMENT_GEOMETRY_COUNT) || !defined(HS_RENDER_ENVIRONMENT_GEOMETRY_LOD_COUNT) || \
     !defined(HS_RENDER_MATERIAL_TEXTURE_SLOT_COUNT) || !defined(HS_RENDER_GROUND_DETAIL_GEOMETRY_BEGIN) || \
@@ -47,5 +45,5 @@ uint HsEnvironmentMaterialOrdinal(uint geometry_ordinal)
         : HS_RENDER_GROUND_DETAIL_MATERIAL_ORDINAL;
 }
 
-#endif // HS_RENDER_BINDING_NATIVE
+#endif
 #endif

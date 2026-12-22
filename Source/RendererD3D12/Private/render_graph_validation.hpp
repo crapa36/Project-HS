@@ -10,8 +10,6 @@
 
 namespace hs::render_graph
 {
-// D3D-free inputs to the production graph compiler. Physical state/barriers stay
-// in render_graph.cpp; logical byte ranges never imply ranged D3D12 buffers.
 struct ResourceUse
 {
     ResourceVersion predecessor;
@@ -32,8 +30,6 @@ struct ResourceInfo
     std::uint32_t plane_count{1};
     bool final_set{};
     ResourceVersion final_version{};
-    // D3D12 allocation properties supplied by the backend. These are kept out
-    // of the compiler's descriptor logic so the alias planner remains D3D-free.
     std::uint64_t allocation_size{};
     std::uint64_t allocation_alignment{};
     std::uint32_t heap_class{};
@@ -48,9 +44,6 @@ struct PassInfo
     std::span<const ResourceUse> uses;
 };
 
-// Pass indices refer to the input PassInfo span. A cross-queue dependency means
-// the consumer queue must wait for completion of the producer pass; same-queue
-// ordering is represented by queue_orders and needs no fence hop.
 struct QueueDependency
 {
     std::uint32_t producer{};
@@ -108,11 +101,8 @@ struct AliasPlan
                              CompiledSchedule &schedule,
                              std::span<const std::pair<std::uint32_t, std::uint32_t>> ordering = {});
 
-// Plans physical aliasing only where the compiled schedule proves that every
-// use of the first resource completes before every use of the next resource.
-// Imports, final exports, same-pass uses, and unrelated queue work are left out.
 [[nodiscard]] Result PlanTransientAliases(std::span<const ResourceInfo> resources,
                                            std::span<const PassInfo> passes,
                                            const CompiledSchedule &schedule,
                                            AliasPlan &plan);
-} // namespace hs::render_graph
+}

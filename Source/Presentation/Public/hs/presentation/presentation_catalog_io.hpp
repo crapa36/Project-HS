@@ -17,4 +17,4 @@ namespace hs
 [[nodiscard]] Result LoadPresentationCatalog(const std::filesystem::path &path,
                                              PresentationCatalog &catalog,
                                              std::uint64_t *content_hash = nullptr);
-} // namespace hs
+}

@@ -143,4 +143,4 @@ Result D3D12Renderer::Impl::WriteVisibilityDescriptors(OwnedView &owner, std::ui
     raw_uav(owner.targets.visibility_dispatch_args.resource.Get());
     return Result::Success();
 }
-} // namespace hs
+}

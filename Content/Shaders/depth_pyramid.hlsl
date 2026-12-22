@@ -7,9 +7,9 @@ cbuffer FrameConstants : register(b0)
 
 cbuffer PyramidConstants : register(b1)
 {
-    uint PyramidLevel;      // first destination level
-    uint PyramidLevelCount; // levels written by this dispatch, 1..4
-    uint WriteClosestDepth; // 1 = also build MAX closest-depth hierarchy for SSR
+    uint PyramidLevel;
+    uint PyramidLevelCount;
+    uint WriteClosestDepth;
 };
 
 Texture2D<float> SurfaceDepth : register(t0, space6);
@@ -33,17 +33,10 @@ uint LevelOffset(uint level, out uint width, out uint height)
 groupshared float PyramidTile[8][8];
 groupshared float ClosestTile[8][8];
 
-// Writes up to four levels per dispatch: each thread reduces one texel of the
-// first level, then the group folds its 8x8 tile into 4x4, 2x2 and 1x1 in
-// groupshared memory. Level sizes round up, so a parent's children always lie
-// in the same group, and out-of-range threads hold their clamped neighbour's
-// value (or 0.0 for MAX closest depth, matching SSR trace bounds).
 [numthreads(8, 8, 1)]
 void DepthPyramidReduceCS(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_thread : SV_GroupThreadID,
                           uint3 group_id : SV_GroupID)
 {
-    // Level 0 copies the depth texture once, serving both culling HZB (min)
-    // and SSR closest depth (max) when WriteClosestDepth != 0.
     uint destination_width, destination_height, destination_offset;
     float minimum_depth = 1.0;
     float maximum_depth = 0.0;

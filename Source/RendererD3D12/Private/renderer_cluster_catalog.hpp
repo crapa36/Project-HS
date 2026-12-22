@@ -29,9 +29,6 @@ inline constexpr std::uint32_t kClusterCutFailureMissingPage = 4;
 inline constexpr std::uint32_t kClusterCutFailureErrorDomain = 8;
 inline constexpr std::uint32_t kClusterCutFailureAncestorRange = 16;
 
-// Shared with cluster_refinement.hlsl. Indices are global table indices after
-// PrepareGpu rebases a catalog. Content generation tags are nonzero and cannot
-// be reused while any old frame/resource using that tag is still alive.
 struct alignas(16) GpuClusterGroup
 {
     std::uint32_t parent{}, first_child{}, child_count{}, first_cluster{};
@@ -55,8 +52,8 @@ struct alignas(16) GpuClusterCandidate
 {
     std::uint32_t instance_index{}, instance_generation{}, catalog_index{}, view_mask{};
     std::uint32_t first_group{}, group_count{}, mesh_id{}, policy_flags{};
-    float deformation_radius{}; // proven conservative world-space displacement radius
-    std::uint32_t mesh_flags{}, first_root{}, reserved{}; // existing StaticDrawRef flags are preserved
+    float deformation_radius{};
+    std::uint32_t mesh_flags{}, first_root{}, reserved{};
 };
 struct alignas(16) GpuClusterCutStatus
 {
@@ -73,7 +70,7 @@ struct alignas(16) GpuClusterRefinementConstants
     std::uint32_t cluster_ref_base{}, raster_record_base{}, material_word{}, active_view_mask{15u};
     std::array<float, 4> camera_origin_near{};
     std::array<float, 4> view_right{}, view_up{}, view_forward{};
-    std::array<float, 4> projection_scale{}; // output pixels: perspective camera, three orthographic cascades
+    std::array<float, 4> projection_scale{};
     std::array<float, 4> error_tolerance{};
     std::array<std::array<std::array<float, 4>, 6>, 4> frustum_planes{};
     std::array<std::array<float, 4>, 6> frustum_plane_lengths{};
@@ -108,15 +105,11 @@ struct ClusterCatalogPage
     RendererAssetSource source;
     bool pinned{};
 };
-// Owns one of the fourteen environment material catalogs. The selected
-// Generation is immutable: Load reads only GHI1, while page paths/digests are
-// retained for the existing nonblocking native streaming path.
 class EnvironmentClusterCatalog
 {
 public:
     [[nodiscard]] Result Load(const RendererConfig &config,
         const render_data::PackageView &main_package, std::string_view main_product_id);
-    // Called only after the source/AssetIo verified these exact retained bytes.
     [[nodiscard]] Result DecodePage(std::uint32_t page_index,
         std::span<const std::byte> bytes, render_data::GeometryData &output,
         const std::function<void(const render_data::PackageView &, const render_data::GeometryData &)> &admit = {}) const;
@@ -143,4 +136,4 @@ private:
     std::string generation_, logical_id_, source_id_;
 };
 
-} // namespace hs
+}

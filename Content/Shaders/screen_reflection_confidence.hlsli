@@ -1,4 +1,3 @@
-// Confidence weights RGB once, before filtering; null rays still count in N.
 float4 HsSsrContribution(float3 radiance, float confidence)
 {
     return float4(radiance * confidence, confidence);

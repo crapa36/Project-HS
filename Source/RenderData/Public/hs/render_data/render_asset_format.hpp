@@ -19,7 +19,6 @@ inline constexpr std::uint16_t kExpandedVertexWireVersion = 2;
 inline constexpr std::uint16_t kLegacyExpandedVertexWireVersion = 1;
 inline constexpr std::uint32_t kMaterialMetadataStride = 44;
 inline constexpr std::uint32_t kPreviousMaterialMetadataStride = 40;
-// Historical payloads remain readable; new v5 records include opacity texture usage.
 inline constexpr std::uint32_t kHistoricalMaterialMetadataStride = 36;
 inline constexpr std::uint32_t kMaterialProgramStride = 4;
 inline constexpr std::uint32_t kMaterialBindingStride = 12;
@@ -153,4 +152,4 @@ enum class PackageReadMode { FullValidation, GeometryDecoderValidatesVertices };
 [[nodiscard]] PackageView ReadPackage(std::span<const std::byte> bytes,
     AssetId expected_asset_id, PackageReadMode mode = PackageReadMode::FullValidation);
 [[nodiscard]] std::array<std::byte, 32> Sha256(std::span<const std::byte> bytes);
-} // namespace hs::render_data
+}

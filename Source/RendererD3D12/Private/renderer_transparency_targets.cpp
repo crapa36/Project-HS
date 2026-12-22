@@ -110,7 +110,7 @@ void WriteNullDescriptors(ID3D12Device *device, D3D12_CPU_DESCRIPTOR_HANDLE tabl
         WriteTextureUav(device, nullptr, kGuideFormats[index], uav_at(HS_TRANSLUCENCY_UAV_GUIDE_DEPTH + index));
     WriteTextureUav(device, nullptr, kColor, uav_at(HS_TRANSLUCENCY_UAV_RESOLVED_HDR));
 }
-} // namespace
+}
 
 namespace translucency_detail
 {
@@ -157,7 +157,7 @@ void WriteTextureArrayUav(ID3D12Device *device, ID3D12Resource *resource, DXGI_F
     view.Texture2DArray.ArraySize = slices;
     device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
 }
-} // namespace translucency_detail
+}
 
 void LayeredTranslucencyTargets::InitializeTable(std::byte *mapped, std::uint32_t phase, std::uint32_t layer, LayeredTranslucencyPhase semantic)
 {
@@ -483,4 +483,4 @@ Result TranslucencySystem::ConsumeCompletedWork(const CompletionSet &, std::vect
 { output.clear(); return Result::Success(); }
 RendererTranslucencyDiagnosticsStatus TranslucencySystem::WorkStatus() const { return {}; }
 #endif
-} // namespace hs
+}

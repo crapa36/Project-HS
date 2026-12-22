@@ -96,7 +96,7 @@ std::uint16_t GatherMaterial(FbxSurfaceMaterial &material,
 }
 
 
-} // namespace
+}
 std::vector<FbxNode *> CharacterMeshNodes(FbxScene &scene, bool ground_archer)
 {
     FbxGeometryConverter converter(scene.GetFbxManager());
@@ -187,4 +187,4 @@ bool ImportCharacterMaterials(CharacterIR &character, std::string &error_message
     manager->Destroy();
     return true;
 }
-} // namespace hs::content
+}

@@ -27,7 +27,6 @@ if(NOT _hs_staged_header STREQUAL _hs_expected_header OR NOT _hs_staged_tail_len
     message(FATAL_ERROR "Staged Release executable/content pair differs from the linked image; stage retained at ${_hs_release_stage}")
 endif()
 
-# An empty destination is parked first. The final rename never replaces a directory.
 hs_release_directory_state("${_hs_release_target}" target_state)
 if(target_state STREQUAL "empty")
     file(RENAME "${_hs_release_target}" "${_hs_release_parked}" NO_REPLACE RESULT park_result)
@@ -59,7 +58,6 @@ if(EXISTS "${_hs_release_parked}")
     endif()
 endif()
 
-# CMake records paths while installing into the stage; report their published paths.
 string(LENGTH "${_hs_release_stage}" stage_length)
 set(published_files)
 foreach(installed IN LISTS CMAKE_INSTALL_MANIFEST_FILES)

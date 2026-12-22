@@ -15,7 +15,6 @@ inline float CheckedFloat(double value)
     if (value > static_cast<double>(std::numeric_limits<float>::max()) ||
         value < static_cast<double>(std::numeric_limits<float>::lowest()))
         throw std::out_of_range("number exceeds finite float range");
-    // Generic coefficients may round to zero; producer speeds use CheckedPositiveFloat.
     return static_cast<float>(value);
 }
 
@@ -27,7 +26,6 @@ inline float CheckedPositiveFloat(double value)
     return converted;
 }
 
-// Constant assigned speed and a finite normalized direction; each range leg is checked separately.
 inline bool MakesFiniteProjectileRangeProgress(float speed, float max_leg_range) noexcept
 {
     if (!(max_leg_range > 0.0f))
@@ -38,7 +36,6 @@ inline bool MakesFiniteProjectileRangeProgress(float speed, float max_leg_range)
     if (!std::isfinite(speed_squared))
         return false;
 
-    // A finite normalized 2D direction has a component of at least one half.
     const auto minimum_component = (speed * 0.5f) * tick_seconds;
     const auto step_length = std::sqrt(minimum_component * minimum_component);
     return step_length > 0.0f &&
@@ -48,7 +45,6 @@ inline bool MakesFiniteProjectileRangeProgress(float speed, float max_leg_range)
 inline float CheckedSpawnRate(double value)
 {
     const auto rate = CheckedPositiveFloat(value);
-    // Previous residual is below 60; every spawn subtraction must make progress.
     const auto peak = CheckedFloat(static_cast<double>(rate) + 60.0);
     if (!(peak - 60.0f < peak))
         throw std::out_of_range("spawn rate prevents accumulator progress");
@@ -62,4 +58,4 @@ inline std::uint64_t CheckedPositiveTickInterval(std::uint64_t ticks)
     return ticks;
 }
 
-} // namespace hs::content::detail
+}

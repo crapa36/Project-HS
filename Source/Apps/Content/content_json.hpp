@@ -28,4 +28,4 @@ std::int64_t RequireInteger(const Json &object, std::string_view file,
 void RequireExactKeys(const Json &object, std::string_view file,
                       std::initializer_list<std::string_view> expected);
 
-} // namespace hs::content
+}

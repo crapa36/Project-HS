@@ -87,8 +87,6 @@ struct PersistentVfxVisual
     std::uint64_t stable_id{};
     std::uint64_t status_episode_generation{};
     Tick active_tick{};
-    // Area-owned presentation metadata. Keep these as low-level primitives so
-    // Core does not depend on GameDomain's enums or read model types.
     Tick expires{};
     // Draw progression target; it does not end a live owner when expires is 0.
     Tick source_horizon_tick{};
@@ -102,11 +100,7 @@ struct PersistentVfxVisual
     float gap_half_angle_degrees{};
     float gap_offset_degrees{};
     float cone_half_angle_degrees{};
-    // Authoritative charged-shot progression for charge-owned persistent VFX.
     float charge_ratio{};
-    // Authoritative projectile ingress. These fields are populated from the
-    // live actor so path/head rendering never forecasts lifetime or integrates
-    // a cosmetic trail position.
     AssetId effect_asset{};
     Float3 projectile_current_position{};
     Float3 projectile_previous_position{};
@@ -345,8 +339,6 @@ struct StaticRenderScene
     std::span<const RenderSceneInstanceKey> static_keys;
 };
 
-// Actual projected instance captured before its source actor leaves the scene.
-// The snapshot carries provenance only; Runtime owns recipe-dependent retention.
 struct CapturedRenderInstance
 {
     std::uint64_t session_id{}, source_entity_id{};
@@ -356,7 +348,6 @@ struct CapturedRenderInstance
     AnimationPoseRef animation_pose;
 };
 
-// A ring that starts where something touched the water. Its look follows from age alone.
 inline constexpr std::size_t kWaterRippleCapacity = 32;
 inline constexpr Tick kWaterRippleLifetime = 90;
 struct WaterRipple
@@ -382,7 +373,6 @@ struct RenderSnapshot
 
 struct RenderSnapshotPair
 {
-    // Empty scenes still have a current value; publication availability belongs to the exchange.
     RenderSnapshot previous{}, current{};
     bool has_previous{};
 };
@@ -422,4 +412,4 @@ struct RenderSnapshotPair
                       0.0f, 1.0f);
 }
 
-} // namespace hs
+}

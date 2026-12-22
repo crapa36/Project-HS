@@ -99,9 +99,7 @@ Result D3D12Renderer::Impl::PrepareUiResources(UiResources &resources,
 
 void D3D12Renderer::Impl::CommitUiResources(OwnedView &owner, UiResources &resources) noexcept
 {
-    // The caller drains GPU users before replacing these view-owned targets.
     resources.text_layouts = std::move(owner.ui.text_layouts);
-    // Cached glyph offsets belong to the old atlas, which is retired with the targets.
     for (auto &layout : resources.text_layouts)
     {
         layout.quads.clear();
@@ -172,32 +170,30 @@ struct D3D12Renderer::Impl::UiTextRenderer final : IDWriteTextRenderer
         if (!bytes) return S_OK;
         if (bytes > UINT_MAX - 3) return E_OUTOFMEMORY;
         const auto storage = (static_cast<UINT32>(bytes) + 3u) & ~3u;
-        if (ui.atlas.empty() || ui.atlas.back().capacity - ui.atlas.back().used < storage)
+        if (ui.atlas.empty() || ui.atlas.back().Remaining() < storage)
         {
-            UiAtlasPage page;
-            page.capacity = std::max(256u * 1024u, storage);
+            UiAtlasPage page(std::max(256u * 1024u, storage));
             D3D12MA::ALLOCATION_DESC allocation{};
             allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
-            if (auto created = renderer.CreateAllocation(page.buffer, allocation, BufferDescription(page.capacity),
+            if (auto created = renderer.CreateAllocation(page.buffer, allocation, BufferDescription(page.Capacity()),
                     D3D12_RESOURCE_STATE_GENERIC_READ); !created) return E_OUTOFMEMORY;
             ui.atlas.push_back(std::move(page));
         }
         auto &page = ui.atlas.back();
         glyph.page = static_cast<UINT32>(ui.atlas.size() - 1);
-        glyph.offset = page.used;
+        glyph.offset = page.End();
         const D3D12_RANGE no_read{};
         void *mapped{};
         hr = page.buffer.resource->Map(0, &no_read, &mapped);
         if (FAILED(hr)) return hr;
-        // Never overwrite bytes referenced by an earlier submitted draw.
-        auto *destination = static_cast<BYTE *>(mapped) + page.used;
+        auto *destination = static_cast<BYTE *>(mapped) + page.End();
         hr = analysis->CreateAlphaTexture(a8, &glyph.bounds, destination, static_cast<UINT32>(bytes));
         if (SUCCEEDED(hr))
         {
             std::memset(destination + bytes, 0, storage - bytes);
-            page.used += storage;
+            page.Append(storage);
         }
-        const D3D12_RANGE written{glyph.offset, page.used};
+        const D3D12_RANGE written{glyph.offset, page.End()};
         page.buffer.resource->Unmap(0, &written);
         return hr;
     }
@@ -505,4 +501,4 @@ Result D3D12Renderer::Impl::PrepareUiDraw(OwnedView &owner, std::uint32_t frame_
 }
 
 
-} // namespace hs
+}

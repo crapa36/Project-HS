@@ -42,7 +42,7 @@ struct HdrPostInputs
     HdrPostResource hdr, depth, motion, surface_history, normal;
     HdrPostResource transparent_depth, transparent_motion, transparent_history, transparent_classification;
     bool transparent_guides_enabled{};
-    float sharpening{}; // Grade input only; zero when bloom already sharpened it.
+    float sharpening{};
     ViewExtent render_active, output_active;
     std::uint32_t frame_slot{};
     CompletionSet completed;
@@ -53,8 +53,6 @@ struct HdrPostOutputs
     ID3D12Resource *hdr_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE hdr_srv{};
 };
-// Saved graph declarations only. Native targets, completions, descriptors and
-// executable callbacks are always supplied by the current frame.
 struct HdrPostMotionLayout
 {
     std::uint64_t target_generation{};
@@ -95,14 +93,12 @@ class HdrPostSystem
         const ShaderReader &, HdrPostCandidate &) const;
     [[nodiscard]] Result Commit(HdrPostCandidate &&, const CompletionSet &completed);
     [[nodiscard]] bool HasActiveGrade() const noexcept;
-    // Pre-exposed output-resolution HDR. These passes never write temporal history.
     [[nodiscard]] Result RegisterMotionAndDoF(RenderGraphBuilder &, const HdrPostInputs &,
         HdrPostConstants, HdrPostOutputs &, HdrPostMotionLayout *layout = nullptr);
     [[nodiscard]] bool MatchesMotionShape(const HdrPostMotionLayout &, bool transparent_guides) const noexcept;
     [[nodiscard]] bool MatchesMotionLayout(const HdrPostInputs &, const HdrPostMotionLayout &) const noexcept;
     [[nodiscard]] Result BindRetainedMotionAndDoF(RenderGraphBuilder &, const HdrPostInputs &,
         HdrPostConstants, const HdrPostMotionLayout &, HdrPostOutputs &);
-    // Invoke after bloom, on the same graph. Grade-only can be the first registration.
     [[nodiscard]] Result RegisterGrade(RenderGraphBuilder &, const HdrPostInputs &, HdrPostOutputs &,
         HdrPostGradeLayout *layout = nullptr);
     [[nodiscard]] bool MatchesGradeShape(const HdrPostGradeLayout &,
@@ -114,7 +110,6 @@ class HdrPostSystem
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterMotionImpl(RenderGraphBuilder &, const HdrPostInputs &,
         HdrPostConstants, HdrPostOutputs &, HdrPostMotionLayout *, const HdrPostMotionLayout *);
@@ -123,4 +118,4 @@ class HdrPostSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

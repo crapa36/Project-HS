@@ -101,8 +101,6 @@ void PopulateConstants(HdrPostConstants &constants, const HdrPostSettings &setti
         1.0f / float(inputs.render_active.width), 1.0f / float(inputs.render_active.height)};
     constants.output_size = {float(inputs.output_active.width), float(inputs.output_active.height),
         1.0f / float(inputs.output_active.width), 1.0f / float(inputs.output_active.height)};
-    // Fixed 180-degree shutter at the project's 60-Hz reference; authored MV
-    // spans actual render dt, so divide by dt once to keep exposure time stable.
     constants.frame_parameters.z = GeometryEffects(settings) && constants.frame_parameters.y > 0.0f &&
         constants.frame_parameters.x > 0.0f ? (1.0f / 120.0f) / constants.frame_parameters.x : 0.0f;
     constants.frame_parameters.w = inputs.sharpening;
@@ -114,7 +112,7 @@ void PopulateConstants(HdrPostConstants &constants, const HdrPostSettings &setti
         (settings.motion_blur == GraphicsMotionBlur::High ? 16u : 8u),
         inputs.transparent_guides_enabled ? 1u : 0u, kLutEdge, settings.depth_of_field ? 1u : 0u};
 }
-} // namespace
+}
 
 struct HdrPostTargets
 {
@@ -283,7 +281,6 @@ Result HdrPostSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *allocato
     const std::array<bool, TargetCount> selected{GeometryEffects(settings), settings.motion_blur != GraphicsMotionBlur::Off,
         settings.depth_of_field, settings.depth_of_field, settings.depth_of_field, active_grade, active_grade,
         settings.motion_blur != GraphicsMotionBlur::Off, settings.depth_of_field};
-    // CoC tiles hold one texel per 8x8 dilate/tile-max dispatch group.
     const ViewExtent tileCapacity{(outputCapacity.width + 7) / 8, (outputCapacity.height + 7) / 8};
     for (std::uint32_t index = 0; index < TargetCount; ++index)
         if (selected[index])
@@ -540,7 +537,6 @@ Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPost
             retained&&retained->imports_in_grade?&retained->imports:nullptr); !started) return started;
     auto &pending = impl_->pending; pending.grade_registered = true;
     auto constants = pending.constants;
-    // Grade-only registration has no camera/depth dependency or shutter division.
     PopulateConstants(constants, storage->settings, inputs);
     auto *storage_ptr = storage.get();
     if (!storage->lut_initialized)
@@ -595,4 +591,4 @@ Result HdrPostSystem::ResetAfterCompletion(const CompletionSet &completed)
     if (impl_->targets && !impl_->targets->completion.IsSatisfiedBy(completed)) return Failure(ErrorCode::InvalidState, "Drain HDR post GPU uses before reset.");
     impl_->targets.reset(); return Result::Success();
 }
-} // namespace hs
+}

@@ -45,7 +45,6 @@ constexpr auto kEnvironmentGeometryAssets = [] {
         assets[ordinal] = ProductAssetId("render/", render_data::kEnvironmentMaterialNames[ordinal], ".rpkg");
     return assets;
 }();
-// Terrain and the shared ground-detail material are flat products; the others own a directory.
 constexpr auto kEnvironmentMaterialAssets = [] {
     std::array<AssetId, render_data::kAuthoredMaterialNames.size()> assets{};
     for (std::uint32_t ordinal = 0; ordinal < assets.size(); ++ordinal)
@@ -104,14 +103,12 @@ AssetId PackagedRenderAsset(RenderMesh mesh, std::uint32_t variant) noexcept
         return {};
     }
 }
-} // namespace
+}
 
 void PopulateRenderInstanceIdentity(RenderInstance &instance) noexcept
 {
     if (instance.asset_id.value == 0)
         instance.asset_id = PackagedRenderAsset(instance.mesh, instance.environment_variant);
-    // Geometry LOD products own vertices and fallback links; material identity
-    // points at the shared canonical descriptor used by every LOD.
     if (instance.material_id.value == 0 && instance.asset_id.value != 0)
     {
         instance.material_id = render_data::IsEnvironmentMesh(instance.mesh)
@@ -384,4 +381,4 @@ void RenderSnapshotStorage::SetStaticScene(
     static_scene_ = std::move(scene);
 }
 
-} // namespace hs
+}

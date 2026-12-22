@@ -8,17 +8,12 @@
 
 namespace hs
 {
-// One selected reconstruction path. DLSS and FSR borrow the renderer's single
-// sessions also used by presentation. Preparing a candidate never replaces
-// either shared session's live reconstruction state.
 class ReconstructionProvider
 {
   public:
     [[nodiscard]] Result Prepare(std::string_view provider, ID3D12Device *device,
         StreamlineSession *streamline, FsrSession *fsr, const GraphicsModeId &quality,
         ViewExtent output);
-    // Shared SDK configuration changes happen only after the renderer drains
-    // graph work. The old provider can be configured again to restore its state.
     [[nodiscard]] Result ConfigureAfterCompletion(ViewExtent render_capacity);
     [[nodiscard]] Result ResetAfterCompletion();
     [[nodiscard]] Result Execute(ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame);
@@ -42,4 +37,4 @@ class ReconstructionProvider
     std::string failure_;
     bool configured_{}, configuration_attempted_{}, composition_guide_{};
 };
-} // namespace hs
+}

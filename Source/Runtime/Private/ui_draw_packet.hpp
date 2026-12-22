@@ -50,7 +50,7 @@ struct UiDrawPackets
         }
         catch (...)
         {
-            return false; // Keep the accepted owner if receipt allocation fails.
+            return false;
         }
     }
 

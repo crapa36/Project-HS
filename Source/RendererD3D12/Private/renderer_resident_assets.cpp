@@ -22,7 +22,7 @@ bool SubmissionFinished(const ResidentUtilitySubmission &submission) noexcept
     const auto completed = submission.fence->GetCompletedValue();
     return completed != UINT64_MAX && completed >= submission.fence_value;
 }
-} // namespace
+}
 
 Result D3D12Renderer::Impl::SubmitResidentUtilityUpload(ID3D12GraphicsCommandList *list,
     ID3D12CommandAllocator *command_allocator, std::vector<AllocationResource> &uploads)
@@ -38,7 +38,6 @@ Result D3D12Renderer::Impl::SubmitResidentUtilityUpload(ID3D12GraphicsCommandLis
     submission.queue = queue;
     submission.fence = fence;
     submission.fence_value = next_fence++;
-    // Allocate the lease slot before moving the uploads or submitting work.
     resident_utility_submissions.emplace_back(std::move(submission));
     auto &retained = resident_utility_submissions.back();
     retained.uploads = std::move(uploads);
@@ -99,4 +98,4 @@ bool D3D12Renderer::Impl::HasUnresolvedResidentUtilityUploads() const noexcept
         [](const auto &submission) { return !SubmissionFinished(submission); });
 }
 
-} // namespace hs
+}

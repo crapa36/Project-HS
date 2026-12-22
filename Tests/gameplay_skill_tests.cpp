@@ -87,4 +87,4 @@ void TestChargedShotCancelsForLevelSelection()
     Check(simulation.Shutdown().Succeeded(), "charged level-up shutdown");
 }
 
-} // namespace gameplay_test
+}

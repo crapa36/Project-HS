@@ -30,9 +30,6 @@
 
 namespace hs
 {
-// Selected Generation owns loose bytes. Startup admits small metadata; geometry
-// and texture payload semantics are admitted at their actual read boundary.
-// Admit* consumes the exact bytes whose selected SHA ReadProduct/RendererAssetSource/AssetIo verified.
 class RendererDevelopmentCatalog
 {
     struct TextureSlot
@@ -202,7 +199,6 @@ public:
             const auto prefix = read(0, static_cast<std::size_t>(std::min<std::uint64_t>(
                 render_data::kRenderPackageMetadataPrefixBytes, bulk.range.byte_count)));
             const auto directory = render_data::ReadPackageDirectory(prefix, bulk.range.byte_count, asset);
-            // TXV1 volume metadata is at most 40 + 15 * 20 bytes, below the TXM1 v2 bound.
             if (directory.chunks.empty() ||
                 directory.chunks.front().byte_count > render_data::kMaxTextureMetadataBytes)
                 throw std::runtime_error("Developer texture metadata proof is unbounded");
@@ -477,4 +473,4 @@ public:
         return result;
     }
 };
-} // namespace hs
+}

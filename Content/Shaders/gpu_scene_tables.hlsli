@@ -2,10 +2,7 @@
 #define HS_GPU_SCENE_TABLES_HLSLI
 #include "gpu_scene_abi.hlsli"
 
-// Versioned Renderer-v7 current-scene buffer. One root SRV carries independent
-// logical tables so frontends can evolve without widening the root signature.
 ByteAddressBuffer HsGpuSceneTables : register(t28, space3);
-// Per-view previous deformation offsets must not mutate the shared current scene.
 ByteAddressBuffer HsViewSkinBindings : register(t30, space3);
 
 void HsLoadGpuSceneHeaders(ByteAddressBuffer scene, out uint4 header1,
@@ -34,13 +31,9 @@ bool HsGpuSceneSlotValid(uint slot, out uint4 header0, out uint4 header1,
                                header2, header3);
 }
 
-// Header arguments come from HsLoadGpuSceneHeaders on this scene.
 InstanceData HsLoadGpuSceneInstance(ByteAddressBuffer scene, uint slot,
     uint4 header1, uint4 header2, uint4 header3)
 {
-    // header1: instance/transform/mesh/material offsets
-    // header2: bounds/skin offsets, instance/transform strides
-    // header3: mesh/material/bounds/skin strides
     const uint instance_address = header1.x + slot * header2.z;
     const uint4 instance0 = scene.Load4(instance_address);
     const uint transform_address = header1.y + instance0.x * header2.w;
@@ -78,7 +71,6 @@ InstanceData HsLoadGpuSceneInstance(uint slot)
     return HsLoadGpuSceneInstance(HsGpuSceneTables, slot);
 }
 
-// Reuse the same validated scene header for skin data and its deformation strides.
 uint4 HsLoadGpuSceneSkin(ByteAddressBuffer scene, uint slot,
     uint4 header1, uint4 header2, uint4 header3, out uint2 strides)
 {

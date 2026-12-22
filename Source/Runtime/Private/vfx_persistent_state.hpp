@@ -11,8 +11,6 @@ struct StatusParticleBirthRange
     std::uint32_t cadence{};
 };
 
-// Called for a currently active status bit. Without episode provenance only
-// the current tick is known; never infer an unobserved status interval.
 [[nodiscard]] std::optional<StatusParticleBirthRange> StatusParticleBirths(
     const PersistentVfxVisual *episode, std::uint64_t owner,
     StatusVisual status, Tick current, Tick last_submitted, bool reset,

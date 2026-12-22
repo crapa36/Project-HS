@@ -32,7 +32,6 @@ constexpr bool SkinVertexRangeFits(std::uint32_t offset, std::uint32_t count,
     return end <= capacity_bytes && end <= std::numeric_limits<std::uint32_t>::max();
 }
 
-// One immutable submitted deformation layout; history retains its own offsets.
 class SkinVertexRanges
 {
   public:
@@ -66,4 +65,4 @@ class SkinVertexRanges
     std::unordered_map<RenderSceneInstanceKey, SkinVertexRange, RenderSceneInstanceKeyHash> ranges_;
     std::uint32_t vertices_{};
 };
-} // namespace hs
+}

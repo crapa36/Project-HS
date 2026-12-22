@@ -70,7 +70,7 @@ void Transform(const CharacterLocalTransform &value)
     Require(length >= 0.999f && length <= 1.001f &&
             std::ranges::all_of(value.scale, [](float lane) { return std::abs(lane) > 0.0001f; }), "invalid socket rotation or scale");
 }
-} // namespace
+}
 
 CharacterDescriptor CharacterDescriptorStorage::View() const noexcept
 {
@@ -138,7 +138,6 @@ AnimationDescriptorStorage CompileAnimationDescriptor(std::span<const std::byte>
     CharacterHandle character, const CharacterDescriptorStorage &character_storage)
 {
     const auto target = character_storage.View();
-    // Decode already admitted each sample; only the ordered cross-product binding remains.
     Require(static_cast<bool>(character) && target.asset_id.value && prepared.character_asset_id.value == target.asset_id.value &&
             prepared.bone_names.size() == target.bone_count && std::ranges::equal(prepared.parents,target.parents) &&
             std::ranges::equal(prepared.inverse_bind_matrices,target.inverse_bind_matrices), "ordered animation character binding mismatch");
@@ -287,4 +286,4 @@ void ValidateAnimationDescriptor(const AnimationDescriptor &value, std::span<con
         Transform(socket.local_transform);
     }
 }
-} // namespace hs::render_data
+}

@@ -1,5 +1,3 @@
-// Native stochastic reflections. Hierarchy cells hold the nearest reversed-Z
-// depth (MAX), independently of the farthest-depth culling pyramid.
 #include "frame_constants_fields.hlsli"
 cbuffer FrameConstants : register(b0)
 {
@@ -23,7 +21,6 @@ cbuffer FrameConstants : register(b0)
 
 uint2 SsrLevelActive(uint level)
 {
-    // Ceiling division by a power of two; a shift avoids an integer divide per trace step.
     uint scale = 1u << level;
     return (uint2(SsrRenderSize.xy) + scale - 1u) >> level;
 }
@@ -59,7 +56,6 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
         }
         SsrClosestDepth[SsrDepthIndex(dispatch.xy, level)] = nearest;
     }
-    // Invalid edge lanes supply the zero identity; every lane reaches each group barrier.
     SsrDepthTile8[local.y * 8u + local.x] = nearest;
     if (level + 1u >= SsrFrameInfo.z) return;
     GroupMemoryBarrierWithGroupSync();
@@ -88,8 +84,6 @@ void ScreenReflectionDepthReduceCS(uint3 dispatch : SV_DispatchThreadID,
 float SsrRandom(uint2 pixel, uint sample, uint dimension)
 {
     const float ign = HsInterleavedGradientNoise(float2(pixel));
-    // Advance by the per-frame sample count so frames never reuse indices; the
-    // floor of 2 keeps the established 1- and 2-sample sequences.
     const float r2 = frac(ign + float(SsrFrameInfo.y * max(SsrBudget.x, 2u) + sample) * (dimension == 0u ? 0.7548776662 : (dimension == 1u ? 0.5698402910 : 0.4301597090)));
     return r2;
 }
@@ -117,7 +111,7 @@ struct SsrGuide
     float3 relative, normal;
     uint2 metadata;
     bool valid;
-    HsSurfaceClosure closure; // Decoded once by SsrLoadGuide.
+    HsSurfaceClosure closure;
 };
 HsSurfaceClosure SsrLoadClosure(SsrGuide g, float3 view)
 {
@@ -129,7 +123,6 @@ HsSurfaceClosure SsrLoadClosure(SsrGuide g, float3 view)
         HsConditionDeferredClosure(closure, g.metadata, saturate(material.a), view, 0.0);
     return closure;
 }
-// Depth/metadata/model validity only; SsrFinishGuide decodes the closure.
 SsrGuide SsrLoadGuideHeader(int2 pixel)
 {
     SsrGuide g = (SsrGuide)0;
@@ -177,9 +170,6 @@ SsrGuide SsrGuideForTrace(uint2 tracePixel)
     bool halfResolution = any(SsrTraceSize.xy < SsrRenderSize.xy);
     int2 first = int2(floor(rasterPixel - 0.5));
     if (!halfResolution) return SsrLoadGuide(int2(floor(rasterPixel)));
-    // Selects the deepest fully valid footprint guide, earliest on ties, exactly
-    // as a sequential scan would, but decodes material closures in depth order
-    // so usually only the selected one is decoded.
     const SsrGuide c0 = SsrLoadGuideHeader(first);
     const SsrGuide c1 = SsrLoadGuideHeader(first + int2(1, 0));
     const SsrGuide c2 = SsrLoadGuideHeader(first + int2(0, 1));
@@ -223,9 +213,6 @@ bool SsrCompatiblePacked(uint4 validation, float3 normal, float roughness, uint 
     return ndotg >= SsrFilterParameters.y;
 }
 
-// Projection maps a 3D line to a line in UV and device depth. Walking that
-// projected segment gives perspective-correct cell intersections, unlike a
-// fixed world-distance stride that can jump across small foreground surfaces.
 float SsrBoundExit(float start, float delta)
 {
     if (delta > 1e-8) return (1.0 - start) / delta;
@@ -278,7 +265,6 @@ bool SsrTraceRay(SsrGuide source, float3 directionWorld, out int2 hitPixel, out 
         next = max(next, cursor + epsilon);
         float nearest = SsrClosestDepth[SsrDepthIndex(cell, level)];
         float endDepth = a.z + delta.z * min(next, exit);
-        // Both ends in front of the closest depth guarantee an empty segment.
         bool inFront = nearest == 0.0 || min(sample_position.z, endDepth) > nearest;
         if (!inFront && level > 0)
         {
@@ -317,8 +303,6 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
 {
     if (any(dispatch.xy >= uint2(SsrTraceSize.xy))) return;
     SsrGuide g = SsrGuideForTrace(dispatch.xy);
-    // Share the selected surface guide with temporal/spatial filtering before
-    // the ray's thin-surface orientation changes its lighting normal.
     SsrCurrentValidation[dispatch.xy] = g.valid
         ? uint4(asuint(g.view_depth), SsrPackNormalRoughness(g.normal, g.roughness),
             HsPackSurfaceMetadata(g.metadata), uint(g.pixel.x) | (uint(g.pixel.y) << 16u)) : uint4(0, 0, 0, 0);
@@ -333,8 +317,8 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
         const float no_v = max(dot(g.normal, view), 1e-4);
         const float visibility = saturate(pow(max(no_v + effective_ao, 1e-4), exp2(-16.0 * g.roughness - 1.0)) - 1.0 + effective_ao);
         const HsBsdfDirectView prepared = HsBsdfPrepareDirectView(closure, view, g.normal);
-        uint samples = max(SsrBudget.x, 1u);
-        [loop] for (uint sampleIndex = 0; sampleIndex < samples; ++sampleIndex)
+        uint samples_including_rejected = max(SsrBudget.x, 1u);
+        [loop] for (uint sampleIndex = 0; sampleIndex < samples_including_rejected; ++sampleIndex)
         {
             HsBsdfSampleResult sample = HsBsdfSampleSpecularPrepared(closure, view,
                 SsrRandom(dispatch.xy, sampleIndex, 0),
@@ -345,17 +329,13 @@ void ScreenReflectionTraceCS(uint3 dispatch : SV_DispatchThreadID)
             if (!SsrTraceRay(g, sample.wi, hitPixel, confidence)) continue;
             float3 diffuse, specular;
             HsBsdfEvaluateComponentsOpticalView(closure, view, g.normal, sample.wi, -1.0, prepared, diffuse, specular);
-            // Trace the lighting snapshot before replacement, excluding its
-            // view-dependent environment specular. There is no SSR feedback.
             float3 radiance = max(SsrOpaqueHDR.Load(int3(hitPixel, 0)).rgb -
                                   SsrEnvironmentSpecular.Load(int3(hitPixel, 0)).rgb, 0.0);
             float3 contribution = radiance * specular * (cosine * visibility / sample.pdf);
             if (!all(isfinite(contribution))) continue;
             accumulated += HsSsrContribution(contribution, confidence);
         }
-        // Include null VNDF, opposite-sheet and miss samples in the original
-        // sampling denominator; resampling or survivor normalization is biased.
-        accumulated /= float(samples);
+        accumulated /= float(samples_including_rejected);
         accumulated *= 1.0 - smoothstep(SsrTraceParameters.w * 0.8, SsrTraceParameters.w, g.roughness);
     }
     SsrRawOutput[dispatch.xy] = float4(max(accumulated.rgb, 0.0), saturate(accumulated.a));
@@ -373,7 +353,6 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
         SsrCurrentRadiance[pixel] = current;
         return;
     }
-    // Trace owns the nearest-surface choice, including jitter, edge clamping and depth ties.
     SsrGuide g = (SsrGuide)0;
     g.valid = true;
     g.pixel = int2(selected.w & 0xffffu, selected.w >> 16u);
@@ -381,13 +360,10 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
     g.view_depth = asfloat(selected.x);
     float2 motion = SsrMotion.Load(int3(g.pixel, 0));
     float2 surfaceHistory = SsrSurfaceHistory.Load(int3(g.pixel, 0));
-    // MV is previous-current unjittered UV. Histories are sampled on their
-    // logical unjittered grid; each stored guide came from its jittered raster.
     float2 previousUv = (float2(g.pixel) + 0.5) * SsrRenderSize.zw - SsrJitterUv.xy + motion;
     if (surfaceHistory.y > 0.0 && all(isfinite(motion)) &&
         all(previousUv >= 0.0) && all(previousUv < 1.0))
     {
-        // Keep full precision on the current side of the compatibility thresholds.
         const float3 relative = SsrRelativePosition(g.pixel, SurfaceDepth.Load(int3(g.pixel, 0)));
         const HsSurfaceClosure closure = SsrLoadClosure(g, normalize(-relative));
         g.normal = normalize(closure.normal);
@@ -425,8 +401,6 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
                 }
                 else
                 {
-                    // Use the same packed guide contract as history/spatial;
-                    // do not decode material closures for every neighbor.
                     float ndotg;
                     if (!SsrCompatiblePacked(SsrCurrentValidation[p], g.normal, g.roughness, packedMetadata,
                             g.view_depth, currentTolerance, ndotg)) continue;

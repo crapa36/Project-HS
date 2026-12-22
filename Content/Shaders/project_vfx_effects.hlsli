@@ -39,7 +39,6 @@ OitOutput FresnelShellPS(FresnelShellOutput input)
     const float power = crown ? 1.6 : shell.Signature.x;
     const float rim = pow(1.0 - saturate(abs(dot(normal, view))), power);
     const float progress = saturate(shell.Geometry.y);
-    // These two cooked motions carry their kind but no numeric motion parameters.
     const float pulse_rate = shell.Motion.x > 0.0 ? shell.Motion.x : 0.8;
     const float pulse = 0.5 + 0.5 * sin(shell.Geometry.z * pulse_rate * 6.2831853);
     float coverage = 1.0;
@@ -48,14 +47,12 @@ OitOutput FresnelShellPS(FresnelShellOutput input)
         const float angle = atan2(offset.z, offset.x) / 6.2831853;
         const float sector = frac((angle - shell.Geometry.z * shell.Motion.w) * shell.Metadata.y);
         const float sector_aa = max(fwidth(sector), 0.003);
-        // Six separate shell sectors, with inward teeth at their rotating edges.
         const float gap = 0.065 + 0.035 * (1.0 - saturate(radial)) + 0.025 * pulse;
         const float edge = min(sector, 1.0 - sector);
         coverage *= smoothstep(gap - sector_aa, gap + sector_aa, edge);
     }
     else if (shell.Metadata.z != 0)
     {
-        // The invulnerability shell remains closed until cracks open near its exact end.
         const float opening = smoothstep(0.78, 1.0, progress);
         const float2 noise_uv = input.WorldPosition.xz * 1.7 + float2(offset.y * 0.31, -offset.y * 0.27);
         const float fissure = VfxNoiseBasis.Sample(MaterialSampler, noise_uv).r;
@@ -128,7 +125,6 @@ VfxFlashOutput VfxFlashVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
     float3 along = axis_x * aim.x + axis_y * aim.y;
     float3 across = axis_x * -aim.y + axis_y * aim.x;
     float3 center = flash.PositionLifetimeMin.xyz;
-    // Motion is independent of coverage shape; stationary flashes have zero initial motion.
     {
         float seconds = age * flash.DirectionLifetimeMax.w;
         float drag = flash.EndColor.w;
@@ -141,7 +137,6 @@ VfxFlashOutput VfxFlashVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
     }
     if (shape == 1)
     {
-        // Two simulation frames to snap out perpendicular to incoming aim.
         size *= lerp(0.2, 1.0, saturate(age * flash.DirectionLifetimeMax.w * 30.0));
         axis_x = across;
         axis_y = along;
@@ -180,9 +175,6 @@ VfxFlashOutput VfxFlashVS(uint vertex_id : SV_VertexID, uint instance_id : SV_In
         : size * float2(flash.ShapeExtentSpeedMin.x, 1.0);
     float2 padded_extent = extent + ((shape == 1 || shape == 3 || shape == 4 ||
                                       (shape >= 13 && shape <= 15)) ? 0.02 : 0.0);
-    // Ground bursts are bottom-anchored after their authored size curve.  Centered
-    // billboards otherwise put half their geometry below terrain, creating a straight
-    // depth-cut edge through the explosion.  Keep ordinary contact flashes centered.
     if (flash.PositionLifetimeMin.w > 0.5)
         center.y += abs(axis_x.y) * padded_extent.x + abs(axis_y.y) * padded_extent.y;
     float3 world = center + axis_x * corner.x * padded_extent.x + axis_y * corner.y * padded_extent.y;
@@ -242,7 +234,6 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
         }
         else if (shape == 13)
         {
-            // Three inward teeth retain metre-wide strokes at any camera distance.
             distance = 100.0;
             [unroll] for (uint tooth = 0; tooth < 3; ++tooth)
             {
@@ -302,7 +293,6 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
     }
     if (shape == 7)
     {
-        // Two offset discs intersect to form a soft leaf with pointed ends.
         float leaf = max(length(float2(p.x * 0.7, p.y) - float2(0.38, 0)),
                          length(float2(p.x * 0.7, p.y) + float2(0.38, 0))) - 0.85;
         coverage = saturate(0.5 - leaf / max(fwidth(leaf), 0.05));
@@ -319,7 +309,6 @@ float4 VfxFlashPS(VfxFlashOutput input) : SV_Target0
         float mask = VfxAuthoredMask.Sample(LinearClamp, float3(p * 0.5 + 0.5, input.ShapeMask.y));
         coverage *= lerp(1.0, mask, input.Detail.x);
     }
-    // Zero coverage stays zero under the soft-depth factor; skip its surface loads.
     [branch] if (coverage != 0.0)
     {
         float2 screen_uv = input.Position.xy * ScreenSize.zw;
@@ -376,7 +365,6 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
         const uint frame1 = min(frame0 + 1, first_frame + frame_count - 1);
         const float blend = frac(clip_time);
         const float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-        // Motion vectors encode this frame's displacement to the next, in units of 8 pixels.
         const float2 displacement = VfxSmokeMotion.Sample(LinearClamp, float3(uv, frame0)) * (8.0 / 128.0) * input.SurfaceData.z;
         const float2 uv0 = uv - displacement * blend;
         const float2 uv1 = uv + displacement * (1.0 - blend);
@@ -387,11 +375,7 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
         const float3 forward = LodViewForward.xyz;
         const float3 right = LodViewRight.xyz;
         const float3 up = LodViewUp.xyz;
-        // Artistic mask modulates RGB only; baked positive alpha is the smoke silhouette.
         alpha *= positive.a * input.SurfaceData.y;
-        // Final alpha is saturated after non-negative fades, so a non-positive
-        // value here writes zero whatever the color: skip the six-way light walk.
-        // Shadow palette colors the scattering; only baked emissive follows the hot gradient.
         float3 scattering = 0.0;
         [branch] if (alpha * (1.0 - smoothstep(0.72, 1.0, age)) > 0.0)
             scattering=HsLightListSixWay(input.WorldPosition,right,up,forward,
@@ -429,7 +413,6 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
         alpha *= coverage * input.SurfaceData.y * detail;
     }
     alpha *= 1.0 - smoothstep(0.72, 1.0, age);
-    // The soft-depth factor is in [0, 1] and alpha is saturated below.
     [branch] if (alpha > 0.0)
     {
         const float2 screen_uv = input.Position.xy * ScreenSize.zw;
@@ -452,7 +435,6 @@ OitOutput VfxSpriteOitPS(VfxFlashOutput input)
     return output;
 }
 
-// Analytic silhouette with authored vector/noise detail; no temporal-history reconstruction.
 struct VfxDistortionOutput
 {
     float4 Position : SV_Position;
@@ -496,8 +478,6 @@ VfxDistortionOutput VfxDistortionVS(uint vertex_id : SV_VertexID, uint instance_
 FresnelShellOutput FresnelShellVS(SceneInput input, uint vertex_id : SV_VertexID,
                                   uint instance_id : SV_InstanceID)
 {
-    // Indexed draws name the selected instance in the complete instance/ref
-    // buffer, preserving the opaque surface's skin slot and unique vertex ID.
     const SceneOutput scene = SceneVS(input, instance_id, vertex_id);
     const FresnelShellGpu shell = FresnelShellCommands[0];
     const bool crown = shell.Metadata.x == 0;
@@ -505,7 +485,6 @@ FresnelShellOutput FresnelShellVS(SceneInput input, uint vertex_id : SV_VertexID
     const float progress = saturate(shell.Geometry.y);
     const float pulse_rate = shell.Motion.x > 0.0 ? shell.Motion.x : 0.8;
     const float pulse = 0.5 + 0.5 * sin(shell.Geometry.z * pulse_rate * 6.2831853);
-    // Move the same skinned surface toward its opaque depth as the shell contracts.
     const float extent = min(shell.Geometry.x * (player ? 0.04 : 0.06), player ? 0.04 : 0.08);
     const float displacement = 0.003 + extent *
         (player ? 0.35 + 0.65 * pulse : crown ? 0.25 + 0.75 * pulse : 1.0 - progress);
@@ -589,7 +568,6 @@ float4 VfxDistortionPS(VfxDistortionOutput input) : SV_Target0
     }
     const float2 edge = min(screen_uv,1-screen_uv);
     coverage *= smoothstep(0,.025,min(edge.x,edge.y));
-    // Stable per-source STBN modulation avoids frame-index shimmer and makes no temporal claim.
     const float stbn = VfxStbnScalar.Load(int4((uint2)input.Position.xy%64,seed%64,0));
     coverage *= (.98+.02*stbn)*input.Params.y*sin(3.14159265*age);
     const float2 aim = input.AimStrength.xy;
@@ -598,4 +576,4 @@ float4 VfxDistortionPS(VfxDistortionOutput input) : SV_Target0
     return float4(offset,max(depth,0)*coverage,coverage);
 }
 
-#endif // HS_PROJECT_VFX_EFFECTS_HLSLI
+#endif

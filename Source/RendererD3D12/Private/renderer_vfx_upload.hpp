@@ -25,7 +25,6 @@ struct alignas(16) GpuDecal
 };
 static_assert(sizeof(GpuDecal) == 96);
 
-// Effect lines become Segment spawns, except lines an analytic ribbon already draws.
 void CollectParticleSpawns(std::span<const ParticleSpawnCommand> spawns,
     std::span<const VfxLineSpawnCommand> lines, std::span<const VfxRibbonSourceInput> ribbon_sources,
     std::vector<ParticleSpawnCommand> &collected);
@@ -57,8 +56,6 @@ struct TypedVfxCounts
     std::uint32_t gap_write_index{};
 };
 
-// OIT ground rings grow from the front of the scratch, additive rings from the
-// back; quad-drawn rings are partitioned ahead of the annulus mesh rings.
 Result WriteTypedVfxCommands(const TypedVfxInputs &inputs, TypedVfxCounts &counts);
 
 struct ParticleUploadInputs
@@ -98,8 +95,6 @@ struct VfxLightInputs
     std::uint64_t revision{};
 };
 
-// Appends admitted VFX point lights after a copy of the scene lights; leaves
-// owned_lights empty when none is admitted.
 void AppendVfxLights(const VfxLightInputs &inputs, std::vector<VfxLightCandidate> &candidates,
     std::vector<LightView> &owned_lights, std::vector<std::uint64_t> &transient_ids);
 
@@ -114,7 +109,6 @@ struct VfxDistortionInputs
     std::span<float> gaps;
 };
 
-// Gap angles continue at gap_write_index after the ground ring gaps.
 std::uint32_t WriteVfxDistortions(const VfxDistortionInputs &inputs,
     std::vector<VfxDistortionCandidate> &candidates, std::uint32_t &gap_write_index);
 
@@ -127,4 +121,4 @@ struct VfxDecalInputs
 };
 
 std::uint32_t WriteVfxDecals(const VfxDecalInputs &inputs);
-} // namespace hs
+}

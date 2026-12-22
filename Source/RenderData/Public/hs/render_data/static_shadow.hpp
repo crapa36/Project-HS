@@ -4,7 +4,6 @@
 
 namespace hs::render_data
 {
-// Coarse leaf cards remove whole branches from the projected canopy silhouette.
 [[nodiscard]] constexpr std::uint32_t EnvironmentShadowLod(std::uint32_t ordinal) noexcept
 {
     const auto mesh = EnvironmentMeshForOrdinal(ordinal);
@@ -15,4 +14,4 @@ namespace hs::render_data
     return EnvironmentGeometryPage(ordinal, EnvironmentShadowLod(ordinal));
 }
 [[nodiscard]] bool IsShadowCasterMesh(const RenderInstance &) noexcept;
-} // namespace hs::render_data
+}

@@ -11,9 +11,10 @@ namespace hs
 {
 namespace
 {
+constexpr std::uint32_t kEntitySurfaceMagic = 0x31534645u;
 struct alignas(16) GroupHeader
 {
-    std::uint32_t magic{0x31534645u}; // "EFS1"
+    std::uint32_t magic{kEntitySurfaceMagic};
     std::uint32_t count{}, byte_count{}, reserved{};
 };
 struct alignas(16) SurfaceCommand
@@ -46,7 +47,7 @@ bool Valid(const VfxEntitySurfaceCommand &c) noexcept
         c.gradient_age >= 0 && c.gradient_age <= 1 && c.noise_scale > 0 && c.edge_width > 0 &&
         c.shape <= VfxEntitySurfaceShape::DissolveEdge && c.direction <= VfxEntitySurfaceDirection::UpAndOut;
 }
-} // namespace
+}
 
 Result EntitySurfaceFrame::Build(VfxEntitySurfaceInputs commands, std::span<const RenderInstance> instances)
 {
@@ -83,7 +84,7 @@ Result EntitySurfaceFrame::Build(VfxEntitySurfaceInputs commands, std::span<cons
         const auto offset = bytes_.size();
         bindings_.push_back({ordered[first]->render_instance_id, static_cast<std::uint32_t>(offset + 1)});
         bytes_.resize(offset + group_bytes);
-        const GroupHeader header{0x31534645u, static_cast<std::uint32_t>(count),
+        const GroupHeader header{kEntitySurfaceMagic, static_cast<std::uint32_t>(count),
                                  static_cast<std::uint32_t>(group_bytes), 0};
         std::memcpy(bytes_.data() + offset, &header, sizeof(header));
         for (std::size_t i = first; i < end; ++i)
@@ -107,4 +108,4 @@ std::uint32_t EntitySurfaceFrame::InstancePayload(std::uint64_t render_id) const
     const auto found = std::ranges::lower_bound(bindings_, render_id, {}, &Binding::render_id);
     return found != bindings_.end() && found->render_id == render_id ? found->relative_offset_plus_one : 0;
 }
-} // namespace hs
+}

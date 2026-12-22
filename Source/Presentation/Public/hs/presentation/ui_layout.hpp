@@ -27,9 +27,6 @@ struct UiRect
     return {(normalized.x + 1.0f) * 960.0f, (1.0f - normalized.y) * 540.0f};
 }
 
-// Button rectangles shared by drawing (snapshot projection), clicks
-// (ResolveUiInteraction) and hover cues (Runtime). Move a button here, not at
-// one of its users.
 namespace ui_layout
 {
 
@@ -49,5 +46,5 @@ inline constexpr std::size_t kPauseButtonCount = 3; // resume, settings, quit
 
 inline constexpr UiRect kResultMainMenu{760.0f, 895.0f, 400.0f, 64.0f};
 
-} // namespace ui_layout
-} // namespace hs
+}
+}

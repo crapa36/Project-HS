@@ -16,7 +16,7 @@ namespace
 
 constexpr hs::Tick kTicksPerMinute = 60 * 60;
 
-} // namespace
+}
 
 
 void TestLevelUpSelectionInputGuard()
@@ -304,4 +304,4 @@ void RunGameplayProgressionTests()
     TestRerollExcludesDisplayedCards();
 }
 
-} // namespace gameplay_test
+}

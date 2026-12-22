@@ -77,4 +77,4 @@ struct PresentationCatalog
     EnvironmentProps environment_props;
 };
 
-} // namespace hs
+}

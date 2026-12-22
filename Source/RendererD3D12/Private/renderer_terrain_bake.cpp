@@ -55,7 +55,6 @@ void Transition(ID3D12GraphicsCommandList *list,ID3D12Resource *resource,
     barrier.Transition={resource,subresource,before,after};
     list->ResourceBarrier(1,&barrier);
 }
-// Both packed and loose LOD0 geometry use the same expanded vertex/triangle ABI.
 std::vector<UINT> MeadowControls(std::span<const render_data::ExpandedVertex> vertices,
     std::span<const UINT> indices,const render_data::TerrainSurfaceTile &tile)
 {
@@ -67,7 +66,7 @@ std::vector<UINT> MeadowControls(std::span<const render_data::ExpandedVertex> ve
         return start-apron>=12.f || start+span+apron<=-12.f;
     };
     if(outside_marks(min_tile_x,span_x) || outside_marks(min_tile_z,span_z)) return {};
-    std::vector<UINT> controls(kEdge*kEdge,0x38000000u); // dry, neutral relief
+    std::vector<UINT> controls(kEdge*kEdge,0x38000000u);
     std::vector<float> xs(kEdge),zs(kEdge);
     for(UINT i=0;i<kEdge;++i)
     {
@@ -236,7 +235,6 @@ Result D3D12Renderer::Impl::BakeTerrainPages(const RenderInstance &terrain, std:
         s.Texture2DArray.MipLevels=mips;s.Texture2DArray.ArraySize=slices;
         device->CreateShaderResourceView(resource,&s,handle);
     };
-    // The synthesis input is the admitted material's full immutable source, independent of camera streaming.
     for(UINT slot=0;slot<candidate->sources.size();++slot)
     {
         auto &source=candidate->sources[slot];
@@ -313,7 +311,6 @@ Result D3D12Renderer::BakeTerrainSurfacePages(RendererConfig configuration,
     std::shared_ptr<Impl::TerrainPagePreparation> lifetime;
     D3D12Renderer owner;
     const auto finish = [&](Result primary) -> Result {
-        // Submitted work also owns pending_terrain_pages; release the local lease before its allocator.
         lifetime.reset();
         const auto cleanup = owner.Shutdown();
         if (!cleanup)
@@ -473,5 +470,5 @@ Result D3D12Renderer::BakeTerrainSurfacePages(RendererConfig configuration,
         return finish(Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", error.what()));
     }
 }
-} // namespace hs
+}
 #endif

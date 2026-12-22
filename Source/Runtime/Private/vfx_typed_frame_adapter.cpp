@@ -1,4 +1,5 @@
 #include "vfx_typed_frame_adapter.hpp"
+#include <hs/game_domain/game_types.hpp>
 #include <hs/render_data/vfx_payload_ids.hpp>
 #include "vfx_catalog.hpp"
 #include "vfx_persistent_state.hpp"
@@ -99,14 +100,12 @@ struct DamageTrailSupplement
     bool fixed_duration;
 };
 
-// Core keeps the gameplay skill field opaque; these are its stable SkillKind
-// ordinals from the gameplay ABI.
-constexpr std::uint8_t kArrowRainSkill = 6;
-constexpr std::uint8_t kTrapSkill = 7;
-constexpr std::uint8_t kPiercingShotSkill = 1;
-constexpr std::uint8_t kMultishotSkill = 2;
-constexpr std::uint8_t kRicochetSkill = 5;
-constexpr std::uint8_t kRetreatShotSkill = 8;
+constexpr auto kArrowRainSkill = static_cast<std::uint8_t>(SkillKind::ArrowRain);
+constexpr auto kTrapSkill = static_cast<std::uint8_t>(SkillKind::Trap);
+constexpr auto kPiercingShotSkill = static_cast<std::uint8_t>(SkillKind::PiercingShot);
+constexpr auto kMultishotSkill = static_cast<std::uint8_t>(SkillKind::MultiShot);
+constexpr auto kRicochetSkill = static_cast<std::uint8_t>(SkillKind::RicochetArrow);
+constexpr auto kRetreatShotSkill = static_cast<std::uint8_t>(SkillKind::RetreatShot);
 
 constexpr std::array kUpgradeSlowAreaAliases{
     UpgradeSlowAreaAlias{kArrowRainSkill, 7, 8,
@@ -134,9 +133,6 @@ constexpr std::array kPersistentBindings{
     PersistentBinding{PersistentVfxKind::TrapPending, Hash64("persistent.trap.pending"), kCirclePayload},
     PersistentBinding{PersistentVfxKind::TrapArmed, Hash64("persistent.trap.armed"), kCirclePayload},
     PersistentBinding{PersistentVfxKind::FireArea, Hash64("persistent.area.fire"), kCirclePayload},
-    // The snapshot projector's SlowArea is the status area effect. Keep this
-    // binding explicit because persistent.area.slow is a separate authored
-    // effect for upgrade authored areas.
     PersistentBinding{PersistentVfxKind::SlowArea, Hash64("particle.status.slow_area"), kCirclePayload},
     PersistentBinding{PersistentVfxKind::UpgradeSlowArea, Hash64("persistent.area.slow"), kCirclePayload},
     PersistentBinding{PersistentVfxKind::ArrowRainArea, Hash64("persistent.area.arrow_rain"), kCirclePayload},
@@ -334,9 +330,6 @@ VfxTransform Transform(const Float3 &position, float yaw) noexcept
     const float cosine = std::cos(yaw);
     const float sine = std::sin(yaw);
     VfxTransform value = kVfxIdentityTransform;
-    // XMFLOAT4X4 and the renderer's transform ABI use _41/_42/_43 for the
-    // translation row. This also keeps identity and translation stable for
-    // consumers that only read the owner envelope.
     value[0] = cosine;
     value[2] = -sine;
     value[8] = sine;
@@ -364,8 +357,6 @@ std::uint32_t PersistentSeed(std::uint64_t stable_id,
 std::uint64_t SupplementalStableId(std::uint64_t stable_id,
                                    std::uint64_t effect_id) noexcept
 {
-    // Keep the pulse in a separate renderer state slot while deriving its
-    // identity from the same authoritative area owner.
     return stable_id ^ effect_id ^ 0xd6e8feb86659fd93ull;
 }
 
@@ -395,7 +386,7 @@ std::optional<float> Lifetime(const PersistentVfxVisual &visual,
     if (visual.kind == PersistentVfxKind::PlayerBowDraw && visual.expires == 0)
         return visual.active_tick <= current_tick ? std::optional<float>{0.0f} : std::nullopt;
     if (visual.kind == PersistentVfxKind::ChargedOverchargeLoop)
-        return visual.charge_ratio; // Presentation emits only a finite [0,1] ratio inside its window.
+        return visual.charge_ratio;
     if (visual.kind == PersistentVfxKind::PickupXpIdle ||
         visual.kind == PersistentVfxKind::PickupHealIdle ||
         visual.kind == PersistentVfxKind::PickupMagnetIdle ||
@@ -405,7 +396,7 @@ std::optional<float> Lifetime(const PersistentVfxVisual &visual,
     {
         if (visual.projectile_spawned_tick > current_tick)
             return std::nullopt;
-        return 0.0f; // live actor presence is the authoritative lifetime.
+        return 0.0f;
     }
     if (visual.expires <= visual.active_tick ||
         current_tick >= visual.expires)
@@ -668,7 +659,7 @@ bool FiniteWarningOwner(const PersistentVfxVisual &owner, double current_tick) n
         std::isfinite(owner.yaw) && std::isfinite(owner.radius) && owner.radius > 0.0f;
 }
 
-} // namespace
+}
 
 bool PreparedVfxFrameBindings::ContainsUpgrade(VfxEffectHandle handle, std::uint8_t skill,
                                                std::uint32_t ordinal) const noexcept
@@ -692,7 +683,6 @@ PreparedVfxFrameBindings PrepareVfxFrameBindings(const VfxImage &image)
     for (std::size_t skill = 0; skill < skill_ids.size(); ++skill)
         for (std::uint32_t ordinal = 1; ordinal <= 8; ++ordinal)
         {
-            // Preserve the first matching authored binding, including an invalid first range.
             const auto found = std::ranges::find_if(program.upgrade_bindings, [&](const auto &binding) {
                 return binding.skill_id == skill_ids[skill] && binding.ordinal == ordinal;
             });
@@ -944,13 +934,13 @@ void BuildVfxTypedFrameInputs(
         if (effect && effect->input_mode == 1 &&
             (effect_id == Hash64("particle.upgrade.retreat.second_dash") ||
              effect_id == Hash64("particle.upgrade.retreat.afterimage")))
-            continue; // Captured success geometry is owned by VfxUpgradeMovementState.
+            continue;
         if (effect && effect->input_mode == 1 &&
             (effect->payload_kind == kProjectilePayload ||
              (effect->payload_kind == kLinkPayload &&
               (effect_id == Hash64("particle.line.ricochet") || effect_id == Hash64("particle.line.burn_transfer") ||
                effect_id == Hash64("particle.line.relic_chain")))))
-            continue; // Authoritative snapshot presence owns these visuals.
+            continue;
         if (!lookup || !effect || effect->input_mode != 0)
         {
             Diagnose(result);
@@ -1037,8 +1027,6 @@ void BuildVfxTypedFrameInputs(
                 effect_id == Hash64("particle.boss.death") ||
                 effect_id == Hash64("particle.session.wave_start"))
             {
-                // LocalVolume component bounds use the original authored
-                // presentation scale, independently of ratio-based outputs.
                 if (parameters.scale <= 0.0f)
                 {
                     Diagnose(result);
@@ -1071,8 +1059,6 @@ void BuildVfxTypedFrameInputs(
         }
         else
         {
-            // EventStream does not carry a Circle/Cone/RingGaps or path
-            // payload. In particular, scale is never reinterpreted as radius.
             Diagnose(result);
             continue;
         }
@@ -1105,7 +1091,6 @@ void BuildVfxTypedFrameInputs(
                 else
                 {
                     vfx_retained_size::ReserveAppend(result.events, gap_count + 1u);
-                    // Sector rows share envelope facts, not a copy of the ring's entire gap vector.
                     auto ring = std::move(std::get<VfxRingGapsPayload>(input.payload));
                     input.payload = VfxSafeSectorPayload{};
                     for (std::uint32_t index = 0; index < gap_count; ++index)
@@ -1131,8 +1116,6 @@ void BuildVfxTypedFrameInputs(
     for (const auto &source_visual : endpoint == 0 ? current : previous)
     {
         const PersistentVfxVisual *display_previous{};
-        // Previous row for this stable id/kind; resolved here when the pair is
-        // interpolated, otherwise lazily below.
         const PersistentVfxVisual *prior{};
         if (interpolation < 1.0f)
         {
@@ -1193,7 +1176,6 @@ void BuildVfxTypedFrameInputs(
         }
         if (visual.kind == PersistentVfxKind::ScheduledAreaDelivery)
         {
-            // Presentation admits only owned, positive-radius Arrow Rain schedules.
             if (!arrow_rain_facts || visual.effect_asset.value != kArrowRainIncomingEffect)
             {
                 Diagnose(result);
@@ -1201,9 +1183,6 @@ void BuildVfxTypedFrameInputs(
             }
             const auto &effect = *arrow_rain_facts->effect;
             const auto head_radius = arrow_rain_facts->head_radius;
-            // Gameplay supplies only its admitted schedule and landing circle.
-            // The cooked visual recipe owns the final approach window; absence
-            // of the real pending action ends every owner-follow output.
             const auto window_ticks = arrow_rain_facts->window_ticks;
             const auto started = std::max(visual.active_tick,
                 visual.expires > window_ticks ? visual.expires - window_ticks : Tick{});
@@ -1230,8 +1209,6 @@ void BuildVfxTypedFrameInputs(
             input.normalized_age = std::clamp(input.elapsed_seconds / effect.seconds, 0.0f, 1.0f);
             input.stable_seed = PersistentSeed(visual.projectile_owner_id, effect.handle);
             input.source_visual_kind = static_cast<std::uint8_t>(visual.kind);
-            // This is an authored delivery head size, not the damage radius.
-            // The full landing Circle remains on the schedule/secondary area.
             input.payload = VfxProjectilePayload{velocity,
                 {head_radius, head_radius, head_radius}, head_radius,
                 input.normalized_age, 0};
@@ -1247,7 +1224,7 @@ void BuildVfxTypedFrameInputs(
             visual.kind == PersistentVfxKind::BossAreaWarning ||
             visual.kind == PersistentVfxKind::SuicideEnemyWarning ||
             visual.kind == PersistentVfxKind::BossShockwaveWarning)
-            continue; // Warning visuals are owner updates for EventStream effects.
+            continue;
         if (visual.kind == PersistentVfxKind::ProjectileHead)
         {
             const auto *lookup = FindLookup(image, visual.effect_asset.value);
@@ -1300,7 +1277,6 @@ void BuildVfxTypedFrameInputs(
         }
         const auto &base_binding = frame_bindings.persistent[kind];
         const auto *alias = FindUpgradeSlowAreaAlias(frame_bindings, visual);
-        // A selected but unsupported alias cannot fall back to the base effect.
         const auto &binding = alias ? alias->binding : base_binding;
         const auto *effect = binding.effect;
         const bool bow_draw_stamp =
@@ -1503,8 +1479,6 @@ void BuildVfxTypedFrameInputs(
                 visual.entity_health_fraction >= 0.0f && visual.entity_health_fraction <= 0.35f;
             if (geometry_ok)
                 input.payload = VfxContextPayload{visual.entity_render_id, {}, visual.entity_health_fraction, 0.0f, 0.0f};
-            // Low-health presence is renewed each snapshot. Its pulse follows
-            // the advancing simulation phase, not that one-tick presence start.
             input.elapsed_seconds = static_cast<float>(display_tick) / 60.0f;
             input.elapsed_ticks = display_tick;
         }
@@ -1539,8 +1513,6 @@ void BuildVfxTypedFrameInputs(
                 Diagnose(result);
                 return;
             }
-            // Distinct recipes reuse the area's actual geometry and clock,
-            // while keeping independent stable identity and visual-only seed.
             auto recipe_input = result.persistent.back();
             recipe_input.effect_handle = recipe->handle;
             recipe_input.stable_id = SupplementalStableId(visual.stable_id, effect_id);
@@ -1560,9 +1532,6 @@ void BuildVfxTypedFrameInputs(
         const auto *supplement_effect = supplement->effect;
         if (!supplement_effect)
         {
-            // The generic damage trail remains valid on its own. A qualified
-            // supplement is emitted only when both authored line recipes are
-            // exact members of the selected upgrade binding.
             Diagnose(result);
             continue;
         }
@@ -1949,8 +1918,6 @@ void AppendPersistentSnapshotParticleBirths(
                 command.tick = birth;
                 command.sequence = source.stable_id ^ birth ^ static_cast<std::uint32_t>(status);
                 command.seed = static_cast<std::uint32_t>(command.sequence);
-                // Older owner poses are not retained: preserve the observed
-                // owner position while GPU spawn reconstructs the known age.
                 output.push_back(command);
                 if (births->last - birth < births->cadence) break;
             }
@@ -2013,7 +1980,6 @@ void AppendPersistentSnapshotParticleBirths(
     {
         const auto &visual = snapshot.persistent_vfx[visual_row];
         const auto routes = scratch.ground_routes[aliases[visual_row]];
-        // Boss areas use authored direct outputs rather than a legacy emitter.
         if (visual.kind == PersistentVfxKind::BossAreaActive ||
             visual.kind == PersistentVfxKind::ProjectileHead ||
             visual.kind == PersistentVfxKind::BossDashWarning ||
@@ -2029,8 +1995,6 @@ void AppendPersistentSnapshotParticleBirths(
             visual.kind == PersistentVfxKind::RicochetLink ||
             visual.kind == PersistentVfxKind::BurnTransferLink ||
             visual.kind == PersistentVfxKind::RelicChainLink) continue;
-        // The authored head recipe owns the shared history. Do not add the
-        // compatibility straight segment on top of the same projectile.
         if ((visual.kind == PersistentVfxKind::ProjectileTrail ||
              visual.kind == PersistentVfxKind::ProjectileTrailOuter ||
              visual.kind == PersistentVfxKind::RicochetProjectileTrail) &&
@@ -2107,7 +2071,6 @@ void AppendPersistentSnapshotParticleBirths(
             const auto direction = Float3{std::sin(visual_yaw), 0.0f,
                                           std::cos(visual_yaw)};
             command.direction = direction;
-            // Segment orientation is carried through the particle's initial velocity.
             command.speed_min = command.speed_max = 0.001f;
             command.rotation_min = command.rotation_max = 0.0f;
             command.start_size_min = command.start_size_max = visual.radius;
@@ -2137,7 +2100,6 @@ void AppendPersistentSnapshotParticleBirths(
             break;
         }
         default:
-            // New authored owners have no legacy primitive; never emit the default white ground quad.
             continue;
         }
         if (visual.kind == PersistentVfxKind::ChargeGuide)
@@ -2305,4 +2267,4 @@ void AppendPersistentSnapshotParticleBirths(
     }
 }
 
-} // namespace hs::runtime_detail
+}

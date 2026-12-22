@@ -97,7 +97,6 @@ namespace hs
 namespace
 {
 
-// Render cadence while the window is minimized (about 10 frames per second).
 constexpr auto kMinimizedFrameInterval = std::chrono::milliseconds(100);
 
 using runtime_detail::GraphicsUiPhase;
@@ -166,9 +165,37 @@ bool ReadRenderThreadCpuTicks(std::uint64_t &ticks) noexcept
 }
 #endif
 
+// The main thread pumps messages until readiness is published, so leaving startup by any path must publish it.
+class StartupReadySignal
+{
+  public:
+    explicit StartupReadySignal(RenderPorts &channels) noexcept : channels_(channels) {}
+    StartupReadySignal(const StartupReadySignal &) = delete;
+    StartupReadySignal &operator=(const StartupReadySignal &) = delete;
+    ~StartupReadySignal() { Publish(); }
+    void Publish() noexcept
+    {
+        if (std::exchange(published_, true)) return;
+        channels_.render_ready.store(true, std::memory_order_release);
+        channels_.NotifyMain();
+    }
+
+  private:
+    RenderPorts &channels_;
+    bool published_{};
+};
+
+// The producer pushes a tick's events before publishing its snapshot; draining second makes all of them visible.
+RenderSnapshotExchange::ReadPair AcquireSnapshotThenDrainEvents(RenderSnapshotExchange::Consumer &snapshots,
+    auto &pending, auto &queue, auto &&observe)
+{
+    auto pair = snapshots.AcquireLatest();
+    pending.DrainIngress(queue, observe);
+    return pair;
+}
+
 void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 {
-    // Names match the Main-scope objects this body used to capture by reference.
     auto &channels = context.channels;
     const auto &config = context.config;
     const auto &artifact_directory = context.artifact_directory;
@@ -203,12 +230,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     constexpr bool validation_enabled = false;
 #endif
     SetThreadName(L"HS Render");
-    // Main's startup loop polls this flag; every exit before the first
-    // frame must publish it, or Main keeps pumping messages forever.
-    const auto publish_render_ready = [&channels] {
-        channels.render_ready.store(true, std::memory_order_release);
-        channels.NotifyMain();
-    };
+    StartupReadySignal startup_ready(channels);
     try
     {
     const std::shared_ptr<const void> render_content_owner = content_owner;
@@ -235,7 +257,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     if (!font_result)
     {
         record_thread_failure(font_result);
-        publish_render_ready();
         return;
     }
     renderer_config.font_bytes = startup_font;
@@ -263,9 +284,8 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     renderer_config.capture_gpu_timings = false;
     renderer_config.capture_translucency_diagnostics = false;
 #endif
-    renderer_config.frame_generation_allowed = false; // Startup/loading/menu are not gameplay frames.
+    renderer_config.frame_generation_allowed = false;
     renderer_config.interpolate = realtime;
-    // Scripted runs must not accept developer-UI input or vary their captures with its state.
 #ifdef HS_DEVELOPMENT_TOOLS
     const bool devtools_visible = !config.smoke && config.skill_vfx_capture >= kCombatSkillCount;
     renderer_config.devtools_visible = devtools_visible;
@@ -318,11 +338,8 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     if (!initialized)
     {
         record_thread_failure(initialized);
-        publish_render_ready();
         return;
     }
-    // Render-thread-owned copies: record resolved execution state only at
-    // successful commit boundaries, without changing persisted user intent.
     GraphicsSettings active_graphics = startup_graphics;
     SettingsData active_renderer_settings = initial_renderer_settings;
     GraphicsDisplayId active_native_output = initial_native_output;
@@ -376,7 +393,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 const auto choice = std::ranges::find_if(receipt->choices, [&](const auto &entry) {
                     return entry.setting == descriptor.id && entry.token == requested;
                 });
-                // UI display/extent choices are suggestions, not native capability admissions.
                 constexpr std::array capability_settings{SettingId::ReconstructionProvider,
                     SettingId::ReconstructionQuality, SettingId::FrameGenerationProvider,
                     SettingId::FrameGenerationMode, SettingId::FrameGenerationMultiplier,
@@ -411,7 +427,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #ifdef HS_DEVELOPMENT_TOOLS
     std::uint64_t telemetry_completed_frame{};
 #endif
-    publish_render_ready();
+    startup_ready.Publish();
 
     auto active_frame_cap = initial_renderer_settings.frame_cap;
     auto active_decorative_particle_fraction = renderer.DecorativeParticleFraction();
@@ -681,7 +697,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             gpu_live_lines->Append(gpu_live_row);
             if (&pass == gpu.passes.data())
             {
-                // Frame facts are stored only on the first pass row and joined by completed_frame.
                 const auto comma_count = std::count(gpu_live_suffix.begin(), gpu_live_suffix.end(), ',');
                 gpu_live_suffix.assign(static_cast<std::size_t>(comma_count), ',');
                 gpu_live_suffix += '\n';
@@ -830,8 +845,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 publish_graphics_receipt();
             }
         }
-        // WM_SIZE is enqueued synchronously by the window-thread mode change.
-        // ApplyOptions may only acknowledge that change after Resize succeeds.
         if (apply_renderer_settings)
         {
             const auto &effective = renderer_settings.effective;
@@ -857,7 +870,7 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             auto settings_error = resize_error;
             if (settings_error == ErrorCode::None)
             {
-                auto next_graphics = renderer_settings.graphics ? *renderer_settings.graphics : active_graphics;
+                auto next_graphics = renderer_settings.graphics_until_ack ? *renderer_settings.graphics_until_ack : active_graphics;
                 GraphicsDisplayId next_native_output;
                 display_target_changed = next_graphics.display_output.value != "auto" &&
                     next_graphics.display_output != active_native_output;
@@ -895,10 +908,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 }
                 else
                 {
-                    // Resize and options are separate native transactions.
-                    // A cross-monitor failure is acknowledged while the
-                    // window thread rolls placement back. Recovery is
-                    // submitted only after that placement completes.
                     if (display_target_changed)
                         renderer_settings_suspended = true;
                     else
@@ -921,10 +930,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             channels.NotifyMain();
         }
 
-        // A minimized window shows nothing, but simulation keeps running and
-        // VFX/UI state still advances per rendered frame. Throttle instead of
-        // skipping frames so every consumer keeps its normal ordering.
-        // Smoke and capture runs keep their exact cadence.
         if (!config.smoke && channels.resize_commands.Minimized() &&
             !channels.stop_requested.load(std::memory_order_acquire))
             std::this_thread::sleep_for(kMinimizedFrameInterval);
@@ -938,8 +943,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
         const auto latency_begin_qpc = performance_lines ? ReadDiagnosticQpc() : 0;
         std::uint64_t input_wait_ticks{}, simulation_wait_ticks{};
 #endif
-        // Evaluate Auto cadence even while its native latency/FG owner is Off,
-        // so a recovered base cadence can re-enable the existing request.
         if (has_current_snapshot)
             if (auto begun = renderer.BeginInputFrame(input_token); !begun)
             { record_thread_failure(begun); break; }
@@ -999,10 +1002,8 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #endif
             if (auto simulated = renderer.SimulationCompleted(token); !simulated) { record_thread_failure(simulated); break; }
         }
-        // Acquire the selected snapshot before sampling the event prefix:
-        // its publication follows that tick's event pushes on the producer.
-        auto snapshots = snapshot_consumer.AcquireLatest();
-        vfx_session.raw_events.DrainIngress(channels.presentation_events, [&](const PresentationEvent &event) {
+        auto snapshots = AcquireSnapshotThenDrainEvents(
+            snapshot_consumer, vfx_session.raw_events, channels.presentation_events, [&](const PresentationEvent &event) {
 #ifdef HS_DEVELOPMENT_TOOLS
             if (capture_diagnostics) event_lines.Append(
                 std::format("{{\"sequence\":{},\"tick\":{},\"kind\":{},"
@@ -1206,7 +1207,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                     snapshots.current.instances.empty() ? Float3{} : snapshots.current.instances.front().position,
                     config.test_room_capture ? std::optional<std::size_t>{*config.test_room_capture - 1} : std::nullopt);
 #endif
-            // Reserve retained profile storage before generating the birth fanout.
             const auto phase_effect = vfx_catalog.Image().entity_surface_routes.phase_effect;
             const auto death_effect = vfx_catalog.Image().entity_surface_routes.death_effect;
             const auto trap_effect = vfx_catalog.Image().entity_surface_routes.trap_point_rate_effect;
@@ -1214,7 +1214,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 return handle != 0 && input.effect_handle == handle;
             };
             ground_birth_suppressions.clear();
-            // Birth-time eligibility and duplicate sequences differ from display-time ground outputs.
             runtime_detail::AppendVfxTypedEventGroundBirthSuppression(
                 vfx_catalog.Image(), typed_vfx.events, ground_birth_suppressions);
             std::ranges::sort(ground_birth_suppressions, {},
@@ -1371,14 +1370,12 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                     vfx_catalog.Image(), typed_vfx.events, owned_status_mote_sequences,
                     prepared_mote_bursts);
 
-                // Reserve later essential shard births before spending on decorations.
                 status_shard_commands.clear();
                 vfx_session.PreparePersistentBursts(typed_vfx.persistent, vfx_row_indices);
                 runtime_detail::AppendVfxSelectedPersistentStatusShardCommands(
                     vfx_catalog.Image(), typed_vfx.persistent, vfx_row_indices,
                     snapshots.current.header.tick, status_shard_commands);
 
-                // Required rows, including compatibility fallback, are outside the soft cap.
                 std::size_t profile_output_bytes{};
                 std::array required_rows{Add(prepared_births.particle_spawns.size(), status_shard_commands.size()),
                     prepared_births.effect_lines.size(), prepared_births.flashes.size()};
@@ -1421,7 +1418,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 {
                     profile_additions.clear();
                     const auto &image = vfx_catalog.Image();
-                    // These arrays stay unchanged through all later admission queries.
                     for (const auto &input : typed_vfx.events)
                     {
                         std::uint16_t mask{};
@@ -1618,7 +1614,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                     prepared_births.flashes, &superseded_pickup_sequences);
                 replaced_particle_sequences.insert(replaced_particle_sequences.end(),
                     owned_status_sequences.begin(), owned_status_sequences.end());
-                // A deliberate cosmetic drop must not resurrect the same legacy decoration.
                 for (const auto &plan : prepared_flash_outputs)
                     if (plan.pickup_collect) replaced_particle_sequences.push_back(plan.pickup_sequence);
                 std::ranges::sort(replaced_particle_sequences);
@@ -1646,7 +1641,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                     });
 #endif
 
-                // Compatibility output uses the remaining budget after actual typed results.
                 birth_requests.clear();
                 required_rows = {Add(prepared_births.particle_spawns.size(), status_shard_commands.size()),
                     prepared_births.effect_lines.size(), prepared_births.flashes.size()};
@@ -1679,8 +1673,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 prepared_legacy_emitters.clear();
             }
             if (channels.stop_requested.load(std::memory_order_acquire)) break;
-            // Keep legacy and showcase births before typed ballistic births
-            // while leaving the already-retained particle prefix untouched.
             if (ballistic_first != ballistic_end && ballistic_end != prepared_births.particle_spawns.size())
                 std::rotate(prepared_births.particle_spawns.begin() + ballistic_first,
                     prepared_births.particle_spawns.begin() + ballistic_end,
@@ -1786,12 +1778,10 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #ifdef HS_DEVELOPMENT_TOOLS
             if (capture_diagnostics) typed_vfx_unsupported_inputs += typed_vfx.unsupported_input_count;
 #endif
-            // Compatibility cancellation is a post-commit mutation: the staged
-            // replacement births are already in the retained queue at this point.
             retained_particle_count = runtime_detail::vfx_birth_retirement::RetireCompatibilityBirthRows(
                 pending_particle_spawns, retained_particle_count, replaced_particle_sequences,
                 owned_status_sequences, replaced_legacy_mesh_sequences, replaced_burst_shell_sequences);
-            vfx_session.CommitPersistentBursts(status_shard_commands, pending_particle_spawns);
+            const auto bursts_committed = vfx_session.CommitPersistentBursts(status_shard_commands, pending_particle_spawns);
             runtime_detail::AppendVfxTypedGroundCommands(
                 vfx_catalog.Image(), typed_vfx.persistent,
                 snapshots.has_current ? snapshots.current.header.tick : Tick{}, typed_ground_spawns, ground_gap_angles);
@@ -1847,10 +1837,8 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
             runtime_detail::AppendVfxTypedDecalCommands(vfx_catalog.Image(),
                 active_effects.ProfileEvents(VfxEventProfile::Decal),
                 typed_vfx.persistent, light_tick, typed_decals);
-            // Keep this after CommitPersistentBursts: accepted all-particle ground
-            // facts also retire newly committed status-shard rows for that sequence.
             retained_particle_count = runtime_detail::vfx_birth_retirement::RetireGroundSuppressedBirthRows(
-                pending_particle_spawns, retained_particle_count, ground_birth_suppressions);
+                bursts_committed, pending_particle_spawns, retained_particle_count, ground_birth_suppressions);
             const Tick ground_tick = snapshots.current.header.tick;
             active_effects.RefreshProfile(VfxEventProfile::Ground, refresh_owner_event, [&](const VfxEventInput &input) {
                 if (input.geometry_owner_id != 0)
@@ -1898,7 +1886,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 display_tick, ribbon_inputs);
             const VfxRibbonFrameInput typed_ribbons{
                 ribbon_inputs.Sources(), ribbon_inputs.Outputs()};
-            // Authored source delays can cross later event deliveries. Keep the ready prefix chronological.
             vfx_session.decoded.SortNewParticleSpawns(retained_particle_count);
             const Tick stateful_target = current_snapshot.header.tick -
                 (snapshots.has_previous && sample_alpha < 1.0f && current_snapshot.header.tick != 0 ? 1u : 0u);
@@ -2037,9 +2024,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 render_input.vfx.entity_surfaces = preview_surfaces;
             }
 #endif
-            // GPU completion is delayed; offline attribution joins this revision through its own frame ID.
-            // Simulation/input can enter Pause or a menu after this loop's
-            // input boundary. Disable before that first non-gameplay Present.
             if (!AllowGameplayFrameGeneration(static_cast<SessionPhase>(channels.session_phase.load(std::memory_order_acquire))))
                 if (auto policy = set_frame_generation_allowed(false); !policy)
                 { record_thread_failure(policy); break; }
@@ -2087,10 +2071,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
                 break;
             }
 #if defined(HS_DEVELOPMENT_TOOLS)
-            // The gallery intentionally presents no gameplay UI and uses its
-            // own display clock/session. Acknowledge the real simulation
-            // snapshot after its successful Present so its session barrier
-            // can advance without fabricating a UI packet receipt.
             if (asset_test_room)
             {
                 if (frame.identity.presentation_id != 0)
@@ -2124,7 +2104,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
 #undef HS_FRAME_PERFORMANCE_FIELD
                 performance_row += '\n';
                 performance_lines->Append(performance_row);
-                // The sampler waits for nonempty performance.csv before opening GPU counters.
                 if (!performance_ready_published && (!config.capture_gpu_timings || (gpu.valid && gpu.fence_completed)))
                 {
                     performance_ready_published = true;
@@ -2253,8 +2232,6 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
         }
 
 #ifdef HS_DEVELOPMENT_TOOLS
-        // Completion can arrive after the terminal Render call. Capture
-        // that frame without rendering the same snapshot a second time.
         if (config.smoke && snapshots.has_current && !smoke_finished &&
             channels.simulation_done.load(std::memory_order_acquire) &&
             last_tick >= channels.completed_tick.load(std::memory_order_acquire))
@@ -2310,19 +2287,19 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     native_input_frame.Cancel();
 #ifdef HS_DEVELOPMENT_TOOLS
     const auto enhanced = renderer.UsesEnhancedBarriers();
-    // Shutdown releases query readbacks; retain the last in-flight frames first.
-    if (auto drained = drain_gpu_capture(); !drained) record_thread_failure(drained);
-#if defined(HS_DEVELOPMENT_TOOLS)
     RendererTranslucencyDiagnosticsStatus hero_status;
-    if (config.capture_translucency_diagnostics) hero_status = renderer.TranslucencyDiagnosticsStatus();
-#endif
     RendererLightingStatus::ShadowCacheStatus shadow_cache;
-    if (capture_diagnostics) shadow_cache = renderer.GetLightingStatus().shadow_cache;
 #endif
-    if (auto shutdown = renderer.Shutdown(); !shutdown)
-    {
-        record_thread_failure(shutdown);
-    }
+    // Shutdown releases the query readbacks, so the last in-flight captures are collected first.
+    const auto shutdown_renderer = [&] {
+        if (auto drained = drain_gpu_capture(); !drained) record_thread_failure(drained);
+#ifdef HS_DEVELOPMENT_TOOLS
+        if (config.capture_translucency_diagnostics) hero_status = renderer.TranslucencyDiagnosticsStatus();
+        if (capture_diagnostics) shadow_cache = renderer.GetLightingStatus().shadow_cache;
+#endif
+        if (auto shutdown = renderer.Shutdown(); !shutdown) record_thread_failure(shutdown);
+    };
+    shutdown_renderer();
 #ifdef HS_DEVELOPMENT_TOOLS
     if (config.capture_diagnostics)
     {
@@ -2457,15 +2434,13 @@ void RunRenderThreadBody(runtime_detail::RenderThreadContext &context)
     catch (const std::bad_alloc &)
     {
         record_thread_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime", "Out of memory"));
-        publish_render_ready();
     }
 }
 
-} // namespace
+}
 
 void RunRenderThread(runtime_detail::RenderThreadContext context, std::stop_token stop)
 {
-    // Render drains until Simulation is done, so both flags are raised.
     const std::stop_callback on_owner_stop(stop, [&] {
         context.control.request_stop();
         context.control.finish_simulation();
@@ -2473,4 +2448,4 @@ void RunRenderThread(runtime_detail::RenderThreadContext context, std::stop_toke
     RunRenderThreadBody(context);
 }
 
-} // namespace hs
+}

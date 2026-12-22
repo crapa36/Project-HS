@@ -87,4 +87,4 @@ struct ArenaBoundary
     return best;
 }
 
-} // namespace hs
+}

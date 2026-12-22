@@ -1,4 +1,3 @@
-# Project HS agent commands. `hs help` lists them; the bash shim `tools/hs` forwards here.
 [CmdletBinding(PositionalBinding = $false, SupportsShouldProcess = $true)]
 param(
     [Parameter(Position = 0)][string]$Command = 'help',
@@ -126,7 +125,6 @@ function Get-CameraArgument($CapturePlan) {
 function Initialize-Drawing { Add-Type -AssemblyName System.Drawing }
 
 function Save-Sheet([object[]]$Cells, [int]$Columns, [int]$CellWidth, [string]$Path) {
-    # Each cell: @{ Images = [string[]] paths; Title = string; Crop = Rectangle or $null }.
     $first = [Drawing.Image]::FromFile(@($Cells[0].Images)[0])
     $sourceWidth = if ($Cells[0].Crop) { $Cells[0].Crop.Width } else { $first.Width }
     $sourceHeight = if ($Cells[0].Crop) { $Cells[0].Crop.Height } else { $first.Height }

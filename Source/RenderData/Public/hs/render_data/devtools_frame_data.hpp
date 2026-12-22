@@ -33,8 +33,7 @@ struct DevToolsFrameData
     PreviewEditValues preview;
     std::span<const PreviewStationLabel> station_labels;
     bool test_room{};
-    // Deterministic offline capture controls; ordinary packages leave these unset.
     std::optional<float> delta_seconds;
     bool wait_for_streaming{};
 };
-} // namespace hs
+}

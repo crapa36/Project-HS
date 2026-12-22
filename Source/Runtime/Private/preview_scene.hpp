@@ -10,7 +10,6 @@
 
 namespace hs::runtime_detail
 {
-// Owns the scene spans submitted by one preview package.
 struct PreviewScene
 {
     static float TargetHeight(RenderMesh mesh) noexcept
@@ -176,4 +175,4 @@ struct PreviewScene
         }
     }
 };
-} // namespace hs::runtime_detail
+}

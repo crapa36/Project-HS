@@ -39,4 +39,4 @@ struct DdsHeader
 
 static_assert(sizeof(DdsHeader) == 124);
 
-} // namespace hs
+}

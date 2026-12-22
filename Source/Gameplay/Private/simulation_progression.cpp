@@ -475,4 +475,4 @@ void GameSimulation::SimulationWorld::XpCardPhase()
     }
 }
 
-} // namespace hs
+}

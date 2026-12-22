@@ -20,4 +20,4 @@ struct CaptureRequest
     CaptureKind kind{CaptureKind::Color};
 };
 
-} // namespace hs
+}

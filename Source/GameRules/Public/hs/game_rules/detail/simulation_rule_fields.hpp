@@ -1257,8 +1257,6 @@ void VisitSimulationRuleFields(const SimulationRules &value, Visitor &&visit)
     visit("relics", value.relics);
 }
 
-// Reuse the same field inventory for mutable decode. The original object is
-// mutable; only the field-list traversal itself observes it as const.
 template <typename T, typename Visitor>
     requires (!std::is_const_v<T>)
 void VisitSimulationRuleFields(T &value, Visitor &&visit)
@@ -1269,4 +1267,4 @@ void VisitSimulationRuleFields(T &value, Visitor &&visit)
     });
 }
 
-} // namespace hs::detail
+}

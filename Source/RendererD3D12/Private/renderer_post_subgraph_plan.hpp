@@ -97,4 +97,4 @@ struct PostSubgraphLayout
 
 [[nodiscard]] Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
     const PostSubgraphTargets &targets, PostSubgraphPlan &plan);
-} // namespace hs
+}

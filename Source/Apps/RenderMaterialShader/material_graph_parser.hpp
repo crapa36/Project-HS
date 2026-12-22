@@ -13,7 +13,6 @@ struct MaterialDefinition
 };
 [[nodiscard]] MaterialDefinition ParseMaterialDefinition(
     std::string_view name, std::string_view json_text);
-// Content-only JSON parser; RenderData owns the typed graph validation and emitter.
 [[nodiscard]] bool IsEnvironmentMaterialName(std::string_view name);
 [[nodiscard]] bool IsAuthoredMaterialName(std::string_view name);
 [[nodiscard]] bool IsCharacterMaterialName(std::string_view name);
@@ -21,4 +20,4 @@ struct MaterialDefinition
 [[nodiscard]] render_data::PreparedMaterial ParsePreparedDecalMaterial(
     std::string_view name, std::string_view json_text);
 [[nodiscard]] bool IsMaskedEnvironmentMaterial(std::string_view name);
-} // namespace hs::material_content
+}

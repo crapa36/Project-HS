@@ -16,4 +16,4 @@ namespace hs::content::paths
 [[nodiscard]] std::filesystem::path MonsterAnimations();
 [[nodiscard]] std::filesystem::path MonsterTextures();
 
-} // namespace hs::content::paths
+}

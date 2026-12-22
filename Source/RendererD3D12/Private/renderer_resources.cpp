@@ -92,7 +92,7 @@ Result CheckOitFormats(ID3D12Device *device)
     }
     return Result::Success();
 }
-} // namespace
+}
 
 Result D3D12Renderer::Impl::CreateAllocation(AllocationResource &output,
                                             const D3D12MA::ALLOCATION_DESC &allocation,
@@ -245,7 +245,7 @@ Result D3D12Renderer::Impl::RecreatePresentation(const RendererConfig &candidate
         if (auto drained = sdk_presentation.DrainBeforeSwapChainMutation(); !drained) return drained;
         if (auto drained = WaitForGpu(); !drained) return drained;
         if (auto released = graph_queue_executor.ReleaseRecordersAfterCompletion(); !released) return released;
-        graph.Reset(); // Release imported back buffers and unsubmitted callbacks.
+        graph.Reset();
         for (auto &buffer : back_buffers) buffer.Reset();
         swap_chain.Reset();
         return sdk_presentation.DestroyAfterGpuCompletion(true);
@@ -268,7 +268,6 @@ Result D3D12Renderer::Impl::RecreatePresentation(const RendererConfig &candidate
         if (auto created = CreatePresentationChain(settings, extent, state); !created) return created;
         if (state.format != requested_format)
         {
-            // DXGI negotiated SDR. The SDK context must use that exact format.
             if (auto released = release_chain(); !released) return released;
             if (auto resolved = ResolvePresentation(settings, extent, render, state, suppression); !resolved) return resolved;
             if (auto created = CreatePresentationChain(settings, extent, state); !created) return created;
@@ -384,7 +383,7 @@ Result D3D12Renderer::Impl::CreatePostProcessTargets(OwnedView &owner)
 {
     if (auto checked = CheckOitFormats(device.Get()); !checked) return checked;
     if (auto descriptors = CreateSharedDescriptorHeaps(); !descriptors) return descriptors;
-    owner.transient_textures_common = enhanced;
+    owner.transient_textures_start_common = enhanced;
     if (auto prepared = PrepareOptionTargets(owner.targets, owner.render_width, owner.render_height,
             config.bloom, owner.width, owner.height, UsesInternalResolveTargets(owner.reconstruction_plan),
             RequiredLightingAuxiliaries(config)); !prepared) return prepared;
@@ -412,16 +411,16 @@ Result D3D12Renderer::Impl::CreatePostProcessTargets(OwnedView &owner)
 
 Result D3D12Renderer::Impl::CreateSharedDescriptorHeaps()
 {
-    const bool publish_frame_banks = !srv_heap || !srv_cpu_heap;
+    const bool publish_frame_banks = !srv_gpu_heap || !srv_cpu_heap;
     if (publish_frame_banks)
         for (auto &bank : geometry_page_descriptor_banks) bank.publish_dirty = true;
-    if (!srv_heap)
+    if (!srv_gpu_heap)
     {
         D3D12_DESCRIPTOR_HEAP_DESC description{};
         description.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         description.NumDescriptors = kTextureDescriptorCount * kFrameCount;
         description.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        const auto result = device->CreateDescriptorHeap(&description, IID_PPV_ARGS(&srv_heap));
+        const auto result = device->CreateDescriptorHeap(&description, IID_PPV_ARGS(&srv_gpu_heap));
         if (FAILED(result)) return HResultFailure("Create SRV heap", result);
     }
     if (!srv_cpu_heap)
@@ -627,10 +626,9 @@ Result D3D12Renderer::Impl::PrepareOptionPools(
         if (auto result = pool.Initialize(allocator, device.Get()); !result) return result;
         if (auto result = pool.ReserveTexture(
                 {target_width, target_height, transient_format, transient_flags}); !result)
-            return result; // Distortion is present in every frame.
+            return result;
         if (bloom)
             for (const auto [width, height] : {
-                     // Output-sized bloom follows the completed render-sized distortion.
                      std::pair{quarter_width, quarter_height},
                      std::pair{half_width, half_height}})
                 if (auto result = pool.ReserveTexture(
@@ -1127,7 +1125,6 @@ Result D3D12Renderer::Impl::CreateGpuData()
     if (auto uploaded = upload_immutable(monster_skin_matrices, std::as_bytes(std::span(skin_matrices))); !uploaded)
         return uploaded;
 
-    // The atlas is cooked from Blender-authored triangle-expanded meshes.
     RendererAssetSource atlas_path;
     if (auto resolved = ResolveRendererAsset(config, "vfx/vfx_mesh_atlas.hsbin", atlas_path);
         !resolved)
@@ -1261,8 +1258,6 @@ Result D3D12Renderer::Impl::CreateGpuData()
             gel_projectile_geometry, kProjectileGeometryPage); !loaded)
         return loaded;
 
-    // Particle execution state belongs to the live renderer, independently of
-    // the immutable resident asset generation.
     {
         D3D12MA::ALLOCATION_DESC default_allocation{};
         default_allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
@@ -1462,7 +1457,6 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         barrier.Transition.StateAfter = enhanced ? D3D12_RESOURCE_STATE_COMMON : kAllShaderRead;
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         command_list->ResourceBarrier(1, &barrier);
-        // Immutable descriptor tables can bind before the first graph pass.
         if (enhanced)
             TransitionTexture(texture.resource.Get(), D3D12_RESOURCE_STATE_COMMON, kAllShaderRead,
                 D3D12_BARRIER_LAYOUT_COMMON, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE);
@@ -1793,7 +1787,7 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         impact_handle.ptr += srv_stride;
         smoke_view.Format = DXGI_FORMAT_R8G8_SNORM;
         device->CreateShaderResourceView(vfx_smoke_motion.resource.Get(), &smoke_view, impact_handle);
-        impact_handle.ptr += 2 * srv_stride; // frame transient distortion target occupies the skipped slot.
+        impact_handle.ptr += 2 * srv_stride;
         D3D12_SHADER_RESOURCE_VIEW_DESC flow_view = noise_view;
         flow_view.Format = DXGI_FORMAT_R8G8_SNORM;
         device->CreateShaderResourceView(vfx_flow_curl.resource.Get(), &flow_view, impact_handle);
@@ -1816,4 +1810,4 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
 }
 
 
-} // namespace hs
+}

@@ -28,8 +28,6 @@ cbuffer Page : register(b0) {
 void BakeCS(uint3 id : SV_DispatchThreadID)
 {
     if(any(id.xy>=Edge)) return;
-    // Continue this receiver's material outside its geometric boundary, as
-    // helper lanes do. Do not mix a neighbouring draw's mesh or seed.
     const float apron=float(Edge)/16.0;
     const float interior=float(Edge)-2*apron;
     float2 local=((id.xy+.5-apron)/interior-.5)*Section.span;

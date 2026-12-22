@@ -710,7 +710,7 @@ Json ParseGameDataDocument(std::string_view text, std::string_view name)
     return document;
 }
 
-} // namespace
+}
 
 ArenaLayoutPayload LoadArenaLayout(std::vector<std::filesystem::path> *mesh_inputs)
 {
@@ -807,4 +807,4 @@ ContentSources LoadScopedGameDataSources(bool is_simulation, std::vector<asset_p
     return sources;
 }
 
-} // namespace hs::content
+}

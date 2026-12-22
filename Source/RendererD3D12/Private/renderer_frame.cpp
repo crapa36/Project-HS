@@ -62,7 +62,6 @@ struct D3D12Renderer::CanonicalFrame
     double native_display_tick{};
 };
 
-// Dynamic texture-owner ordinals must not overlap the fixed feature pass IDs.
 constexpr std::uint32_t kTextureStreamingFirstPass = 0x10000u;
 constexpr std::uint32_t kGeometryStreamUploadPassId = 0x47454F50u;
 
@@ -89,7 +88,6 @@ Result D3D12Renderer::Render(const RenderPackage &input, RendererFrameResult &re
 Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, RendererFrameResult &frame_result,
     RendererFrameCapture *capture)
 {
-    // Rejected preflight keeps the last frame evidence, with no new submission receipt.
     frame_result.render_history_committed = false;
     frame_result.vfx_world_step_submitted = false;
     frame_result.vfx_world_tick = {};
@@ -200,7 +198,6 @@ Result D3D12Renderer::RenderFrame(const RenderPackage &source_input, RendererFra
         frame_result = std::move(rendered);
         return result;
     }
-    // Accepted GPU work and a completed Present stay reported after a later failure.
     frame_result.render_history_committed = rendered.render_history_committed;
     frame_result.vfx_world_step_submitted = rendered.vfx_world_step_submitted;
     frame_result.vfx_world_tick = rendered.vfx_world_tick;
@@ -281,7 +278,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &prepared_scene = impl_->prepared_scene_package;
     auto &pose_by_source = prepared_scene.poses_by_source;
     auto &entity_surface_frame = prepared_scene.entity_surfaces;
-    // The package owns this CPU data; no frame slot is touched until the wait below.
     stage_clock.Stage();
     auto &prepared_instances = prepared_scene.instances;
     pose_by_source.assign(prepared_instances.size(), nullptr);
@@ -314,7 +310,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (UsesTerrainSection(source.mesh))
             if (auto r = impl_->AppendDynamicTerrainSection(index, source); !r) return r;
     }
-    // Filtering and draw ordering retain the original pose ordinal, including anonymous instances.
     const auto pose_for_source = [&](std::size_t source_index) {
         return pose_by_source[prepared_scene.original_source_ordinals[source_index]];
     };
@@ -415,14 +410,15 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (impl_->sdk_presentation.LatencyOwner() != SdkLatencyOwner::None && impl_->native_input_phase != NativeInputPhase::SimulationCompleted)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Native latency rendering requires acknowledged input sampling and simulation for this frame token.");
+    std::optional<PresentationInputsReusable> presentation_inputs_reusable;
     if (impl_->sdk_presentation.IsEnabled())
     {
         std::array<ID3D12CommandQueue *, 3> queues{};
         std::size_t queue_count = 0;
         for (const auto hint : {QueueHint::Direct, QueueHint::Compute, QueueHint::Copy})
             if (auto *native = impl_->graph_queue_executor.NativeQueue(hint)) queues[queue_count++] = native;
-        if (auto reusable = impl_->sdk_presentation.BeforeReuse(
-                std::span<ID3D12CommandQueue *const>(queues.data(), queue_count)); !reusable)
+        if (auto reusable = impl_->sdk_presentation.WaitUntilInputsReusable(
+                std::span<ID3D12CommandQueue *const>(queues.data(), queue_count), presentation_inputs_reusable); !reusable)
             return reusable;
     }
     cpu_timings.wait_us = stage_clock.Stage();
@@ -612,7 +608,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         owned_view.hzb_history_valid = false;
         owned_view.previous_submission_valid = false;
     }
-    // A rewound simulation clock starts a fresh shared particle schedule/pool.
     if (world_batch.reset_particle_state ||
         (impl_->particles_initialized && stateful_target < impl_->last_particle_tick))
         impl_->particles_initialized = false;
@@ -646,7 +641,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ResourceWidth(frame.ribbon_arguments)};
     const auto expected_history_bytes = static_cast<std::uint64_t>(
         impl_->config.ribbon_history_points / kRibbonHistorySamples) * kRibbonHistoryStride;
-    // Failed allocation must not consume a slot's pending GPU history reset.
     std::optional<VfxRibbonState> ribbon_checkpoint;
     if (ribbon_buffer_widths[0] != expected_history_bytes || ribbon_buffer_widths[1] != expected_history_bytes ||
         ribbon_buffer_widths[2] == 0 || impl_->ribbon_state.OutputsMayExceed(
@@ -672,7 +666,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     const auto ribbon_replacements = RibbonBufferReplacements(ribbon_buffer_widths, ribbon_history_bytes, ribbon_args_bytes);
     if (std::ranges::any_of(ribbon_replacements, [](bool replace) { return replace; }))
     {
-        // Arguments are scratch for this already-completed frame slot; only shared history needs all readers.
         if (ribbon_replacements[0] || ribbon_replacements[1])
         {
             const auto ribbon_wait_start = stage_clock.Now();
@@ -721,9 +714,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 static_cast<std::uint32_t>(environment_mesh_index(source)))] ==
                 render_data::EnvironmentMaterialVariant::MaskedTwoSided;
     };
-    // Scene identity belongs to the unique input objects. Sorting and LOD
-    // expansion produce draw references to those objects, including anonymous
-    // fallback identities based on this canonical source index.
     const auto &canonical_instances = prepared_scene.instances;
     const auto foliage_density = impl_->QualityProfileFor(impl_->config.foliage_quality).foliage_density;
     auto &selected_monster_lods = prepared_scene.selected_lods;
@@ -798,9 +788,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 return built;
         if (!impl_->static_gpu_scene || impl_->static_gpu_scene->source != static_scene)
         {
-            // Previous HZB/temporal history belongs to the old immutable static
-            // scene generation. Never use it to reject geometry from a newly
-            // published scene.
             if (impl_->static_gpu_scene)
             {
                 owned_view.hzb_history_valid = false;
@@ -900,7 +887,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     std::optional<StaticDrawData> empty_static_draws;
     auto &static_draws = static_scene ? impl_->static_gpu_scene->draws : empty_static_draws.emplace();
     auto &static_draw_refs = static_draws.refs;
-    // Discard the preceding frame's HLOD tail, including any partially prepared failed frame.
     auto &cluster_candidates = static_draws.candidates;
     std::array<ClusterCutInput, kEnvironmentMaterialNames.size()> cluster_inputs{};
     std::array<bool, kEnvironmentMaterialNames.size()> cluster_active{};
@@ -908,7 +894,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     for (std::size_t asset = 0; asset < static_environment_ranges.size(); asset += 3)
     {
         const auto [begin, count] = static_environment_ranges[asset];
-        const auto ordinal = asset / 3;
+        const auto ordinal = EnvironmentBucketOrdinal(asset);
         cluster_active[ordinal] = !impl_->geometry_material_domains[asset].translucent &&
             ordinal < render_data::kMeadowGeometryBegin && impl_->ClusterHierarchyReady(static_cast<std::uint32_t>(ordinal));
         if (!cluster_active[ordinal]) continue;
@@ -943,7 +929,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         for (std::size_t lod = 0; lod < 3; ++lod)
             environment_ranges[asset + lod] =
-                instance_ranges[kInstanceEnvironmentBucketBegin + asset / 3];
+                instance_ranges[kInstanceEnvironmentBucketBegin + EnvironmentBucketOrdinal(asset)];
     }
     const auto actor_range = [&](std::size_t bucket) {
         return instance_ranges[bucket].second != 0 ? instance_ranges[bucket]
@@ -982,16 +968,16 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         owned_view.previous_instances->scene.resource
             ? owned_view.previous_instances : nullptr;
     const auto coverage_bucket = [&](std::size_t bucket) {
-        return bucket < kEnvironmentVisibilityBucketCount ? bucket - bucket % 3 : bucket;
+        return bucket < kEnvironmentVisibilityBucketCount ? bucket - EnvironmentBucketLod(bucket) : bucket;
     };
     const auto environment_pipeline = [&](std::size_t asset, bool shadow_draw) {
         if (impl_->geometry_material_domains[asset].binding_set != 0)
             return shadow_draw ? impl_->hero_shadow_pipeline.Get()
                 : use_visibility ? impl_->hero_visibility_pipeline.Get() : impl_->hero_scene_pipeline.Get();
-        const auto material = render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3));
+        const auto material = render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(EnvironmentBucketOrdinal(asset)));
         return shadow_draw
             ? impl_->environment_material_shadow_pipelines[material].Get()
-            : (use_visibility ? impl_->EnvironmentVisibilityPipeline(asset / 3, false)
+            : (use_visibility ? impl_->EnvironmentVisibilityPipeline(EnvironmentBucketOrdinal(asset), false)
                               : impl_->environment_material_scene_pipelines[material].Get());
     };
     GeometryPasses static_geometry_passes{}, dynamic_geometry_passes{};
@@ -1008,7 +994,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             std::uint32_t material_binding_set = 0) -> Result {
         if (source_absent)
         {
-            // Empty sources still need their own zeroed indirect commands on the GPU.
             range.flags = kVisibilityEmptySource | (static_instances ? kVisibilityStaticSource : 0u);
             return Result::Success();
         }
@@ -1050,7 +1035,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             impl_->geometry_material_domains[bucket].translucent)
             pipeline = nullptr;
         const auto mesh_id = bucket < kEnvironmentVisibilityBucketCount
-            ? static_cast<std::uint32_t>(render_data::EnvironmentMeshForOrdinal(static_cast<std::uint32_t>(bucket / 3)))
+            ? static_cast<std::uint32_t>(render_data::EnvironmentMeshForOrdinal(static_cast<std::uint32_t>(EnvironmentBucketOrdinal(bucket))))
             : bucket == kArcherVisibilityBucket ? static_cast<std::uint32_t>(RenderMesh::Archer)
             : static_cast<std::uint32_t>(RenderMesh::MonsterMelee) +
                   static_cast<std::uint32_t>(monster_bucket < 6 ? monster_bucket : (monster_bucket - 6) / 2);
@@ -1113,7 +1098,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     };
     if (auto result = prepare_builtin(static_ground_range.first, static_ground_range.second,
             true, true, ground_geometry_passes); !result) return result;
-    // Keep static shadow record indices independent of dynamic source membership.
     for (std::size_t bucket = 0; bucket < kGpuVisibilityBucketCount; ++bucket)
         if (auto result = prepare_geometry_range(dynamic_visibility_ranges[bucket], *bucket_pages[bucket],
                 bucket_pipelines[bucket], dynamic_visible_ref_stride, dynamic_output_begins[bucket],
@@ -1121,8 +1105,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 dynamic_visibility_ranges[bucket].count == 0,
                 impl_->geometry_material_domains[bucket].binding_set); !result)
             return result;
-    // Each family has one candidate owner. Its three records describe complete
-    // resident cuts; aliasing fallback pages are deduplicated by the GPU.
     for (std::size_t family = 0; family < kEnvironmentMaterialNames.size(); ++family)
     {
         std::uint32_t epoch = 2166136261u;
@@ -1222,7 +1204,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             std::uint32_t material = kDefaultSceneDrawMaterial | 1u;
             if (bucket < kEnvironmentVisibilityBucketCount)
             {
-                material = (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(bucket / 3))] << 1) | 1u;
+                material = (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(EnvironmentBucketOrdinal(bucket)))] << 1) | 1u;
             }
             for (const auto packed : {static_geometry_passes[bucket][0],
                     dynamic_geometry_passes[bucket][0], retest_geometry_passes[bucket]})
@@ -1301,9 +1283,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     if (!ribbon_updates.empty()) std::memcpy(frame.mapped + frame_upload.ribbon_update_offset, ribbon_updates.data(), ribbon_updates.size_bytes());
     if (!ribbon_outputs.empty()) std::memcpy(frame.mapped + frame_upload.ribbon_output_offset, ribbon_outputs.data(), ribbon_outputs.size_bytes());
-    // Trailing metadata record consumed only by HZB lookup. The preceding
-    // bucket records and their 32-byte stride remain unchanged. Target/DRS
-    // changes invalidate previous HZB before this producer layout is reused.
     const GpuStaticVisibilityRange hzb_metadata{
         owned_view.targets.hzb_layout.levels[0].width, owned_view.targets.hzb_layout.levels[0].height,
         owned_view.targets.hzb_layout.count,
@@ -1352,7 +1331,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         frame.dynamic_visible_capacity < visibility_plan.dynamic_visible_ref_capacity)
     {
         frame.dynamic_visible_refs.Reset();
-        // Match the existing heap granularity so one extra ref does not replace the bank or its graph shape.
         constexpr auto refs_per_allocation = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT / sizeof(GpuStaticDrawRef);
         frame.dynamic_visible_capacity = std::min<std::size_t>(UINT32_MAX,
             (visibility_plan.dynamic_visible_ref_capacity + refs_per_allocation - 1) / refs_per_allocation * refs_per_allocation);
@@ -1454,7 +1432,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto &fresnel_draws = owned_view.scratch_fresnel_draws;
     fresnel_draws.clear();
     fresnel_draws.reserve(typed_fresnels.size());
-    // Immutable typed payloads were admitted by PrepareFramePayload before any view submission.
     for (std::size_t index = 0; index < typed_fresnels.size(); ++index)
     {
         const auto &source = typed_fresnels[index];
@@ -1605,8 +1582,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     constants->surface_jitter_uv = {jitter.x * 0.5f, -jitter.y * 0.5f,
         owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.x : jitter.x * 0.5f,
         owned_view.temporal_history_valid ? owned_view.previous_jitter_uv.y : -jitter.y * 0.5f};
-    // LOD is measured in output pixels, independent of temporal jitter and
-    // internal render scale. View columns provide the world-to-view basis.
     DirectX::XMFLOAT4X4 lod_view{}, lod_projection{};
     DirectX::XMStoreFloat4x4(&lod_view, view);
     DirectX::XMStoreFloat4x4(&lod_projection, projection);
@@ -1669,8 +1644,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     DirectX::XMStoreFloat3(&camera_forward, direction);
     constants->camera_forward_softness = {camera_forward.x, camera_forward.y,
                                           camera_forward.z, 0.35f};
-    // Numeric VFX budgets use the current four-tier graphics intent. Individual
-    // output min-quality admission remains in the typed command adapters.
     const auto local_vfx_prepare_start = stage_clock.Now();
     const auto vfx_graphics_quality = impl_->last_applied_graphics_request_available
         ? impl_->last_applied_graphics_request.particle_quality : impl_->config.requested_graphics
@@ -1885,8 +1858,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     std::erase_if(impl_->canonical_skin_frames, [&](const auto &lease) {
         return lease.use_count() == 1 && lease->skin_cache_use_completion.IsSatisfiedBy(completed_skin);
     });
-    // The pool retains immutable scene deformation snapshots referenced by a
-    // owned_view. A reused mutable frame slot gets fresh storage only if still leased.
     const bool leased_skin_slot = std::ranges::any_of(impl_->canonical_skin_frames,
         [&](const auto &lease) {
             return (lease.use_count() > 1 || !lease->skin_cache_use_completion.IsSatisfiedBy(completed_skin)) &&
@@ -1900,7 +1871,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (leased_skin_slot || !frame.skin_cache_vertices.resource ||
             frame.skin_cache_vertex_capacity < required_skin_vertices)
         {
-            // Grow only compact live geometry; each new enemy must not reallocate the whole buffer.
             const auto capacity = std::min<std::size_t>(SkinVertexRanges::kMaxVertices,
                 required_skin_vertices + std::max<std::size_t>(required_skin_vertices / 4, 256));
             AllocationResource next_skin_buffer;
@@ -1913,8 +1883,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 !created)
                 return created;
-            // WaitForFrame covered this allocation's producer and last reader.
-            // The replacement starts in UAV state with no submitted history.
             frame.skin_cache_vertices = std::move(next_skin_buffer);
             frame.skin_cache_vertex_capacity = capacity;
             frame.skin_cache_vertex_read = false;
@@ -1943,8 +1911,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     std::shared_ptr<Impl::CanonicalSkinFrame> staged_current_skin_deformation;
     if (have_skinned_instances)
     {
-        // Hold the exact backing and immutable ranges before submission, but keep
-        // the candidate invalid and unpublished until Execute accepts the graph.
         staged_current_skin_deformation = std::make_shared<Impl::CanonicalSkinFrame>();
         auto &canonical = *staged_current_skin_deformation;
         canonical.skin_cache_vertices = Impl::RetainViewAllocation(frame.skin_cache_vertices);
@@ -1983,7 +1949,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 BufferDescription(dynamic_scene_layout.total_bytes),
                 D3D12_RESOURCE_STATE_COPY_DEST);
             !created) return created;
-        // A selected pool owner has no logical leases and all native readers completed.
         dynamic_scene = std::move(next_buffer);
         current_instance_snapshot->capacity = dynamic_scene_capacity;
         current_instance_snapshot->device = impl_->device.Get();
@@ -2003,7 +1968,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     std::size_t dynamic_scene_staging_bytes{};
     const auto persistent_instances = impl_->dynamic_scene_slots.Instances();
     const auto persistent_metadata = impl_->dynamic_scene_slots.Metadata();
-    // Plan shadows from all current casters before demand and graph imports.
     cpu_timings.scene_skin_prepare_us = stage_clock.Lap(scene_substage_start);
     VirtualShadowOutputs virtual_shadow_outputs;
     owned_view.virtual_shadows.BeginFramePolicy();
@@ -2032,15 +1996,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             owned_view.scratch_shadow_casters, owned_view.shadow_caster_preparation_epoch);
         current_shadow_casters = std::move(owned_view.scratch_shadow_casters);
         const auto static_caster_generation = impl_->static_gpu_scene ? impl_->static_gpu_scene->instance_generation : 0u;
-        // Static groups occupy the retained prefix; dynamic bindings are resolved per frame.
         ShadowGroupTable shadow_groups{.groups = groups, .bindings = bindings};
         for (auto &indices : shadow_groups.indices) indices.fill(UINT32_MAX);
         current_shadow_casters.reserve(dynamic_draw_refs.size());
         casters.reserve(dynamic_draw_refs.size());
         if (!active_hero_volumes.empty())
             for (const auto &hero : active_hero_volumes)
-                receivers.push_back({{hero.bounds_min.x, hero.bounds_min.y, hero.bounds_min.z, 0},
-                    {hero.bounds_max.x, hero.bounds_max.y, hero.bounds_max.z, 0}});
+                receivers.push_back(VirtualShadowReceiver::WorldQuery(hero.bounds_min, hero.bounds_max));
         if (owned_view.volumetrics.AllocatedBytes() != 0)
         {
             DirectX::XMFLOAT3 minimum{FLT_MAX, FLT_MAX, FLT_MAX}, maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
@@ -2056,7 +2018,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                         minimum.x = std::min(minimum.x, corner.x); minimum.y = std::min(minimum.y, corner.y); minimum.z = std::min(minimum.z, corner.z);
                         maximum.x = std::max(maximum.x, corner.x); maximum.y = std::max(maximum.y, corner.y); maximum.z = std::max(maximum.z, corner.z);
                     }
-            receivers.push_back({{minimum.x, minimum.y, minimum.z, 0}, {maximum.x, maximum.y, maximum.z, 0}});
+            receivers.push_back(VirtualShadowReceiver::WorldQuery(minimum, maximum));
             if (volumetric_data)
                 receivers.insert(receivers.end(), volumetric_data->receiver_bounds.begin(), volumetric_data->receiver_bounds.end());
         }
@@ -2150,7 +2112,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             .hlod_proxies = hlod_static_instances.empty() ? nullptr : &impl_->hlod_runtime->scene->Value().proxies};
         auto &removed_static_casters = owned_view.scratch_removed_static_casters;
         removed_static_casters.clear();
-        // Static groups form a stable prefix; fluctuating enemy families cannot renumber them.
         if(static_warm)
         {
             for(const auto &binding:static_shadow_batch->bindings)
@@ -2162,7 +2123,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         }
         else if (static_rebind)
         {
-            // Native allocation changes do not change the receiver enclosure.
             if (!static_same_receiver_bounds)
                 if (auto prepared = CollectStaticShadowSurfaces(static_surfaces, *static_shadow_batch); !prepared) return prepared;
             if (auto rebound = RebindStaticShadowCasters({.geometry = caster_geometry, .instances = static_instances,
@@ -2235,7 +2195,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         virtual_shadow_inputs.rendered_frame_id = owned_view.frame_number;
         virtual_shadow_inputs.completed = impl_->graph_queue_executor.Completed();
         virtual_shadow_inputs.casters = ShadowCasterRange{static_shadow_batch->records,casters};
-        virtual_shadow_inputs.stable_caster_revision=static_shadow_batch->revision;
+        virtual_shadow_inputs.stable_caster_revision=StableCasterRevision{static_shadow_batch->revision};
         virtual_shadow_inputs.stable_draw_group_count=static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
         virtual_shadow_inputs.receivers = receivers; virtual_shadow_inputs.draw_groups = groups;
         if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0)
@@ -2353,7 +2313,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 impl_->frame_submission_faulted = true;
             return uploaded;
         }
-        // Accepted transfers survive every later Main preparation/Present failure.
         impl_->texture_streaming.MarkSubmitted(texture_upload_completion, impl_->streaming);
 #if defined(HS_DEVELOPMENT_TOOLS)
         frame.texture_upload_timing.recorded = full_timing_capture;
@@ -2370,13 +2329,13 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     auto feedback_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     feedback_cpu.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
         kTextureFeedbackDescriptorOffset) * impl_->srv_stride;
-    auto feedback_gpu = impl_->srv_heap->GetGPUDescriptorHandleForHeapStart();
+    auto feedback_gpu = impl_->srv_gpu_heap->GetGPUDescriptorHandleForHeapStart();
     feedback_gpu.ptr += (static_cast<UINT64>(frame_slot) * kTextureDescriptorCount +
         kTextureFeedbackDescriptorOffset) * impl_->srv_stride;
     auto terrain_feedback_cpu = impl_->srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
     terrain_feedback_cpu.ptr += (static_cast<SIZE_T>(frame_slot) * kTextureDescriptorCount +
         kTerrainPageDescriptorOffset + HS_TERRAIN_REQUEST_DESCRIPTOR) * impl_->srv_stride;
-    if (auto result = impl_->texture_feedback.WriteDescriptors(frame_slot, impl_->srv_heap.Get(),
+    if (auto result = impl_->texture_feedback.WriteDescriptors(frame_slot, impl_->srv_gpu_heap.Get(),
             feedback_cpu, feedback_gpu, terrain_feedback_cpu, impl_->srv_stride); !result) return result;
     cpu_timings.scene_texture_prepare_us = stage_clock.Lap(scene_substage_start);
     const bool upload_dynamic_header =
@@ -2515,7 +2474,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     impl_->WriteViewDescriptors(owned_view, frame_slot, temporal_read_index);
     const ViewDescriptorHeaps view_heaps{
         .device = impl_->device.Get(),
-        .srv_heap = impl_->srv_heap.Get(),
+        .srv_heap = impl_->srv_gpu_heap.Get(),
         .srv_cpu_heap = impl_->srv_cpu_heap.Get(),
         .sampler_heap = impl_->sampler_heap.Get(),
         .srv_stride = impl_->srv_stride,
@@ -2620,10 +2579,10 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const auto &arguments = draw.immutable ? frame.static_draw_args : frame.dynamic_draw_args;
             if (filter_water && !want_water)
             {
-                // MLAB nodes address instance * triangles + primitive of one draw in 28 bits.
+                constexpr std::uint64_t kMlabLocalNodeCount = 1ull << 28;
                 const auto &record = frame.geometry_draw_records_cpu[passes[draw.bucket][0] >> 2];
                 if (draw.immutable || record.index_count < 3u ||
-                    std::uint64_t{record.instance_count} * (record.index_count / 3u) > (1ull << 28) ||
+                    std::uint64_t{record.instance_count} * (record.index_count / 3u) > kMlabLocalNodeCount ||
                     (record.flags & render_data::kGeometryMeshEligible) != 0)
                     throw std::runtime_error("Translucency MLAB draw exceeds its node identity range.");
             }
@@ -2798,8 +2757,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         local_shadow_input.completed = impl_->graph_queue_executor.Completed();
         local_shadow_input.reset_cache = new_session;
         local_shadow_input.casters = ShadowCasterRange{static_shadow_batch->records, casters};
-        local_shadow_input.stable_caster_owner = static_shadow_batch;
-        local_shadow_input.stable_caster_revision = static_shadow_batch->revision;
+        local_shadow_input.stable_caster_snapshot = {static_shadow_batch, StableCasterRevision{static_shadow_batch->revision}};
         local_shadow_input.stable_draw_group_count = static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
         local_shadow_input.draw_groups = groups;
         local_shadow_prepare_result = owned_view.local_shadows.PrepareFrameRecordData(
@@ -2897,8 +2855,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!direct_shapes_ready) collect_direct_shapes();
         return saved == impl_->graph_direct_shapes_scratch && !direct_contract_failed;
     };
-    // A value-only first gate precedes the stateful GI and probe record
-    // preparation. Later guide and import checks must also qualify a restore.
     const bool previous_view_valid = owned_view.temporal_history_valid || owned_view.hzb_history_valid;
     AmbientOcclusionConstants ambient_constants;
     DirectX::XMStoreFloat4x4(&ambient_constants.world_to_view,
@@ -3074,7 +3030,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         if (!saved.handle || !saved.certified_imports || saved.early != early_key ||
             saved.geometry_page_slots != geometry_page_slots)
             continue;
-        // Newest compatible wins; stable insertion preserves the original tie order.
         auto insert_at = source_candidate_count;
         while (insert_at > 0 && source_candidates[insert_at - 1]->last_used < saved.last_used)
         {
@@ -3170,9 +3125,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 local_probe_plan, source_candidate->local_probe))
             source_candidate = nullptr;
     }
-    // GetBuffer publishes a DXGI-owned swapchain surface. Its owner guarantees
-    // that it is independent of application placed heaps; retain only value
-    // metadata while back_buffers owns the COM lifetime.
     auto *native_back_buffer = frame_output.Get();
     if (!native_back_buffer)
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
@@ -3192,7 +3144,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                 "Cannot identify the renderer device for the output contract.");
         if (impl_->sdk_presentation.PresentationOwner() == SdkPresentationOwner::None)
-            // Native DXGI buffers come from the swapchain created with our owned presentation queue.
             owner_identity = renderer_device_identity;
         else if (FAILED(native_back_buffer->GetDevice(IID_PPV_ARGS(&owner_identity))) ||
             renderer_device_identity.Get() != owner_identity.Get())
@@ -3220,7 +3171,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         pending_graph_layout.early = early_key;
         pending_graph_layout.geometry_page_slots = geometry_page_slots;
-        // Provider preparation may have replaced direct resources after a rejected candidate.
         collect_direct_shapes();
         pending_graph_layout.direct_import_shapes = impl_->graph_direct_shapes_scratch;
         if (direct_contract_failed)
@@ -3431,10 +3381,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         ? imports.Buffer(*ssr_hierarchy_alloc, ssr_hierarchy_alloc->graph_access, "SSR.ClosestDepthHierarchy")
         : BufferHandle{};
     auto ssr_hierarchy_version = ssr_hierarchy_buffer ? impl_->graph.Version(ssr_hierarchy_buffer) : ResourceVersion{};
-    const auto initial_depth_access =
-        owned_view.transient_textures_common ? Access::Common : Access::DepthWrite;
-    const auto initial_color_access =
-        owned_view.transient_textures_common ? Access::Common : Access::ShaderRead;
+    const auto initial_depth_access = owned_view.TransientImportAccess(Access::DepthWrite);
+    const auto initial_color_access = owned_view.TransientImportAccess(Access::ShaderRead);
     TextureHandle shadow{};
     const auto depth =
         imports.Texture(owned_view.targets.depth, initial_depth_access, "Depth");
@@ -3524,8 +3472,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     else
         pending_graph_layout.back_buffer = back_buffer;
 
-    // Keep physical handles for descriptors/callbacks; declarations below carry
-    // the contents version consumed or produced by each pass.
     auto particles_version = impl_->graph.Version(particles);
     auto particle_alive_input_version = impl_->graph.Version(particle_alive_input);
     auto particle_alive_output_version = impl_->graph.Version(particle_alive_output);
@@ -3983,8 +3929,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     6, static_cast<UINT>(dispatch.constants.size()), dispatch.constants.data(), 0);
                 list->Dispatch((dispatch.vertex_count + 63u) / 64u, 1, 1);
             }
-            // All current deformation must be visible before the per-instance
-            // reduction reads it back through the same UAV root binding.
             context.UavBarrier(skin_cache_buffer);
             list->SetPipelineState(impl_->skin_bounds_pipeline.Get());
             const auto skin_bounds_base = frame.skin_cache_bounds.resource
@@ -4040,7 +3984,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         bind_dynamic_draws(0);
         const auto set_environment_material = [&](std::size_t asset, UINT static_mode) {
             list->SetGraphicsRoot32BitConstant(
-                6, (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))] << 1) | static_mode, 1);
+                6, (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(EnvironmentBucketOrdinal(asset)))] << 1) | static_mode, 1);
         };
         const auto visibility_view = shadow_draw ? cascade + 1u : 0u;
         const auto bind_visible_draws = [&] {
@@ -4259,7 +4203,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->Dispatch(kGpuVisibilityBucketCount, chunks, demand_views.count);
         };
         cull(static_chunk_groups);
-        // Empty ranges clear the frame bank's previous indirect arguments too.
         {
             list->ResourceBarrier(1, &chunk_barrier);
             list->SetComputeRootUnorderedAccessView(22, dynamic_lod_state.states.resource->GetGPUVirtualAddress());
@@ -4339,7 +4282,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             visibility_ids_version = clear->Write(visibility_ids_version, Access::UnorderedWrite);
             visibility_face_version = clear->Write(visibility_face_version, Access::UnorderedWrite);
             visibility_counts_version = clear->Write(visibility_counts_version, Access::UnorderedWrite);
-            // G-buffer planes are cleared only under uncovered pixels, by MaterialScatter.
             CaptureSurfaceVersions(surface_versions, layout);
         }
         clear->SetExecute([&](RenderPassContext &context) {
@@ -4427,8 +4369,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             4, closest_resource ? closest_resource->GetGPUVirtualAddress()
                                 : owned_view.targets.hzb_history[hzb_write_index].resource->GetGPUVirtualAddress());
         list->SetPipelineState(impl_->depth_pyramid_reduce_pipeline.Get());
-        // Each dispatch folds up to 4 levels through groupshared memory; the
-        // first one also copies level 0 from depth.
         constexpr std::uint32_t kLevelsPerDispatch = 4u;
         for (std::uint32_t level = 0; level < owned_view.targets.hzb_layout.count; level += kLevelsPerDispatch)
         {
@@ -4567,7 +4507,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             if (static_environment_ranges[asset].second == 0 ||
                 retest_visibility_ranges[asset].count == 0) continue;
             list->SetGraphicsRoot32BitConstant(
-                6, (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(asset / 3))] << 1) | 1u, 1);
+                6, (impl_->material_parameter_bases[render_data::EnvironmentGeometryMaterialOrdinal(static_cast<std::uint32_t>(EnvironmentBucketOrdinal(asset)))] << 1) | 1u, 1);
             list->SetGraphicsRootShaderResourceView(
                 35, frame.static_retest_refs.resource->GetGPUVirtualAddress());
             if (auto result = impl_->DrawGeometry(list, frame_slot,
@@ -4579,7 +4519,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         return Result::Success();
     });
 
-    // Retest19/53 only changed main-view records/counts.
     auto &final_depth_layout = pending_graph_layout.final_depth_pyramid;
     auto final_depth_pyramid_pass = FramePass(impl_->graph, restored_graph, final_depth_layout.pass_index, 21,
         kRenderPassNames[21], QueueHint::Direct);
@@ -4640,8 +4579,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             count->Read(visibility_ids_version, Access::ComputeRead);
             count->Read(raster_records_version, Access::ComputeRead);
             count_layout.output = count->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
-            // Count parks each pixel's classified variant in the metadata plane;
-            // MaterialScatter reads it back instead of classifying again.
             gbuffer_metadata_version = count->ReadWrite(gbuffer_metadata_version, Access::UnorderedWrite);
         }
         visibility_counts_version = count_layout.output;
@@ -4686,9 +4623,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             visibility_counts_version = scatter->ReadWrite(visibility_counts_version, Access::UnorderedWrite);
             scatter_layout.first = visibility_counts_version;
             scatter_layout.second = scatter->Write(visibility_pixels_version, Access::UnorderedWrite);
-            // Uncovered pixels get the surface clear here; Material.Resolve
-            // writes every classified pixel, so VisibilityClear no longer
-            // clears the G-buffer planes under covered pixels.
             DeclareSurfacePlaneWrites(*scatter, surface_versions, Access::UnorderedWrite, true);
             CaptureSurfaceVersions(surface_versions, pending_graph_layout.material_scatter_surface);
         }
@@ -4760,8 +4694,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 dispatch(variant);
         });
     }
-    // Every successful feature registration needs a completion, including early
-    // returns during graph construction/preparation and partial submissions.
     struct PendingFrameEffects
     {
         Impl &renderer;
@@ -4811,11 +4743,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 (void)view.volumetrics.CompleteSubmission(renderer.graph, completion, false);
             view.temporal_history_valid = false;
             view.hzb_history_valid = false;
-            // Aborted service targets cannot be reused; SDK recording may also
-            // have mutated its private context before GPU submission.
             renderer.frame_submission_faulted = true;
         }
     } pending_effects{*impl_, owned_view, frame};
+    // A registration that fails midway has already changed its service, so the cleanup is armed first.
+    const auto arm_then_register = [](bool &armed, auto &&register_passes) -> Result {
+        armed = true;
+        return register_passes();
+    };
     const auto graph_completed = impl_->graph_queue_executor.Completed();
     auto *surface_base_resource = owned_view.targets.gbuffer_base.resource.Get();
     auto *surface_normal_resource = owned_view.targets.gbuffer_normal.resource.Get();
@@ -4849,7 +4784,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         inputs.frame_slot = frame_slot;
         inputs.completed = graph_completed;
         inputs.main_table_gpu = view_bindings.tables.history_read;
-        inputs.main_heap = impl_->srv_heap.Get();
+        inputs.main_heap = impl_->srv_gpu_heap.Get();
         DecalSurfaceConstants camera;
         camera.inverse_view_projection = constants->inverse_view_projection;
         camera.view_origin = constants->surface_view_origin;
@@ -4996,8 +4931,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             "Cascaded shadow does not match the retained graph plan.");
         if (!restored_graph)
         {
-            // Declared after the retest passes: CSM reads the retested geometry records
-            // and the cluster commands culled against the current HZB.
             DeclareMaterialSampling(*shadow_pass, material_sampling, has_masked_material_draw,
                 MaterialSampling::Opacity);
             DeclareGeometryPageReads(*shadow_pass, geometry_pages);
@@ -5047,8 +4980,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             return Result::Success();
         });
     }
-    // t5 is post-table slot3. Bind a typed null when there is no current CSM;
-    // even speculative shader sampling cannot touch a stale/unwritten atlas.
     for (const auto offset : {0u,kToneMapInputDescriptorOffset,kFxaaInputDescriptorOffset})
         WriteTextureDescriptor(view_heaps, offset + 3u, csm_required ? owned_view.shadow_atlas.resource.Get() : nullptr,
             DXGI_FORMAT_R32_FLOAT);
@@ -5131,16 +5062,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         adaptive_inputs.completed = graph_completed;
         adaptive_inputs.force_full_rate = !previous_view_valid || new_session;
         adaptive_inputs.owners.push_back(impl_->resident_generation_lease);
-        // Set the completion guard before any graph registration can mutate the
-        // service. Policies are copied to this completed frame bank immediately.
-        pending_effects.adaptive = true;
-        const auto registered_adaptive = restored_graph
-            ? owned_view.adaptive_shading.BindRetained(impl_->graph, adaptive_inputs,
-                pending_graph_layout.adaptive, adaptive_outputs)
-            : owned_view.adaptive_shading.Register(impl_->graph, adaptive_inputs, adaptive_outputs,
-                &pending_graph_layout.adaptive);
+        const auto registered_adaptive = arm_then_register(pending_effects.adaptive, [&] {
+            return restored_graph
+                ? owned_view.adaptive_shading.BindRetained(impl_->graph, adaptive_inputs,
+                    pending_graph_layout.adaptive, adaptive_outputs)
+                : owned_view.adaptive_shading.Register(impl_->graph, adaptive_inputs, adaptive_outputs,
+                    &pending_graph_layout.adaptive);
+        });
         if (!registered_adaptive) return registered_adaptive;
-        // A deferred CSM must have its actual density producer.
         if (!restored_graph && overlap_ao_csm && csm_required)
         {
             if (!adaptive_outputs.compute_ready || !adaptive_outputs.density.version.resource)
@@ -5148,7 +5077,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                     "AO/CSM overlap requires the current adaptive density producer.");
             impl_->graph.AddOrderingDependency(280, 2);
         }
-        // Classify shared guides before independent AO/virtual-shadow readers.
         if (!restored_graph && impl_->enhanced &&
             adaptive_outputs.density.version.resource && virtual_shadow_outputs.resources[0])
             impl_->graph.AddOrderingDependency(280, 149);
@@ -5269,7 +5197,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     D3D12_CPU_DESCRIPTOR_HANDLE opaque_hdr_srv = diffusion_outputs.corrected_srv;
     ScreenReflectionsConstants reflection_constants;
     reflection_constants.inverse_view_projection = camera_relative_inverse_view_projection;
-    // Camera-relative reconstruction requires a translation-free view matrix.
     reflection_constants.world_to_view = ambient_constants.world_to_view;
     reflection_constants.projection = ambient_constants.projection;
     reflection_constants.previous_depth_parameters = ambient_constants.previous_depth_parameters;
@@ -5361,7 +5288,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 inputs.compact_shadow.atlas_scale_offset[cascade] = constants->shadow_atlas_scale_offset[cascade];
             }
         }
-        // Graphics and compute share the volume prefix in this waited frame slot.
         auto volume_base = frame_descriptor_base;
         volume_base.ptr += SIZE_T(kVolumetricDescriptorOffset) * impl_->srv_stride;
         for (const auto &copy : kVolumetricFrameInputCopies)
@@ -5371,7 +5297,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             impl_->device->CopyDescriptorsSimple(copy.count, volume_target, source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         }
         auto table = texture_table; table.ptr += UINT64(kVolumetricDescriptorOffset) * impl_->srv_stride;
-        inputs.bind_shaders = [heap = impl_->srv_heap, table](ID3D12GraphicsCommandList *list) -> Result {
+        inputs.bind_shaders = [heap = impl_->srv_gpu_heap, table](ID3D12GraphicsCommandList *list) -> Result {
             ID3D12DescriptorHeap *heaps[]{heap.Get()};
             list->SetDescriptorHeaps(1, heaps);
             list->SetComputeRootDescriptorTable(0, table);
@@ -5387,8 +5313,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         hdr_version = volumetric_outputs.resolved.version; opaque_hdr_resource = volumetric_outputs.resolved.resource;
         opaque_hdr_srv = volumetric_outputs.resolved.srv;
     }
-    // All later raster consumers use t6/space0 from the same immutable post
-    // table as the main texture table; patch both aliases before recording.
     if (opaque_hdr_srv.ptr)
     {
         for (const auto offset : {0u, kToneMapInputDescriptorOffset, kFxaaInputDescriptorOffset})
@@ -5454,7 +5378,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         hero_inputs.has_slimes = has_slime_contributors;
         hero_inputs.frame_slot = frame_slot;
         hero_inputs.completed = graph_completed;
-        hero_inputs.shader_heap = impl_->srv_heap.Get();
+        hero_inputs.shader_heap = impl_->srv_gpu_heap.Get();
         hero_inputs.table_gpu = texture_table;
         hero_inputs.table_gpu.ptr += static_cast<UINT64>(kLayeredTranslucencyDescriptorOffset) * impl_->srv_stride;
         hero_inputs.descriptor_stride = impl_->srv_stride;
@@ -5613,8 +5537,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     {
         ReadLighting(*transparent_pass, lighting_reads);
         ReadVolumetrics(*transparent_pass, volumetric_outputs, volumetric_raw_hdr);
-        // Retained GPU particles can sample the gradient even without new spawns.
-        // Root 13 has ALL visibility, so declare every shader stage's read access.
         transparent_pass->Read(vfx_gradient_version, Access::AllShaderRead);
         transparent_pass->Read(geometry_records_version, Access::ShaderRead);
         transparent_pass->Read(material_parameter_version, Access::ShaderRead);
@@ -5672,8 +5594,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             12,
             impl_->particle_alive[particle_output_index].resource->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        // Reuse the existing root-constant + draw signature for all exact-size bins.
-        // Bin 0 holds every quad renderer; bins 1.. are renderer-3 meshes with their own PS.
         list->ExecuteIndirect(impl_->ribbon_draw_signature.Get(), 1,
             impl_->indirect_arguments.resource.Get(), 0, nullptr, 0);
         list->SetPipelineState(impl_->particle_mesh_pipeline.Get());
@@ -5721,7 +5641,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             list->DrawInstanced(6, flash_count - flash_add_count, 0, 0);
         }
         DrawRibbons(list, ribbon_draws, true);
-        // Family bodies and gel projectiles use the weighted OIT mesh pipeline.
         list->SetPipelineState(impl_->slime_pipeline.Get());
         list->SetGraphicsRoot32BitConstant(
             6, kDefaultSceneDrawMaterial | 1u, 1);
@@ -6061,7 +5980,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     auto reconstructed_hdr_resource = use_native_reconstruction ? reconstruction_outputs.pre_exposed_resource
         : owned_view.targets.temporal_history[temporal_write_index].resource.Get();
-    // Each HDR post stage copies these guides and sets its own HDR input.
     const HdrPostInputs hdr_post_guides{
         .depth = {depth_version, owned_view.targets.depth.resource.Get()},
         .motion = {gbuffer_motion_version, owned_view.targets.gbuffer_motion.resource.Get()},
@@ -6190,11 +6108,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 return Result::Success();
             };
 #endif
+        if (!presentation_inputs_reusable)
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+                "Presentation inputs were not released by the SDK before guide registration.");
         PresentationGuidesOutputs output;
         const auto registered_presentation = restored_graph
-            ? impl_->presentation_guides.BindRetained(impl_->graph, input, output,
+            ? impl_->presentation_guides.BindRetained(impl_->graph, *presentation_inputs_reusable, input, output,
                 pending_graph_layout.presentation_guides)
-            : impl_->presentation_guides.Register(impl_->graph, input, output,
+            : impl_->presentation_guides.Register(impl_->graph, *presentation_inputs_reusable, input, output,
                 900, 901, 902, &pending_graph_layout.presentation_guides);
         if (!registered_presentation) return registered_presentation;
         pending_effects.presentation = true;
@@ -6217,7 +6138,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         SdkPresentationFrame packet;
         packet.identity = owned_view.sdk_frame_identity; packet.camera = owned_view.sdk_camera;
         packet.minimum_luminance = owned_view.display_state.min_luminance_nits;
-        if (reconstruction_outputs.owner) packet.owners.push_back(reconstruction_outputs.owner);
+        if (reconstruction_outputs.owner) packet.backing_allocation_owners.push_back(reconstruction_outputs.owner);
         const PresentationGuideResource presented_buffer{
             back_buffer_version, frame_output.Get()};
         const auto tagged = restored_graph
@@ -6291,7 +6212,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         impl_->graph.SetFinalAccess(raw_composite_version, Access::ShaderRead);
     impl_->graph.SetFinalAccess(display_linear_version, Access::ShaderRead);
     impl_->graph.SetFinalAccess(exposure_read_version, Access::AllShaderRead);
-    // Bloom intermediates have no retained export; their final consumers own their lifetime.
     if (upload_environment_geometry)
         for (const auto &upload : environment_geometry_uploads)
             impl_->graph.SetFinalAccess(upload.version, Access::Common);
@@ -6381,9 +6301,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     }
     if (impl_->config.bloom)
     {
-        // WaitForFrame completed this slot's prior GPU work before releasing claims;
-        // the resolved pool resources and these descriptors stay alive through
-        // the current submission and are rewritten only when this slot returns.
         auto bloom_cpu = FrameCpuDescriptor(view_heaps, kBloomTextureDescriptorOffset);
         const std::array bloom_handles{bloom_half, bloom_quarter, bloom_half_combined};
         const std::array bloom_rtvs{bloom_half_rtv, bloom_quarter_rtv,
@@ -6476,8 +6393,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #endif
     if (!graph_result)
     {
-        // Partial submission cannot publish CPU history or permit storage reuse.
-        // Retain every resource until Drain establishes completion for teardown.
         frame.completion.Merge(submitted_completion);
         for (const auto &[resource, handle] : imports.imported)
             resource->graph_completion.Merge(submitted_completion);
@@ -6504,8 +6419,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         resource->graph_queue = impl_->graph.FinalQueue(handle);
         resource->graph_completion.Merge(impl_->graph.ResourceCompletion(handle));
     }
-    // Execute accepted the shared particle mutation. Publish its ping-pong
-    // owner before any fallible post-submit service can return an error.
     impl_->particles_initialized = true;
     impl_->particle_input_is_a = !impl_->particle_input_is_a;
     if (world_step_requested) impl_->last_particle_tick = stateful_target;
@@ -6516,7 +6429,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         impl_->contact_position = {position.x, position.z};
     }
     else if (grass_contact.contact_restart) impl_->contact_time.reset();
-    // Accepted GPU payloads and their CPU revision must survive later service/Present errors together.
     impl_->dynamic_scene_slots.Commit();
     dynamic_scene.graph_access = impl_->graph.FinalAccess(dynamic_instances_buffer);
     dynamic_scene.graph_queue = impl_->graph.FinalQueue(dynamic_instances_buffer);
@@ -6576,8 +6488,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             impl_->graph.ResourceCompletion(skin_bounds_buffer));
         current_skin_deformation->skin_cache_valid = true;
         current_skin_deformation->skin_cache_use_completion.Merge(frame.skin_cache_use_completion);
-        // Capacity was reserved before Execute; publication and lease linking are
-        // non-allocating once the GPU work has been accepted.
         impl_->canonical_skin_frames.push_back(current_skin_deformation);
         impl_->canonical_skin_current = current_skin_deformation;
     }
@@ -6606,7 +6516,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 #else
     const auto submit_qpc = impl_->auto_fg_cadence_tracking ? RendererDiagnosticsCounter() : 0;
 #endif
-    // A submitted package identity is consumed even if a post-submit service fails. Only rendered submissions advance it.
     impl_->render_package_id = impl_->active_render_package_id;
     frame.submitted_frame_id = ++impl_->rendered_submission_count;
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -6764,7 +6673,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (auto committed = impl_->CommitHlodFrameGraph(frame_slot, hlod_graph, submitted_completion); !committed) return committed;
     pending_hlod.completed = true;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    // DRS also consumes this interval when source-ready cadence is unavailable.
     frame.cpu_recording_ms = std::chrono::duration<float, std::milli>(
         std::chrono::steady_clock::now() - cpu_recording_start).count();
     frame.cpu_recording_ms_valid = std::isfinite(frame.cpu_recording_ms) && frame.cpu_recording_ms > 0;
@@ -6801,7 +6709,7 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     frame.timestamps_recorded = collect_gpu_timing;
     impl_->render_session_id = snapshot.header.session_id;
     owned_view.last_presented_index = output_index;
-    owned_view.transient_textures_common = false;
+    owned_view.transient_textures_start_common = false;
     owned_view.material_sidecars_initialized = true;
     owned_view.view_targets_initialized = true;
     owned_view.exposure_initialized = true;
@@ -6834,7 +6742,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 impl_->graph.ResourceCompletion(static_instances_buffer);
         }
     }
-    // All graph batches and service receipts are accepted; Present does not own history.
     owned_view.previous_submission_valid = true;
     owned_view.previous_skin_deformation = current_skin_deformation;
     std::copy_n(constants->grass_benders, 32, owned_view.previous_grass_benders.begin());
@@ -6958,9 +6865,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
     if (auto collected = impl_->CountValidationErrors(); !collected) return collected;
 #endif
     cpu_timings.diagnostics_us = stage_clock.Stage();
-    // Current CPU records and graph callbacks can borrow saved logical-token
-    // arrays during graph recording and synchronous completion. Publish or
-    // evict a cold layout only after successful submission and presentation.
     if (!restored_graph && pending_graph_layout.handle)
     {
         auto layout_slot = std::ranges::find_if(impl_->graph_layouts, [&](const auto &layout) {
@@ -6997,4 +6901,4 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
 }
 
 
-} // namespace hs
+}

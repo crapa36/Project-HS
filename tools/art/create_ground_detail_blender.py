@@ -97,7 +97,6 @@ def atlas():
     rng = np.random.default_rng(813762)
     base = np.zeros((SIZE, SIZE, 4), np.uint8); base[..., 3] = 255
     surf = base.copy(); normal = base.copy()
-    # Authored project bark is reused only inside two new atlas cells.
     bark = read_png_rgb(TEX / "mesh_bark_basecolor.png")
     sampled_bark = bark[np.linspace(0, bark.shape[0]-1, n).astype(int)[:, None],
                         np.linspace(0, bark.shape[1]-1, n).astype(int)[None, :]]
@@ -170,7 +169,6 @@ def atlas():
                 patch = np.clip((np.sin(xx*31+np.cos(yy*25))*np.cos(yy*32)-.05)*2,0,1)
                 rgb = rgb*(1-patch[...,None]*.55) + patch[...,None]*[.21,.25,.10]
         elif name=="fence_wood":
-            # Blender-baked, aligned scan maps replace the periodic grain pattern.
             wood = SOURCE / "Wood"
             rgb = read_png_rgb(wood / "basecolor.png")
             rough = read_png_rgb(wood / "roughness.png")[...,0]
@@ -285,7 +283,6 @@ class Builder:
         for (a,b) in edges:
             pts=[grids[0][a[0]][a[1]],grids[0][b[0]][b[1]],grids[1][b[0]][b[1]],grids[1][a[0]][a[1]]]
             uvs=[(a[1]/(cols-1),a[0]/(rows-1)),(b[1]/(cols-1),b[0]/(rows-1)),(b[1]/(cols-1),b[0]/(rows-1)),(a[1]/(cols-1),a[0]/(rows-1))]
-            # Give side faces finite UV area as well as physical thickness.
             uvs[2]=(uvs[2][0]+.0005,uvs[2][1]+.0005);uvs[3]=(uvs[3][0]+.0005,uvs[3][1]+.0005)
             self.face(pts,uvs,tile)
     def heart(self, base, direction, length, width, segments, phase, tile="clover", pitch=0):
@@ -304,7 +301,6 @@ class Builder:
         for j in range(segments):
             k=(j+1)%segments
             uv=[(.5,.46),(.5+outline[j][0]*.5,outline[j][1]),(.5+outline[k][0]*.5,outline[k][1])]
-            # The heart parametrization runs clockwise.
             self.face([centers[0],rings[0][k],rings[0][j]], [uv[0],uv[2],uv[1]],tile)
             self.face([centers[1],rings[1][j],rings[1][k]],uv,tile)
             self.face([rings[0][j],rings[0][k],rings[1][k],rings[1][j]],
@@ -313,7 +309,6 @@ class Builder:
         center=Vector(center)
         for j in range(rings):
             a0=j/rings*math.pi*.5;a1=(j+1)/rings*math.pi*.5
-            # Last ring ends below the exact pole; cap separately without collapsed quads.
             if j==rings-1:a1=math.pi*.5-.08
             for k in range(sides):
                 aa=k/sides*math.tau;bb=(k+1)/sides*math.tau
@@ -324,7 +319,6 @@ class Builder:
             self.face([center+Vector((radius*math.sin(.08)*math.cos(a),radius*math.sin(.08)*math.sin(a),height*math.cos(.08))),
                        center+Vector((radius*math.sin(.08)*math.cos(b),radius*math.sin(.08)*math.sin(b),height*math.cos(.08))),
                        center+Vector((0,0,height))],[(.1,.1),(.9,.1),(.5,.9)],tile)
-        # Hidden underside is still opaque and has a valid downward silhouette.
         for k in range(sides):
             a=k/sides*math.tau;b=(k+1)/sides*math.tau
             self.face([center,center+Vector((radius*math.cos(b),radius*math.sin(b),0)),
@@ -390,10 +384,8 @@ def flowers(name, lod):
                 bottom=j==2
                 b.sheet(head+f*.003,r,f,tilt,.050 if bottom else .040,.037 if bottom else .030,
                         "violet_lower" if bottom else "violet_upper",rows=rows,curl=(-.009 if bottom else .004),cup=.0035,phase=j)
-            # Violet rear spur and small yellow throat are geometry, not a painted sphere.
             b.tube([head,head-ry*.014+Vector((0,0,-.005)),head-ry*.022+Vector((0,0,-.008))],[.0035,.0025,.0009],"violet_upper",sides=sides)
             b.sheet(head+Vector((0,0,.001)),rx,ry,tilt,.011,.009,"pollen",rows=3,curl=.001)
-        # Green sepal geometry peeks below the flower head.
         if lod<2:
             for j in range(5):
                 a=j/5*math.tau;f=rx*math.cos(a)+ry*math.sin(a);r=tilt.cross(f)
@@ -431,7 +423,6 @@ def leaves(lod):
                 cup=rng.uniform(.002,.006),thickness=.0008,serration=.20 if i%3==0 else .09,phase=i*.7,dead=True)
         if lod==0:
             b.tube([(x,y,.002),(x-f.x*.022,y-f.y*.022,.002)], [.0008,.0004],"twig_bark",sides=4)
-    # Keep the dried patch within two centimetres of the soil without floating tips.
     minz=min(p[2] for p in b.vertices);maxz=max(p[2] for p in b.vertices)
     b.vertices=[(p[0],p[1],(p[2]-minz)/max(maxz-minz,1e-6)*.020) for p in b.vertices]
     return b
@@ -455,7 +446,6 @@ def twigs(lod):
             tip=start+d*rng.uniform(.035,.08)+r*side*rng.uniform(.065,.13)+Vector((0,0,rng.uniform(.005,.018)))
             b.tube([start,(start+tip)*.5+Vector((0,0,.006)),tip],[radius*.52,radius*.32,.0018],"twig_bark",sides=(7,5,4)[lod])
             if lod==0 and k==1:
-                # Small unequal fork fibres break the manufactured pointed-end silhouette.
                 split=start*.15+tip*.85
                 b.tube([split,tip+r*side*.014+Vector((0,0,.004))],[.0017,.0006],"twig_bark",sides=4)
     return b
@@ -474,7 +464,6 @@ def board(b, origin, axis, width, depth, length, lod, seed, *, carved_grain=True
         t=j/(segments-1);ring=[]
         for k,(a,c) in enumerate(cross):
             endwarp=(rng.uniform(-.012,.012) if j in (0,segments-1) and lod<2 else 0)
-            # Uneven endpoints and a central split remain part of the closed board silhouette.
             edge=a
             if lod<2 and j in (1,segments-2) and k in (2,3) and seed%2:edge*=.65
             p=origin+axis*(length*t+endwarp)+side*(width*.5*edge*(.97+.035*math.sin(t*5+seed+k*.3)))+other*(depth*.5*c)
@@ -700,7 +689,6 @@ def finish():
         records,stats=runtime_records()
         (OUT/"runtime_records.json").write_text(json.dumps({"meshes":records},separators=(",",":")),encoding="utf-8")
         exports()
-        # Packed engineering source keeps all map inputs portable; FBX uses relative external PNGs.
         for im in bpy.data.images:
             if im.source=="FILE" and "ground_detail" in im.name:im.pack()
         camera(scene,(3,-4.5,4),(0,0,.13),3.5)

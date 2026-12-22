@@ -192,9 +192,6 @@ bool IntersectsSkinCullViews(const SkinCullInputs &inputs, const SkinCullViews &
             std::abs(x) > depth * basis.tangent_x + safe_radius * basis.side_x ||
             std::abs(y) > depth * basis.tangent_y + safe_radius * basis.side_y;
         if (!camera_outside) return true;
-        // Without virtual shadows this view still records three CSM cuts.
-        // Their largest snapped square can admit offscreen casters; ignore
-        // the light-space depth limit here to keep this test conservative.
         if (!cull.sun_valid) return true;
         const SkinCullVec shadow_delta{point[0] - basis.target[0], point[1] - basis.target[1],
             point[2] - basis.target[2]};
@@ -220,7 +217,7 @@ constexpr std::size_t AlignUpload(std::size_t offset)
 {
     return (offset + 255u) & ~std::size_t{255u};
 }
-} // namespace
+}
 
 float PackSurfaceSlope(Float2 slope) noexcept
 {
@@ -240,7 +237,6 @@ GrassContactFrame WriteGrassContactConstants(const GrassContactInputs &inputs, F
     for (std::size_t index = 0; index < actor_count; ++index)
     {
         const auto &actor = *grass_benders.instances[index];
-        // Grass around a monster lies down a little beyond its body, so it never grows through the rim.
         const auto radius = (index == 0u ? 0.5f : 0.65f) * std::max(std::abs(actor.scale.x), std::abs(actor.scale.z));
         const float torso_factor = index == 0u ? 0.95f
             : (actor.mesh <= RenderMesh::MonsterSuicide ? 0.45f : 0.85f);
@@ -282,7 +278,6 @@ GrassContactFrame WriteGrassContactConstants(const GrassContactInputs &inputs, F
         {
             travel = {player.position.x - inputs.contact_position.x, player.position.z - inputs.contact_position.y};
             const float distance = std::hypot(travel.x, travel.y);
-            // Grass follows a walking body fully, a shifting one only a little.
             const float follow = distance > 1e-5f ? std::min(1.0f, distance / step / 1.5f) / distance : 0.0f;
             travel = {travel.x * follow, travel.y * follow};
         }
@@ -330,7 +325,6 @@ void CollectMonsterProjections(const MonsterProjectionInputs &inputs, std::vecto
         const auto frame_index = std::min(static_cast<std::uint32_t>(std::floor(frame_position)), meta.y - 1u);
         const auto &extent = asset.interval_maximum_extent;
         const bool bounds_qualified = asset.IntervalBound(0, clip, frame_index) != nullptr;
-        // All certified clip rows enclose the current and last submitted poses.
         const double world_scale = std::max({std::abs(double(source.scale.x)),
             std::abs(double(source.scale.y)), std::abs(double(source.scale.z))});
         const double radius = std::hypot(extent[0] * std::abs(double(source.scale.x)),
@@ -667,7 +661,7 @@ Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws
         draws.refs.insert(draws.refs.end(), bucket.begin(), bucket.end());
         for (std::size_t lod = 0; lod < 3; ++lod)
             draws.ranges[asset + lod] = {begin, bucket.size()};
-        draws.geometry_demand_cells[asset / 3] = BuildGeometryDemandCells(demand_points[asset / 3]);
+        draws.geometry_demand_cells[EnvironmentBucketOrdinal(asset)] = BuildGeometryDemandCells(demand_points[EnvironmentBucketOrdinal(asset)]);
     }
     draws.ground_range = {draws.refs.size(), static_ground_bucket.size()};
     draws.refs.insert(draws.refs.end(), static_ground_bucket.begin(), static_ground_bucket.end());
@@ -779,7 +773,6 @@ Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layou
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Archer palette upload range overflow.");
     layout.view_skin_data_offset = AlignUpload(layout.archer_palette_data_offset + archer_palette_bytes);
-    // Slot reconciliation can append at most one slot per instance.
     layout.view_skin_slot_capacity = std::max<std::size_t>(1, inputs.dynamic_slot_count + inputs.instance_count);
     if (layout.view_skin_slot_capacity > UINT32_MAX / sizeof(GpuSceneSkinEntry) ||
         layout.view_skin_data_offset > kSizeMax - layout.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry))
@@ -789,4 +782,4 @@ Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layou
         layout.view_skin_data_offset + layout.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry);
     return Result::Success();
 }
-} // namespace hs
+}

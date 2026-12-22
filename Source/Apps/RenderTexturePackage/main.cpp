@@ -148,7 +148,7 @@ void Produce(const fs::path &build_root, const TextureSpec &texture)
     ap::RemoveStage(stage);
     std::cout << spec.action_id << " published\n";
 }
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

@@ -6,10 +6,6 @@
 
 namespace hs
 {
-// Only native latency uses this handoff. The render SDK owner sleeps first;
-// the window owner then pumps actual input, and simulation advances its normal
-// 60 Hz clock before acknowledging the same token. No renderer SDK is called
-// from the window or simulation thread.
 class NativeInputFrame
 {
     std::mutex mutex_;
@@ -22,7 +18,6 @@ class NativeInputFrame
     void *wake_context_{};
     void WakeMain() noexcept { if (wake_main_) wake_main_(wake_context_); }
   public:
-    // Bound before any endpoint starts, and retained through stop/join.
     void BindMainWake(void (*notify)(void *) noexcept, void *context) noexcept
     { wake_main_ = notify; wake_context_ = context; }
     bool MainWorkPending()
@@ -43,7 +38,6 @@ class NativeInputFrame
         if (changed || (enabled && !input_parked_)) WakeMain();
         if (enabled)
             changed_.wait(lock, [&] { return cancelled_ || (input_parked_ && simulation_parked_); });
-        // Parked flags describe the worker state until each worker actually resumes.
     }
     void Cancel()
     {
@@ -134,4 +128,4 @@ class NativeInputFrame
         return !cancelled_ && enabled_ && simulation_completed_ == token;
     }
 };
-} // namespace hs
+}

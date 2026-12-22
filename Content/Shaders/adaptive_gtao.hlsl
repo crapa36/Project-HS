@@ -11,7 +11,6 @@ void AdGtaoLoadTile(uint2 pixel,uint2 local)
     const uint index=AdGtaoIndex(local);
     AdGtaoGuides[index]=g;
     AdGtaoDensities[index]=g.valid?AdGtaoDensity.Load(int3(uint2(g.pixel)/8u,0)):0u;
-    // Every lane participates, including the partial tile outside the active extent.
     GroupMemoryBarrierWithGroupSync();
 }
 uint AdGtaoStride(uint2 pixel,uint2 local)
@@ -34,7 +33,6 @@ uint AdGtaoStride(uint2 pixel,uint2 local)
 [numthreads(8,8,1)]
 void AdaptiveGtaoCS(uint3 group:SV_GroupID,uint groupIndex:SV_GroupIndex)
 {
-    // Keep mandatory anchors together without changing any pixel or shared-tile address.
     const uint2 pixelInGroup=uint2(groupIndex&3u,(groupIndex>>2u)&3u)*2u+
         uint2((groupIndex>>4u)&1u,(groupIndex>>5u)&1u);
     const uint3 local=uint3(pixelInGroup,0u);

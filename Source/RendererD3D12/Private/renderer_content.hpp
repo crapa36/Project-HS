@@ -205,8 +205,6 @@ inline bool RendererIsAdmittedRuntimeProduct(const RendererConfig &config, std::
     if (!asset.value || RendererIsSourceRevision(config, id)) return false;
     if (config.packed_content) return FindRendererBulk(config, id) != nullptr;
     if (config.development_catalog) return config.development_catalog->HasRuntimeProduct(asset);
-    // Without an admitted runtime or provenance table, preserve the legacy leased
-    // Generation behavior: ResolveProduct and its digest map authenticate the edge.
     return config.product_paths.contains(std::string(id));
 }
 
@@ -268,4 +266,4 @@ inline Result ResolveRendererGeometrySource(const RendererConfig &config, std::s
         RendererProductDigest(config, id));
 }
 
-} // namespace hs
+}

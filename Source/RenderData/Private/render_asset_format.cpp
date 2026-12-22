@@ -31,7 +31,6 @@ constexpr std::size_t kHeaderSize = 96;
 constexpr std::size_t kDirectoryStride = 80;
 constexpr std::uint64_t kMaxPackageBytes = 64ull * 1024 * 1024;
 constexpr std::uint64_t kMaxChunkBytes = 32ull * 1024 * 1024;
-// Four 4K BC7 slices with a full chain fit in the texture payload plus metadata.
 constexpr std::uint64_t kMaxTexturePackageBytes = kMaxTextureSubresourceBytes + 1024 * 1024;
 constexpr auto kTextureChunk = static_cast<std::uint32_t>(ChunkType::TextureSubresources);
 
@@ -95,7 +94,6 @@ void ValidateVertex(const ExpandedVertex &vertex, std::uint16_t wire_version = k
             "legacy expanded vertex contains an optical component ID");
 }
 
-// Callers establish that the complete fixed-size record fits before copying fields.
 template <typename Vertex, typename Byte>
 void TransferVertexFields(Vertex &vertex, Byte *record)
 {
@@ -301,7 +299,7 @@ void ValidateKnown(std::uint32_t type, std::uint16_t version,
                 size == CheckedMul(count, stride), "invalid geometry component chunk");
     }
 }
-} // namespace
+}
 
 void ValidateExpandedVertices(std::span<const ExpandedVertex> vertices)
 {
@@ -414,7 +412,7 @@ std::vector<std::byte> BuildPackageImpl(AssetId asset_id,
         Put(bytes, entry + 6, chunk.required ? 1 : 0, 2);
         Put(bytes, entry + 8, cursor, 8);
         Put(bytes, entry + 16, chunk_size, 8);
-        Put(bytes, entry + 24, chunk_size, 8); // v1 is uncompressed.
+        Put(bytes, entry + 24, chunk_size, 8);
         Put(bytes, entry + 32, chunk.count, 8);
         Put(bytes, entry + 40, chunk.stride, 4);
         auto payload=std::span<std::byte>(bytes).subspan(cursor,static_cast<std::size_t>(chunk_size));
@@ -440,7 +438,7 @@ std::vector<std::byte> BuildPackageImpl(AssetId asset_id,
     std::copy(digest.begin(), digest.end(), bytes.begin() + 24);
     return bytes;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildPackage(AssetId asset_id,
     std::span<const std::string> dependencies,std::span<const ChunkSource> chunks)
@@ -621,4 +619,4 @@ PackageView ReadPackage(std::span<const std::byte> bytes, AssetId expected_asset
     Require(bytes.size() <= kMaxPackageBytes || saw_known[kTextureChunk], "package exceeds size limit");
     return view;
 }
-} // namespace hs::render_data
+}

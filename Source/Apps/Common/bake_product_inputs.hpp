@@ -39,7 +39,6 @@ public:
             asset_pipeline::Sha256File(path) != digest ||
             generation_.product_dependencies.at(id) != metadata.value("dependencies", std::vector<std::string>{}))
             throw std::runtime_error("Selected bake input differs from its Action product: " + id);
-        // The selection command tracks producer receipts. Schedule this bake from its selected manifest.
         return {id, digest, size, manifest_};
     }
 
@@ -51,7 +50,6 @@ private:
     std::map<std::string, asset_pipeline::ActionResultSnapshot> receipts_;
 };
 
-// Covers the instance fields the GPU bakes read, as built by the running executable.
 inline std::string BakeInstanceDigest(std::span<const RenderInstance> instances)
 {
     std::vector<std::byte> bytes;
@@ -70,7 +68,6 @@ inline std::string BakeInstanceDigest(std::span<const RenderInstance> instances)
     return asset_pipeline::Sha256Bytes(bytes);
 }
 
-// The capture programs replace the runtime raster shaders of authored materials.
 inline bool IsRuntimeSurfaceShaderDependency(std::string_view parent, std::string_view dependency)
 {
     if (!dependency.starts_with("render/shader/")) return false;

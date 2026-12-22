@@ -1,7 +1,6 @@
 #ifndef HS_VOLUMETRIC_SAMPLING_HLSLI
 #define HS_VOLUMETRIC_SAMPLING_HLSLI
 
-// Camera matrices use camera-relative row vectors.
 #include "volumetrics_abi.hlsli"
 
 struct HsVolumetricTransport { float3 radiance; float transmittance; };
@@ -13,8 +12,6 @@ float VmBoundaryDepth(float boundary)
 {
     return VmOriginNear.w*exp2(VmDepthRange.y*boundary/float(VmCounts.y));
 }
-// A camera-relative position is affine in view depth for a fixed UV: unproject
-// once per UV, then evaluate any depth as a + per_depth*(depth-za).
 struct VmRay { float3 a; float3 per_depth; float za; };
 VmRay VmPrepareRay(float2 uv)
 {
@@ -37,8 +34,6 @@ float VmSegmentMeters(VmRayMetric metric,float near_depth,float far_depth)
 {
     return abs(far_depth-near_depth)*metric.meters_per_view_depth;
 }
-// Stable Beer-Lambert integral, including the zero-extinction limit. A short
-// series avoids cancellation of 1-exp(-tau) for optically thin intervals.
 float VmOneMinusExp(float tau)
 {
     return tau<0.001 ? tau*(1.0-tau*(0.5-tau/6.0)) : 1.0-exp(-tau);
@@ -48,7 +43,6 @@ HsVolumetricTransport VmIntegrateCoefficient(float4 source,float meters)
     HsVolumetricTransport result;
     const float tau=max(source.w,0.0)*meters;
     result.transmittance=exp(-tau);
-    // tau>=0.001 here, so 1-exp(-tau) is the transmittance complement.
     const float integral=tau<0.001 ? meters*(1.0-tau*(0.5-tau/6.0)) : (1.0-result.transmittance)/source.w;
     result.radiance=max(source.xyz,0.0)*integral; return result;
 }
@@ -93,19 +87,15 @@ HsVolumetricTransport VmColumnTransport(int2 column,float depth,VmColumnBasis ba
     result.transmittance=cumulative.a;
     if(lower<VmCounts.y && coordinate>float(lower))
     {
-        // Integrate the actual partial physical interval; interpolating L/T
-        // linearly in logarithmic texture Z produces incorrect optical depths.
         const float4 source=VmFilteredScattering.Load(int4(column,lower,0));
         result=VmCompose(result,VmIntegrateCoefficient(source,
             VmSegmentMeters(VmColumnMetric(basis,column),VmBoundaryDepth(float(lower)),min(depth,VmDepthRange.x))));
     }
     return result;
 }
-// Henyey-Greenstein and Rayleigh phases shared by froxel lighting and aerial perspective.
 float VmPhaseFunction(float cosine,float g)
 {
     const float denominator=max(1.0+g*g-2.0*g*clamp(cosine,-1.0,1.0),1e-4);
-    // One rsqrt of denominator^3 instead of sqrt and divide; denominator lies in [1e-4,4].
     return (1.0-g*g)*0.07957747154594767*rsqrt(denominator*denominator*denominator);
 }
 float VmRayleighPhase(float cosine) { return 0.0596831*(1.0+cosine*cosine); }
@@ -148,8 +138,6 @@ HsVolumetricTransport HsEvaluateAerialPerspective(float2 uv,float depth)
     if(!VmAerialActive(depth)) return HsVolumetricIdentity();
     return VmAerialAlongRay(VmPrepareRay(uv),depth);
 }
-// Depth-aware four-column reconstruction. Depth is positive camera view-Z in
-// meters. The caller supplies the actual fragment depth, including OIT layers.
 HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
 {
     HsVolumetricTransport result=HsVolumetricIdentity();
@@ -167,8 +155,6 @@ HsVolumetricTransport HsSampleVolumetricTransport(float2 uv,float depth)
         const int2 column=clamp(base+int2(x,y),int2(0,0),extent-1);
         const float2 component=float2(x!=0?fraction.x:1.0-fraction.x,y!=0?fraction.y:1.0-fraction.y);
         const float opaque_depth=VmColumnDepth.Load(int3(column,0));
-        // Only an opaque boundary in front of this fragment is incompatible.
-        // Clear farther columns remain usable for transparent fragments.
         const float gap=max(depth-opaque_depth,0.0)/max(depth,VmOriginNear.w);
         const float weight=component.x*component.y*exp(-gap/max(VmFilterParameters.y,1e-6));
         const HsVolumetricTransport value=VmColumnTransport(column,depth,basis);
@@ -235,8 +221,6 @@ HsVolumetricTransport HsSampleVolumetricInterval(float2 uv,float near_depth,floa
     }
     if(sum_weight>0.0) { result.radiance/=sum_weight; result.transmittance/=sum_weight; }
     else result=VmColumnInterval(clamp(int2(round(coordinate)),int2(0,0),int2(VmFroxelSize.xy)-1),near_depth,far_depth,basis);
-    // Match HsSampleVolumetricTransport: the aerial term of this sub-interval is
-    // its camera-to-far transport divided by the camera-to-near prefix.
     const HsVolumetricTransport aerial_near=VmAerialAlongRay(basis.ray,near_depth);
     HsVolumetricTransport aerial=VmAerialAlongRay(basis.ray,far_depth);
     if(aerial_near.transmittance>=0.001)

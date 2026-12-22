@@ -36,7 +36,6 @@ Result D3D12Renderer::Impl::PrepareReadGeometry(const RendererConfig &input, std
         {
             const auto asset=MakeAssetId(id);
             const auto &bulk=input.development_catalog->Bulk(asset);
-            // Every caller passes the exact bytes just verified by this catalogue's source.Read.
             output.digest=bulk.range.expected_digest;
             output.descriptor=input.development_catalog->FindGeometry(asset);
             if(!output.descriptor || !output.descriptor->payload_ready)

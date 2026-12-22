@@ -49,13 +49,9 @@ PresentationColors PresentationPS(float4 position : SV_Position)
     PresentationColors result;
     result.hudless = float4(EncodeDisplay(scene), 1);
     result.ui = 0;
-    // Without UI coverage both decoded layers are exactly zero, so the
-    // composite equals the hudless encode; skip the second transfer function.
     result.composite = result.hudless;
     if (ui_linear.a > 0)
     {
-        // Encode the unassociated color, then premultiply. Applying a transfer
-        // function to already-premultiplied RGB would darken translucent edges.
         result.ui = float4(EncodeDisplay(ui_linear.rgb / ui_linear.a) * ui_linear.a, ui_linear.a);
         result.composite = float4(EncodeDisplay(scene * (1 - ui_linear.a) + ui_linear.rgb), 1);
     }

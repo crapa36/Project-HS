@@ -33,8 +33,6 @@ void GameSimulation::SimulationWorld::HandleMovementEcho(Tick release_ticks, std
 {
     const auto &relic = rules.relics.movement_echo;
     if (actors.player.movement_since_echo < relic.required_distance) return;
-    // CastAttack precedes Movement: tick-age is a completed movement sample
-    // for positive ages. Age zero uses the current pre-movement position.
     const auto history_tick = tick > relic.position_history_age_ticks
                                   ? tick - relic.position_history_age_ticks : 0;
     const auto echo_position = relic.position_history_age_ticks == 0
@@ -579,4 +577,4 @@ bool GameSimulation::SimulationWorld::DispatchPlayerDeathRules()
     return HasRelic(actors.player.relic_mask, RelicKind::OnceRevive) && HandleOnceRevive();
 }
 
-} // namespace hs
+}

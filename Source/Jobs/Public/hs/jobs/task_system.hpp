@@ -73,4 +73,4 @@ class TaskSystem
     friend class TaskGroup;
 };
 
-} // namespace hs
+}

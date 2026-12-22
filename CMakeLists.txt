@@ -2,7 +2,6 @@ cmake_minimum_required(VERSION 4.4)
 
 project(ProjectHS VERSION 0.2.0 LANGUAGES C CXX)
 
-# Single runtime pack location, shared by linker and installer (not a cache option).
 set(HS_SHIPPING_PACK_RELATIVE_PATH "Content/content.hsp")
 set(HS_SHIPPING_SOURCE_RELATIVE_PATH "Actions/shipping/content.generated.cpp")
 set(HS_RUNTIME_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -37,7 +36,6 @@ option(HS_BUILD_TESTS "Build Project HS tests" OFF)
 if(HS_BUILD_TESTS)
     cmake_file_api(QUERY API_VERSION 1 CODEMODEL 2.9)
 else()
-    # A verification configure can previously have registered tests in this same tree.
     file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/CTestTestfile.cmake")
 endif()
 option(HS_BUILD_RUNTIME "Build the D3D12 runtime and applications" ON)
@@ -83,8 +81,6 @@ FetchContent_Declare(
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(taskflow)
-# Reproducible correction of the pinned backend, including existing source overrides.
-# Hash verification rejects unsupported or locally modified Taskflow sources.
 include(cmake/patches/taskflow-async-admission.cmake)
 hs_patch_taskflow("${taskflow_SOURCE_DIR}")
 
@@ -101,7 +97,6 @@ endif()
 if(HS_BUILD_CONTENT_TOOLS OR (HS_BUILD_RUNTIME AND NOT HS_SINGLE_CONFIG_RELEASE))
     set(BUILD_TOOLS OFF CACHE BOOL "" FORCE)
     set(BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
-    # Only content cookers use the DX11 GPU BC compressor and its fxc shader batch.
     set(BUILD_DX11 ${HS_BUILD_CONTENT_TOOLS} CACHE BOOL "" FORCE)
     FetchContent_Declare(
         directxtex
@@ -118,7 +113,6 @@ endif()
 if(HS_BUILD_RUNTIME OR HS_BUILD_CONTENT_TOOLS)
     set(HS_FONT_DIRECTORY "${FETCHCONTENT_BASE_DIR}/notosanskr")
     if(HS_BUILD_RUNTIME AND NOT HS_SINGLE_CONFIG_RELEASE)
-        # The development runner can open loose content without a shipping image.
         set(HS_FONT_DIRECTORY "${HS_RUNTIME_DIRECTORY}/Fonts")
     endif()
     file(MAKE_DIRECTORY "${HS_FONT_DIRECTORY}")
@@ -187,7 +181,6 @@ if(HS_BUILD_RUNTIME)
     FetchContent_MakeAvailable(d3d12ma)
 endif()
 
-# External projects keep their own layout. Project outputs below share the preset tree.
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${HS_NATIVE_HOST_DIRECTORY}")
 set(CMAKE_PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/symbols")
@@ -265,7 +258,6 @@ target_include_directories(hs_presentation PUBLIC Source/Presentation/Public)
 target_link_libraries(hs_presentation PUBLIC hs_core hs_game_domain hs_environment_layout hs_render_data_values)
 hs_configure_target(hs_presentation)
 
-# Developer files decode here; shipping tables decode from bounded binary sections.
 add_library(hs_presentation_io STATIC EXCLUDE_FROM_ALL Source/Presentation/Private/presentation_catalog.cpp)
 target_include_directories(hs_presentation_io PUBLIC Source/Presentation/Public)
 target_link_libraries(hs_presentation_io PUBLIC hs_core hs_game_domain hs_render_data_values)
@@ -317,7 +309,6 @@ target_link_libraries(hs_asset_manifest PUBLIC hs_core hs_generation_lock PRIVAT
 hs_configure_target(hs_asset_manifest)
 endif()
 
-# Public value/contract headers are usable without the native Runtime backend.
 add_library(hs_runtime_contracts INTERFACE)
 target_include_directories(hs_runtime_contracts INTERFACE Source/Runtime/Public Source/RendererD3D12/Public)
 target_link_libraries(hs_runtime_contracts INTERFACE hs_core hs_game_domain hs_render_data_values)
@@ -511,8 +502,6 @@ target_compile_definitions(
 target_compile_definitions(hs_renderer_d3d12_common PRIVATE $<$<NOT:$<CONFIG:Release>>:USE_PIX_RETAIL=1>)
 hs_configure_target(hs_renderer_d3d12_common)
 
-# Development renderer adapters stay out of the offline baker composition.
-# The common native raster, residency, material and graph code is compiled once.
 set(hs_renderer_composition
     Source/RendererD3D12/Private/renderer.cpp
     Source/RendererD3D12/Private/renderer_local_probe.cpp
@@ -565,8 +554,6 @@ foreach(adapter IN ITEMS hs_renderer_d3d12 hs_probe_baker)
     hs_configure_target(${adapter})
 endforeach()
 if(MSVC)
-    # Keep /Od, assertions and checked iterators; inline small STL/math calls in
-    # the CPU frame path instead of stalling GPU submission behind Debug calls.
     set_property(SOURCE
         Source/RendererD3D12/Private/renderer_frame.cpp
         Source/RendererD3D12/Private/renderer_frame_graph.cpp
@@ -926,7 +913,6 @@ set(HS_SHARED_MATERIAL_MESH_NAMES
     shrub_low stump_roots crate_intact crate_broken barrel_intact barrel_broken cart_broken fence_broken fence_splitrail sack_tied fallen_log rock_mossy waypost
     wicker_basket haystack spent_fire trailing_vine log_fresh log_rotten pine_field birch_field
     meadow_ground meadow_water grass_4 grass_5 grass_6 grass_7)
-# One cook action per mesh source; it publishes every LOD of the mesh.
 set(HS_ENVIRONMENT_MESH_NAMES ${HS_AUTHORED_MATERIAL_NAMES} ${HS_SHARED_MATERIAL_MESH_NAMES})
 list(REMOVE_ITEM HS_ENVIRONMENT_MESH_NAMES terrain ground_detail)
 set(HS_ENVIRONMENT_MESH_RESULTS)
@@ -937,14 +923,13 @@ foreach(name IN LISTS HS_ENVIRONMENT_MESH_NAMES)
         RESULT "${mesh_action}/result.json"
         DEPFILE "${mesh_action}/result.d"
         STATIC_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Models/Environment/Meshes/${name}.hsmesh"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_plant_abi.hlsli"
         ARGS --mesh ${name} --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
             --build-root "${CMAKE_CURRENT_BINARY_DIR}")
     set(HS_ENVIRONMENT_MESH_RESULTS_${name} "${mesh_action}/result.json")
     list(APPEND HS_ENVIRONMENT_MESH_RESULTS "${mesh_action}/result.json")
 endforeach()
 add_custom_target(hs_environment_meshes DEPENDS ${HS_ENVIRONMENT_MESH_RESULTS})
-# One cook action per texture role plus the terrain histogram. The producer's
-# depfile adds the PNGs a role reads; the manifests are shared static inputs.
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS hs_environment_texture=4)
 set(HS_ENVIRONMENT_TEXTURE_INPUTS
     "${HS_ENVIRONMENT_MANIFEST}"
@@ -1173,6 +1158,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_plant_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
@@ -1230,8 +1216,6 @@ hs_add_asset_action(
     ARGS --screen-reflections --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
         --build-root "${CMAKE_CURRENT_BINARY_DIR}" --dxc "${HS_DXC}")
 list(APPEND HS_RENDER_SHADER_RESULTS "${HS_SSR_SHADER_RESULT}")
-# Intrusive developer PS variants are not part of Release/shipping products.
-# Current content generations use the repository's single-config Ninja trees.
 if(NOT HS_SINGLE_CONFIG_RELEASE)
     set(HS_TRANSLUCENCY_DIAGNOSTICS_SHADER_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/translucency-diagnostics/result.json")
 hs_add_asset_action(
@@ -1246,6 +1230,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_plant_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_terrain.hlsli"
@@ -1318,6 +1303,7 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_wind.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_deformation.hlsli"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/grass_plant_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/environment_vertex.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/contact_map.hlsli"
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_capture.hlsl"
@@ -1416,7 +1402,6 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/${name}/result.json")
 endforeach()
 list(REMOVE_DUPLICATES HS_SCENE_RENDER_RESULTS)
-# The offline probes and static shadow maps capture opaque geometry.
 list(REMOVE_ITEM HS_SCENE_RENDER_RESULTS
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/environment/textures/water/normal/result.json"
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/texture/environment_water_normal/result.json")
@@ -1454,8 +1439,6 @@ foreach(name IN LISTS HS_CHARACTER_MATERIAL_NAMES)
     list(APPEND HS_RENDER_ACTION_RESULTS "${hero_parameters}")
 endforeach()
 add_custom_target(hs_shaders DEPENDS ${HS_RENDER_SHADER_RESULTS})
-# Decal programs have an additive domain and independent material ordinals.
-# Defaults can change without invalidating the combined Surface program.
 set(HS_DECAL_MATERIAL_NAMES decal_fracture decal_organic)
 set(HS_DECAL_MATERIAL_RESULTS
     "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/decal-surface/result.json")
@@ -1704,7 +1687,6 @@ if(HS_BUILD_RUNTIME)
             --generation "${HS_TERRAIN_SURFACE_INPUT}")
     list(APPEND HS_RUNTIME_FULL_RESULTS "${HS_TERRAIN_SURFACE_RESULT}")
 
-    # Keep the bake input independent of its output; runtime quality is not selected here.
     set(HS_SCENE_PROBE_BAKE_INPUT_LIST
         "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hs-content/scene-probe-bake-input-results.txt")
     hs_write_result_list("${HS_SCENE_PROBE_BAKE_INPUT_LIST}" ${HS_SCENE_RENDER_RESULTS})
@@ -1775,7 +1757,6 @@ if(HS_BUILD_RUNTIME)
         target_link_libraries(hs_experiment PRIVATE hs_shipping_content)
     endif()
     if(HS_BUILD_CONTENT_TOOLS)
-        # These targets can republish the same pack that the root game opens.
         foreach(consumer IN ITEMS hs_shipping_image hs_experiment hs_render_test_runner)
             if(TARGET ${consumer})
                 add_dependencies(${consumer} ProjectHS)
@@ -1945,7 +1926,6 @@ endif()
 
 endif()
 
-# Test preparation requests these hosts only when a selected case uses them.
 foreach(hs_development_host IN ITEMS hs_experiment hs_render_test_runner hs_combat_sim)
     if(TARGET ${hs_development_host})
         set_property(TARGET ${hs_development_host} PROPERTY EXCLUDE_FROM_ALL TRUE)

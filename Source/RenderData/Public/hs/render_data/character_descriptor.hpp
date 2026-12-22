@@ -16,7 +16,6 @@ struct CharacterHandle
     explicit operator bool() const noexcept { return value != UINT32_MAX; }
 };
 
-// The existing little-endian transform chunk stores ten floats, without Core's padding.
 struct PackedCharacterTransform
 {
     std::array<float, 3> translation;
@@ -127,4 +126,4 @@ void ValidateCharacterDescriptor(const CharacterDescriptor &, std::span<const Re
     std::span<const GeometryDescriptor>, std::span<const MaterialDescriptor>);
 void ValidateAnimationDescriptor(const AnimationDescriptor &, std::span<const RendererBulkDescriptor>,
     std::span<const CharacterDescriptor>);
-} // namespace hs::render_data
+}

@@ -9,6 +9,8 @@
 #include <limits>
 #include <span>
 
+#include "../../../Content/Shaders/local_probe_draw.hlsli"
+
 namespace hs
 {
 struct LocalProbeDrawSphere
@@ -27,16 +29,17 @@ struct LocalProbeDrawRun
     std::uint32_t first_instance{}, instance_count{}, material_ordinal{};
     std::uint32_t page_ordinal{UINT32_MAX};
 };
-// Four ordinal bits leave 26 source bits while keeping both shadow-record bits clear.
 constexpr std::uint32_t kLocalProbeSourceCapacity=1u<<26u;
+// The top two bits of the pass value belong to shadow clipping.
+static_assert(std::uint64_t(kLocalProbeSourceCapacity)<<HS_LOCAL_PROBE_MATERIAL_BITS <= 1u<<30u);
 [[nodiscard]] inline bool LocalProbeDrawRunValid(const LocalProbeDrawRun &run, std::uint64_t source_count)
 {
-    return source_count<=kLocalProbeSourceCapacity && run.material_ordinal<16u &&
+    return source_count<=kLocalProbeSourceCapacity && run.material_ordinal<HS_LOCAL_PROBE_MATERIAL_CAPACITY &&
         run.instance_count && run.first_instance<source_count &&
         run.instance_count<=source_count-run.first_instance;
 }
 [[nodiscard]] inline std::uint32_t LocalProbePassValue(const LocalProbeDrawRun &run)
-{ return (run.first_instance<<4u)|run.material_ordinal; }
+{ return (run.first_instance<<HS_LOCAL_PROBE_MATERIAL_BITS)|run.material_ordinal; }
 
 struct LocalProbeFrustum
 {
@@ -44,8 +47,6 @@ struct LocalProbeFrustum
     bool valid{};
 };
 
-// Exact complete-page sphere, expanded about the source origin for every yaw.
-// Capture banks use absolute static slots, time zero and no grass benders.
 [[nodiscard]] inline LocalProbeDrawSphere LocalProbeWorldSphere(
     const RenderInstance &source, const std::array<float, 4> &local)
 {
@@ -61,16 +62,13 @@ struct LocalProbeFrustum
             return result;
     if (!std::isfinite(local[3])) return result;
     result.center = position;
-    // Match the persistent static GPU slot's terrain vertical offset.
     if (terrain) result.center[1] += scale[1] * 0.5;
     const double maximum_scale = std::max({std::abs(scale[0]), std::abs(scale[1]), std::abs(scale[2])});
     double radius = std::hypot(double(local[0]) * scale[0], double(local[1]) * scale[1],
                               double(local[2]) * scale[2]) + double(local[3]) * maximum_scale;
-    // BendGrass's fixed world-space wind is bounded even at capture time zero.
     if (render_data::HasEnvironmentWind(source.mesh, source.environment_variant)) radius += std::hypot(0.035, 0.035 * 0.7);
     const double magnitude = std::max({1.0, std::abs(result.center[0]), std::abs(result.center[1]),
                                        std::abs(result.center[2]), radius});
-    // Cover CPU/GPU float transform and clip-plane rounding at raster edges.
     radius += magnitude * std::numeric_limits<float>::epsilon() * 64.0;
     if (!std::isfinite(radius) || magnitude > std::numeric_limits<float>::max()) return {};
     for (double center : result.center)
@@ -88,7 +86,6 @@ struct LocalProbeFrustum
         const std::size_t axis = plane / 2;
         const double sign = plane % 2 == 0 ? 1.0 : -1.0;
         const double w = plane == 4 ? 0.0 : 1.0;
-        // Row-vector D3D clip inequalities: W +/- X/Y, Z and W-Z.
         for (std::size_t row = 0; row < 4; ++row)
             result.planes[plane][row] = sign * matrix[row * 4 + axis] + w * matrix[row * 4 + 3];
         auto &p = result.planes[plane];
@@ -112,8 +109,6 @@ struct LocalProbeFrustum
     return true;
 }
 
-// Keep canonical source/primitive order, including density and culling holes.
-// nullptr is the full-scene shadow path: it never rejects a retained draw.
 template <class Emit>
 inline void ForEachLocalProbeDrawRun(std::span<const LocalProbeDraw> draws,
                                     const LocalProbeFrustum *frustum, Emit &&emit)
@@ -134,4 +129,4 @@ inline void ForEachLocalProbeDrawRun(std::span<const LocalProbeDraw> draws,
     }
     flush();
 }
-} // namespace hs
+}

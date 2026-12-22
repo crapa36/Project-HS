@@ -23,7 +23,6 @@ template<class Voice> NativeAudioResult StopFlushVoice(Voice &voice) noexcept
     return {};
 }
 
-// Shared with the CPU failure fixture: each destructive boundary has its own receipt.
 template<class Voice> NativeAudioResult SubmitPreparedVoice(Voice &voice,
     const XAUDIO2_VOICE_SENDS &sends, IXAudio2Voice *target, std::uint32_t channels,
     std::span<const float> matrix, const XAUDIO2_BUFFER &buffer,
@@ -49,20 +48,18 @@ template<class Voice> NativeAudioResult SubmitPreparedVoice(Voice &voice,
     return {};
 }
 
-// Only evictable PCM uses a record. The record is never reused before its voice
-// is destroyed, even if OnBufferEnd has already released its one buffer pin.
 struct AudioBufferCompletion final : IXAudio2VoiceCallback
 {
     std::atomic<std::uint32_t> *pins{};
     std::atomic<bool> pending{};
     std::atomic<HRESULT> native_error{S_OK};
-    bool claimed{}; // Main owner only.
+    bool owned_by_voice{};
     void (*wake_main)(void *) noexcept{};
     void *wake_context{};
 
     void Begin(std::atomic<std::uint32_t> &owner_pins) noexcept
     {
-        pins = &owner_pins; claimed = true;
+        pins = &owner_pins; owned_by_voice = true;
         native_error.store(S_OK, std::memory_order_relaxed);
         pins->fetch_add(1, std::memory_order_relaxed);
         pending.store(true, std::memory_order_release);
@@ -77,7 +74,7 @@ struct AudioBufferCompletion final : IXAudio2VoiceCallback
     }
     void AfterVoiceQuiescence() noexcept
     {
-        Complete(); claimed = false; pins = nullptr;
+        Complete(); owned_by_voice = false; pins = nullptr;
     }
     void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) noexcept override {}
     void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() noexcept override {}

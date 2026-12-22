@@ -66,8 +66,7 @@ BossActionView GameSimulation::SimulationWorld::BossActionReadView(const BossAct
                              action.position,
                              action.direction, action.distance, action.arc_degrees,
                              action.angle_offset, action.radius, action.cast_id,
-                             // Keep this aligned with enemy projectile spawn.
-                              rules.boss_common.projectile_range,
+                              BossProjectileRange(),
                               action.safe_gap_count, action.safe_gap_degrees,
                               action.half_width,
                               action.warning_sequence, action.warning_started,
@@ -154,7 +153,6 @@ TickResult GameSimulation::TickFixed(const InputFrame &input)
     {
         return {};
     }
-    // Input bookkeeping can change the checksum without changing displayed facts.
     impl_->observation.checksum_dirty = true;
     impl_->current_input = input;
     bool world_changed{};
@@ -597,11 +595,11 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
     {
         if (action.kind == ScheduledKind::Explosion &&
             action.skill == SkillKind::ExplosiveArrow && action.source_upgrade == 1 &&
-            action.visual_owner_id != 0 && tick < action.due)
+            action.visual.owner_id != 0 && tick < action.due)
             ++facts.mini_bombs;
         if (action.kind == ScheduledKind::Area && action.skill == SkillKind::ArrowRain &&
             action.origin == EffectOrigin::Derived && action.source_upgrade == 0 &&
-            action.visual_owner_id != 0 && action.visual_started <= tick && tick < action.due)
+            action.visual.owner_id != 0 && action.visual.started <= tick && tick < action.due)
             ++facts.deliveries;
     }
     facts.spawn_warnings = count(progression.pending_enemy_spawns_delayed, [&](const auto &a) { return a.warning_sequence != 0 && a.due > tick; }) + count(progression.pending_boss_spawns, [&](const auto &a) { return a.warning_sequence != 0 && a.due > tick; });
@@ -659,8 +657,8 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
         [](const void *owner, std::size_t row, MiniBombView &v) {
             const auto &w = *static_cast<const SimulationWorld *>(owner);
             const auto &a = w.combat_state.scheduled_actions[row];
-            if (!(a.kind == ScheduledKind::Explosion && a.skill == SkillKind::ExplosiveArrow && a.source_upgrade == 1 && a.visual_owner_id != 0 && w.tick < a.due)) return false;
-            v = {a.visual_owner_id, a.cast_id, a.position, a.radius, a.visual_started, a.due}; return true;
+            if (!(a.kind == ScheduledKind::Explosion && a.skill == SkillKind::ExplosiveArrow && a.source_upgrade == 1 && a.visual.owner_id != 0 && w.tick < a.due)) return false;
+            v = {a.visual.owner_id, a.cast_id, a.position, a.radius, a.visual.started, a.due}; return true;
         });
     const auto delayed_count = progression.pending_enemy_spawns_delayed.size();
     TickRows<SpawnWarningView> warnings(this, delayed_count + progression.pending_boss_spawns.size(), f.spawn_warnings,
@@ -681,8 +679,8 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
         [](const void *owner, std::size_t row, ScheduledAreaDeliveryView &v) {
             const auto &w = *static_cast<const SimulationWorld *>(owner);
             const auto &a = w.combat_state.scheduled_actions[row];
-            if (!(a.kind == ScheduledKind::Area && a.skill == SkillKind::ArrowRain && a.origin == EffectOrigin::Derived && a.source_upgrade == 0 && a.visual_owner_id != 0 && a.visual_started <= w.tick && w.tick < a.due)) return false;
-            v = {a.visual_owner_id, a.cast_id, a.position, a.radius, a.visual_started, a.due, a.skill, a.source_upgrade}; return true;
+            if (!(a.kind == ScheduledKind::Area && a.skill == SkillKind::ArrowRain && a.origin == EffectOrigin::Derived && a.source_upgrade == 0 && a.visual.owner_id != 0 && a.visual.started <= w.tick && w.tick < a.due)) return false;
+            v = {a.visual.owner_id, a.cast_id, a.position, a.radius, a.visual.started, a.due, a.skill, a.source_upgrade}; return true;
         });
     const auto &m = Metrics();
     return {tick, checksum, config.seed, f.session, f.player, enemies, projectiles, areas, pickups, boss_actions,
@@ -716,4 +714,4 @@ Result GameSimulation::Shutdown()
     return Result::Success();
 }
 
-} // namespace hs
+}

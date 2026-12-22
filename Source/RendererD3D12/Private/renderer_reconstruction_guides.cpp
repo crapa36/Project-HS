@@ -77,7 +77,7 @@ Result CreateTexture(ID3D12Device *device, D3D12MA::Allocator *allocator, ViewEx
     resource.graph_access = Access::Common;
     return resource.EnsureNativeContract(device);
 }
-} // namespace
+}
 
 struct ReconstructionGuidesTargets
 {
@@ -404,10 +404,8 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         reconstruct.Read(version, Access::ComputeRead);
     if(!retained&&composition.resource)reconstruct.Read(composition,Access::ComputeRead);
     raw=retained?retained->outputs[0]:reconstruct.Write(raw,Access::UnorderedWrite);
-    // The adapter is owned by the central renderer. It remains initialized and
-    // alive until all graph uses drain; the callback itself retains native targets.
     const auto fillFrame = [storage, inputs, constants](SdkReconstructionFrame frame) {
-        frame.color = inputs.composite_hdr.resource; // Raw scene-linear Rec.709, not engine pre-exposed color.
+        frame.color = inputs.composite_hdr.resource;
         frame.depth = storage->depth.resource.Get(); frame.motion = storage->motion.resource.Get();
         frame.responsive = storage->responsive.resource.Get(); frame.composition = storage->composition.resource.Get();
         frame.exposure = storage->exposure.resource.Get(); frame.output = storage->raw_output.resource.Get();
@@ -476,4 +474,4 @@ Result ReconstructionGuidesSystem::ResetAfterCompletion(const CompletionSet &com
     impl_->targets.reset();
     return Result::Success();
 }
-} // namespace hs
+}

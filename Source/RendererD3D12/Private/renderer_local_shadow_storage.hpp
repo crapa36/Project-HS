@@ -76,14 +76,12 @@ struct LocalShadowSystem::Impl
     LocalShadowStatus status;
     struct StableClassification
     {
-        std::shared_ptr<const void> owner;
-        std::uint64_t revision{};
+        StableCasterSnapshot snapshot;
         std::size_t count{}, groups{};
         std::vector<std::vector<std::size_t>> buckets;
         std::vector<std::size_t> changed, dynamic_changed;
         std::vector<std::uint8_t> temporal_opacity_groups;
     } stable;
-    // Persistent per-frame scratch buffers reused across PrepareFrameRecordData calls.
     std::vector<local_shadow_detail::RankedLight> scratch_ranked;
     std::vector<local_shadow_detail::ChangedCaster> scratch_changed_static, scratch_changed_dynamic;
     std::vector<std::size_t> scratch_bucket_counts, scratch_bucket_offsets, scratch_bucket_cursors;
@@ -93,4 +91,4 @@ struct LocalShadowSystem::Impl
     std::vector<std::uint8_t> scratch_used_tiles;
     std::vector<GpuLocalShadowRecord> scratch_records;
 };
-} // namespace hs
+}

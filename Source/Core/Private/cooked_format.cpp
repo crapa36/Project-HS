@@ -98,4 +98,4 @@ Result ReadCookedPayload(const std::filesystem::path &path,
     return Result::Success();
 }
 
-} // namespace hs
+}

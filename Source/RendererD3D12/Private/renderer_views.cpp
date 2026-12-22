@@ -242,4 +242,4 @@ RenderViewInput D3D12Renderer::MainViewInput(const CameraView &source) const
 }
 
 
-} // namespace hs
+}

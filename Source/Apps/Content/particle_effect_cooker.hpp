@@ -16,4 +16,4 @@ void WriteCookedParticleEffects(const std::filesystem::path &path, const nlohman
 bool WriteVfxMaskArray(const std::filesystem::path &path, std::span<const std::string> filenames,
                        const std::map<std::string, std::string> &png_bytes, std::string &error_message);
 
-} // namespace hs::content
+}

@@ -35,7 +35,6 @@ for idx,(name,n,rings,twist) in enumerate(specs):
  obj['unit_meters']=1.;obj['forward_axis']='+Z';obj['pivot']='rear_origin';obj.select_set(True)
 (root/'vfx_mesh_atlas.json').write_text(json.dumps(atlas,indent=2),encoding='utf-8')
 bpy.context.view_layer.objects.active=scene.objects[0]
-# Export local origin geometry, then arrange a separate preview layout.
 r=bpy.ops.export_scene.fbx.get_rna_type()
 assert 'Z' in [e.identifier for e in r.properties['axis_forward'].enum_items]
 assert 'Y' in [e.identifier for e in r.properties['axis_up'].enum_items]

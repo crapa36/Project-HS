@@ -94,7 +94,7 @@ Result CreateTexture(ID3D12Device *device, D3D12MA::Allocator *allocator, ViewEx
     output.graph_access = Access::Common;
     return Result::Success();
 }
-} // namespace
+}
 
 struct PresentationGuidesTargets
 {
@@ -291,11 +291,11 @@ bool PresentationGuides::MatchesLayout(const PresentationGuidesInputs &in,
         if((i<4||layout.transparent_guides)&&layout.inputs[i]!=current[i])return false;
     return true;
 }
-Result PresentationGuides::Register(RenderGraphBuilder &graph, const PresentationGuidesInputs &input,
+Result PresentationGuides::Register(RenderGraphBuilder &graph, PresentationInputsReusable, const PresentationGuidesInputs &input,
     PresentationGuidesOutputs &output, std::uint32_t colorPassId, std::uint32_t guidePassId,
     std::uint32_t devtoolsPassId,PresentationGuidesLayout *layout)
 {return RegisterImpl(graph,input,output,colorPassId,guidePassId,devtoolsPassId,layout,nullptr);}
-Result PresentationGuides::BindRetained(RenderGraphBuilder &graph,const PresentationGuidesInputs &input,
+Result PresentationGuides::BindRetained(RenderGraphBuilder &graph, PresentationInputsReusable, const PresentationGuidesInputs &input,
     PresentationGuidesOutputs &output,const PresentationGuidesLayout &layout)
 {
     assert(MatchesLayout(input, layout.pass_ids[1], layout.pass_ids[2], layout.pass_ids[0], layout));
@@ -520,7 +520,7 @@ Result PresentationGuides::RegisterTagImpl(RenderGraphBuilder &graph,const Prese
         tag.Read(output.motion.version, fsr ? Access::Common : Access::ComputeRead);
         tag.Read(backBuffer.version, Access::Present);
     }
-    frame.hudless = output.hudless.resource; frame.ui = output.ui.resource;
+    frame.hudless = output.hudless.resource; frame.premultiplied_ui = output.ui.resource;
     frame.depth = output.depth.resource; frame.motion = output.motion.resource; frame.back_buffer = backBuffer.resource;
     frame.output_format = storage->format; frame.color_space = storage->color_space;
     frame.output_rect = {0, 0, storage->output.width, storage->output.height};
@@ -528,7 +528,7 @@ Result PresentationGuides::RegisterTagImpl(RenderGraphBuilder &graph,const Prese
     frame.maximum_luminance = impl_->pending.peak;
     frame.hudless_state = frame.ui_state = frame.depth_state = frame.motion_state = fsr ?
         D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    frame.back_buffer_state = D3D12_RESOURCE_STATE_PRESENT; frame.owners.push_back(storage);
+    frame.back_buffer_state = D3D12_RESOURCE_STATE_PRESENT; frame.backing_allocation_owners.push_back(storage);
     tag.SetExecuteOnOwner([frame = std::move(frame), &presentation](RenderPassContext &context) -> Result {
         return presentation.RecordDirect(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), frame);
     });
@@ -564,4 +564,4 @@ Result PresentationGuides::ResetAfterCompletion(const CompletionSet &completed)
     impl_.reset();
     return Result::Success();
 }
-} // namespace hs
+}

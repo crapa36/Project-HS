@@ -30,8 +30,6 @@ GENERATORS = {
     'post': (None, None),
 }
 FAMILIES = {'environment': {'tree', 'grass', 'rock'}, 'post': {'rock'}}
-# The lantern joins the waypost before wood grain maps its planks; the scan stamps
-# go last onto the atlases that ground-detail and meadow-additions regenerate.
 ATLAS_POST = 'upgrade_ground_detail_atlases.py'
 
 

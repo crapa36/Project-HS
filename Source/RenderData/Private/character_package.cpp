@@ -236,7 +236,7 @@ std::optional<MonsterCharacterData> DecodeMonster(const PackageView &package)
         data.lods.push_back(DecodeGeometryMetadata(lods->bytes.subspan(i*kGeometryMetadataStride,kGeometryMetadataStride),package.dependencies,{}));
     return data;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildCharacterMetadataPackage(
     AssetId asset_id, std::span<const std::string> dependencies,
@@ -458,4 +458,4 @@ void ValidateCharacterGeometry(const CharacterMetadataPackageData &character,
     Validate(character, std::span(geometry.vertices), false, false,
         character.monster ? character.monster->final_matrices.size() : 0);
 }
-} // namespace hs::render_data
+}

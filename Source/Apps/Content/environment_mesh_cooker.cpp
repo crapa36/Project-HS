@@ -20,12 +20,9 @@ namespace hs::content
 {
 namespace
 {
-// Little-endian meshbin: uint32 magic (HSEM), version, vertex count, stride;
-// followed by triangle-expanded SkinnedVertex records (76 bytes each).
+using std::round;
+#include "../../../Content/Shaders/grass_plant_abi.hlsli"
 constexpr std::uint32_t kMagic = 0x4d455348;
-// Little-endian .hsmesh source (tools/art/environment_mesh_source.py): char[4] "HSMS",
-// uint32 version, LOD count, (vertex count, index count) per LOD; then per LOD its
-// 13-float32 vertex records and uint32 indices.
 constexpr std::uint32_t kSourceMagic = 0x534d5348, kSourceVersion = 2, kLodCount = render_data::kEnvironmentGeometryLodCount;
 struct CanopyGrid
 {
@@ -51,9 +48,6 @@ struct CanopyGrid
     std::array<Direction, 5> directions{{{0,0}, {.7,0}, {-.7,0}, {0,.7}, {0,-.7}}};
     std::array<float,3> crown_min{}, crown_max{};
 
-    // Crown-volume normal transfer (SpeedTree/UE foliage practice): bend each
-    // card normal toward the outward direction of the crown ellipsoid so light
-    // reads as one rounded mass instead of per-card noise.
     void BendNormal(SkinnedVertex &v) const
     {
         constexpr float weight = 0.65f;
@@ -98,7 +92,6 @@ struct CanopyGrid
                     d.upper[i] = std::max(d.upper[i], q[i]);
                 }
             }
-            // Leave the outermost columns open beyond the sampled crown.
             for (unsigned i = 0; i < 2; ++i)
                 d.scale[i] = (side - 3) / std::max(d.upper[i] - d.lower[i], 1e-5);
             d.top_y.fill(-std::numeric_limits<float>::infinity());
@@ -135,8 +128,6 @@ struct CanopyGrid
     }
 };
 
-// Stores the middle and the root of the plant each vertex belongs to in the unused bone indices,
-// so a whole blade or flower leans as one. The encoding must match HsGrassPlant.
 void StoreGrassPlants(std::span<SkinnedVertex> vertices)
 {
     std::map<std::array<float,3>, std::size_t> welded;
@@ -170,7 +161,6 @@ void StoreGrassPlants(std::span<SkinnedVertex> vertices)
     {
         auto &plant = plants[id] = &piece;
         if (grounded(piece)) continue;
-        // Petals and leaves follow the stem they sit on.
         float nearest = INFINITY;
         for (const auto &[position, stem] : stems)
         {
@@ -187,7 +177,7 @@ void StoreGrassPlants(std::span<SkinnedVertex> vertices)
         for (int j = 0; j < 4; ++j)
         {
             const auto &plant = *plants.at(find(i));
-            const float stored = std::round((j < 2 ? plant.center : plant.root)[j % 2 * 2] * 200.0f) + 1024.0f;
+            const float stored = GrassPlantStored((j < 2 ? plant.center : plant.root)[j % 2 * 2]);
             if (stored < 1.0f || stored > 2047.0f) throw std::runtime_error("Grass plant outside its patch.");
             vertices[i].bone_indices[j] = static_cast<std::uint16_t>(stored);
         }
@@ -201,7 +191,6 @@ struct MeshPieces
     std::vector<Position> centers, roots;
 };
 
-// Connected pieces (a blade, a petal, a floret) with their vertices in index-stream order.
 MeshPieces FindPieces(std::span<const Position> positions, std::span<const std::uint32_t> indices)
 {
     std::vector<std::uint32_t> parent(positions.size());
@@ -246,12 +235,6 @@ MeshPieces FindPieces(std::span<const Position> positions, std::span<const std::
     return pieces;
 }
 
-// Grass LODs keep a subset of the finer LOD's pieces and resize them
-// (create_environment_blender.py). Each finer vertex gets the offset to its
-// coarser shape; a dropped piece shrinks onto its root.
-// HsLodMorph decodes the offset within kLodMorphReach metres.
-constexpr float kLodMorphReach = 2.0f;
-
 std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const std::uint32_t> fine_indices,
     std::span<const Position> coarse, std::span<const std::uint32_t> coarse_indices)
 {
@@ -259,7 +242,6 @@ std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const s
     constexpr auto none = std::numeric_limits<std::size_t>::max();
     std::vector<std::size_t> match(b.vertices.size(), none);
     std::vector<bool> used(a.vertices.size());
-    // Kept pieces share their centre exactly; re-placed petals and florets pair with a near piece of the same shape.
     for (const float reach : {1e-3f, 0.2f})
         for (std::size_t j = 0; j < b.vertices.size(); ++j)
         {
@@ -279,7 +261,7 @@ std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const s
         for (int k = 0; k < 3; ++k)
         {
             morph[vertex][k] = target[k] - fine[vertex][k];
-            if (std::abs(morph[vertex][k]) > kLodMorphReach) throw std::runtime_error("LOD morph exceeds its reach.");
+            if (std::abs(morph[vertex][k]) > HS_LOD_MORPH_REACH) throw std::runtime_error("LOD morph exceeds its reach.");
         }
     };
     for (std::size_t j = 0; j < b.vertices.size(); ++j)
@@ -389,7 +371,6 @@ void CookEnvironmentMesh(const std::filesystem::path &source, std::string_view m
     auto lods = ReadMeshSource(source, name);
     const auto products = EnvironmentMeshProducts(name);
     const bool leaf = name.starts_with("leaf_"), grass = name.starts_with("grass_");
-    // Every leaf LOD shades from the LOD0 canopy.
     CanopyGrid grid;
     if (leaf) grid.Build(lods[0].vertices);
     for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
@@ -407,15 +388,13 @@ void CookEnvironmentMesh(const std::filesystem::path &source, std::string_view m
         {
             const auto &coarse = lods[lod + 1];
             const auto morph = LodMorph(Positions(vertices), indices, Positions(coarse.vertices), coarse.indices);
-            // Grass keeps its plant in the bone indices, so the offset fills normalized weights.
             for (std::size_t i = 0; i < vertices.size(); ++i)
             {
                 auto &vertex = vertices[i];
-                for (int k = 0; k < 3; ++k) vertex.bone_weights[k + 1] = (morph[i][k] / kLodMorphReach + 1.0f) / 6.0f;
+                for (int k = 0; k < 3; ++k) vertex.bone_weights[k + 1] = LodMorphStored(morph[i][k]);
                 vertex.bone_weights[0] = 1.0f - vertex.bone_weights[1] - vertex.bone_weights[2] - vertex.bone_weights[3];
             }
         }
-        // The meshbin/GPU ABI keeps the expanded triangle list in source index order.
         std::vector<SkinnedVertex> expanded;
         expanded.reserve(indices.size());
         for (const auto index : indices) expanded.push_back(vertices[index]);

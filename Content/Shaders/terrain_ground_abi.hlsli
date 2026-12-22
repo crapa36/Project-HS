@@ -53,8 +53,6 @@ inline float TerrainTrailDistance(float x, float z)
 {
     return abs(0.90f * (z - (0.5f * x + 1.05f * sin(0.13f * x))));
 }
-// Carts of different gauges wandered over the road for decades, so each side holds
-// several braided tracks that drift, widen, narrow and break off.
 inline float TerrainWheelTracks(float offset, float along, float key)
 {
     float untouched = 1.0f;
@@ -65,7 +63,6 @@ inline float TerrainWheelTracks(float offset, float along, float key)
             0.05f * SeededGradientNoise(along / 1.1f, row, 7003u);
         const float width = 0.24f + 0.10f * SeededGradientNoise(along / 1.3f, row, 7013u);
         const float used = smoothstep(-0.45f, 0.20f, SeededGradientNoise(along / 3.1f, row, 7027u) + (lane == 1 || lane == 2 ? 0.35f : 0.0f));
-        // Overlapping tracks merge into one soft hollow rather than meeting in a crease.
         untouched *= 1.0f - used * smoothstep(0.0f, width, width - abs(offset - centre));
     }
     return 1.0f - untouched;
@@ -73,7 +70,6 @@ inline float TerrainWheelTracks(float offset, float along, float key)
 inline float TerrainRoadRuts(float x, float z)
 {
     const float across = TerrainRoadAcross(x, z);
-    // Torn, slumped banks keep the edges ragged.
     const float ragged = 0.07f * SeededGradientNoise(x / 0.45f, z / 0.45f, 7039u) + 0.03f * SeededGradientNoise(x / 0.15f, z / 0.15f, 7043u);
     const float ruts = TerrainWheelTracks(abs(across) - TerrainRoadHalfAxle(z) + ragged, z, across < 0.0f ? 0.5f : 20.5f);
     if (across <= 0.0f) return ruts;

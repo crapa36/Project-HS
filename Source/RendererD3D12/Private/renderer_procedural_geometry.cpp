@@ -44,7 +44,7 @@ render_data::GeometryBounds ProceduralGeometryBounds(
         static_cast<float>(radius), std::numeric_limits<float>::infinity());
     return bounds;
 }
-} // namespace
+}
 
 Result D3D12Renderer::Impl::CreateProceduralGeometry(
     ID3D12GraphicsCommandList *list, std::vector<AllocationResource> &uploads)
@@ -123,8 +123,6 @@ Result D3D12Renderer::Impl::CreateProceduralGeometry(
     std::vector<std::byte> package_bytes;
     try
     {
-        // BuildGeometryPage validates the native canonical data. CreateGeometryPage's decode
-        // validates the complete page against metadata before allocating or recording it.
         package_bytes = render_data::BuildGeometryPage(page_asset, dependencies, geometry);
     }
     catch (const std::exception &error)
@@ -136,4 +134,4 @@ Result D3D12Renderer::Impl::CreateProceduralGeometry(
     return CreateGeometryPage(procedural_geometry, metadata, package_bytes, page_asset,
                               kProceduralGeometryPage, list, uploads);
 }
-} // namespace hs
+}

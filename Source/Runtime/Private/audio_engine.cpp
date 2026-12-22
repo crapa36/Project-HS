@@ -77,7 +77,7 @@ namespace
     return 12;
 }
 
-} // namespace
+}
 
 struct AudioEngine::Impl
 {
@@ -142,7 +142,7 @@ struct AudioEngine::Impl
     bool spatial_matrix_valid{};
     void (*wake_main)(void *) noexcept{};
     void *wake_context{};
-    bool reader_failure_reported{}; // Reader thread only; one diagnostic per engine.
+    bool reader_failure_reported{};
 
     std::span<const float> SpatialMatrix(Float3 position, AudioPriority priority) noexcept
     {
@@ -454,8 +454,6 @@ Result PrepareAudio(const AudioImage &image, const ShippedContentOwner &owner,
     {
         auto prepared = std::make_shared<PreparedAudio>();
         prepared->content = &owner;
-        // Shipping rows remain in generated order and storage. Only PCM and
-        // mutable playback state belong to the engine.
         prepared->packed_cues = image.cues;
         prepared->sample_count = image.samples.size();
         prepared->samples = std::make_unique<AudioSample[]>(prepared->sample_count);
@@ -473,7 +471,6 @@ Result PrepareAudio(const AudioImage &image, const ShippedContentOwner &owner,
             if (chunk.preload) resident_bytes += static_cast<std::size_t>(chunk.bytes);
         if (resident_bytes) prepared->resident_pcm = std::make_unique_for_overwrite<std::byte[]>(resident_bytes);
         const std::span resident_pcm{prepared->resident_pcm.get(), resident_bytes};
-        // Generated chunks retain contiguous preload reads and separate transition owners.
         std::size_t resident_offset{};
         for (const auto &chunk : image.chunks)
         {
@@ -811,7 +808,7 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
         {
             const auto slot = static_cast<std::size_t>(selected - impl_->active_voices.data());
             for (auto &record : impl_->completions[slot])
-                if (!record.claimed) { candidate.completion = &record; break; }
+                if (!record.owned_by_voice) { candidate.completion = &record; break; }
             if (!candidate.completion) return AudioPlayResult::Limited;
             candidate.completion->wake_main = impl_->wake_main;
             candidate.completion->wake_context = impl_->wake_context;
@@ -823,7 +820,7 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
         if (FAILED(created))
         {
             impl_->Failure({AudioNativeOperation::CreateVoice, created});
-            return AudioPlayResult::NativeFailure; // Old playback is still untouched.
+            return AudioPlayResult::NativeFailure;
         }
     }
     selected->queued = false;
@@ -853,7 +850,7 @@ AudioPlayResult AudioEngine::Play(const PresentationEvent &event) noexcept
             selected->releasing = selected->queued;
         }
         else if (reuse) impl_->Retire(*selected);
-        return AudioPlayResult::NativeFailure; // New candidate guard destroys before releasing its PCM pin.
+        return AudioPlayResult::NativeFailure;
     }
     selected->voice = source;
     if (!reuse)
@@ -894,12 +891,10 @@ void AudioEngine::BeginSession(std::uint64_t session_id) noexcept
         if (active.voice && active.bus != AudioBus::Bgm && active.session_id != 0 && active.session_id != session_id)
         {
             impl_->Failure(StopFlushVoice(*active.voice));
-            impl_->Retire(active); // Session close joins native reads before any transition eviction.
+            impl_->Retire(active);
         }
         impl_->Observe(active);
     }
-    // Reset once at the queue boundary, before its first event. Within the
-    // session all producers still share the original per-cue retrigger clock.
     for (const auto &cue : impl_->cues) impl_->State(cue).has_played = false;
 }
 
@@ -992,4 +987,4 @@ void AudioEngine::SetWakeCallback(void (*notify)(void *) noexcept, void *context
     impl_->wake_main = notify; impl_->wake_context = context;
 }
 
-} // namespace hs
+}

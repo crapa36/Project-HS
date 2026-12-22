@@ -40,7 +40,6 @@ void HsTextureRequestMip(uint binding, float logical_lod)
         InterlockedOr(HsTextureMipRequests[binding], bits);
 }
 
-// Prepared state is valid for the immutable metadata bank of this draw.
 struct HsTextureGradState
 {
     float clamp_mip;

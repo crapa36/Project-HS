@@ -104,7 +104,6 @@ def spruce(level):
             level_point = base_height + rng.uniform(-.10, .10)
 
             def at(t):
-                # Boughs droop under their own weight and lift again at the tip.
                 return (out[0]*length*t, level_point - sag*t*(1.65 - .95*t), out[2]*length*t)
             if level == 0:
                 mesh.tube([at(t) for t in (0, .5, .9)], [.022*(1 - rise) + .008, .012, .003], 4)

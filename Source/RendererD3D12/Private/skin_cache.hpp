@@ -27,7 +27,6 @@ struct SkinCacheSample
 class SkinCache
 {
   public:
-    // Resolve always compares against the last committed deformation history.
     void BeginFrame(bool reset_history = false);
     [[nodiscard]] SkinCacheSample Resolve(
         RenderSceneInstanceKey key, const RenderInstance &instance,
@@ -57,4 +56,4 @@ class SkinCache
     std::size_t active_count_{};
 };
 
-} // namespace hs
+}

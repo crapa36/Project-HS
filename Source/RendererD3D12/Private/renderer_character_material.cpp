@@ -52,7 +52,6 @@ Result D3D12Renderer::Impl::PrepareMeshMaterialBindings(ID3D12GraphicsCommandLis
     slots.push_back({UINT32_MAX, HS_MATERIAL_PROGRAM_WATER});
     if (slots.size() > (UINT32_MAX >> HS_GEOMETRY_MATERIAL_SET_SHIFT))
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Native mesh material binding set index capacity exceeded.");
-    // Page headers precede the material sets in the same immutable SRV. Each xyz row occupies two uint2s.
     const auto append_axes = [&](const std::array<float, 3> &axes) {
         slots.emplace_back(std::bit_cast<std::uint32_t>(axes[0]), std::bit_cast<std::uint32_t>(axes[1]));
         slots.emplace_back(std::bit_cast<std::uint32_t>(axes[2]), 0u);
@@ -128,4 +127,4 @@ Result D3D12Renderer::Impl::PrepareMeshMaterialBindings(ID3D12GraphicsCommandLis
 #endif
     return Result::Success();
 }
-} // namespace hs
+}

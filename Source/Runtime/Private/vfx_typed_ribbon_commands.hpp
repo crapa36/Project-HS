@@ -36,7 +36,6 @@ private:
     std::size_t active_count_{};
 };
 
-// Builders require an immutable prepared and admitted image; live events and owners remain mutable.
 void AppendVfxTypedRibbonInputs(
     const VfxImage &image,
     std::span<const VfxPersistentInput> persistent,

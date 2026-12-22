@@ -3,9 +3,6 @@
 
 #include "surface_metadata.hlsli"
 
-// CompactDeferred v2: base RGBA8, oct normal RG16_SNORM, metadata R32_UINT,
-// perceptual roughness/metalness/AO/reserved RGBA8, motion RG16_FLOAT,
-// and expected previous jittered NDC depth/history confidence RG32_FLOAT.
 static const uint HsSurfaceLayoutVersion = 5u;
 // Zero is reserved by every material namespace and exactly representable by
 // ClearRenderTargetView's float clear input for this integer render target.

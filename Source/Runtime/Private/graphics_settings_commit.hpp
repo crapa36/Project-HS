@@ -16,9 +16,7 @@ struct GraphicsSettingsCommitRequest
 {
     std::uint64_t generation{};
     SettingsData effective{};
-    // Immutable until the matching acknowledgment. A timeout cannot end this
-    // render-thread read lease; Runtime joins that thread before destruction.
-    const GraphicsSettings *graphics{};
+    const GraphicsSettings *graphics_until_ack{};
     GraphicsSettingsRequestCause cause{GraphicsSettingsRequestCause::User};
 };
 struct GraphicsSettingsAck
@@ -120,8 +118,6 @@ class GraphicsSettingsCommit
     [[nodiscard]] std::optional<GraphicsSettingsCommitRequest> NextRequest(const GraphicsSettings &graphics)
     {
         if (HasPending() || !HasUnsentEdits()) return std::nullopt;
-        // All allocating copies precede publication. OOM leaves the previous
-        // snapshot and requested intent intact, with no outstanding read lease.
         auto document = timeout_restore_requested_ ? persisted_ : requested_;
         CopyImmediate(requested_, document);
         auto native_graphics = timeout_restore_requested_ ? document.graphics : graphics;
@@ -158,22 +154,17 @@ class GraphicsSettingsCommit
         graphics_dirty_ = timeout_restore_requested_ = false;
     }
 
-    // Called only after a successful schema-2 atomic save.
     void ConfirmPersisted()
     {
         ConfirmPersisted(committed_);
     }
 
-    // Runtime prepares this copy before writing. Publication after a successful
-    // file replacement cannot allocate or turn a saved document into a failure.
     void ConfirmPersisted(SettingsDocument document) noexcept
     {
         persisted_ = std::move(document);
         persisted_effective_ = effective_;
     }
 
-    // Display confirmation cancel restores the accepted display fields while
-    // preserving unrelated graphics edits and the current client extent.
     void RestoreDisplay(const GraphicsSettings &accepted_display)
     {
         if (HasPending()) return;
@@ -190,8 +181,6 @@ class GraphicsSettingsCommit
         graphics_dirty_ = true;
     }
 
-    // Keep the immutable packet alive while waiting for a late acknowledgment.
-    // Successful late application must be undone, then newer edits can proceed.
     void MarkTimedOut() noexcept { if (HasPending()) timed_out_ = true; }
 
     [[nodiscard]] AckOutcome Acknowledge(const GraphicsSettingsAck &ack)
@@ -271,4 +260,4 @@ class GraphicsSettingsCommit
     bool timed_out_{};
 };
 
-} // namespace hs
+}

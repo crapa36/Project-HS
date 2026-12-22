@@ -31,7 +31,7 @@ struct StreamingRequestId
 struct StreamingPageSnapshot
 {
     StreamingRequestId request;
-    std::string asset_id; // Immutable product read by RendererAssetIo.
+    std::string asset_id;
     std::string page_id;
     std::string content_generation;
     std::uint32_t priority{};
@@ -45,7 +45,6 @@ class StreamingManager
 {
   public:
     void Reset() noexcept;
-    // page_id names a page or subresource within the immutable asset product.
     [[nodiscard]] StreamingRequestId Request(std::string asset_id, std::string page_id,
                                              std::string content_generation,
                                              std::uint32_t priority);
@@ -57,7 +56,6 @@ class StreamingManager
                                     std::string_view content_generation) noexcept;
     [[nodiscard]] bool BeginUpload(StreamingRequestId request,
                                    std::string_view content_generation) noexcept;
-    // The mapping or copy uses resident backing and needs no decoded host payload.
     [[nodiscard]] bool BeginResidentTransfer(StreamingRequestId request,
                                     std::string_view content_generation) noexcept;
     [[nodiscard]] bool SubmitUpload(StreamingRequestId request,
@@ -77,4 +75,4 @@ class StreamingManager
     std::uint64_t next_request_{1};
 };
 
-} // namespace hs
+}

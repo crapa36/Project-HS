@@ -130,9 +130,8 @@ std::array<double, 4> IntegrateTexel(double no_v, double roughness,
                                       2.0*view_half*half.y-view.y,
                                       2.0*view_half*half.z-view.z});
         const double no_l = light.z;
-        if (!(no_l > 0.0)) continue; // Keep null VNDF samples in the denominator.
+        if (!(no_l > 0.0)) continue;
 
-        // HsBsdfD * NoL / HsBsdfBasePdf simplifies exactly to 2*NoL/lightDenominator.
         const double light_denominator = no_l + std::sqrt(alpha_squared +
             (1.0 - alpha_squared) * no_l * no_l);
         const double weight = 2.0 * no_l / light_denominator;
@@ -184,7 +183,7 @@ std::vector<std::byte> CookCoatedDfgDds()
         }
     return bytes;
 }
-} // namespace
+}
 
 void ProduceCoatedDfg(const std::filesystem::path &build_root)
 {
@@ -203,4 +202,4 @@ void ProduceCoatedDfg(const std::filesystem::path &build_root)
     catch (...) { ap::RemoveStageAfterFailure(stage); throw; }
     ap::RemoveStage(stage);
 }
-} // namespace hs::lighting_probe
+}

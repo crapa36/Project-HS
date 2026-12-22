@@ -21,8 +21,6 @@ namespace runtime_detail
 inline bool PeekMainMessage(MSG &message, bool sample_input, UINT flags = PM_REMOVE) noexcept
 {
     if (sample_input) return PeekMessageW(&message, nullptr, 0, 0, flags) != 0;
-    // Keep raw/key/client-mouse input for the renderer's sampling token. System
-    // close/focus/DPI/size messages remain serviceable while that token is parked.
     return PeekMessageW(&message, nullptr, 0, WM_INPUT - 1, flags) ||
         PeekMessageW(&message, nullptr, WM_KEYLAST + 1, WM_MOUSEFIRST - 1, flags) ||
         PeekMessageW(&message, nullptr, WM_MOUSELAST + 1, 0xffffffffu, flags);
@@ -31,8 +29,6 @@ inline DWORD MainMessageMask(bool input_gated) noexcept
 { return input_gated ? (QS_ALLINPUT & ~QS_INPUT) : QS_ALLINPUT; }
 inline DWORD MainMessageFlags(bool input_gated) noexcept
 {
-    // System peeking has marked deferred input old. Do not repeatedly wake on
-    // that retained input; the native request event restores the normal mask.
     return input_gated ? 0 : MWMO_INPUTAVAILABLE;
 }
 }
@@ -70,7 +66,6 @@ class Window
     [[nodiscard]] bool ConsumeReboundSkillKeys(
         std::array<std::uint16_t, 4> &keys) noexcept;
     [[nodiscard]] Result SetBorderless(bool borderless);
-    // UI/window owner thread; complete placement before renderer request publication.
     [[nodiscard]] Result ApplyDisplayPlacement(const GraphicsDisplayId &output, bool borderless,
                                                std::uint32_t client_width,
                                                std::uint32_t client_height);
@@ -112,4 +107,4 @@ class Window
     enum class SizeMove : std::uint8_t { Idle, Dragging, DraggingResized } size_move_{};
 };
 
-} // namespace hs
+}

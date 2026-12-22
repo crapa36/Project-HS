@@ -25,7 +25,6 @@ struct TextureSubresourceLayout
     bool has_digest{};
 };
 
-// Generated constants refer to other generated arrays; object layouts are never serialized.
 struct TextureDescriptor
 {
     AssetId asset_id;
@@ -37,7 +36,6 @@ struct TextureDescriptor
     std::uint32_t depth{1};
 };
 
-// Used by the content linker and development admission, not the shipping reader.
 struct TextureDescriptorStorage
 {
     AssetId asset_id;
@@ -70,4 +68,4 @@ void ValidateTextureDescriptor(const TextureDescriptor &, std::uint64_t product_
 [[nodiscard]] VolumeTexturePackageView BindVolumeTextureDescriptor(
     std::span<const std::byte> bytes, const TextureDescriptor &descriptor);
 void ValidateVolumeTextureDescriptor(const TextureDescriptor &, std::uint64_t product_bytes);
-} // namespace hs::render_data
+}

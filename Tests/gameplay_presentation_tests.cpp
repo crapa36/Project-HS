@@ -120,4 +120,4 @@ void RunGameplayPresentationTests()
     TestStaticEnvironmentSceneLease();
 }
 
-} // namespace gameplay_test
+}

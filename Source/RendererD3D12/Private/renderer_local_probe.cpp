@@ -100,7 +100,7 @@ LocalProbeCaptureView CaptureView(const std::shared_ptr<const StaticRenderScene>
     XMStoreFloat4x4(&v.view_projection,view*projection); return v;
 }
 #endif
-} // namespace
+}
 
 struct LocalProbeStorage
 {
@@ -229,7 +229,7 @@ Result PrepareCaptureResources(const std::shared_ptr<LocalProbeStorage> &s,const
     s->capture_ready=true;
     return Result::Success();
 }
-} // namespace
+}
 
 #endif
 Result LocalProbeSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *allocator,
@@ -970,9 +970,6 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             });
         }
         pending.captured_views+=count;
-        // At most one probe finishes within a six-view budget. Convolve that
-        // probe now rather than issuing an unbounded all-probe filter burst at
-        // the end of the generation. Every cube/SH output stays unpublished.
         if(plan.integrate)
         {
             const auto finishedProbe=pending.captured_views/6-1;
@@ -1030,8 +1027,6 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
     }
     if(raw.resource)
     {
-        // Preserve exact final states of all capture/import resources across
-        // bounded updates. They are never exported before full publication.
         if(plan.finished_bake || plan.published || (s->package_baked && plan.upload))
         {
             if(!retained){graph.SetFinalAccess(raw,Access::AllShaderRead);graph.SetFinalAccess(ggx,Access::AllShaderRead);
@@ -1092,7 +1087,6 @@ Result LocalProbeSystem::CompleteSubmission(const RenderGraphBuilder &graph,cons
     for(const auto &item:p.imports)
     {
         const auto c=graph.ResourceCompletion(item.handle); s->completion.Merge(c); item.allocation->graph_completion.Merge(c); item.allocation->graph_completion.Merge(completion);
-        // Zero-count metadata stays readable while a stale cube capture waits for its own users to finish.
 #if defined(HS_OFFLINE_PROBE_BAKER)
         if(item.allocation!=&s->disabled_records) { s->capture_completion.Merge(c); s->capture_completion.Merge(completion); }
 #endif
@@ -1121,4 +1115,4 @@ Result LocalProbeSystem::ResetAfterCompletion(const CompletionSet &completed)
         return Failure(ErrorCode::InvalidState,"Local probe reset requires completed graph/resource/scene leases.");
     impl_->storage.reset(); return Result::Success();
 }
-} // namespace hs
+}

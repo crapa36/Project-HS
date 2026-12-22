@@ -17,7 +17,6 @@ namespace hs::content
 class ParameterValues
 {
 public:
-    // Key/value storage belongs to the source entry throughout this cook.
     ParameterValues(const Json &entry, std::string_view file, std::string_view path);
     ParameterValues(const Json &&, std::string_view, std::string_view) = delete;
     [[nodiscard]] std::span<const std::pair<std::string_view, const Json *>> Values() const noexcept
@@ -66,4 +65,4 @@ inline void RequireParameterKeys(const ParameterValues &parameters, std::string_
     RequireParameterKeys<std::initializer_list<std::string_view>>(parameters, file, path, expected);
 }
 
-} // namespace hs::content
+}

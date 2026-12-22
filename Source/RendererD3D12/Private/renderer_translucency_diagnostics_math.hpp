@@ -9,7 +9,6 @@
 
 namespace hs
 {
-// One Archer range, three LODs per monster asset, and static/dynamic water LODs.
 inline constexpr std::uint32_t kTranslucencyDiagnosticsContributors = 1 + 6 * 3 + 3 + 3,
     kTranslucencyDiagnosticsPhases = HS_TRANSLUCENCY_PHASE_COUNT;
 inline constexpr std::uint64_t kTranslucencyDiagnosticsRowBytes = 136;
@@ -29,14 +28,11 @@ struct TranslucencyDiagnosticsShaderLayout
     const auto words = (pixels + 31) / 32;
     const auto stride = (kTranslucencyDiagnosticsShaderHeaderBytes + words * 8 + 255) & ~std::uint64_t(255);
     const auto phase = stride * kTranslucencyDiagnosticsContributors;
-    // Check before multiplying by arbitrary caller-provided slot count.
     const auto per_slot = phase * (kTranslucencyDiagnosticsPhases + 1) + kTranslucencyDiagnosticsShaderHeaderBytes * kTranslucencyDiagnosticsContributors * kTranslucencyDiagnosticsPhases;
     if (per_slot > kTranslucencyDiagnosticsShaderStorageLimit / slots) return false;
     out = {static_cast<std::uint32_t>(pixels), static_cast<std::uint32_t>(words), stride, phase, per_slot * slots};
     return true;
 }
-// Raw timestamps and calibrated intervals are separate availability contracts.
-// Unsigned anchors may precede or follow a query; do not subtract as uint64_t.
 [[nodiscard]] inline bool TranslucencyDiagnosticsCalibrate(std::uint64_t stamp, std::uint64_t gpuAnchor,
     std::uint64_t qpcAnchor, std::uint64_t gpuFrequency, std::uint64_t qpcFrequency,
     std::uint64_t &output) noexcept
@@ -55,4 +51,4 @@ struct TranslucencyDiagnosticsShaderLayout
 {
     return args[1] <= geometryIndices && args[3] <= geometryIndices - args[1] && args[2] <= candidates;
 }
-} // namespace hs
+}

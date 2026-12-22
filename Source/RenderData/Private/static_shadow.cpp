@@ -12,4 +12,4 @@ bool IsShadowCasterMesh(const RenderInstance &source) noexcept
         EnvironmentGeometryOrdinal(source.mesh, source.environment_variant) != kMeadowWaterGeometry;
 }
 
-} // namespace hs::render_data
+}

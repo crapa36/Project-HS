@@ -1,4 +1,3 @@
-# Optional native renderer SDKs are isolated from the low-level module graph.
 function(hs_configure_render_sdks)
     option(HS_WITH_STREAMLINE "Build pinned NVIDIA Streamline adapters" ON)
     option(HS_WITH_FSR "Build pinned AMD FSR adapters" ON)
@@ -94,7 +93,6 @@ function(hs_configure_render_sdks)
             endif()
         endforeach()
     endforeach()
-    # Retire only empty generated directories. Keep neighboring licenses or user files.
     foreach(directory IN ITEMS ${retired_directories} "${HS_RUNTIME_DIRECTORY}/Licenses")
         if(IS_DIRECTORY "${directory}" AND NOT IS_SYMLINK "${directory}")
             file(GLOB contents "${directory}/*")

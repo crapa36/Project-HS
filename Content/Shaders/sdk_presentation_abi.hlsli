@@ -14,7 +14,6 @@
  X(Float4,camera_position,CameraPosition) X(Float2,jitter_uv,JitterUv) \
  X(Uint,reset_history,ResetHistory) X(Uint,transparent_enabled,TransparentEnabled)
 
-// Each entry owns its shader register, descriptor input and graph version.
 #define HS_PRESENT_SRVS(X) \
  X(Display,0,float4,SceneDisplayLinear,input.display_linear.version,input.display_linear.resource,DXGI_FORMAT_R16G16B16A16_FLOAT,Color) \
  X(Ui,1,float4,EncodedPremultipliedUi,input.encoded_ui.version,input.encoded_ui.resource,DXGI_FORMAT_B8G8R8A8_UNORM,Color) \

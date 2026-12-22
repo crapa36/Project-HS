@@ -21,8 +21,6 @@ std::uint32_t Word(std::span<const std::byte> bytes, std::size_t &offset)
     return word;
 }
 bool Ratio(float value) { return std::isfinite(value) && value > 0 && value <= 1; }
-// Portable positive binary16 round-to-nearest-even used to validate the packed
-// shader lane without introducing DirectX into the CPU package module.
 std::uint32_t PositiveHalf(float value)
 {
     const auto bits = std::bit_cast<std::uint32_t>(value);
@@ -127,4 +125,4 @@ QualityProfiles DecodeQualityProfiles(std::span<const std::byte> bytes)
     table.auto_fg_cadence.minimum_samples = Word(cadence->bytes, offset);
     ValidateQualityProfiles(table); return table;
 }
-} // namespace hs::render_data
+}

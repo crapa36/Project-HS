@@ -27,8 +27,6 @@ bool HsBsdfHasLayers(HsSurfaceClosure surface)
 
 HsSurfaceClosure HsBsdfOrientThinSurface(HsSurfaceClosure surface, float3 view)
 {
-    // The thin sheet has identical scattering on either face. Reflection-only
-    // surfaces retain the original one-sided contract.
     if (HsBsdfThinTransmissionWeight(surface) > 0.0 && dot(surface.normal, view) < 0.0)
     {
         surface.normal = -surface.normal;
@@ -48,8 +46,6 @@ void HsBsdfAnisotropicFrame(HsSurfaceClosure surface, float3 normal,
 float2 HsBsdfAnisotropicAlpha(HsSurfaceClosure surface)
 {
     float alpha = HsBsdfAlpha(surface);
-    // Keep the geometric mean equal to the original alpha. The sign rotates
-    // the long axis by 90 degrees; zero anisotropy uses the untouched base path.
     float aspect = sqrt(1.0 - 0.9 * abs(clamp(surface.anisotropy, -1.0, 1.0)));
     float2 axes = float2(alpha / aspect, alpha * aspect);
     return surface.anisotropy < 0.0 ? axes.yx : axes;
@@ -172,8 +168,6 @@ float HsBsdfAnisotropicPdf(HsSurfaceClosure surface, float3 wo, float3 wi)
 float3 HsBsdfSampleAnisotropicVisibleNormal(float3 view, float2 sample, float2 alpha,
                                          float3 tangent, float3 bitangent, float3 normal)
 {
-    // Heitz, Sampling the GGX Distribution of Visible Normals, JCGT 7(4),
-    // 2018: anisotropic stretch, visible disk sample, then unstretch the normal.
     float3 local_view = HsBsdfToLocal(view, tangent, bitangent, normal);
     float3 stretched_view = normalize(float3(alpha * local_view.xy, local_view.z));
     float length_squared = dot(stretched_view.xy, stretched_view.xy);
@@ -253,7 +247,6 @@ float HsBsdfCoatFresnel(float cosine);
 
 HsBsdfDirectView HsBsdfPrepareDirectView(HsSurfaceClosure surface, float3 view, float3 normal)
 {
-    // The oriented unit frame is shared by the substrate and inherited coat.
     HsBsdfDirectView result = (HsBsdfDirectView)0;
     result.normal = normal; result.view = view;
     result.no_v = saturate(dot(normal, view));
@@ -284,7 +277,6 @@ bool HsBsdfCanUseCoatedIbl(HsSurfaceClosure surface)
 float3 HsBsdfCoatedDiffuseKernel(float coat_weight)
 {
     const float w = saturate(coat_weight), a = 1.0 - HsBsdfCoatF0 * w, b = (1.0 - HsBsdfCoatF0) * w;
-    // Exact band0..2 cosine-SH ratios for (1-q)*(a-b*q), q=(1-NoL)^5.
     const float m0 = a * (20.0 / 21.0) - b * (1.0 / 21.0 - 1.0 / 66.0);
     const float m1 = a * (2.0 / 3.0 - 1.0 / 84.0) - b * (1.0 / 84.0 - 1.0 / 429.0);
     const float m2 = a * (0.5 - 1.0 / 252.0) - b * (1.0 / 252.0 - 1.0 / 2002.0);
@@ -297,7 +289,6 @@ void HsBsdfCoatedIblFactors(HsSurfaceClosure surface, float no_v, float4 base_df
     out float3 diffuse, out float3 substrate_specular, out float coat_specular)
 {
     const float w = saturate(surface.coat_weight);
-    // ZW integrates the same GGX DFG against the full coat exit Fresnel.
     const float2 dfg = max(base_dfg.xy - w * base_dfg.zw, 0.0);
     substrate_specular = f0 * dfg.x + HsBsdfF90(f0) * dfg.y;
     if (base_fresnel_override >= 0.0)
@@ -305,7 +296,6 @@ void HsBsdfCoatedIblFactors(HsSurfaceClosure surface, float no_v, float4 base_df
             saturate(base_fresnel_override).xxx * (dfg.x + dfg.y), saturate(surface.solid_transmission_weight));
     substrate_specular *= entry;
     coat_specular = w * (HsBsdfCoatF0 * coat_dfg.x + coat_dfg.y);
-    // The exit factor is carried by the weighted diffuse SH convolution.
     diffuse = (1.0 - HsBsdfSchlickFresnel(f0, no_v)) * (1.0 - f0) *
         (1.0 - HsBsdfMetallic(surface)) * surface.base_color * entry;
 }
@@ -327,9 +317,6 @@ float3 HsBsdfSheenColor(HsSurfaceClosure surface)
 float HsBsdfSheenSubstrateScale(HsSurfaceClosure surface)
 {
     float3 color = HsBsdfSheenColor(surface);
-    // Estevez/Kulla 2017 layer by min(1-color*E(wo), 1-color*E(wi)).
-    // Until a Charlie directional-albedo table is supplied, use the conservative
-    // bound E<=1. This loses substrate energy but never substitutes the GGX DFG.
     return 1.0 - max(color.x, max(color.y, color.z));
 }
 
@@ -364,8 +351,6 @@ float HsBsdfCharlieEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
     {
         return 0.0;
     }
-    // Production Friendly Microfacet Sheen BRDF, Estevez/Kulla 2017,
-    // equations 2 and 3. Omit their non-reciprocal terminator modification.
     float alpha = max(surface.sheen_roughness * surface.sheen_roughness, 0.002);
     float inverse_alpha = 1.0 / alpha;
     float no_h = saturate(dot(normal, half_sum * rsqrt(half_length_squared)));
@@ -382,8 +367,6 @@ float4 HsBsdfLayerProbabilities(HsSurfaceClosure surface, float3 view)
     float transmission = HsBsdfThinTransmissionWeight(surface);
     float base_energy = max(0.0, HsBsdfLuminance(HsBsdfF0(surface))
         + HsBsdfLuminance((1.0 - HsBsdfMetallic(surface)) * surface.base_color));
-    // These are proposal probabilities, not extra BRDF factors. Pdf and Sample
-    // use the same view-dependent mixture and retain rejected VNDF reflections.
     float4 weights = float4(substrate * base_energy,
                             coat, HsBsdfLuminance(HsBsdfSheenColor(surface)),
                             substrate * transmission * HsBsdfLuminance(HsBsdfThinTransmissionColor(surface)));
@@ -404,7 +387,6 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
         return;
     }
     float transmission = HsBsdfThinTransmissionWeight(surface);
-    // A back light reaches only the thin-transmission lobe; sheen and coat need NoL > 0.
     if (no_l < 0.0 && transmission <= 0.0)
     {
         return;
@@ -418,9 +400,6 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     }
     if (transmission > 0.0)
     {
-        // Two-sided foliage (UE TwoSidedBxDF): light through the leaf adds to the full
-        // reflection, wrapped past the terminator and peaked toward the light source.
-        // The caller multiplies by |NoL|, which this lobe already contains.
         const float wrap = saturate((0.5 - no_l) / 2.25);
         const float scatter = HsBsdfDSquared(saturate(-dot(view, light)), 0.36);
         substrate_diffuse += transmission * HsBsdfThinTransmissionColor(surface) *
@@ -436,8 +415,6 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
         specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluate(surface, view, light);
     }
     float coat_weight = saturate(surface.coat_weight);
-    // The inherited coat normal attenuates entry and exit symmetrically. For
-    // transmission the exit cosine is measured on the opposite sheet face.
     float coat_transmission = prepared.coat_entry
         * (1.0 - coat_weight * HsBsdfCoatFresnel(abs(no_l)));
     diffuse *= coat_transmission;
@@ -497,7 +474,6 @@ float3 HsBsdfEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
     return HsBsdfEvaluateOptical(surface, wo, wi, -1.0);
 }
 
-// Point/spot lights share prepared view and normal; each light is normalized once.
 void HsBsdfEvaluateComponentsOpticalView(HsSurfaceClosure surface, float3 view, float3 normal,
     float3 wi, float base_fresnel_override, HsBsdfDirectView prepared,
     out float3 diffuse, out float3 specular)
@@ -546,8 +522,6 @@ void HsBsdfEvaluateComponents(HsSurfaceClosure surface, float3 wo, float3 wi,
     HsBsdfEvaluateComponentsOptical(surface, wo, wi, -1.0, diffuse, specular);
 }
 
-// Author thickness is the low path optical distance. Hero front/back depths
-// can supply the actual refracted path instead; opacity remains coverage.
 float3 HsBsdfSolidBeerLambert(HsSurfaceClosure surface, float optical_path_m)
 {
     return exp(-max(surface.absorption_per_m, 0.0) * max(optical_path_m, 0.0));
@@ -618,7 +592,6 @@ float HsBsdfPdfPrepared(HsSurfaceClosure surface, float3 wo,
     {
         return context.probabilities.w * (-no_l) * HsBsdfInvPi;
     }
-    // The primary Charlie reference recommends uniform hemisphere sampling.
     return context.probabilities.x * HsBsdfAnisotropicPdf(surface, context.view, light)
         + context.probabilities.y * HsBsdfBasePdf(HsBsdfCoatSurface(surface), context.view, light)
         + context.probabilities.z * (0.5 * HsBsdfInvPi);
@@ -668,7 +641,6 @@ HsBsdfSamplingContext HsBsdfPrepareSampling(HsSurfaceClosure surface, float3 wo)
     if (!context.rejected_view)
     {
         context.probabilities = HsBsdfLayerProbabilities(surface, context.view);
-        // Preserve Sample's nested Pdf input: the already-normalized view and oriented surface.
         context.pdf = HsBsdfPreparePdf(surface, context.view);
     }
     return context;
@@ -782,8 +754,6 @@ float HsBsdfSpecularPdfPrepared(HsSurfaceClosure surface, float3 view, float3 no
     return w_base * base_pdf + w_coat * coat_pdf + w_sheen * (0.5 * HsBsdfInvPi);
 }
 
-// Samples only specular lobes (base GGX/anisotropic VNDF, coat GGX VNDF, optional sheen)
-// so stochastic SSR never wastes dielectric ray budget on diffuse hemisphere samples.
 HsBsdfSampleResult HsBsdfSampleSpecularPrepared(HsSurfaceClosure surface, float3 wo, float u_lobe, float2 u_dir)
 {
     HsBsdfSampleResult result = (HsBsdfSampleResult)0;
@@ -806,7 +776,6 @@ HsBsdfSampleResult HsBsdfSampleSpecularPrepared(HsSurfaceClosure surface, float3
     const float w_coat = w_total > 0.0 ? w_coat_raw / w_total : 0.0;
     const float w_sheen = w_total > 0.0 ? w_sheen_raw / w_total : 0.0;
 
-    // Trim extreme grazing GGX VNDF tail slightly (FidelityFX SSSR style) to avoid fireflies.
     const float2 u_vndf = float2(u_dir.x * 0.96, u_dir.y);
     float3 tangent, bitangent;
     if (u_lobe < w_base)

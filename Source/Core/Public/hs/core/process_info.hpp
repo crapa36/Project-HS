@@ -10,4 +10,4 @@ namespace hs
 [[nodiscard]] std::filesystem::path CurrentExecutableDirectory();
 [[nodiscard]] std::uint64_t CurrentProcessWorkingSetBytes() noexcept;
 
-} // namespace hs
+}

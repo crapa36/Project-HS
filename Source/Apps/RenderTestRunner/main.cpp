@@ -267,7 +267,7 @@ Json ValidationStatusReceipt(const hs::RendererValidationStatus &status)
             {"hresult", status.message_collection_hresult}}}};
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv)
 {
@@ -395,9 +395,6 @@ int main(int argc, char **argv)
 
         if (persistent_scene_probe)
         {
-            // This probe compares scene/material/skin publications. Temporal
-            // reconstruction and unrelated high-quality effects add costly driver
-            // instrumentation without exercising those publication contracts.
             config.vfx_quality = hs::VfxQuality::Low;
             config.temporal_reconstruction = false;
             config.ao_mode = hs::GraphicsAoMode::Off;
@@ -507,8 +504,6 @@ int main(int argc, char **argv)
         replacement.position.x = -2.0f;
         hs::RenderInstance occluder;
         occluder.stable_id = 99;
-        // Area flattens cube height by 0.1 and sits below the target's sightline.
-        // Use the opaque builtin box across the orbit camera's target projection.
         occluder.mesh = hs::RenderMesh::Enemy;
         occluder.position = {0.0f, 5.0f, -9.25f};
         occluder.scale = {12.0f, 16.0f, 3.0f};
@@ -528,7 +523,6 @@ int main(int argc, char **argv)
             static_meadow.mesh = hs::RenderMesh::MeadowSurface;
             static_meadow.environment_variant = 0;
             static_meadow.position = {0, 0, 10};
-            // Keep the full meadow bound behind the rock as the authored landscape changes size.
             constexpr float meadow_scale = 0.3f / hs::render_data::kMeadowLandscapeHalfExtent;
             static_meadow.scale = {meadow_scale, meadow_scale, meadow_scale};
             visibility_filled->instances = {static_occluder, static_meadow};
@@ -629,8 +623,6 @@ int main(int argc, char **argv)
                     pair.current.static_scene = hzb_scene;
                 }
                 else if (frame == 8) current[0].position.x = 30.0f;
-                // Scene publication at frame7 resets Cluster membership. Let
-                // selection/page history settle before a second HZB reveal.
                 else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 10)
                     current[0].position = occluder.position;
                 else if (config.surface_frontend == hs::SurfaceFrontend::VisibilityBuffer && frame == 11)

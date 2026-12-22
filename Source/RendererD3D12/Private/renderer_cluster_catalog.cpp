@@ -26,7 +26,7 @@ void RebasedRange(std::uint32_t base, std::size_t count)
 {
     Require(count <= std::numeric_limits<std::uint32_t>::max() - base, "GPU cluster table range overflow");
 }
-} // namespace
+}
 
 Result EnvironmentClusterCatalog::Load(const RendererConfig &config,
     const rd::PackageView &main_package, std::string_view main_product_id)
@@ -119,7 +119,6 @@ Result EnvironmentClusterCatalog::PrepareGpu(std::uint32_t catalog_ordinal, std:
     {
         Require(!generation_.empty() && catalog_ordinal < rd::kEnvironmentMaterialNames.size() && generation_tag != 0, "GPU catalog identity is invalid");
         const auto &hierarchy = Hierarchy();
-        // Load decoded and validated this privately owned, immutable hierarchy.
         RebasedRange(group_base, hierarchy.groups.size()); RebasedRange(child_base, hierarchy.child_groups.size());
         RebasedRange(cluster_base, hierarchy.clusters.size()); RebasedRange(page_base, hierarchy.pages.size());
         ClusterGpuTables prepared;
@@ -160,7 +159,6 @@ Result EnvironmentClusterCatalog::PrepareGpu(std::uint32_t catalog_ordinal, std:
             }
         }
         for (const auto child : hierarchy.child_groups) prepared.children.push_back(group_base + child);
-        // The admitted tree supplies depth while its GPU successor links are built.
         struct Link { std::uint32_t id, next, depth; };
         std::vector<Link> pending;
         for (std::size_t root = 0; root < hierarchy.root_groups.size(); ++root)
@@ -179,7 +177,6 @@ Result EnvironmentClusterCatalog::PrepareGpu(std::uint32_t catalog_ordinal, std:
                     child + 1 < group.child_count
                         ? hierarchy.child_groups[group.first_child - child_base + child + 1] : next, depth + 1});
         }
-        // These links are newly rebased GPU data, unlike the admitted source tree.
         std::size_t visited{};
         for (auto id = group_base + hierarchy.root_groups.front(); id != UINT32_MAX;)
         {
@@ -210,4 +207,4 @@ std::uint32_t EnvironmentClusterCatalog::FindPage(std::string_view logical_id) c
     const auto found = page_indices_.find(std::string(logical_id));
     return found == page_indices_.end() ? UINT32_MAX : found->second;
 }
-} // namespace hs
+}

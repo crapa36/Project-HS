@@ -15,7 +15,6 @@
 
 namespace hs
 {
-// Shared with the shader: descriptor slots, register space and bake constants.
 #define HS_LOCAL_PROBE_NATIVE
 #include "../../../Content/Shaders/local_probe_abi.hlsli"
 #undef HS_LOCAL_PROBE_NATIVE
@@ -36,37 +35,22 @@ struct LocalProbeCaptureView
     bool irradiance_node{};
     Float3 position{};
     float near_distance{0.05f}, far_distance{};
-    // Absolute-world, unjittered LH row-vector camera with reversed depth
-    // (near=1, far=0; clear D32 to0 and use GREATER_EQUAL). No main-view
-    // history/visibility results are valid for this independent 90 degree view.
     DirectX::XMFLOAT4X4 world_to_view{}, projection{}, view_projection{};
     ID3D12Resource *radiance_resource{}, *distance_resource{}, *depth_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE radiance_rtv{}, distance_rtv{}, depth_dsv{};
     std::uint32_t array_slice{};
 };
 
-// Called inside each native capture graph pass after its targets are cleared.
-// Record actual static geometry and the same material/opacity/light/shadow path.
-// MRT0 = scene-linear Rec709 RGB radiance, alpha1; MRT1 = first visible hit's
-// radial world distance, or far_distance for sky. Render global environment sky
-// once; capture excludes dynamic characters/VFX/UI/post, exposure and recursive
-// local probes. Bind the supplied per-face RTVs/DSV; use the supplied camera.
-// Preserve every eligible static source's contribution even when main-view
-// culled. Only conservative bounds outside this capture view may skip commands.
 using LocalProbeDrawCallback = std::function<Result(RenderPassContext &, const LocalProbeCaptureView &)>;
 
 struct LocalProbeInputs
 {
     std::shared_ptr<const StaticRenderScene> scene;
     render_data::SceneProbeRevisions revisions;
-    // Actual native dependencies used by draw_static: geometry/index/instance,
-    // material/texture/terrain, lights, shadows, baseline environment and LUTs.
-    // Register declares every read in every capture pass. Caller retains their
-    // native owners through completion in addition to the retained scene lease.
     std::span<const LocalProbeSceneRead> scene_reads;
     LocalProbeDrawCallback draw_static;
     CompletionSet completed;
-    std::uint32_t max_cube_views{6}; // 1..6 per graph; zero pauses bake work.
+    std::uint32_t max_cube_views{6};
     std::function<void(PassBuilder &)> declare_material_sampling;
     std::array<std::byte, 32> capture_identity{};
     bool capture_identity_valid{},capture_sources_ready{};
@@ -86,7 +70,6 @@ struct LocalProbeOutputs
     ResourceVersion radiance, prefiltered, sh, records;
     ID3D12Resource *radiance_resource{}, *prefiltered_resource{}, *sh_resource{},
         *record_resource{};
-    // Indexed by LocalProbeSrvSlot (local_probe_abi.hlsli).
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE, kLocalProbeSrvCount> srvs{};
     render_data::SceneProbeRevisions revisions;
     std::uint32_t probe_count{}, edge{}, mip_count{}, captured_cube_views{}, total_cube_views{};
@@ -119,7 +102,7 @@ struct LocalProbeLayout
     struct Pass { std::uint32_t index{},id{}; };
     std::uint64_t storage_generation{};
     std::array<ResourceHandle,8> imports{};
-    std::array<ResourceVersion,7> outputs{}; // raw, GGX, SH/cells, distance, records, disabled, depth
+    std::array<ResourceVersion,7> outputs{};
     std::array<Pass,9> passes{};
     std::vector<LocalProbeSceneRead> scene_reads;
     std::uint32_t pass_count{},capture_first{},capture_count{};
@@ -164,17 +147,11 @@ class LocalProbeSystem
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalProbeInputs &,
         const LocalProbeFramePlan &,const LocalProbeLayout &,LocalProbeOutputs &);
 #if defined(HS_OFFLINE_PROBE_BAKER)
-    // Lets the concrete draw adapter allocate private face bindings only while
-    // actual capture can advance. Publication/pause frames need no such upload.
     [[nodiscard]] bool NativeCaptureRequired(const std::shared_ptr<const StaticRenderScene> &,
         render_data::SceneProbeRevisions, const CompletionSet &completed) const noexcept;
     [[nodiscard]] LocalProbeBakeStatus BakeStatus(const CompletionSet &) const noexcept;
     [[nodiscard]] Result BeginOfflineIteration(const CompletionSet &,bool reflections_only);
 #endif
-    // Submission success records completion requirements; it does not publish
-    // new cubes. Register publishes only after those requirements are completed,
-    // with exactly the retained scene and revisions still current. This also
-    // invalidates a stale generation if replacement occurred after recording.
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &,
         bool success, const std::shared_ptr<const StaticRenderScene> &current_scene,
         render_data::SceneProbeRevisions current_revisions);
@@ -186,4 +163,4 @@ class LocalProbeSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

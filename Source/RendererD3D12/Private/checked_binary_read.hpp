@@ -67,4 +67,4 @@ namespace hs
     return Result::Success();
 }
 
-} // namespace hs
+}

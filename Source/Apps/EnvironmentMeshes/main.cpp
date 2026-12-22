@@ -16,20 +16,21 @@ void Produce(const fs::path &source_root, const fs::path &build_root, const std:
     ap::RequireDirectory(source_root);
     ap::MakeDirectory(build_root);
     const auto source = fs::path("ContentSource/Models/Environment/Meshes") / (mesh + ".hsmesh");
+    const auto plant_encoding = fs::path("Content/Shaders/grass_plant_abi.hlsli");
     ap::ActionSpec spec;
     spec.action_id = "environment.mesh." + mesh;
     spec.recipe_id = "project-hs.environment.mesh";
     spec.recipe_version = 2;
     spec.namespace_path = "environment/meshes/" + mesh;
     const auto names = hs::content::EnvironmentMeshProducts(mesh);
-    AddInputs(spec, source_root, {source_root / source});
+    AddInputs(spec, source_root, {source_root / plant_encoding, source_root / source});
     if (IsCurrent(build_root, spec, names)) {
         return;
     }
     const auto input_stage = ap::CreateStage(build_root / "Actions" / spec.namespace_path);
     try {
         InputSnapshot snapshot{source_root, input_stage, {}};
-        snapshot.SetInputs(spec, {input_stage / source});
+        snapshot.SetInputs(spec, {input_stage / source, input_stage / plant_encoding});
         if (IsCurrent(build_root, spec, names)) {
             ap::RemoveStage(input_stage);
             return;

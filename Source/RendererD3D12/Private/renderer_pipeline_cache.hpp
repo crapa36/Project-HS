@@ -16,16 +16,6 @@ namespace hs
 struct RendererPsoCacheStats;
 #endif
 
-// One device's optional D3D12 pipeline library. Register each root immediately
-// after native creation using its actual serialized bytes. Registration stores
-// a 32-byte private-data digest on the root itself; no cache registry retains old
-// roots. Unregistered roots are rejected even when native caching is unsupported.
-// Empty directory selects an in-memory library. Persistent files are disposable,
-// adapter/driver/schema-specific, bounded at 256 MiB, and atomically replaced.
-// Caller explicitly observes Flush failures before Reset/shutdown. Reset and the
-// destructor perform no IO. Reset retains final diagnostics; Initialize starts
-// fresh diagnostics. Distinct PSO names may load/create/store concurrently;
-// the cache synchronizes same-name loads and lifecycle mutations.
 class RendererPipelineCache
 {
   public:
@@ -37,10 +27,6 @@ class RendererPipelineCache
         std::filesystem::path cache_directory,bool capture_timings=false);
     [[nodiscard]] Result RegisterRootSignature(ID3D12RootSignature *root,
         std::span<const std::byte> serialized);
-    // Registers a checked, immutable shader owner for the current pipeline build.
-    // Its address is only a temporary lookup; the semantic key stores the digest.
-    // Set bytes_already_verified only when the selected asset reader checked this
-    // same product digest while reading the bytes.
     [[nodiscard]] Result RegisterShaderOwner(std::span<const std::byte> shader,
         std::string_view expected_digest,bool bytes_already_verified);
     void ClearShaderOwners() noexcept;
@@ -60,4 +46,4 @@ class RendererPipelineCache
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

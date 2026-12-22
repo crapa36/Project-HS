@@ -195,7 +195,7 @@ bool BossDashWakeRibbon(
         ribbon.importance = recipe.importance;
         ribbon.previous_position = line->start;
         ribbon.position = line->end;
-        ribbon.control.x = line->width; // lane width for the paired ground rails
+        ribbon.control.x = line->width;
         ribbon.history_seconds = .24f;
         ribbon.start_alpha = 1.0f;
         VfxRibbonOutputInput translated;
@@ -210,7 +210,6 @@ bool BossDashWakeRibbon(
         translated.detail_slice = slices[input.stable_seed % slices.size()];
         translated.detail_strength = recipe.detail_strength;
         outputs.Push(translated);
-        // A stable owner can publish only one wake source.
     }
     return !outputs.Empty();
 }
@@ -419,10 +418,6 @@ std::optional<FixedRibbonGeometry> FixedEventGeometry(
         !std::isfinite(point->scalar1))
         return std::nullopt;
 
-    // These event-stream payloads do not contain a gameplay target. The link
-    // is deliberately a cosmetic span into the event center. Pull uses the
-    // supplied direction as its outside point; retreat leaves a wake behind
-    // the supplied movement direction.
     const auto sign = kind == VfxRibbonFixedKind::CommonPull ? 1.0f : -1.0f;
     return FixedRibbonGeometry{point->position, NormalizeHorizontal(point->direction),
                                point->authored_scale, sign};
@@ -593,10 +588,6 @@ void AppendVfxTypedRibbonInputs(
             ribbon.position = geometry->current;
             ribbon.previous_position = geometry->previous;
             ribbon.history_seconds = history_seconds;
-            // Projectile presence has no predicted expiry. Use authored
-            // seconds only to fade in a live head; if none exists, the
-            // history window is the bounded fade-in interval and the ribbon
-            // remains present while the owner record exists.
             if (input.normalized_age > 0.0f)
                 ribbon.start_alpha = KnotAlpha(source.knots, source.knot_count, input.normalized_age);
             else if (source.knot_count != 2 || source.knots[0] > 0.0f)

@@ -90,7 +90,6 @@ def main():
             run(args.generation, '--verify', '--build-root', root, '--scope', 'test')
             print('PASS single-path ProductSet publish and GC')
 
-            # Separate scopes may select different action Products with the same logical ID.
             result_other = publish('fixture_other', '1', 'C')
             compose('other', result_other)
             _, other_manifest = selected_products('other')
@@ -101,7 +100,6 @@ def main():
             assert other_product != current_product and other_product.read_bytes() == b'C'
             run(args.generation, '--verify', '--build-root', root, '--scope', 'other')
 
-            # Producer, compose, and GC must all wait for the root mutation lock.
             producer = [args.probe, 'publish-action', root, 'locked', 'locked', '1',
                         'fixture/product', 'product.bin', 'D']
             run(*producer)

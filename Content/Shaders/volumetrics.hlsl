@@ -10,7 +10,6 @@ struct VmVolume
     float4 density_extinction,scattering;
     uint4 identity;
 };
-// Separate 176-byte hero metadata; the cooked VmVolume ABI remains 112 bytes.
 struct VmHeroVolume
 {
     row_major float4x4 world_to_local;
@@ -32,8 +31,6 @@ float VmPixelDepth(int2 pixel)
     if(depth<=0.0) return VmDepthRange.x;
     const float2 uv=(float2(pixel)+0.5)*VmRenderSize.zw;
     const float2 ndc=uv*float2(2.0,-2.0)+float2(-1.0,1.0);
-    // dot(unproject(ndc,depth).xyz/w, view_z) folded into the matrix rows: view Z is
-    // a ratio of two affine forms, with uniform coefficients hoisted out of pixel loops.
     const float3 view_z=float3(VmWorldToView[0].z,VmWorldToView[1].z,VmWorldToView[2].z);
     const float4 numerator=float4(dot(VmInverseViewProjection[0].xyz,view_z),dot(VmInverseViewProjection[1].xyz,view_z),
         dot(VmInverseViewProjection[2].xyz,view_z),dot(VmInverseViewProjection[3].xyz,view_z));
@@ -54,8 +51,6 @@ float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
     float visibility;
     if(VmCounts.z!=0u && HsVirtualShadowLookup(world,light.identity.xy,light.identity.z,visibility)) return visibility;
     if(VmShadowIdentity.w==0u || any(VmShadowIdentity.xyz!=light.identity.xyz)) return 1.0;
-    // Equivalent to lerping coarse-to-fine from 1.0; walking fine-to-coarse with the
-    // remaining weight skips coarser cascades once a cascade fully covers the point.
     visibility=0.0;
     float remaining=1.0;
     [loop] for(int cascade=0;cascade<3;++cascade)
@@ -92,10 +87,6 @@ float3 VmHeroSeedOffset(uint seed)
 }
 float VmHeroFbm(float3 coordinate,uint seed)
 {
-    // Five authored octaves sample the production RGBA8 3D basis. R carries
-    // low-frequency mass, G carries Worley erosion/void, B carries breakup,
-    // and A carries phase/decorrelation noise. The seed only offsets wrapped
-    // coordinates, keeping the authored channel meaning intact.
     const float3 seed_offset=VmHeroSeedOffset(seed);
     float sum=0.0,weight=0.5,total=0.0;
     [unroll] for(uint octave=0u;octave<5u;++octave)
@@ -117,13 +108,10 @@ float VmHeroDensity(VmHeroVolume volume,float3 world)
     if(volume.sampling.w==0u)
     {
         const float radius=length(local);if(radius>=1.0)return 0.0;
-        // Low-frequency buoyant turbulent flow, in canonical component space.
         const float3 flow=local*2.0+float3(0.12*sin(volume.optical.w*0.4),-volume.optical.w*0.22,0.0);
         const float noise=VmHeroFbm(flow,volume.sampling.z);
         return smoothstep(0.0,0.2,1.0-radius)*smoothstep(0.24,0.72,noise);
     }
-    // A bounded annular crown with an inward curling density field. Geometry
-    // constants describe this visual canonical shape, never the boss hitbox.
     const float radius=length(local.xz),angle=atan2(local.z,local.x);
     const float curl=angle+volume.optical.w*0.3+local.y*1.5+(1.0-radius)*4.0;
     const float outer=0.92+0.08*cos(6.0*angle);
@@ -177,9 +165,6 @@ float VmHeroCellAverage(VmHeroVolume volume,uint3 cell)
     if(cell_interval.y<=interval.x||cell_interval.x>=interval.y)return 0.0;
     const uint seed=volume.sampling.z;
     const uint2 noise_pixel=(cell.xy+uint2(seed,seed>>8))&63u;
-    // The sample offset is shared by every cell on this ray. Exactly the
-    // authored 12/18 bins cover the whole clipped hero interval; no per-froxel
-    // multiplication of the authored integration budget.
     const float jitter=min(VmHeroBlueNoise.Load(int4(noise_pixel,VmFrameInfo.x&63u,0)),0.999999);
     const float step_size=(interval.y-interval.x)/float(volume.sampling.x);float integral=0.0;
     [loop] for(uint sample=0u;sample<volume.sampling.x;++sample)
@@ -190,8 +175,6 @@ float VmHeroCellAverage(VmHeroVolume volume,uint3 cell)
         const float t=begin+jitter*step_size;
         integral+=VmHeroDensity(volume,lerp(near_world,far_world,t))*overlap;
     }
-    // Depth parameter and physical metres differ by a constant factor on the
-    // ray, so this is the conservative physical cell-average coefficient.
     return integral/(cell_interval.y-cell_interval.x);
 }
 float VmHeroGradientAlpha(VmHeroVolume volume)
@@ -201,13 +184,8 @@ float VmHeroGradientAlpha(VmHeroVolume volume)
     return max(0.0,lerp(VmHeroGradient.Load(int3(left,row,0)).a,
         VmHeroGradient.Load(int3(min(left+1u,width-1u),row,0)).a,frac(x)));
 }
-// Authored media at one froxel. Without hero volumes the lighting pass
-// evaluates this in place: it reads only its own froxel, so writing medium and
-// phase volumes for it to read back was a full froxel-volume round trip.
 float4 VmEvaluateMediumAt(float3 world,float depth,out float g)
 {
-    // Like a fog start distance: media fade in only around the aerial start (the camera
-    // focus), so zooming out does not fill the camera-to-ground column with haze.
     const float start=VmAerialParams.z;
     const float fog_start=saturate((depth-0.8*start)/max(0.2*start,1e-3));
     float4 medium=0.0; float phase=0.0,phase_weight=0.0;
@@ -289,7 +267,6 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
     else {ray=VmPrepareRay(uv);medium=VmEvaluateMediumAt(VmRayAtDepth(ray,depth)+VmOriginNear.xyz,depth,g);}
     const float3 emission=VmHeroInfo.x!=0u?VmRawOutput[p].xyz:0.0;
-    // Zero scattering still carries absorption and independent hero emission.
     [branch] if(all(medium.xyz==0.0))
     {
         VmRawOutput[p]=float4(emission,medium.w);
@@ -297,7 +274,6 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
     }
     [branch] if(VmHeroInfo.x!=0u) ray=VmPrepareRay(uv);
     const float3 world=VmRayAtDepth(ray,depth)+VmOriginNear.xyz;
-    // ray(near)-ray(far) = per_depth*(near-far), with near<far.
     const float3 view=-normalize(ray.per_depth);
     float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
@@ -305,7 +281,6 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
         const HsProbeGridCell cell=HsLocateProbeCell(world);
         if(cell.inside && cell.border_fade>0.0)
         {
-            // Cosine-convolved SH L0 times Y00/pi is mean radiance; isotropic phase integrates to one.
             lighting=lerp(lighting,HsLocalProbeGridIsotropicIrradiance(cell),cell.border_fade);
         }
     }
@@ -348,7 +323,6 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
     const float4 current=VmRawScattering.Load(int4(p,0)); float4 resolved=current;
     if(VmFrameInfo.z!=0u)
     {
-        // VmFroxelWorld and the opaque reconstruction share this column's ray.
         const float2 current_uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
         const VmRay current_ray=VmPrepareRay(current_uv);
         const float froxel_depth=VmBoundaryDepth(float(p.z)+0.5);
@@ -366,7 +340,6 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
             const float3 opaque_world=VmRayAtDepth(current_ray,depth)+VmOriginNear.xyz;
             const float expected_z=mul(float4(opaque_world-VmPreviousOriginNear.xyz,0.0),VmPreviousWorldToView).z;
             valid=sky==old_sky && (sky || abs(old_depth-expected_z)<=VmFilterParameters.y*max(expected_z,VmPreviousOriginNear.w));
-            // Geometry in front of only one endpoint is an occlusion change.
             valid=valid && ((froxel_depth<depth)==(previous_z<old_depth));
             if(valid)
             {
@@ -397,7 +370,6 @@ void VolumetricSpatialCS(uint3 p:SV_DispatchThreadID)
     }
     const float center_depth=VmColumnDepth.Load(int3(p.xy,0));
     const float4 center=VmTemporalScattering.Load(int4(p,0));
-    // The centre tap has unit weight and is the already loaded centre value.
     float4 sum=center; float weights=1.0;
     const float edge_scale=rcp(max(center_depth,VmOriginNear.w)*max(VmFilterParameters.y,1e-6));
     [unroll] for(int y=-1;y<=1;++y) [unroll] for(int x=-1;x<=1;++x)
@@ -430,7 +402,6 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
         const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
         const VmRayMetric ray_metric=VmPrepareRayMetric(uv);
         float near_depth=VmBoundaryDepth(0.0);
-        // Boundaries are geometric: one multiply per slice instead of exp2.
         const float slice_ratio=VmBoundaryDepth(1.0)/VmOriginNear.w;
         const bool skip_empty_prefix=VmHeroInfo.x==0u;
         const float active_start=0.8*VmAerialParams.z;

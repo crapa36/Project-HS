@@ -39,8 +39,6 @@ hs::GameplayChecksum RunDeterministicSimulation()
 
 void TestDeterminism()
 {
-    // Player move commands head straight for the target and slide along obstacles
-    // instead of following the flow field; attack and RNG order are unchanged.
     constexpr hs::GameplayChecksum kGameplayOracle = 18006088313233047196ull;
     const auto first = RunDeterministicSimulation();
     Check(first == RunDeterministicSimulation(), "repeated gameplay checksum");
@@ -349,13 +347,12 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
                           ? std::span<const hs::ActionEdge>(retreat) : std::span<const hs::ActionEdge>{});
         positions[tick] = simulation.GetSessionProbe().player_position;
     }
-    // Acquiring the relic after movement must retain that movement's history.
     Debug(simulation, hs::DebugCommandKind::GrantRelic,
           static_cast<std::uint64_t>(hs::RelicKind::MovementEcho));
     held.move_held = false;
     held.basic_attack_held = true;
     simulation.ClearDomainSignals();
-    (void)Advance(simulation, held); // Cast tick 73, before its Movement phase.
+    (void)Advance(simulation, held);
     const auto sample_tick = age == 0 ? 72 : age < 73 ? 73 - age : 0;
     const auto expected = positions[sample_tick];
     const auto signals = simulation.PendingDomainSignals();
@@ -405,7 +402,7 @@ void TestMovementEchoHistory()
           "forced movement echo remains deterministic");
 }
 
-} // namespace
+}
 
 int main()
 {

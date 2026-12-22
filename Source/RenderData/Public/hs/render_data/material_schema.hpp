@@ -105,7 +105,6 @@ inline constexpr std::uint32_t kGrassGeometryBegin = NameOrdinal(kEnvironmentMat
 inline constexpr std::uint32_t kGroundDetailGeometryBegin = kGrassGeometryBegin + kGrassVariantCount;
 inline constexpr std::uint32_t kMeadowGeometryBegin = kGroundDetailGeometryBegin + kGroundDetailVariantCount;
 inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
-// GroundDetail variants are named by their kEnvironmentMaterialNames entry.
 [[nodiscard]] consteval std::uint32_t GroundDetailVariant(std::string_view name)
 {
     for (std::uint32_t variant = 0; variant < kGroundDetailVariantCount; ++variant)
@@ -141,7 +140,6 @@ inline constexpr std::uint32_t kMeadowWaterGeometry = kMeadowGeometryBegin + 1;
 [[nodiscard]] constexpr std::uint32_t EnvironmentGeometryMaterialOrdinal(std::size_t ordinal) noexcept
 { return ordinal < kGrassGeometryBegin ? static_cast<std::uint32_t>(ordinal) : ordinal < kGroundDetailGeometryBegin ? kGrassMaterialOrdinal + static_cast<std::uint32_t>(ordinal - kGrassGeometryBegin) % kGrassMaterialCount : ordinal == kMeadowGeometryBegin ? kTerrainMaterialOrdinal : kGroundDetailMaterialOrdinal; }
 
-// Material id namespaces: environment ordinal, character ordinal, built-in RenderMesh.
 inline constexpr std::uint32_t kEnvironmentMaterialIdBase = 0x10000000u;
 inline constexpr std::uint32_t kCharacterMaterialIdBase = 0x20000000u;
 inline constexpr std::uint32_t kMeshMaterialIdBase = 0x30000000u;
@@ -213,7 +211,6 @@ struct MaterialTextureBinding
 [[nodiscard]] std::uint32_t MaterialSamplerRegister(MaterialSamplerProfile profile);
 void ValidateMaterialTextureDefinitions(std::span<const MaterialTextureDefinition> textures);
 void ValidateDecalMaterialTextureDefinition(const MaterialTextureDefinition &texture);
-// Validates the semantic's format/channel contract and available array layer/mips.
 void ValidateMaterialTexturePackage(const MaterialTextureDefinition &texture,
     const struct TextureDescription &description, std::uint32_t required_layer);
 [[nodiscard]] std::vector<std::byte> EncodeMaterialBindings(
@@ -230,7 +227,6 @@ struct RockMaterial
     float roughness_scale{1.0f};
     bool two_sided{};
     bool alpha_mask{};
-    // Potential opacity reads; authored reflection narrows the conservative default.
     std::uint32_t opacity_texture_mask{(1u << kMaterialTextureSlots) - 1u};
 };
 
@@ -326,4 +322,4 @@ void ValidateRockMaterial(const RockMaterial &material);
     const RockMaterial &material, std::span<const std::string> dependencies);
 [[nodiscard]] RockMaterial DecodeRockMaterial(
     std::span<const std::byte> bytes, std::span<const std::string> dependencies);
-} // namespace hs::render_data
+}

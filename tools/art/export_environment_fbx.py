@@ -4,7 +4,6 @@ ROOT=Path(__file__).resolve().parents[2]
 OUT=ROOT/'ContentSource/Models/Environment'
 PACK=ROOT/'ContentSource/Textures/Environment'
 SPEC=json.loads((PACK/'project_hs_environment_materials_v9_LEAN.json').read_text(encoding='utf-8'))
-# Export copies use full-atlas UVs and simple FBX-compatible PBR nodes.
 page_materials={}
 for group,count in [('leaf',3),('grass',2)]:
     for page in range(count):

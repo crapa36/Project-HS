@@ -176,7 +176,6 @@ void GameSimulation::SimulationWorld::DamageStatusPhase()
             DispatchPlayerDamagedRules();
             continue;
         }
-        // The initial target groups share a lookup; proc tails retain insertion order.
         if (event_index >= sorted_count || event.target != resolved_target)
         {
             resolved_target = event.target;
@@ -787,4 +786,4 @@ void GameSimulation::SimulationWorld::DeathDropPhase()
     }
 }
 
-} // namespace hs
+}

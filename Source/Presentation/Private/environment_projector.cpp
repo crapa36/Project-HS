@@ -42,4 +42,4 @@ std::shared_ptr<const ProcessSceneLayout> BuildProcessSceneAtLaunch(
     std::unique_ptr<ProcessSceneLayout> candidate(new ProcessSceneLayout(content_generation, std::move(prepared)));
     return std::shared_ptr<const ProcessSceneLayout>(std::move(candidate));
 }
-} // namespace hs
+}

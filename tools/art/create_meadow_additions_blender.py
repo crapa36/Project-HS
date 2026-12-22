@@ -27,7 +27,6 @@ try:
     sys.argv=['blender','--','--root',str(ROOT),'--stage','verify'];spec.loader.exec_module(p)
 finally:sys.argv=saved
 g=p.g
-# Raised grain sheets duplicate the normal map and account for 168 triangles on every old LOD0 board.
 g.board=partial(g.board,carved_grain=False)
 
 
@@ -132,7 +131,6 @@ def paint_field_materials(arrays, cell, gutter, rock):
     cracks = np.maximum(along_cracks,.80*cross_cracks)
     cinder = .019*np.sin(34*x+17*y)*np.cos(24*y-12*x)
     char = np.array([.148,.131,.119]) + (cinder + grain*.86 - .096*cracks)[...,None]
-    # Independent small deposits cling to the exposed face and leave the deep splits dark.
     deposits = np.random.default_rng(6134).random((54, 22))
     gx, gy = x*20.999, y*52.999
     ix, iy = gx.astype(int), gy.astype(int)
@@ -154,14 +152,12 @@ def paint_field_materials(arrays, cell, gutter, rock):
     end_grain = ends*np.clip(.41+1.3*splinters+.23*np.sin(51*x+27*y),.13,.77)
     wood = np.array([.263,.157,.088]) + splinters[...,None]*[1,.79,.51]
     char += (wood-char)*end_grain[...,None]
-    # Keep the source's aspect ratio in the right half of the shared tile.
     stone_x=np.clip(x-.265,0,1)
     source_y=np.rint(y*(rock['basecolor'].shape[0]-1)).astype(int)
     source_x=np.rint(stone_x*(rock['basecolor'].shape[1]-1)).astype(int)
     stone = rock['basecolor'][source_y,source_x,:3]/255 * [.64,.57,.49]
     fire = np.where((x < .445)[...,None], char, stone)
     char_height=np.where(floor,3*grit,-.175*cracks+.06*cinder)
-    # Shaded inner needles fill the left edge and young tips the right, so each twig picks its age.
     pine = np.array([.142,.178,.070]) + x[...,None]*[.128,.142,.075]
     pine += (.018*np.cos(18*x-5*y) + .012*np.sin(29*y+7*x) + .6*grain)[...,None]
     needle_relief = np.zeros_like(x)
@@ -176,7 +172,6 @@ def paint_field_materials(arrays, cell, gutter, rock):
         color = pine*(1.35+rng.uniform(-.25,.35)) + .02*(lateral>0)[...,None]
         pine += (color-pine)*mask[...,None]
         needle_relief = np.maximum(needle_relief,.075*mask)
-    # Branches keep cooler midtones, letting light through the young margins.
     midrib = .5 + .018*np.sin(math.pi*y)
     spread = np.abs(x-midrib)
     fine_veins = (.5+.5*np.cos(math.tau*(15*y-10*spread-.6*spread*spread)))**16
@@ -186,7 +181,6 @@ def paint_field_materials(arrays, cell, gutter, rock):
     margins = np.clip((spread-.15)*2.2,0,.66)
     birch_leaf = np.array([.365,.504,.196]) + mottling[...,None]*[.84,1,.71]
     birch_leaf += margins[...,None]*[.113,.077,.012] + leaf_ridges[...,None]*[1.13,.79,.40]
-    # Horizontal lenticels and lifted flakes are continuous through the trunk repeats.
     bark_y = y/.82
     scar = np.zeros_like(x)
     peel = np.zeros_like(x)

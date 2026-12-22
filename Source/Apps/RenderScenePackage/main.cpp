@@ -57,7 +57,6 @@ bool Current(const fs::path &build, const ap::ActionSpec &spec,
             result.ProductCount() != scene.pages.size() + 1) return false;
         for (std::uint32_t i = 0; i < scene.pages.size(); ++i)
         {
-            // This exact producer already validated the published payload; verify its bytes, not its geometry again.
             fs::path path;
             result.ReadProduct(scene.pages[i].logical_id, ignored, path);
         }
@@ -134,7 +133,6 @@ void Produce(const fs::path &source, const fs::path &build, bool exhaustive_geom
     }
     phase("current_miss");
 
-    // Geometry expansion is only needed for a miss; each decoder consumes verified bytes.
     struct Source { std::string id; rd::GeometryData geometry, coarse; std::vector<std::string> materials; bool coarse_material_matches{}; };
     std::map<std::uint64_t, Source> assets;
     for (const auto &selected : selected_geometry)

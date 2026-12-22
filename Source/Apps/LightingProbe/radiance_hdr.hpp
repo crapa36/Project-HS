@@ -250,7 +250,7 @@ inline ValidatedPayload ValidatePayload(std::string_view payload,const Header &h
     }
     Require(cursor==payload.size(),"unexpected trailing RGBE payload"); return result;
 }
-} // namespace hdr_detail
+}
 
 struct RadianceHdrPanorama
 {
@@ -297,4 +297,4 @@ struct RadianceHdrPanorama
         for(std::uint32_t x=0;x<result.header.width;++x) (void)result.At(x,y);
     return result;
 }
-} // namespace hs::lighting_probe
+}

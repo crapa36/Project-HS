@@ -213,7 +213,6 @@ void RunRecordingDispatch(Fixture &fixture, hs::BarrierMode barriers)
                     auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
                     if (index == 0) commands->CopyBufferRegion(output.Get(), 0, source.Get(), 64, (lists.size() + 1) * 4);
                     commands->CopyBufferRegion(output.Get(), index * 4, source.Get(), index * 4, 4);
-                    // A later logical pass must not inherit this suppressed-copy state.
                     commands->SetPredication(predicate.Get(), 0, D3D12_PREDICATION_OP_EQUAL_ZERO);
                     if (index == 0) commands->CopyBufferRegion(output.Get(), lists.size() * 4, source.Get(), 0, 4);
                     return hs::Result::Success();
@@ -299,8 +298,6 @@ void RunFinalExports(Fixture &fixture, hs::BarrierMode barriers)
     auto seed = graph.AddPass(1, "establish export source layout", hs::QueueHint::Compute);
     for (std::size_t index = 0; index < count; ++index)
     {
-        // A later resource needs a source-queue release, after the first
-        // resource has already established the shared destination export.
         const bool release = index % 2 != 0;
         Hr(fixture.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description,
             D3D12_RESOURCE_STATE_COMMON,
@@ -488,8 +485,6 @@ void RunPlanReuse(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t slot
         read.Read(invalid_version ? hs::ResourceVersion{second, 2} : version,
             hs::Access::CopySource, hs::BufferRange{layout.read_offset, layout.read_size});
         (void)read.Write(graph.Version(output), hs::Access::CopyDest);
-        // Frame-local work changes within fixed declared capacity, like an
-        // active rect/dispatch change. It must not rebuild the structural plan.
         const std::uint64_t active_bytes = input_index ? 256 : 512;
         if (!missing_callback)
             read.SetExecute([&, frame, second, output, active_bytes, source_offset = layout.read_offset](hs::RenderPassContext &context) {
@@ -577,8 +572,6 @@ void RunPlanReuse(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t slot
         }
     }
 
-
-    // Descriptor fields must participate even when allocation size would match.
 
     const auto texture_frame = [&](hs::TextureDesc desc) {
         graph.Reset();
@@ -698,7 +691,6 @@ void RunExternal(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t slot,
         ComPtr<ID3D12Resource> destination_native = static_cast<ID3D12Resource *>(graph.Resolve(destination));
         auto *source_native = graph.Resolve(source);
         hs::CompletionSet completion;
-        // The existing provider failure runs cover handoff on both sides of the failed operation.
         const bool track_producer = barriers == hs::BarrierMode::Legacy;
         hs::NativePassSubmission handoff{track_producer ? producer_index : consumer_index};
         hs::GraphExecutionOptions options{.native_pass_submission = &handoff};
@@ -744,8 +736,6 @@ void RunExternal(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t slot,
         pool.ResetCompletedClaims(fixture.executor.Completed());
         graph.Reset();
 
-        // This foreign value deliberately exceeds every executor-owned serial.
-        // It must be waited on the actual provider fence, never treated as Copy.
         const auto imported = graph.ImportBuffer({destination_native.Get(), {}, hs::QueueHint::Copy,
             {completion_owner, 5000, NativeOwner(destination_native.Get())}}, hs::Access::Common,
             "foreign fence import");
@@ -897,7 +887,6 @@ cbuffer OracleConstants : register(b0) { uint ConstantKey; };
             list->SetComputeRootConstantBufferView(3, constants->GetGPUVirtualAddress());
             list->Dispatch(1, 1, 1);
         };
-        // A prior scope leaves a static SRV bound even when the next shader only uses UAVs.
         auto primed = graph.Version(output);
         if (!interpass)
         {
@@ -1127,7 +1116,6 @@ RWByteAddressBuffer Output : register(u0);
         }
         const auto source_queue = graph.FinalQueue(source);
         graph.Reset();
-        // No CPU wait: the next import must join both previous-frame readers.
         source = graph.ImportTexture({texture.Get(), source_completion, source_queue}, final_access, "shared reimport");
         for (UINT i = 0; i < 2; ++i)
             destination[i] = graph.ImportBuffer({outputs[i].Get(), output_completion[i], output_queue[i]},
@@ -1251,9 +1239,6 @@ void Run(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t frame_slot)
     Check(submitted.copy != 0 && submitted.compute != 0 && submitted.direct != 0,
           "native queue submission returns all fence timelines");
 
-    // Execute attaches the real submitted CompletionSet to the claims before
-    // queue submission. A partial completion derived from those actual serials
-    // must not retire either allocation.
     auto partial = submitted;
     --partial.compute;
     pool.ResetCompletedClaims(partial);
@@ -1295,9 +1280,6 @@ void Run(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t frame_slot)
           "actual queue completion releases transient allocation for reuse");
     pool.ResetCompletedClaims(completed);
 
-    // Two Direct passes with disjoint lifetimes exercise real placed-resource
-    // aliasing. The views must remain distinct even though their backing block
-    // is shared, and both barrier modes must activate the second view safely.
     for (const bool timing_boundaries : {false, true})
     {
         graph.Reset();
@@ -1434,7 +1416,7 @@ void Run(Fixture &fixture, hs::BarrierMode barriers, std::uint32_t frame_slot)
     }
     fixture.CheckValidation();
 }
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

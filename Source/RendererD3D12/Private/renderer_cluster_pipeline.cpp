@@ -70,4 +70,4 @@ Result D3D12Renderer::Impl::CreateClusterPipelines(const RendererConfig &pipelin
     }
     return Result::Success();
 }
-} // namespace hs
+}

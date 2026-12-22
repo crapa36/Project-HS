@@ -104,4 +104,4 @@ void RequireExactKeys(const Json &object, std::string_view file,
     }
 }
 
-} // namespace hs::content
+}

@@ -13,12 +13,9 @@ float HsLocalProbeWeight(HsLocalProbeRecord p,float3 world)
 float3 HsLocalProbeProjectedDirection(HsLocalProbeRecord p,float3 worldPosition,float3 unit_direction)
 {
     const float3 d=unit_direction;
-    // Influence is contained in the projection box. Compute the ray's forward
-    // exit from that box from the receiver, then look up from the probe center.
     const float3 bound=select(d>0.0,p.projection_max_capture_distance.xyz,p.projection_min_visibility_fade.xyz);
     const float3 t=select(abs(d)>1e-8,(bound-worldPosition)/d,1e30);
     const float exit=min(t.x,min(t.y,t.z));
-    // Both consumers use SampleLevel: cube coordinates depend only on direction ratios.
     return worldPosition+d*max(exit,0)-p.position_weight.xyz;
 }
 float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
@@ -28,7 +25,6 @@ float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
     float basis[9]; HsProbeShBasis(unit_n,basis);
     [unroll] for(uint k=0;k<9;++k) basis[k]*=kernel[k==0?0:k<4?1:2];
     const float3 local=HsLocalProbeGridIrradiance(c,basis,unit_n);
-    // The grid interior has unit fade; the global SH only weights the border.
     if(c.border_fade>=1.0) return local;
     return lerp(HsProbeIrradiance(unit_n,kernel),local,c.border_fade);
 }
@@ -56,7 +52,6 @@ float3 HsLocalProbeIrradiance(float3 world,float3 normal)
     return HsLocalProbeIrradiance(world,normal,1.0.xxx);
 }
 
-// The baker rejects cells containing more than eight candidates, never truncates them.
 struct HsLocalProbeBlend
 {
     uint count;
@@ -107,7 +102,6 @@ void HsLocalProbeEvaluateIbl(float3 world,HsProbeGridCell cell,float3 normal,flo
     float total=0;
     if(local_specular && cell.dims.x)
     {
-        // The box projection is invariant to the ray's length, and reflect() of unit vectors is unit.
         const float3 projected_direction=reflected;
         const uint2 candidates=asuint(HsLocalProbeData[cell.metadata+4u].xy);
         [unroll] for(uint word=0;word<2;++word)
@@ -139,8 +133,6 @@ void HsLocalProbeEvaluateIbl(float3 world,HsProbeGridCell cell,float3 normal,flo
         base=(1-coverage)*HsProbePrefiltered(reflected,roughness.x);
         if(need_coat) coat=(1-coverage)*HsProbePrefiltered(reflected,roughness.y);
     }
-    // The running convex mean avoids both a candidate array and an unnormalized
-    // HDR sum; the global/local coverage still uses the original total weight.
     base+=local_base*coverage;
     if(need_coat) coat+=local_coat*coverage;
 }
@@ -164,7 +156,6 @@ float3 HsLocalProbeRadiance(float3 world,float3 direction,HsLocalProbeBlend blen
     float3 result=0;
     if(blend.global_weight>0) result=blend.global_weight*HsProbeRadiance(direction);
     if(blend.count==0u) return result;
-    // The box projection scales out the ray length; the sampled directions are already unit.
     const float3 projected_direction=direction;
     [loop] for(uint i=0;i<blend.count;++i)
     {

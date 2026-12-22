@@ -69,13 +69,12 @@ ap::Input SemanticInput(std::string logical_id, const fs::path &dependency_path,
 void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_root)
 {
     hs::shader_content::AddRenderBindingInputs(spec.inputs, source_root);
-    // These common includes affect named material, character and deferred shaders.
     for(const auto *relative:{"Content/Shaders/surface_metadata.hlsli", "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli", "Content/Shaders/local_probe_sampling.hlsli", "Content/Shaders/local_probe_grid.hlsli", "Content/Shaders/local_probe_abi.hlsli",
         "Content/Shaders/shadow_data.hlsli", "Content/Shaders/virtual_shadow_abi.hlsli","Content/Shaders/local_shadow.hlsli", "Content/Shaders/local_shadow_abi.hlsli",
         "Content/Shaders/volumetric_sampling.hlsli", "Content/Shaders/volumetrics_abi.hlsli",
         "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/scene_hlod_abi.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
         "Content/Shaders/shadow_filter.hlsli", "Content/Shaders/environment_wind.hlsli",
-        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/environment_vertex.hlsli", "Content/Shaders/contact_map.hlsli",
+        "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/grass_plant_abi.hlsli", "Content/Shaders/environment_vertex.hlsli", "Content/Shaders/contact_map.hlsli",
         "Content/Shaders/frame_constants.hlsli", "Content/Shaders/frame_constants_fields.hlsli", "Content/Shaders/gpu_scene_abi.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
         "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli",
         "Content/Shaders/ground_detail_atlas.hlsli", "Content/Shaders/shader_random.hlsli",
@@ -508,9 +507,6 @@ void ProduceDecalSurface(const fs::path &source_root, const fs::path &build_root
         generated += function;
         spec.inputs.push_back(SemanticInput("material/" + name + "/decal-ir", path,
             std::as_bytes(std::span(function.data(), function.size()))));
-        // Programs depend on reflected layout, bindings and receiver policy.
-        // Mutable defaults belong to the separate parameters action. Retain
-        // the authored path in the depfile and full source authentication.
         auto reflection = rd::BuildDecalMaterialPackage(name, graph.parameters,
             graph.textures.front().product_id, "render/shader/decal_surface_cs.dxil", graph.decal_receivers);
         spec.inputs.push_back(SemanticInput("material/" + name + "/decal-package", path, reflection));
@@ -810,7 +806,6 @@ void Produce(std::string_view name, const fs::path &source_root,
         for (const auto &program : outputs)
         {
             const auto output = stage / std::string(program.filename);
-            // Terrain's visibility bucket contains only Ground/Dirt and authored meadow ground.
             RunDxc(dxc, source_snapshot, stage, output,
                    program.source_relative, program.entry, program.profile,
                    L"-DHS_GENERATED_ENVIRONMENT_MATERIAL=1",
@@ -833,7 +828,7 @@ void Produce(std::string_view name, const fs::path &source_root,
     ap::RemoveStage(stage);
     std::cout << spec.action_id << " published\n";
 }
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

@@ -15,7 +15,6 @@
 namespace hs::runtime_detail
 {
 
-// Receipts contain only public renderer support queries and applied state.
 inline Result ResolveGraphicsDisplayOutput(HWND window, const GraphicsDisplayId &requested,
                                     GraphicsDisplayId &effective)
 {
@@ -62,4 +61,4 @@ inline Result ResolveGraphicsDisplayOutput(HWND window, const GraphicsDisplayId 
     return Result::Success();
 }
 
-} // namespace hs::runtime_detail
+}

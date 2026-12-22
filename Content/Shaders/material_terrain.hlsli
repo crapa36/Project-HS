@@ -16,14 +16,9 @@
 #define HS_MATERIAL_POM_REFINEMENT_STEPS 3u
 #endif
 #ifndef HS_MATERIAL_DETAIL_FADE_RANGE
-// Fixed standalone material compatibility policy; native raster uploads its
-// authored package range through the packed binary16 frame lane.
 #define HS_MATERIAL_DETAIL_FADE_RANGE float2(35.0,55.0)
 #endif
 
-// The terrain material owns the stochastic terrain algorithm.  All texture
-// resources, gradients and view data are arguments so generated material code
-// never reaches through an implicit camera or derivative global.
 struct HsMaterialTerrainResult
 {
     float3 base_color;
@@ -46,37 +41,28 @@ float2 TerrainRotate(float2 p,uint r) { return r==0?p:r==1?float2(-p.y,p.x):r==2
 float3 TerrainDecode(float2 rg) { float2 xy=rg*2-1; return float3(xy,sqrt(saturate(1-dot(xy,xy)))); }
 float TerrainTileSize(uint layer) { return TerrainSourceMetersPerTile[layer]; }
 float TerrainHeightScale(uint layer) { return TerrainSourceHeightScale[layer]; }
-// Shared normalization for the baked residual-depth plane and its ray length.
 static const float TerrainPageDepthRange = .05;
 float2 TerrainDetailFadeRange()
 {
-    // Native frame Z is two IEEE binary16 distances, not an enum or arithmetic
-    // float value. The package validates positivity/order after half rounding.
     return HS_MATERIAL_DETAIL_FADE_RANGE;
 }
 
 float2 TerrainParallaxDirection(float3 view,float3 normal)
 {
     const float3 v=normalize(view);
-    // Follow the interpolated terrain slope so adjacent triangles agree on ray descent.
     const float descent=dot(v,normal)/max(normal.y,.05);
     return v.xz/max(abs(descent),.05);
 }
 
-// parallaxPixels: screen length of the full-depth ray, or a huge value when the
-// footprint is degenerate (callers then keep their maximum step count).
 float3 TerrainParallaxFootprint(float2 dx, float2 dy, float tile, float heightScale,
     float2 direction, float distanceToEye, uint steps, out float parallaxPixels)
 {
     parallaxPixels=1e30;
     if (steps == 0u || distanceToEye >= 55.0) return 0;
-    // Preserve the component-wise divide/multiply order. Quarter turns only
-    // permute/sign-flip components; ray length and the Jacobian norms agree.
     float2 ray=direction*heightScale/tile*(1-smoothstep(35,55,distanceToEye));
     float pomWeight=1;
     const float gradientEnergy=dot(dx,dx)+dot(dy,dy);
     const float gradientArea=abs(dx.x*dy.y-dx.y*dy.x);
-    // The inverse-Jacobian norm bounds displacement even across anisotropic footprints.
     if(gradientEnergy>1e-20 && gradientArea>gradientEnergy*1e-6)
     {
         const float pixels=length(ray)*(sqrt(gradientEnergy)/gradientArea);
@@ -90,18 +76,11 @@ float3 TerrainParallaxFootprint(float2 dx, float2 dy, float tile, float heightSc
     float parallaxPixels;
     return TerrainParallaxFootprint(dx,dy,tile,heightScale,direction,distanceToEye,steps,parallaxPixels);
 }
-// Linear search needs about one step per pixel of ray length; the binary
-// refinement then resolves far below a pixel. A fixed count spent up to the
-// quality maximum even when the whole ray covers a few pixels, as engines with
-// view-adaptive POM step counts (UE, Godot) avoid.
 uint TerrainParallaxSteps(float parallaxPixels)
 {
     const float maximum=float(HS_MATERIAL_POM_STEPS);
     return uint(clamp(ceil(parallaxPixels),min(4.0,maximum),maximum));
 }
-// Each binary step halves the bracket the linear search left, which spans
-// parallaxPixels/steps pixels. Stop once it is a quarter pixel; the fixed
-// count kept refining sub-pixel brackets on every cell of every layer.
 uint TerrainParallaxRefinement(float parallaxPixels,uint steps)
 {
     const float maximum=float(HS_MATERIAL_POM_REFINEMENT_STEPS);
@@ -152,7 +131,6 @@ void TerrainStochasticCoordinates(float2 world,uint layer,float2 warp,
     const float2 p=(world+warp*1.3)/(tile*0.9);
     const float2 skew=float2(p.x-0.5773502691896258*p.y,1.1547005383792515*p.y);
     const float2 i=floor(skew),f=frac(skew);
-    // Sharpened weights can reveal the underlying cell pattern.
     a=i;b=i+float2(1,0);c=i+float2(0,1);
     weights=float3(1-f.x-f.y,f.x,f.y);
     if(f.x+f.y>=1) {a=i+1;b=i+float2(0,1);c=i+float2(1,0);weights=float3(f.x+f.y-1,1-f.x,1-f.y);}
@@ -174,7 +152,6 @@ void TerrainParallaxCells(Texture2DArray<float4> height, SamplerState environmen
     uint layer, float pomWeight, float clamp_mip, uint steps, uint refinement,
     inout TerrainCellSample x,inout TerrainCellSample y,inout TerrainCellSample z)
 {
-    // TerrainSample records whole-texture MinMip with these same wrapped gradients at the final UV.
     [branch] if(pomWeight<=0) return;
     const float step_depth=1.0/float(steps);
     [loop] for(uint j=0;j<steps;++j)
@@ -223,8 +200,6 @@ HsMaterialTerrainResult TerrainSample(
     if(detail_enabled)
     {
         d=TerrainDecode(HsTextureSampleGradPrepared(detail,detail_slot,environment_wrap,float3(uv,layer),dx,dy,detail_state).rg);
-        // Only the slope d.xy/d.z is consumed (TerrainLayer), which a positive
-        // normalize scale leaves unchanged; z>=1-detail_weight keeps it bounded.
         d=lerp(float3(0,0,1),d,detail_weight);
     }
     n.xy=TerrainRotate(n.xy,(4-rotation)&3);d.xy=TerrainRotate(d.xy,(4-rotation)&3);m.normal=n;m.detail=d;
@@ -233,9 +208,7 @@ HsMaterialTerrainResult TerrainSample(
 
 float3 TerrainGrassPalette(float3 color)
 {
-    // Linear mean of both foliage_grass_atlas_[0,1]_basecolor.png atlases, alpha >= 0.5.
     const float3 foliageAlbedo=float3(0.099848532,0.159184398,0.020007386);
-    // Preserve the sparse-grass scan's exposed soil and dry remnants.
     const float3 groundAlbedo=float3(0.165660347,0.151494940,0.047493307);
     const float3 canopyGain=float3(0.52,0.96,1.25);
     const float vegetation=smoothstep(0.0,0.25,(color.g-color.r)/max(max(color.r,color.g),1e-4));
@@ -277,14 +250,11 @@ HsMaterialTerrainResult TerrainLayer(
     const uint pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
 #endif
 
-    // Only the compact mapping basis survives the layer loop; POM state is layer-local.
     TerrainCellSample cellX=TerrainPrepareCell(basisX,dx,dy,parallax);
     TerrainCellSample cellY=TerrainPrepareCell(basisY,dx,dy,parallax);
     TerrainCellSample cellZ=TerrainPrepareCell(basisZ,dx,dy,parallax);
     TerrainParallaxCells(height,environment_wrap,layer,parallax.z,height_state.clamp_mip,pom_steps,pom_refinement,cellX,cellY,cellZ);
     HsMaterialTerrainResult x=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellX,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
-    // Streaming consumes the whole-texture minimum. The three cells wrap the
-    // same square layer with quarter-turned gradients, so X reports its LOD.
     gaussian_state.feedback_enabled=0;
     surface_state.feedback_enabled=0;
     normal_state.feedback_enabled=0;
@@ -292,7 +262,6 @@ HsMaterialTerrainResult TerrainLayer(
     height_state.feedback_enabled=0;
     HsMaterialTerrainResult y=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellY,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
     HsMaterialTerrainResult z=TerrainSample(gaussian,surface,normal,detail,height,environment_wrap,cellZ,layer,detail_enabled,detail_weight,gaussian_slot,surface_slot,normal_slot,detail_slot,height_slot,gaussian_state,surface_state,normal_state,detail_state,height_state);
-    // The final row holds decoded Gaussian means, distinct from RGB contributions.
     float3 mean=histogram.SampleLevel(linear_clamp,float3(
         (clamp(lod,0,HS_TERRAIN_HISTOGRAM_MIPS-1)+1.5)/HS_TERRAIN_HISTOGRAM_WIDTH,
         (HS_TERRAIN_HISTOGRAM_MEAN_ROW+.5)/HS_TERRAIN_HISTOGRAM_HEIGHT,layer),0).rgb;
@@ -301,8 +270,6 @@ HsMaterialTerrainResult TerrainLayer(
     float3 gaussian_value=mean+(x.base_color*hw.x+y.base_color*hw.y+z.base_color*hw.z-mean)*rsqrt(dot(hw,hw));
     x.base_color=DecodeTerrainHistogram(histogram,linear_clamp,gaussian_value,layer,lod);
     const float2 n_slope=(x.normal.xy/max(x.normal.z,1e-3))*hw.x+(y.normal.xy/max(y.normal.z,1e-3))*hw.y+(z.normal.xy/max(z.normal.z,1e-3))*hw.z;
-    // EnvTerrain, the only consumer, re-derives the slope xy/z; returning the
-    // z=1 slope form skips a normalize that the division would undo.
     x.normal=float3(n_slope,1.0);
     const float2 d_slope=(x.detail.xy/max(x.detail.z,1e-3))*hw.x+(y.detail.xy/max(y.detail.z,1e-3))*hw.y+(z.detail.xy/max(z.detail.z,1e-3))*hw.z;
     x.detail=float3(d_slope,1.0);
@@ -321,10 +288,7 @@ float2 TerrainCartRoad(float2 p)
     return float2(TerrainRoadRuts(p.x,p.y),1-smoothstep(.3,.6,abs(TerrainRoadAcross(p.x,p.y))));
 }
 
-// x: pressed wheel lines, y: road bed between the verges.
 float2 TerrainRoadBed(float2 p) { return float2(TerrainRoadRuts(p.x,p.y),TerrainRoadBedCoverage(p.x,p.y)); }
-// Churned mud depth in metres: pressed wheel lines between squeezed-up lips, broken by 7-28 cm clods,
-// and worn hollows from palm to several metres wide that pool into chains of puddles.
 float TerrainMudDepth(float2 p,float2 road)
 {
     const float ruts=road.x;
@@ -333,14 +297,11 @@ float TerrainMudDepth(float2 p,float2 road)
         .012*smoothstep(.20,.80,TerrainNoise(warped/.45,MeadowSurfaceSeed+5087));
     const float trodden=lerp(.30,1,smoothstep(-.45,.45,TerrainNoise(warped/2.6,MeadowSurfaceSeed+5093)));
     const float lumps=TerrainNoise(p/.28,MeadowSurfaceSeed+5039);
-    // Folded noise leaves the sharp crests of torn mud.
     const float crests=1-2*abs(TerrainNoise(p/.13,MeadowSurfaceSeed+5051));
     const float clods=.55*lumps-.30*crests+.22*TerrainNoise(p/.055,MeadowSurfaceSeed+5063);
     const float rim=(ruts-.22)/.13,lip=exp(-rim*rim);
     return .030*trodden*smoothstep(0,1,ruts)+hollows*road.y-.010*lip*lip+.024*clods*lerp(.45,1,smoothstep(0,.3,ruts));
 }
-// Fixed metre-scale environmental marks for terrain materials.
-// Wet grains darken and exposed clods retain the authored high-frequency detail.
 void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float meadow,float path,float grassCoverage,uint mesh,uint seed,float wetness,float dryness,float track)
 {
     const float exposed=smoothstep(.30,.72,m.height);
@@ -366,7 +327,6 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     float fine=TerrainNoise(world.xz/1.3,seed+4013);
     float broad=TerrainNoise(world.xz/4.3,seed+4051);
 
-    // One jittered low spot in only some 22 m path sections, kept clear of section seams.
     float section=floor((world.z+73.0)/22.0),sectionZ=world.z+73.0-section*22.0;
     uint key=TerrainCell(float2(0,section),seed+4093);
     float2 basinCentre=float2((SeededNoiseRandom(key+1)-0.5)*2.8,3.0+16.0*SeededNoiseRandom(key+2));
@@ -377,7 +337,6 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     float wet=lowSpot*(1.0-smoothstep(0.25,1.0,basin));
     float dryRim=lowSpot*smoothstep(0.25,0.6,basin)*(1.0-smoothstep(0.8,1.3,basin));
 
-    // Paired 12-28 cm ruts, 1.64 m apart; gaps and wandering edges break the continuous rails.
     float rutSection=floor((world.z+19.0)/14.0),rutZ=world.z+19.0-rutSection*14.0;
     uint rutKey=TerrainCell(float2(1,rutSection),seed+4127);
     float rutStart=1.0+2.0*SeededNoiseRandom(rutKey+1),rutEnd=rutStart+4.0+4.0*SeededNoiseRandom(rutKey+2);
@@ -386,7 +345,6 @@ void TerrainGroundTraces(inout HsMaterialTerrainResult m,float3 world,float mead
     float ruts=(1.0-smoothstep(0.06,0.14,abs(rutOffset)))*rutWindow*soil;
     ruts*=SeededNoiseRandom(rutKey+3)>0.35?saturate(0.65+broad*0.5):0.0;
 
-    // Short, occasional alternating shoe rows; per-step jitter avoids stamped identical pairs.
     float footStart=3.0+9.0*SeededNoiseRandom(key+7),footLength=2.2+1.7*SeededNoiseRandom(key+8);
     float walkZ=sectionZ-footStart,stepIndex=floor(walkZ/0.62),stepZ=walkZ-stepIndex*0.62;
     uint footKey=TerrainCell(float2(stepIndex,section),seed+4153);
@@ -459,7 +417,6 @@ HsMaterialTerrainResult EnvTerrain(
         float gravel=.7*smoothstep(.1,.6,scatter)*path*max(shoulder,.6*traffic.y);
         if(meadow>0)
         {
-            // Existing mesh relief in metres. Expose packed earth in cuts and gravel on displaced banks.
             const float relief=authoredControls.y-.5;
             cut=meadow*smoothstep(.002,.035,-relief);
             w=lerp(w,float4(1,0,0,0),cut);
@@ -488,10 +445,6 @@ HsMaterialTerrainResult EnvTerrain(
     float3 cell_weights=0;
     float2 layer_dx=0,layer_dy=0;
     float prepared_tile=0,layer_lod=0;
-    // Streaming consumes one whole-texture minimum across every slice, and each
-    // layer's gradient is worldD/tile. The active layer with the largest tile
-    // has the finest footprint, so only it reports; other layers repeat coarser
-    // demand into the same feedback maps.
     float feedback_tile=0;
     [unroll] for(uint candidate=0;candidate<4;++candidate)
         if(w[candidate]>0.005) feedback_tile=max(feedback_tile,TerrainTileSize(candidate));
@@ -506,7 +459,6 @@ HsMaterialTerrainResult EnvTerrain(
             layer_lod=0.5*log2(max(max(dot(layer_dx,layer_dx),dot(layer_dy,layer_dy))*
                 float(TerrainSourceTextureEdge)*float(TerrainSourceTextureEdge),1e-8));
 #ifndef HS_TERRAIN_PAGE_BAKE
-            // Histogram reconstruction needs logical MinMip, not the physical SampleGrad clamp.
             layer_lod=max(layer_lod,float(HsTextureMipMetadata[gaussian_slot].y));
 #endif
             prepared_tile=tile;
@@ -532,7 +484,6 @@ HsMaterialTerrainResult EnvTerrain(
         else if(layer==3u) n.base_color*=float3(.37,.30,.245)*lerp(.35,1.3,n.height);
         else n.base_color*=float3(.56,.455,.375)*lerp(.4,1.25,n.height);
         m.base_color+=n.base_color*weight;
-        // TerrainLayer returns slope-form vectors (z=1).
         m.normal.xy+=n.normal.xy*weight;
         m.detail.xy+=n.detail.xy*weight;
         m.roughness+=n.roughness*weight;m.ao+=n.ao*weight;total+=weight;
@@ -560,7 +511,6 @@ HsMaterialTerrainResult EnvTerrain(
         const float depth=TerrainMudDepth(roadLocal,road);
         const float2 px=roadLocal+float2(.05,0),pz=roadLocal+float2(0,.05);
         const float2 rise=float2(TerrainMudDepth(px,TerrainRoadBed(px)),TerrainMudDepth(pz,TerrainRoadBed(pz)))-depth;
-        // The mesh already carries the authored cuts.
         const float press=path*(.7+.3*meso)*(1-.85*cut);
         slope+=rise*(2.5*press/.05);
         m.residual_depth=clamp(m.residual_depth+depth*press,0,TerrainPageDepthRange);
@@ -585,7 +535,6 @@ HsMaterialTerrainResult EnvTerrain(
             const float footprint=sqrt(max(dot(worldDx.xz,worldDx.xz),dot(worldDy.xz,worldDy.xz)));
             const float detail_weight=1-smoothstep(.011,.039,footprint);
             const float grit=TerrainNoise(world.xz/.023,seed+4883)*detail_weight;
-            // Bake the dark crust and fine charcoal grains into the same soil pages.
             const float scorch=1-smoothstep(.55,1.24,distance_squared+.15*char_pattern);
             const float crust=smoothstep(-.44,.62,char_pattern+.39*grit);
             const float3 burned_soil=float3(.012,.009,.007)*(1+.52*crust+.33*grit)+m.base_color*.087;
@@ -610,7 +559,6 @@ struct HsTerrainPlaneMip
     HS_TERRAIN_GPU_PLANE_MIP_FIELDS(HS_TERRAIN_U1)
 #undef HS_TERRAIN_U1
 };
-// Fetch the three fields of the shared plane record in one buffer load.
 StructuredBuffer<uint3> HsTerrainPlaneMips : register(HS_TERRAIN_JOIN(t,HS_TERRAIN_MIP_SRV),HS_TERRAIN_JOIN(space,HS_TERRAIN_PAGE_SPACE));
 Texture2D<float4> HsTerrainPlanes[HS_TERRAIN_PAGE_PLANE_CAPACITY] : register(HS_TERRAIN_JOIN(t,HS_TERRAIN_PLANE_SRV),HS_TERRAIN_JOIN(space,HS_TERRAIN_PAGE_SPACE));
 #if !defined(HS_LOCAL_PROBE_CAPTURE) && !defined(HS_TERRAIN_PAGE_BAKE)
@@ -636,7 +584,6 @@ float2 TerrainPageParallax(SamplerState page_sampler,float2 uv,float2 gx,float2 
         float depth=0,previous=0;
         [loop] for(uint step=0;step<=steps;++step)
         {
-            // This is a filtered height sample, not a conservative skip bound.
             const float surface=TerrainPageSample(page_sampler,plane,uv-ray*depth,gx,gy,clamp_mip).a;
             if(depth>=surface) break;
             previous=depth;
@@ -663,7 +610,6 @@ float3 TerrainPageDetailCell(Texture2DArray<float4> detail,SamplerState samp,
     uint detail_slot,HsTextureGradState detail_state,uint layer,TerrainCellSample cell,float weight)
 {
     float3 n=TerrainDecode(HsTextureSampleGradPrepared(detail,detail_slot,samp,float3(cell.uv,layer),cell.dx,cell.dy,detail_state).rg);
-    // The caller consumes only the slope xy/z, invariant under normalize.
     n=lerp(float3(0,0,1),n,weight);
     n.xy=TerrainRotate(n.xy,(4-cell.rotation)&3);
     return n;
@@ -747,8 +693,6 @@ HsMaterialTerrainResult TerrainStandingWater(HsMaterialTerrainResult m,float wet
     m.normal=normalize(lerp(m.normal,normalize(float3(-ground.xz/max(ground.y,.2),1)),sheet));
     m.detail=normalize(lerp(m.detail,float3(0,0,1),sheet));
     [branch] if(m.water>0) m.normal=normalize(float3(m.normal.xy/m.normal.z+.80*m.water*HS_TERRAIN_RIPPLES(world),1));
-    // Silt extinction down to the bed and back (Beer-Lambert): the bed shows through the shallows
-    // and deep water turns to the colour of the suspended silt.
     const float3 through=exp(-2*TerrainSiltExtinction*max(depth,0));
     m.base_color=lerp(m.base_color,m.base_color*through+TerrainSiltAlbedo*(1-through),flooded);
     m.ao=lerp(m.ao,1,flooded*(1-through.g));
@@ -764,10 +708,8 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
     uint gaussian_slot,uint surface_slot,uint normal_slot,uint detail_slot,uint height_slot,uint histogram_slot,
     float2 authored_controls,float3 interpolated_normal)
 {
-    // Every terrain draw owns an admitted record; source-only records have no page.
     const HsTerrainPageSection section=HsTerrainSections[section_index];
 #ifdef HS_LOCAL_PROBE_CAPTURE
-    // The offline probe baker binds source-only sections; it has no resident page table.
     const bool has_page=false;
 #else
     const bool has_page=section.pageSlice!=0xffffffffu;
@@ -826,11 +768,7 @@ HsMaterialTerrainResult HsMaterialTerrainPage(
         pom_refinement=TerrainParallaxRefinement(parallax_pixels,pom_steps);
         ray=TerrainSectionLocal(parallax.xy*parallax_tile,section.rotation)/tile_span*interior/extent;
         pom_weight=parallax.z;
-        // Include the residual ray and trilinear/anisotropic prefilter support.
         const float2 support=3*max(major,exp2(float(resident)))+abs(ray)*extent;
-        // Section indices name the admitted draw; apron contains its own
-        // material continuation beyond the receiver rectangle.
-        // Texture quality selects stored mips without changing the source route.
         const float wanted_mip=max(float(color_mip.qualityMipPlusOne)-1.0,footprint_mip);
         supported=color_mip.qualityMipPlusOne!=0 && base_mip.qualityMipPlusOne!=0 && (detail_weight<=0 || weight_mip.qualityMipPlusOne!=0) &&
             float(resident)<=wanted_mip && minor>=2.0*(extent.x/4096.0) && all(edge>=support);

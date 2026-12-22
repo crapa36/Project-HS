@@ -57,7 +57,7 @@ void Append(const VfxEntitySurfaceEffectRecipe &effect,
             result.push_back(command);
     }
 }
-} // namespace
+}
 
 
 void AppendVfxTypedEntitySurfaceCommands(
@@ -78,8 +78,6 @@ void AppendVfxTypedEntitySurfaceCommands(
         const bool death = effect.route == VfxEntitySurfaceRoute::EventDeath;
         const float seconds = effect.seconds;
         if (event.event_tick > std::numeric_limits<Tick>::max() - static_cast<Tick>(seconds * 60)) continue;
-        // Named clips are self-contained in the actual RenderInstance; legacy
-        // boss poses require the captured snapshot pose, including blends.
         if (death && (!capture.retained_instance ||
             (capture.instance.animation_clip_id.value == 0 && !capture.has_animation_pose) ||
             (capture.has_animation_pose && !FinitePose(capture.animation_pose)))) continue;
@@ -118,4 +116,4 @@ void AppendVfxTypedEntitySurfaceCommands(
                capture.owner_until_tick,current_tick,owner,result);
     }
 }
-} // namespace hs::runtime_detail
+}

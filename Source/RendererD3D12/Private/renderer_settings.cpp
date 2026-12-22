@@ -77,8 +77,6 @@ RendererOptions ProjectRendererOptions(const GraphicsSettings &graphics,
     options.color_grading = graphics.color_grading;
     options.motion_blur = graphics.motion_blur;
     options.adaptive_shading = graphics.adaptive_shading;
-    // This setting belongs to the legacy UI/audio document and is deliberately
-    // carried from the existing renderer configuration.
     options.screen_overlay_intensity = legacy_defaults.screen_overlay_intensity;
     options.depth_of_field = graphics.depth_of_field;
     options.shadow_distance_m = graphics.shadow_distance_m;
@@ -110,8 +108,6 @@ RendererOptions ProjectRendererOptions(const GraphicsSettings &graphics,
     options.hdr_mode = graphics.hdr_mode;
     options.hdr_paper_white_nits = graphics.hdr_paper_white_nits;
     options.hdr_peak_nits = graphics.hdr_peak_nits;
-    // Startup may provide a concrete output resolved from the window monitor
-    // for canonical Auto. An explicit request always owns its output choice.
     options.display_output = graphics.display_output.value == "auto" &&
         !legacy_defaults.display_output.value.empty() &&
         legacy_defaults.display_output.value != "auto"
@@ -261,7 +257,6 @@ GraphicsSettings ActualAppliedGraphics(const GraphicsSettings &requested,
     actual.dynamic_min_percent = config.dynamic_min_percent;
     actual.dynamic_max_percent = config.dynamic_max_percent;
     actual.sharpening = config.sharpening;
-    // Configured policy is stable; SDK present counts remain separate telemetry.
     actual.frame_generation_multiplier = presentation.requested.multiplier;
     actual.low_latency = presentation.low_latency_active ? GraphicsAutoToggle::On : GraphicsAutoToggle::Off;
     actual.texture_quality = config.texture_quality;
@@ -334,7 +329,7 @@ GraphicsSettingsResolutionSummary ResolveSummary(
     return summary;
 }
 
-} // namespace
+}
 
 Result D3D12Renderer::InitializeGraphicsSettings(const GraphicsSettings &requested)
 {
@@ -400,9 +395,6 @@ Result D3D12Renderer::RequestGraphicsSettings(const GraphicsSettingsRequest &req
         (request.generation == 0 ||
          request.generation <= impl_->graphics_settings_generation_high_watermark))
     {
-        // A stale transport message is not a new receipt.  Keep the current
-        // status generation intact while the independent high-water mark
-        // continues to reject duplicates.
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
                                "Graphics settings generation is stale.");
     }
@@ -418,9 +410,6 @@ Result D3D12Renderer::RequestGraphicsSettings(const GraphicsSettingsRequest &req
 
     try
     {
-        // Own the full request before entering the native prepare/commit
-        // transaction so status publication cannot allocate halfway through
-        // a resource change.
         const auto requested = request.requested;
         auto next_applied_request = requested;
         SettingsApplyResult pending;
@@ -437,15 +426,12 @@ Result D3D12Renderer::RequestGraphicsSettings(const GraphicsSettingsRequest &req
         if (auto applied = ApplyOptions(options); !applied)
             return reject(applied.Code(), applied.Message());
 
-        // Native prepare/commit has completed.  Publish only data already
-        // owned before entering it; detailed actual fields are queried later.
         impl_->last_applied_graphics_request = std::move(next_applied_request);
         impl_->last_applied_graphics_request_available = true;
         impl_->applied_graphics_available = false;
         impl_->graphics_settings_status.generation = request.generation;
         impl_->graphics_settings_status.state = request.cause == GraphicsSettingsRequestCause::Recovery
             ? SettingsApplyState::Restored : SettingsApplyState::Applied;
-        // pending.requested already owns the full canonical request.
         impl_->graphics_settings_status.actual_applied_available = false;
         impl_->graphics_settings_status.confirmation_required = false;
         impl_->graphics_settings_status.error = ErrorCode::None;
@@ -466,8 +452,6 @@ SettingsApplyResult D3D12Renderer::GetGraphicsSettingsStatus() const
     SettingsApplyResult status;
     try
     {
-        // Copy the basic receipt first.  Native state queries below are
-        // advisory detail and must never rewrite a successful commit.
         status = impl_->graphics_settings_status;
         if (!impl_->last_applied_graphics_request_available)
             return status;
@@ -486,8 +470,6 @@ SettingsApplyResult D3D12Renderer::GetGraphicsSettingsStatus() const
     }
     catch (const std::bad_alloc &)
     {
-        // Preserve the already-copied state/generation.  In particular, do
-        // not convert a native Applied/Restored result into Rejected here.
         return status;
     }
 }
@@ -510,8 +492,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     auto &native = impl_->native_graphics_capabilities;
     if (!native.valid || native.output.width != output.width || native.output.height != output.height)
     {
-        // Discovery only depends on the device and output extent. Keep all
-        // admissions as values so policy edits never create SDK objects.
         NativeGraphicsCapabilitySnapshot discovered;
         discovered.output = output;
         std::array<CapabilityAdmission, qualities.size()> dlss_quality{}, fsr_quality{};
@@ -597,8 +577,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
 
     const auto &dlss_quality = native.dlss_quality;
     const auto &fsr_quality = native.fsr_quality;
-    // Streamline can invalidate a feature after discovery when a native call
-    // fails. Read its current CPU-side status without repeating SDK queries.
     const auto current_sl_admission = [&](StreamlineFeature feature) {
         const auto &sl = impl_->streamline_session;
         return sl ? Admission(sl->Availability(feature), sl->FailureReason(feature)) :
@@ -671,11 +649,9 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     option("adaptive_shading", "on", ((impl_->feature_capabilities.hardware.vrs_tier >= 2 &&
         impl_->feature_capabilities.hardware.vrs_tile_size && impl_->feature_capabilities.adaptive_raster_consumer) ||
         (impl_->feature_capabilities.hardware.compute_shader60 && impl_->feature_capabilities.adaptive_compute_consumer)) ? available : unsupported);
-    // Preserve unknown persisted selections as explicitly unavailable choices.
     for (const auto &[category, token] : {std::pair<std::string_view, std::string_view>{"sr_provider", sr_requested},
         {"fg_provider", fg_requested}})
         provider(category, token, {false, GraphicsCapabilityReason::MissingProvider});
-    // Display/HDR admission may change without a device or provider change.
     AddOption(view, GraphicsModeId{"hdr:off"}, true, GraphicsCapabilityReason::None);
     AddOption(view, GraphicsModeId{"hdr:auto"}, true, GraphicsCapabilityReason::None);
     auto hdr_config = cfg; hdr_config.hdr_mode = GraphicsHdrMode::On;
@@ -699,4 +675,4 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     return view;
 }
 
-} // namespace hs
+}

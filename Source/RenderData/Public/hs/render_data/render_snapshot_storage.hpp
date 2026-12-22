@@ -41,7 +41,6 @@ struct StaticRenderSceneStorage final
     }
 };
 
-// Development/native fixtures use the same stable-address, immutable lease contract.
 [[nodiscard]] inline std::shared_ptr<const StaticRenderScene> FreezeStaticRenderScene(
     std::unique_ptr<StaticRenderSceneStorage> candidate)
 {
@@ -110,4 +109,4 @@ class RenderSnapshotStorage
     Tick retained_tick_{};
 };
 
-} // namespace hs
+}

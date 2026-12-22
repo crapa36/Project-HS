@@ -97,8 +97,6 @@ bool Camera(const VolumetricCamera &camera)
        !std::isfinite(camera.origin.x)||!std::isfinite(camera.origin.y)||!std::isfinite(camera.origin.z)||
        !std::isfinite(camera.near_plane)||!std::isfinite(camera.far_plane)||camera.near_plane<=0||camera.far_plane<=camera.near_plane)
         return false;
-    // The reconstruction uses clip-Z1 and0.5 and supports perspective and
-    // orthographic projections. Reject singular/misdeclared camera transforms.
     const auto inverse=DirectX::XMLoadFloat4x4(&camera.inverse_view_projection);
     const auto view=DirectX::XMLoadFloat4x4(&camera.world_to_view);
     for(const auto &uv:std::array<DirectX::XMFLOAT2,5>{{{0,0},{1,0},{0,1},{1,1},{0.5f,0.5f}}})
@@ -170,7 +168,7 @@ Result Upload(D3D12MA::Allocator *allocator,std::uint64_t bytes,AllocationResour
     mapped=static_cast<std::byte *>(address);std::memset(mapped,0,SIZE_T(bytes));resource.graph_access=Access::ComputeRead;
     return Result::Success();
 }
-} // namespace
+}
 
 struct VolumetricStorage
 {
@@ -598,8 +596,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     retain(in.probe_sh.resource);retain(in.probe_records.resource);
     if(!in.hero_volumes.empty()){retain(in.hero_blue_noise.resource);retain(in.hero_gradient.resource);
         retain(in.hero_noise_volume.resource);}
-    // Without hero volumes the lighting pass evaluates media in place, so
-    // density only writes the slice-0 column depth.
     auto execute=[s,binder,froxel=p.froxel,active=p.active,heroes=!in.hero_volumes.empty()](UINT stage)
     {
         return [s,binder,froxel,active,stage,heroes](RenderPassContext &ctx)->Result
@@ -614,8 +610,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
             return Result::Success();
         };
     };
-    // These CPU-upload buffers have no graph writers; descriptors still select
-    // the waited slot, while whole-buffer reads keep slot offsets out of topology.
     auto constants=[&](PassBuilder &pass){pass.Read(p.constants,Access::ComputeRead);};
     auto &density = *density_pass;
     if(!retained)
@@ -780,4 +774,4 @@ Result VolumetricSystem::ResetAfterCompletion(const CompletionSet &completed)
         return Fail(ErrorCode::InvalidState,"Volumetric reset requires all GPU uses completed.");
     impl_->storage.reset();return Result::Success();
 }
-} // namespace hs
+}

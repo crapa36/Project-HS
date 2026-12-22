@@ -225,8 +225,6 @@ CombatSimulationSuite LoadRelicBalanceSuite(const std::filesystem::path &path)
         throw std::runtime_error(
             "Relic balance suite requires exactly one of cases or a positive pair_limit.");
 
-    // Focused cases keep the expensive exhaustive scan available while allowing
-    // a small, explicitly reviewed set of high-value combinations.
     if (has_cases)
     {
         if (!root.at("cases").is_array())
@@ -317,7 +315,6 @@ CombatSimulationSuite LoadRelicBalanceSuite(const std::filesystem::path &path)
     if (pair_limit == 0 || pair_limit > kMaximumRelicBalancePairs)
         throw std::runtime_error("pair_limit must be in [1, 12600].");
 
-    // ponytail: exhaustive 9*choose(8,4) scan; use duration/seeds to stage cost.
     std::vector<std::uint32_t> combinations;
     for (std::uint32_t mask = 0; mask < (1u << hs::kUpgradeCount); ++mask)
         if (std::popcount(mask) == 4) combinations.push_back(mask);
@@ -350,7 +347,6 @@ constexpr hs::Float3 SelectNearestEnemyAim(const Enemies &enemies,
 {
     hs::Float2 best{player_position.x, player_position.y + 20.0f};
     auto best_distance = std::numeric_limits<float>::max();
-    // Projection emitted these same live rows in order and changed only height.
     for (const auto &enemy : enemies)
     {
         if (enemy.dead) continue;
@@ -379,7 +375,7 @@ static_assert([] {
     if (SelectNearestEnemyAim(enemies, {}).x != 2.0f) return false;
     enemies[0].dead = true;
     if (SelectNearestEnemyAim(enemies, {}).x != -2.0f) return false;
-    enemies[2].dead = false; // Projection included a not-yet-dead zero-HP row.
+    enemies[2].dead = false;
     return SelectNearestEnemyAim(enemies, {}).z == 1.0f;
 }());
 
@@ -1468,7 +1464,7 @@ Json AggregateRelicPairs(const CombatSimulationSuite &suite, const Json &runs)
     return pairs;
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

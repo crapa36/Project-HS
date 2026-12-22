@@ -127,14 +127,13 @@ Result RefillDiagnosticEnemies(GameSimulation &simulation, std::uint32_t target,
 }
 #endif
 
-} // namespace
+}
 
 namespace
 {
 
 void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
 {
-    // Names match the Main-scope objects this body used to capture by reference.
     auto &channels = context.channels;
     const auto &config = context.config;
     const auto &simulation_rules = context.simulation_rules;
@@ -352,8 +351,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         for (const auto &signal : model.domain_signals)
         {
             if (signal.sequence <= retained_line_sequence_high_water) continue;
-            // Gameplay appends DomainSignals in sequence order. Advance over
-            // every event so repeated read seeds cannot re-admit an old line.
             retained_line_sequence_high_water = signal.sequence;
             if (!is_line_signal(signal.kind) || signal.session_id != model.session_id ||
                 signal.tick > model.tick || signal.tick + 11 <= model.tick ||
@@ -367,7 +364,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         auto read_scope = simulation.BorrowTickReadView();
         const auto &model = read_scope.View();
         retain_line_signals(model);
-        // Seed the preceding endpoint without consuming or replaying pending events.
         enemy_animations.Update(model, {});
 #ifdef HS_DEVELOPMENT_TOOLS
         if (config.test_room)
@@ -570,8 +566,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 constexpr std::array route{Float3{25, 0, 10}, Float3{38, 0, -22}, Float3{8, 0, -42},
                                            Float3{-28, 0, -34}, Float3{-42, 0, 2}, Float3{-24, 0, 36},
                                            Float3{12, 0, 42}, Float3{0, 0, 0}};
-                // Right-click style move orders: a one-tick press routes through the player flow
-                // field. Basic attack roots the player and clears the order, so it closes each leg.
                 constexpr std::uint64_t leg_ticks = 600, attack_ticks = 90;
                 const auto leg_tick = (input.target_tick - 1) % leg_ticks;
                 input.held.move_held = leg_tick < leg_ticks - attack_ticks && leg_tick % 60 == 0;
@@ -717,6 +711,9 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 }
                 previous_phase = tick.phase;
 
+                const auto stop_after_partial_fanout = [&](const char *reason) {
+                    record_thread_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime", reason));
+                };
                 try
                 {
                     channels.PublishAudioTick({model.session_id, probe.tick, tick.phase,
@@ -747,14 +744,12 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 }
                 catch (const std::exception &failure)
                 {
-                    // Fanout may already be partial. Stop instead of replaying this tick.
-                    record_thread_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime", failure.what()));
+                    stop_after_partial_fanout(failure.what());
                     break;
                 }
                 catch (...)
                 {
-                    record_thread_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime",
-                        "Simulation tick presentation failed."));
+                    stop_after_partial_fanout("Simulation tick presentation failed.");
                     break;
                 }
 
@@ -802,14 +797,10 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 configure_dynamic_camera();
                 has_dynamic_sample = true;
 
-                // Retain every actual dynamic sample, but publish UI only once after catch-up.
                 if (local_tick + 1 == tick_count || stop_remaining_admitted_steps ||
                     final_smoke_frame || config.smoke_render_lockstep)
                 {
                     auto slot = channels.snapshots.TryBeginRetainedWrite();
-                    // The terminal snapshot must reach the renderer.  Waiting
-                    // here only applies to exchange backpressure for that final
-                    // frame; it never advances the simulation another tick.
                     while (!slot && final_smoke_frame &&
                            !channels.stop_requested.load(std::memory_order_acquire))
                     {
@@ -920,7 +911,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                         break;
                     }
                 }
-            } // Read borrows end before clearing signals or the next mutation.
+            }
             simulation.ClearDomainSignals();
             channels.completed_tick.store(tick.tick, std::memory_order_release);
 #ifdef HS_DEVELOPMENT_TOOLS
@@ -958,7 +949,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 break;
             }
 
-            // TickFixed does not advance a terminal gameplay clock.
 #ifdef HS_DEVELOPMENT_TOOLS
             if (final_smoke_frame)
             {
@@ -984,7 +974,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
     finish_simulation();
 }
 
-} // namespace
+}
 
 void RunSimulationThread(runtime_detail::SimulationThreadContext context, std::stop_token stop)
 {
@@ -995,12 +985,10 @@ void RunSimulationThread(runtime_detail::SimulationThreadContext context, std::s
     }
     catch (const std::bad_alloc &)
     {
-        // Same boundary as the render thread: report and stop, instead of
-        // std::terminate from an exception escaping the thread function.
         context.control.record_failure(Result::Failure(ErrorCode::TaskFailed, "hs_runtime", "Out of memory"));
         context.native_input_frame.Cancel();
         context.control.finish_simulation();
     }
 }
 
-} // namespace hs
+}

@@ -337,4 +337,4 @@ std::array<const AllocationResource *, kDecalSurfaceUavCount> DecalSurfaceSystem
     if (!targets_ || !targets_->usable || pending_graph_) return {};
     return {&targets_->outputs[0], &targets_->outputs[1], &targets_->outputs[2], &targets_->outputs[3]};
 }
-} // namespace hs
+}

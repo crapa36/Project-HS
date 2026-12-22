@@ -15,7 +15,7 @@ constexpr auto SegmentIndex(ResidencySegment segment) noexcept
 {
     return static_cast<std::size_t>(segment);
 }
-} // namespace
+}
 
 bool EssentialBootstrapAdmission::Configure(std::uint64_t local_capacity,
     std::uint64_t nonlocal_capacity, bool unified_memory) noexcept
@@ -131,7 +131,6 @@ void ResidencyManager::SampleAllocatorStats(D3D12MA::Allocator *allocator,
         local.UsageBytes, nonlocal.UsageBytes};
     if (has_allocator_stats_)
     {
-        // Block growth covers new backing heaps; usage growth covers extra allocations within existing blocks.
         const auto growth = [](std::uint64_t before_blocks, std::uint64_t after_blocks,
                                std::uint64_t before_usage, std::uint64_t after_usage) {
             const auto blocks = after_blocks > before_blocks ? after_blocks - before_blocks : 0;
@@ -185,7 +184,6 @@ void ResidencyManager::UpdateAdmissionTotals(ResidencyStorage storage, Residency
     auto &overflow = gpu ? gpu_reserved_overflow_[static_cast<std::size_t>(segment)] : host_held_overflow_;
     if (overflow)
     {
-        // Mutations already reached the ledger; recompute only to recover an overflowed sum.
         total = 0;
         overflow = false;
         for (const auto &[ticket, allocation] : allocations_)
@@ -356,4 +354,4 @@ ResidencyAccounting ResidencyManager::Accounting() const noexcept
     return accounting;
 }
 
-} // namespace hs
+}

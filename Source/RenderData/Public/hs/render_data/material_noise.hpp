@@ -22,7 +22,7 @@ inline float smoothstep(float low, float high, float value) noexcept
     return t * t * (3.0f - 2.0f * t);
 }
 #include "../../../../../Content/Shaders/terrain_ground_abi.hlsli"
-} // namespace terrain_ground
+}
 using terrain_ground::SeededGradientNoise;
 using terrain_ground::SeededNoiseHash;
 using terrain_ground::SeededNoiseRandom;
@@ -52,4 +52,4 @@ inline float SeededNoiseValue(float x, float y, std::uint32_t seed) noexcept
     const float x1 = x0y1 + (x1y1 - x0y1) * ux;
     return (x0 + (x1 - x0) * uy) * 2.0f - 1.0f;
 }
-} // namespace hs::render_data
+}

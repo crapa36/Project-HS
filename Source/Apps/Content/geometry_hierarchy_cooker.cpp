@@ -105,8 +105,6 @@ struct WorkGroup
     std::uint32_t parent{rd::kNoGeometryHierarchyGroup};
     std::vector<std::uint32_t> children;
     std::vector<unsigned> representation;
-    // Leaves keep this aligned with their representation triangle order. Other
-    // groups use it only for their exact original patch and stable ordering.
     std::vector<std::uint32_t> source_primitives;
     std::vector<std::uint32_t> published_leaf_primitives;
     std::uint32_t first_occurrence{};
@@ -133,8 +131,6 @@ std::vector<Partition> PartitionGroups(std::span<const std::uint32_t> frontier,
         counts.push_back(Count(representation.size()));
         indices.insert(indices.end(), representation.begin(), representation.end());
     }
-    // Complete child representations are indivisible partition elements. This
-    // is the strict tree variant of meshoptimizer's cluster LOD grouping.
     const auto partition_count = meshopt_partitionClusters(assignments.data(), indices.data(),
         indices.size(), counts.data(), frontier.size(), positions.front().data(), positions.size(),
         sizeof(positions.front()), target_group_size);
@@ -254,12 +250,10 @@ WorkGroup MakeParent(const Partition &partition, const std::vector<WorkGroup> &g
         meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute | meshopt_SimplifyLockBorder, nullptr);
     Require(count <= partition.indices.size() && count % 3 == 0, "invalid simplifier output");
     if (count == 0 || count == partition.indices.size())
-        parent.representation = partition.indices; // A complete retained patch, without retry tuning.
+        parent.representation = partition.indices;
     else
         parent.representation.resize(count);
     const auto coarse = Expand(vertices, parent.representation);
-    // Measure against original occurrences, not only the previous simplified
-    // level. This avoids accumulating an unqualified simplifier estimate.
     const auto measured = MeasureGeometryError(patch, coarse, material_mapping, 4096, error_checks);
     Require(std::isfinite(measured.lower) && measured.lower >= 0.0 && measured.upper >= measured.lower,
             "invalid qualified geometry error");
@@ -412,7 +406,7 @@ void AssignCoverage(CookedGeometryHierarchy &output, const std::vector<WorkGroup
         }
     }
 }
-} // namespace
+}
 
 CookedGeometryHierarchy CookGeometryHierarchy(std::span<const rd::ExpandedVertex> expanded,
     std::uint32_t flags, std::string_view logical_page_prefix,
@@ -531,4 +525,4 @@ CookedGeometryHierarchy CookGeometryHierarchy(std::span<const rd::ExpandedVertex
     rd::ValidateGeometryHierarchyPages(hierarchy, output.pages, expanded);
     return output;
 }
-} // namespace hs::geometry_content
+}

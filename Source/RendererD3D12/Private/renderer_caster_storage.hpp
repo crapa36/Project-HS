@@ -10,8 +10,6 @@
 
 namespace hs::renderer_detail
 {
-// Advance only after successful submission. Also used before marking a deleted
-// dense record absent, so its last submitted bounds still invalidate old pages.
 template <typename Caster>
 void AdvanceShadowCasterHistory(Caster &caster) noexcept
 {
@@ -64,8 +62,6 @@ void PrepareShadowSway(const std::vector<ShadowSwayCaster> &casters, const Sway 
     return bucket < bucket_count ? bucket : bucket_count + (terrain ? 0u : 1u);
 }
 
-// The caller's selector must identify an immutable binding within this attempt.
-// Different selectors still use the original first-binding-key-wins search.
 template <typename Groups, typename Append>
 [[nodiscard]] std::uint32_t ResolveShadowCasterGroup(std::uint32_t &cached_index,
     Groups &groups, std::uint64_t binding_key, Append &&append)
@@ -75,7 +71,6 @@ template <typename Groups, typename Append>
         [&](const auto &group) { return group.binding_key == binding_key; });
     const auto index = static_cast<std::uint32_t>(found - groups.begin());
     if (found == groups.end()) std::forward<Append>(append)();
-    // Failed append leaves the caller's cache unpublished.
     cached_index = index;
     return index;
 }
@@ -113,4 +108,4 @@ void CommitShadowCasterStorage(Map &previous, Map &scratch, Map &current)
     previous = std::move(current);
 }
 
-} // namespace hs::renderer_detail
+}

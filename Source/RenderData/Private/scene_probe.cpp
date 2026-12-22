@@ -19,8 +19,6 @@ constexpr std::array<std::byte, 8> kMagic{std::byte{'H'},std::byte{'S'},std::byt
 constexpr std::uint64_t kMaximumBytes = 256ull * 1024 * 1024;
 std::array<std::byte,32> PackageDigest(std::span<const std::byte> bytes)
 {
-    // Include revision/dependency metadata as well as payloads. Only the digest
-    // field itself is omitted, avoiding a second whole-package allocation.
     hs::Sha256Stream digest; digest.Add(bytes.first(160));
     digest.Add(bytes.subspan(192)); return digest.Finish();
 }
@@ -170,7 +168,7 @@ TexturePackageView CubeView(std::span<const std::byte> bytes,std::uint32_t edge,
     }
     return cube;
 }
-} // namespace
+}
 
 std::uint64_t DeriveSceneProbeRevision(SceneProbeRevisionDomain domain,
     std::span<const SceneProbeRevisionInput> inputs)
@@ -389,4 +387,4 @@ SceneProbePackageView ReadSceneProbePackage(std::span<const std::byte> bytes,Ass
     }
     return p;
 }
-} // namespace hs::render_data
+}

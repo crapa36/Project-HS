@@ -47,12 +47,8 @@ class FsrSession
 
     [[nodiscard]] Result Initialize(ID3D12Device *device);
     [[nodiscard]] Result QueryVariants(FsrEffect effect, std::vector<FsrVariant> &variants);
-    // Zero variant_id requests the SDK's default; other values must have been
-    // returned by this session's query for exactly this effect and device.
     [[nodiscard]] Result ConfigureUpscaling(ViewExtent maximum_render, ViewExtent output,
         std::uint64_t variant_id = 0);
-    // The native context-free quality query exposes an optimal extent, not a
-    // supported minimum/maximum domain. It does not mutate an upscale context.
     [[nodiscard]] Result QueryInputExtent(const GraphicsModeId &quality, ViewExtent output,
         ViewExtent &optimal, std::uint64_t variant_id = 0);
     [[nodiscard]] Result QueryUpscaleRequirements(FsrUpscaleRequirements &, std::uint64_t variant_id = 0);
@@ -60,8 +56,6 @@ class FsrSession
         const SdkReconstructionFrame &frame);
     [[nodiscard]] const FsrUpscaleRequirements &UpscaleRequirements() const noexcept;
 
-    // Caller has completed ALL graph lists using SR, or reset unsubmitted
-    // lists. Resizing/changing variants requires release before configure.
     [[nodiscard]] Result ReleaseReconstructionAfterCompletion(bool gpu_idle_acknowledged);
 
     // There must be NO existing swapchain for this HWND. Owns both the SDK FG
@@ -83,26 +77,13 @@ class FsrSession
     // owners retain backing graph allocations unchanged, in addition to COM refs.
     [[nodiscard]] Result PreparePresent(ID3D12GraphicsCommandList *commands,
         const SdkPresentationFrame &frame);
-    // Fence is signalled AFTER submission of the exact Prepare list on gameQueue.
-    // It proves application guide work completion; it does not retire SDK work.
     [[nodiscard]] Result NotifyPrepareSubmission(const SdkFrameIdentity &identity,
         ID3D12CommandQueue *queue, ID3D12Fence *fence, std::uint64_t value);
-    // Sole native Present entry point; calls the SDK proxy under the same lock as
-    // Prepare. It never retires leases merely because Present returned.
     [[nodiscard]] Result Present(std::uint32_t sync_interval, std::uint32_t flags, bool &native_presented);
-    // Call before overwriting/reusing tagged inputs. Uses the SDK's documented
-    // WaitForPresents dispatch plus submitted graph fences before retiring leases.
     [[nodiscard]] Result WaitForPresentationInputs();
-    // Disables FG and UI callbacks/HUDless/UI, flushes SDK interpolation and UI
-    // work via Configure, then waits graph Prepare fences. Required before resize.
     [[nodiscard]] Result DrainPresentation(bool completed_prepare_abandoned = false);
-    // In-place resize contract: drain and destroy only the FG context while
-    // retaining the FrameGenerationSwapChain proxy across ResizeBuffers, then
-    // recreate the FG context with the resized output and render capacity.
     [[nodiscard]] Result PrepareResize();
     [[nodiscard]] Result CompleteResize(ViewExtent output, ViewExtent maximum_render);
-    // Stop submits, reset unsubmitted lists, complete graph uses and release every
-    // borrowed proxy/backbuffer reference first. Failed destruction retains owners.
     [[nodiscard]] Result DestroyPresentationAfterCompletion(bool gpu_idle_acknowledged);
     [[nodiscard]] Result ShutdownAfterCompletion(bool gpu_idle_acknowledged);
 
@@ -120,4 +101,4 @@ class FsrSession
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

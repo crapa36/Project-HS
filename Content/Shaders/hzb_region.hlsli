@@ -1,7 +1,6 @@
 #ifndef HS_HZB_REGION_INCLUDED
 #define HS_HZB_REGION_INCLUDED
 
-// Scalar integer address calculation shared verbatim with the portable oracle test.
 #ifdef __cplusplus
 #define HS_HZB_OUT(type) type &
 #else
@@ -21,7 +20,6 @@ bool HsFindHzbRegion(uint width, uint height, uint levels, uint capacity,
     uint offset = 0u, level = 0u;
     while (true)
     {
-        // Validate every level before subtraction, multiplication and addition.
         if (width > capacity / height) return false;
         uint elements = width * height;
         if (offset > capacity - elements) return false;

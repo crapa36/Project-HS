@@ -36,7 +36,5 @@ bool WriteCharacterTextures(const std::filesystem::path &output,
     std::string &error_message);
 bool CookMonsterMaterialTextures(const std::filesystem::path &output,
     std::string &error_message, const std::filesystem::path &texture_source);
-// Includes the actual BC7 encoder/backend identity and fixed semantic policy;
-// callers include it in the Action key before checking for current products.
 [[nodiscard]] const std::string &CharacterTextureCookRecipeIdentity();
-} // namespace hs::content
+}

@@ -41,8 +41,6 @@ void AppendMonsterIntervalBounds(rd::MonsterCharacterData &data,
     std::span<const std::array<float,16>> final_matrices,const CharacterIR &character,
     const rd::GeometryData &geometry,std::uint16_t lod)
 {
-    // Each shader skin row is linear between two stored final matrices. The
-    // extrema of every vertex coordinate therefore occur at interval ends.
     constexpr double u=0x1p-24;
     constexpr double gamma=(64*u)/(1-64*u);
     double position_l1{};
@@ -272,13 +270,11 @@ SkinnedLodCertificate CertifyMonsterLod(const CharacterIR &character,
         }
         return true;
     };
-    // Each patch maps affinely into one target triangle, including after
-    // skinning and palette interpolation; endpoint norms bound its interior.
     if(direction(fine,coarse)) direction(coarse,fine);
     certificate.position=std::nextafter(certificate.position+margin,INFINITY);
     return certificate;
 }
-} // namespace
+}
 
 render_data::MonsterCharacterData CookMonsterCharacterData(const CharacterIR &character,
     const render_data::GeometryData &geometry, const render_data::GeometryMetadata &metadata,
@@ -322,9 +318,6 @@ render_data::MonsterCharacterData CookMonsterCharacterData(const CharacterIR &ch
     }
     data.skeleton_binding=identity.Finish();
     data.final_matrices.reserve(character.transforms.size());
-    // This is the former renderer initialization sequence, including its float
-    // stores between parent steps, matrix convention and positive determinant
-    // admission. Raw FBX double globals are not a substitute for these values.
     for(const auto &clip:character.clips)
     {
         Require(clip.first_transform==data.final_matrices.size(),"monster source clip ranges are not contiguous");
@@ -450,7 +443,6 @@ std::vector<CharacterProduct> BuildCharacterProducts(
                 &CharacterMaterialDomainSelection::hero_ordinal);
             if (domain == material_domains.end())
             { valid = false; break; }
-            // Opaque feature overlays never participate in the volume pass.
             if (domain->domain != rd::CharacterMaterialDomain::Translucent) continue;
             if ((domain->surface.capability_mask & static_cast<std::uint32_t>(
                     rd::MaterialClosureCapability::SolidTransmission)) == 0)
@@ -475,8 +467,6 @@ std::vector<CharacterProduct> BuildCharacterProducts(
     if(stem!="archer")
     {
         monster=CookMonsterCharacterData(character,geometry,DescribeGeometry(geometry,0,0,0),stem=="enemy_suicide");
-        // Screen selection uses the certified absolute pose error. Generate
-        // candidates by error budget rather than an unconditional face ratio.
         const auto fine=ExpandGeometry(geometry);
         const double radius=geometry.bounds.sphere[3];
         constexpr std::array<std::array<double,4>,2> attempts{{
@@ -504,9 +494,6 @@ std::vector<CharacterProduct> BuildCharacterProducts(
                 if(stem!="enemy_suicide" && !(with_bounds.flags&rd::kMonsterBoundsPositionEnclosure)) continue;
                 const auto coarse=ExpandGeometry(candidate);
                 const auto certificate=CertifyMonsterLod(character,*monster,fine,coarse,radius*pose_limits[lod-1],with_bounds.numerical_margin);
-                // The same fixed surface witnesses bound the interpolated UV,
-                // normal and tangent fields. Their thresholds prevent a small
-                // geometric error from hiding a damaged material appearance.
                 if(!(certificate.position<=radius*pose_limits[lod-1] &&
                      certificate.uv<=0.02 && certificate.normal<=0.25 &&
                      certificate.tangent<=0.35)) continue;
@@ -619,4 +606,4 @@ PreparedCharacterBinding PrepareCharacterBinding(
     return {std::string(logical_id), std::move(package), std::move(character)};
 }
 
-} // namespace hs::content
+}

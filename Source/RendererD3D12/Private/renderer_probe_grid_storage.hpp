@@ -9,7 +9,6 @@ namespace hs::renderer_detail
 {
 inline constexpr std::uint32_t kProbeGridPackedCount = (render_data::kSceneProbeShCount * 3u + 3u) / 4u;
 
-// Sampled GPU storage keeps all 27 RGB coefficients; wire SH9 retains its float4 rows.
 [[nodiscard]] constexpr std::array<Float4, kProbeGridPackedCount> PackProbeGridSh(
     std::span<const Float4, render_data::kSceneProbeShCount> sh) noexcept
 {

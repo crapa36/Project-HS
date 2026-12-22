@@ -13,7 +13,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE Offset(D3D12_GPU_DESCRIPTOR_HANDLE table, std::uint3
     table.ptr += static_cast<UINT64>(count) * stride;
     return table;
 }
-} // namespace
+}
 
 D3D12_CPU_DESCRIPTOR_HANDLE FrameCpuDescriptor(const ViewDescriptorHeaps &heaps, std::uint32_t offset)
 {
@@ -97,8 +97,6 @@ ViewDescriptorTables WriteViewDescriptorTables(const ViewDescriptorHeaps &heaps,
         .texture = texture,
         .scene_skin = scene_skin,
         .ribbon_skin = Offset(scene_skin, 3u, stride),
-        // Share the frame-transient SRV layout used by descriptor creation. The
-        // preceding environment table can grow without shifting this binding.
         .distortion = Offset(texture, kVfxDistortionDescriptorOffset, stride),
         .decal = Offset(texture, kVfxDistortionDescriptorOffset + 3u, stride),
         .bloom = Offset(texture, kBloomTextureDescriptorOffset, stride),
@@ -114,7 +112,7 @@ ViewDescriptorTables WriteViewDescriptorTables(const ViewDescriptorHeaps &heaps,
 D3D12_GPU_DESCRIPTOR_HANDLE WriteAlternateTextureTable(const ViewDescriptorHeaps &heaps, std::uint32_t offset,
     ID3D12Resource *input)
 {
-    WriteTextureDescriptor(heaps, offset + 8u, input, kHdrColorFormat); // t10 (PostB) in the t2..t11 table.
+    WriteTextureDescriptor(heaps, offset + 8u, input, kHdrColorFormat);
     return Offset(heaps.srv_heap->GetGPUDescriptorHandleForHeapStart(),
         heaps.frame_slot * kTextureDescriptorCount + offset, heaps.srv_stride);
 }
@@ -195,4 +193,4 @@ void DrawFullscreen(ID3D12GraphicsCommandList *list, ID3D12PipelineState *pipeli
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     list->DrawInstanced(3, 1, 0, 0);
 }
-} // namespace hs
+}

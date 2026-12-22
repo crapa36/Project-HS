@@ -133,7 +133,6 @@ float RequiredFloat(const Json &entry, std::string_view file,
 float CoordinateFloat(const Json &value, std::string_view file, const std::string &path)
 {
     if (!value.is_number()) ThrowValidationError(file, path, "coordinate must be numeric");
-    // JSON integers fit float range; retain their original direct rounding.
     if (!value.is_number_float()) return value.get<float>();
     return CheckedFloatValue(value.get<double>(), file, path);
 }
@@ -265,7 +264,7 @@ hs::EnvironmentSolidExtent ReadGroundDetailSolidExtent(std::string_view name, st
     return {min_x, max_x, min_z, max_z};
 }
 
-} // namespace
+}
 
 ArenaLayoutPayload BuildArenaLayout(const Json &level, std::vector<std::filesystem::path> *mesh_inputs)
 {
@@ -664,7 +663,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
     }
     data.skills[static_cast<std::size_t>(SkillKind::BasicAttack)].projectile_speed =
         PositiveProjectileSpeed(skill_parameters[0], "skills", "$/entries/0");
-    // DifferentSkillTracker can emit a projectile for any active skill, including Trap.
     for (std::size_t index = 0; index < data.skills.size(); ++index)
     {
         const auto &skill = data.skills[index];
@@ -687,7 +685,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
             RequireProjectileRangeProgress(effective_speed, skill.ricochet_search_radius,
                                            "skills",
                                            path + "/parameters/ricochet_search_radius");
-            // A return can span the arena, independently of authored initial/search ranges.
             auto minimum = data.arena_boundary.points[0];
             auto maximum = minimum;
             for (std::size_t point = 1; point < data.arena_boundary.count; ++point)
@@ -759,7 +756,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
     RequireParameterKeys(U(0,6), "upgrades", upath(0,6), {"damage_multiplier","maximum_retargets","collision_radius_multiplier"}); u.basic_attack.missed_arrow_reacquire = {Number(U(0,6),"upgrades",upath(0,6),"damage_multiplier"), Integer<std::uint32_t>(U(0,6),"upgrades",upath(0,6),"maximum_retargets"), Number(U(0,6),"upgrades",upath(0,6),"collision_radius_multiplier")};
     RequireParameterKeys(U(0,7), "upgrades", upath(0,7), {"activation_window","angles","projectile_count","damage_multiplier_per_arrow"}); u.basic_attack.post_active_three_arrow = {ToTicks(Number(U(0,7),"upgrades",upath(0,7),"activation_window"),"upgrades",upath(0,7)+"/parameters/activation_window"), Angles<3>(U(0,7),"upgrades",upath(0,7),"angles"), Integer<std::uint32_t>(U(0,7),"upgrades",upath(0,7),"projectile_count"), Number(U(0,7),"upgrades",upath(0,7),"damage_multiplier_per_arrow")};
 
-    // Remaining typed groups use the same exact-key boundary and direct JSON conversions.
     const std::array<std::array<std::initializer_list<std::string_view>, 8>, 8> keys{{
         {{ {"delay","damage_multiplier"}, {"angles","projectile_count","damage_multiplier","search_radius"}, {"bleed_stacks"}, {"width","duration","tick_interval","damage_multiplier_per_tick","slow_fraction","slow_duration"}, {"normal_enemy_pierce_interval","projectile_count","angle_from_direction","damage_multiplier"}, {"move_distance"}, {"maximum_transfer_targets"}, {"cooldown_multiplier"} }},
         {{ {"delay","fan_angle","projectile_count","damage_multiplier_per_arrow"}, {"angles","projectile_count_per_original","damage_multiplier"}, {"additional_pierce"}, {"projectile_count","damage_multiplier","fan_angle"}, {"bleed_stacks"}, {"damage_multiplier","maximum_transfers_per_cast"}, {"additional_projectiles","outer_angles","damage_multiplier"}, {"damage_multiplier","maximum_retargets","search_radius"} }},
@@ -771,8 +767,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
         {{ {"projectile_count","damage_multiplier_per_arrow","angles"}, {"damage_multiplier","detection_radius","explosion_radius","activation_delay","active_duration"}, {"duration","slow_fraction","radius","slow_duration"}, {"damage_multiplier","maximum_triggers_per_cast","search_radius","bleed_stacks"}, {"radius","damage_multiplier","push_distance"}, {"activation_window","cooldown_refund_fraction"}, {"minimum_normal_enemy_hits","maximum_hp_heal_fraction"}, {"delay_after_first_move","additional_move_distance","damage_multiplier"} }}
     }};
     for (std::size_t g = 1; g < 9; ++g) for (std::size_t i = 0; i < 8; ++i) RequireParameterKeys(U(g,i), "upgrades", upath(g,i), keys[g-1][i]);
-    // Assigning the remaining groups is intentionally explicit per typed field in the
-    // following compact conversions; no generic upgrade table is retained.
     auto tick = [&](std::size_t g, std::size_t i, std::string_view key) { return ToTicks(Number(U(g,i),"upgrades",upath(g,i),key),"upgrades",upath(g,i)+"/parameters/"+std::string(key)); };
     auto area_interval = [&](std::size_t g, std::size_t i) { return ToAreaTickInterval(Number(U(g,i),"upgrades",upath(g,i),"tick_interval"),"upgrades",upath(g,i)+"/parameters/tick_interval"); };
     u.piercing_shot.delayed_followup={tick(1,0,"delay"),Number(U(1,0),"upgrades",upath(1,0),"damage_multiplier")}; u.piercing_shot.range_end_split={Angles<2>(U(1,1),"upgrades",upath(1,1),"angles"),Integer<std::uint32_t>(U(1,1),"upgrades",upath(1,1),"projectile_count"),Number(U(1,1),"upgrades",upath(1,1),"damage_multiplier"),Number(U(1,1),"upgrades",upath(1,1),"search_radius")}; u.piercing_shot.apply_bleed={Integer<std::uint32_t>(U(1,2),"upgrades",upath(1,2),"bleed_stacks")}; u.piercing_shot.damaging_slow_trail={Number(U(1,3),"upgrades",upath(1,3),"width"),tick(1,3,"duration"),area_interval(1,3),Number(U(1,3),"upgrades",upath(1,3),"damage_multiplier_per_tick"),Number(U(1,3),"upgrades",upath(1,3),"slow_fraction"),tick(1,3,"slow_duration")}; u.piercing_shot.per_three_pierces_perpendicular={Integer<std::uint32_t>(U(1,4),"upgrades",upath(1,4),"normal_enemy_pierce_interval"),Integer<std::uint32_t>(U(1,4),"upgrades",upath(1,4),"projectile_count"),Number(U(1,4),"upgrades",upath(1,4),"angle_from_direction"),Number(U(1,4),"upgrades",upath(1,4),"damage_multiplier")}; u.piercing_shot.align_hit_normal_enemy={Number(U(1,5),"upgrades",upath(1,5),"move_distance")}; u.piercing_shot.apply_and_transfer_burn={Integer<std::uint32_t>(U(1,6),"upgrades",upath(1,6),"maximum_transfer_targets")}; u.piercing_shot.cooldown_multiplier={Number(U(1,7),"upgrades",upath(1,7),"cooldown_multiplier")};
@@ -860,8 +854,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
     const auto &waves=spawn["waves"]; for(std::size_t index=0;index<waves.size();++index){const auto path="$/waves/"+std::to_string(index); const auto seconds=RequireNumber(waves[index],"spawn_schedule",path,"start_seconds"); const auto duration=ToTicks(RequireNumber(waves[index],"spawn_schedule",path,"duration_seconds"),"spawn_schedule",path+"/duration_seconds"); if(duration!=CheckedInteger<hs::Tick>(RequireInteger(waves[index],"spawn_schedule",path,"duration_ticks"),"spawn_schedule",path+"/duration_ticks")) ThrowValidationError("spawn_schedule",path,"duration ticks disagree with seconds"); data.waves[index]={CheckedInteger<std::uint16_t>(seconds/60.0,"spawn_schedule",path+"/start_seconds"),ToTicks(seconds,"spawn_schedule",path+"/start_seconds"),CheckedInteger<std::uint16_t>(RequireInteger(waves[index],"spawn_schedule",path,"total_count"),"spawn_schedule",path+"/total_count"),duration};}
     const auto &placement=sources.documents.at("spawn_schedule")["placement"]; data.spawn_placement={RequiredFloat(placement,"spawn_schedule","$/placement","minimum_player_distance_m"),RequiredFloat(placement,"spawn_schedule","$/placement","maximum_player_distance_m"),placement["require_inside_arena"].get<bool>(),placement["require_outside_max_zoom_view"].get<bool>(),ToTicks(RequireNumber(placement,"spawn_schedule","$/placement","fallback_warning_seconds"),"spawn_schedule","$/placement/fallback_warning_seconds"),SpawnFallbackLocation::FarthestArenaEdge,spawn_view.min_forward,spawn_view.max_forward,spawn_view.half_right,spawn_view.forward_x,spawn_view.forward_z};
 
-    // Boss fields and pattern PODs are loaded by the same fixed key/logic contract;
-    // the remaining runtime fields are populated in the next integration pass.
     const auto &boss_document = sources.documents.at("bosses");
     const auto &common_boss = boss_document["common"];
     data.boss_common = {
@@ -969,9 +961,6 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
         if (xp != progression.boss_xp[i]) ThrowValidationError("bosses", path + "/xp_reward", "boss XP disagrees with level progression");
     }
 
-    // Boss pattern values are authored as typed POD parameters.  Keep the
-    // source order stable and reject unknown IDs rather than silently leaving
-    // zero-filled pattern slots in the cooked ABI.
     for (std::size_t boss_index = 0; boss_index < bosses.size(); ++boss_index)
     {
         const auto pattern_path = [&](std::size_t index) {
@@ -1068,4 +1057,4 @@ hs::SimulationRules BuildSimulationRules(const ContentSources &sources, const hs
     return data;
 }
 
-} // namespace hs::content
+}

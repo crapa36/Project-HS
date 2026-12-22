@@ -11,8 +11,6 @@
 
 namespace hs::runtime_detail
 {
-// Borrowed ordered view over event rows, optionally selected indirectly.
-// Backing spans must outlive the view and its consumers.
 class VfxEventView
 {
   public:

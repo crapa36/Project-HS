@@ -3,8 +3,6 @@
 #include "shadow_filter.hlsli"
 #include "local_shadow_abi.hlsli"
 
-// Independent of light_list.hlsli: world consumers pass the complete light key.
-// Byte offsets match renderer_local_shadow.hpp (64B metadata, 576B record).
 struct HsLocalShadowRecord
 {
     uint4 identity,revision;
@@ -35,8 +33,6 @@ HsLocalShadowRecord HsLocalShadowLoadRecord(uint index)
 float4x4 HsLocalShadowFaceMatrix(uint index,uint face)
 {
     const uint address=index*HsLocalShadowRecordBytes+HS_LOCAL_SHADOW_RECORD_MATRICES+face*HS_LOCAL_SHADOW_MATRIX_BYTES;
-    // Raw memory has no HLSL matrix major order. Construct the four actual
-    // DirectX rows and use row-vector mul, matching the CPU untransposed matrix.
     return float4x4(asfloat(HsLocalShadowRecords.Load4(address)),asfloat(HsLocalShadowRecords.Load4(address+16u)),
         asfloat(HsLocalShadowRecords.Load4(address+32u)),asfloat(HsLocalShadowRecords.Load4(address+48u)));
 }
@@ -54,8 +50,6 @@ float4 HsLocalShadowProject(float3 world,uint pass,out float4 clip_distance)
     const float4 h=mul(float4(world,1.0),HsLocalShadowFaceMatrix(draw.page_entry,draw.view));
     const float enlarged=1.0+2.0*tile.w/tile.z;
     clip_distance=float4(h.xy+enlarged*h.w,enlarged*h.w-h.xy);
-    // Retain homogeneous Z/W (perspective depth) while embedding the face in
-    // the full-bank viewport. The custom clip distance admits its guard region.
     const float2 pixel_w=(tile.xy+tile.w+0.5*tile.z)*h.w+h.xy*float2(0.5,-0.5)*tile.z;
     return float4(pixel_w/bank.xy*float2(2,-2)+float2(-1,1)*h.w,h.z,h.w);
 }
@@ -101,16 +95,15 @@ bool HsLocalShadowFaceVisibility(uint index,HsLocalShadowRecord record,uint face
     float sum=0.0;
     const uint samples=uint(record.parameters.w);
     const int2 upper=origin+int(tile.z+2.0*tile.w)-1;
-    // Border clamping can repeat individual taps; retain their exact weights.
     if((samples==8u||samples==12u||samples==16u)&&all(center-2>=origin)&&all(center+2<=upper))
     {
         const float2 inverse_extent=rcp(asfloat(HsLocalShadowMetadata.Load2(HS_LOCAL_SHADOW_METADATA_BANK)));
-        const uint group_count=samples==16u?6u:4u;
+        const uint group_count=samples==16u?HsShadowGatherCount16:HsShadowGatherCount8Or12;
         [loop]for(uint group=0u;group<group_count;++group)
         {
-            const int4 footprint=HsShadowGatherFootprints[group+(samples==16u?4u:0u)];
-            const uint lane_mask=uint(samples==12u?footprint.w:footprint.z);
-            sum+=HsLocalShadowGatherSum(center+footprint.xy,lane_mask,inverse_extent,ndc.z+record.parameters.y);
+            const HsShadowGather gather=HsShadowGathers[group+(samples==16u?HsShadowGatherCount8Or12:0u)];
+            const uint lane_mask=samples==12u?gather.lanes_for_12:gather.lanes;
+            sum+=HsLocalShadowGatherSum(center+gather.upper_left,lane_mask,inverse_extent,ndc.z+record.parameters.y);
         }
     }
     else
@@ -129,8 +122,6 @@ bool HsLocalShadowFaceVisibility(uint index,HsLocalShadowRecord record,uint face
     }
     visibility=sum/float(samples);return true;
 }
-// A zero reference denotes an unselected light. References are rebuilt with
-// this graph's uploaded records; full identity/revision/state guard reused slots.
 bool HsLocalShadowLookup(uint record_reference,uint4 identity,uint2 revision,float3 world,float3 normal,out float visibility)
 {
     visibility=1.0;

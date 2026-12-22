@@ -15,7 +15,7 @@ static const uint ResidentKindMask = 3u, ResidentDynamicOccupied = 4u;
 struct Caster
 {
     float4 current_bounds, previous_bounds;
-    uint4 draw; // instance, generation, source ref, canonical geometry record
+    uint4 draw;
     uint4 properties;
 };
 struct Receiver { float4 minimum, maximum; };
@@ -55,7 +55,6 @@ bool Requested(uint entry)
 {
     return entry != 0xffffffffu && (Requests.Load((entry >> 5u) * 4u) & (1u << (entry & 31u))) != 0u;
 }
-// Pop in ascending bit order; callers guard unused bits in the last word.
 uint PopRequestedEntry(uint word, inout uint mask)
 {
     const uint entry = word * 32u + uint(firstbitlow(mask));
@@ -68,11 +67,7 @@ uint PageWordMask(uint word, uint first, uint last)
     const uint right = word == (last >> 5u) ? 0xffffffffu >> (31u - (last & 31u)) : 0xffffffffu;
     return left & right;
 }
-// Requests holds two bitsets of Frame.z words: every requested page, then the
-// pages that also take dynamic casters. Coarse world-volume receivers set only
-// the first (UE NonNanite.IncludeInCoarsePages=0).
 uint DynamicRequestWord(uint word) { return Frame.z + word; }
-// Cache the common 36-word maps without reserving shared memory for every supported profile.
 groupshared uint FeedbackRequests[128];
 void BeginFeedbackRequests(uint lane)
 {
@@ -190,7 +185,6 @@ void InitCS(uint3 tid : SV_DispatchThreadID)
     }
     if (id < Counts.z)
     {
-        // One page thread clears its complete row without enlarging dispatch X.
         for (uint segment = 0u; segment < Frame.w; ++segment)
             PageDrawCounts.Store(PageDrawCountOffset(id, segment), 0u);
         PageEntry page = (PageEntry)0;
@@ -207,7 +201,6 @@ void InitCS(uint3 tid : SV_DispatchThreadID)
     }
     if (Options.x != 0u && id < Counts.w)
     {
-        // Every epoch change resets all physical slots before residency runs.
         Residents[id] = (ResidentPage)0;
     }
 }
@@ -237,7 +230,6 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     }
     WaveRequest(fine_request);
     WaveRequest(blend_request);
-    // One GPU thread per transparent/volumetric AABB, independent of opaque HZB.
     const uint receiver = tid.y * ((Limits.z + 7u) & ~7u) + tid.x;
     if (receiver < Counts.y)
     {
@@ -264,9 +256,6 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 [numthreads(64, 1, 1)]
 void ResidentCS(uint3 tid : SV_DispatchThreadID)
 {
-    // Reconnect invalidates physical pages in parallel and reconnects their
-    // absolute keys to the new window. Unique physical ownership means the
-    // frame-table mapping has exactly one writer for each resident key.
     if (Phase == HS_VSM_RESIDENT_RECONNECT)
     {
         const uint p = tid.x;
@@ -303,7 +292,6 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         }
         return;
     }
-    // The UAV boundary between phases completes invalidation/mapping.
     if (Options.y == 0u) return;
     if (Frame.z <= 256u && Counts.w <= 2048u)
     {
@@ -419,7 +407,6 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
     }
     if (tid.x != 0u) return;
     uint free_cursor = 0u;
-    // Preserve ascending entry/allocation order on the fallback path too.
     for (uint rank = 0u; rank < Frame.z && free_cursor < Counts.w; ++rank)
     {
         const uint word=RequestWord(rank);
@@ -472,8 +459,6 @@ bool PageTakesCaster(uint entry, Caster caster, uint layer)
 }
 void EmitDraw(uint entry, Caster caster, uint layer, uint segment, uint level)
 {
-    // Admission completes globally before scatter. Rejected pages emit no
-    // commands, so every remaining page fits completely in every segment.
     uint slot;
     CommandCounts.InterlockedAdd(segment * 4u, 1u, slot);
     const uint segment_offset = segment * 32u;
@@ -481,7 +466,6 @@ void EmitDraw(uint entry, Caster caster, uint layer, uint segment, uint level)
     const uint capacity = CommandSegments.Load(segment_offset + 4u);
     if (slot >= capacity || first >= Options.z || slot >= Options.z - first)
     {
-        // Unreachable when the shared candidate predicate matches the counts.
         uint ignored;
         InterlockedOr(PageTable[entry].flags, HS_VSM_PAGE_OVERFLOW, ignored);
         return;
@@ -521,7 +505,6 @@ void CullCasterCandidates(uint caster_index)
     if ((caster.properties.x & HS_VSM_CASTER_PRESENT) == 0u || caster.current_bounds.w < 0.0) return;
     const float3 light = LightPosition(caster.current_bounds.xyz);
     const float radius = caster.current_bounds.w;
-    // Round outward for the light basis, world projection and page edge arithmetic.
     const float projection_pad = CasterProjectionPad(caster.current_bounds);
     const float padded_radius = radius + projection_pad;
     if (!(light.z + padded_radius >= Depth.x && light.z - padded_radius <= Depth.x + Depth.w)) return;
@@ -574,7 +557,6 @@ void CullCasterCandidates(uint caster_index)
         if (level_entry != 0xffffffffu) EmitDraw(level_entry, caster, layer, segment, level);
     }
 }
-// One lane owns each static/dynamic draw segment. Resolve pages in priority order.
 [numthreads(256, 1, 1)]
 void AdmitCS(uint segment : SV_GroupIndex)
 {
@@ -590,7 +572,6 @@ void AdmitCS(uint segment : SV_GroupIndex)
             const uint first_entry = word * 32u + half_word;
             uint cost[16];
             [unroll] for (uint bit = 0; bit < 16u; ++bit)
-                // Only pending bits ever read their cost; pending never gains bits.
                 cost[bit] = segment < Frame.w && (pending & (1u << bit)) != 0u && first_entry + bit < Counts.z
                     ? PageDrawCounts.Load(PageDrawCountOffset(first_entry + bit, segment)) : 0u;
             while (pending)
@@ -608,8 +589,6 @@ void AdmitCS(uint segment : SV_GroupIndex)
                 if (first < 16u) InterlockedMin(AdmissionFirstFailure, first);
                 if (impossible) InterlockedOr(AdmissionImpossible, impossible);
                 GroupMemoryBarrierWithGroupSync();
-                // Every page before the first failure fits every segment. A page that
-                // cannot fit even the opening balance can never fit later in this word.
                 const uint stop = AdmissionFirstFailure;
                 const uint prefix = (1u << stop) - 1u;
                 const uint rejected = AdmissionImpossible | ((1u << stop) & pending);
@@ -627,39 +606,37 @@ void AdmitCS(uint segment : SV_GroupIndex)
         }
     }
 }
+void ClearAcceptedPageEvenWithoutCasters(uint entry, PageEntry page)
+{
+    uint dynamic_draws = 0u;
+    for (uint segment = Frame.w / 2u; segment < Frame.w; ++segment)
+        dynamic_draws += PageDrawCounts.Load(PageDrawCountOffset(entry, segment));
+    const uint state = Residents[page.physical].state;
+    const bool reseed_dynamic = (page.flags & HS_VSM_PAGE_STATIC_REDRAW) != 0u || dynamic_draws != 0u ||
+        (state & ResidentDynamicOccupied) != 0u;
+    Residents[page.physical].state = (state & ~ResidentDynamicOccupied) |
+        (dynamic_draws != 0u ? ResidentDynamicOccupied : 0u);
+    uint ignored;
+    if (dynamic_draws != 0u) InterlockedOr(PageTable[entry].flags, HS_VSM_PAGE_DYNAMIC_DRAWS, ignored);
+    for (uint layer = 0u; layer < 2u; ++layer)
+    {
+        if (layer == 0u && (page.flags & HS_VSM_PAGE_STATIC_REDRAW) == 0u) continue;
+        if (layer == 1u && !reseed_dynamic) continue;
+        const uint slot = WaveCounterSlot((Frame.w + layer) * 4u);
+        const uint offset = (layer * Counts.w + slot) * 20u;
+        ClearCommands.Store(offset, entry);
+        ClearCommands.Store4(offset + 4u, uint4(3u, 1u, 0u, 0u));
+    }
+}
 [numthreads(64, 1, 1)]
 void CullCS(uint3 tid : SV_DispatchThreadID)
 {
     if (Phase == HS_VSM_CULL_EMIT && tid.x < Counts.z)
     {
-        const uint entry = tid.x;
-        const PageEntry page = PageTable[entry];
-        // Clear accepted pages even when they have no caster draws so stale
-        // texels from prior occupants cannot survive. Rejected pages are left
-        // untouched and remain unpublished.
+        const PageEntry page = PageTable[tid.x];
         if (page.physical != 0xffffffffu && (page.flags & HS_VSM_PAGE_REQUESTED) != 0u &&
             (page.flags & HS_VSM_PAGE_OVERFLOW) == 0u)
-        {
-            uint dynamic_draws = 0u;
-            for (uint segment = Frame.w / 2u; segment < Frame.w; ++segment)
-                dynamic_draws += PageDrawCounts.Load(PageDrawCountOffset(entry, segment));
-            const uint state = Residents[page.physical].state;
-            const bool reseed_dynamic = (page.flags & HS_VSM_PAGE_STATIC_REDRAW) != 0u || dynamic_draws != 0u ||
-                (state & ResidentDynamicOccupied) != 0u;
-            Residents[page.physical].state = (state & ~ResidentDynamicOccupied) |
-                (dynamic_draws != 0u ? ResidentDynamicOccupied : 0u);
-            uint ignored;
-            if (dynamic_draws != 0u) InterlockedOr(PageTable[entry].flags, HS_VSM_PAGE_DYNAMIC_DRAWS, ignored);
-            for (uint layer = 0u; layer < 2u; ++layer)
-            {
-                if (layer == 0u && (page.flags & HS_VSM_PAGE_STATIC_REDRAW) == 0u) continue;
-                if (layer == 1u && !reseed_dynamic) continue;
-                const uint slot = WaveCounterSlot((Frame.w + layer) * 4u);
-                const uint offset = (layer * Counts.w + slot) * 20u;
-                ClearCommands.Store(offset, entry);
-                ClearCommands.Store4(offset + 4u, uint4(3u, 1u, 0u, 0u));
-            }
-        }
+            ClearAcceptedPageEvenWithoutCasters(tid.x, page);
     }
     if (tid.x < Counts.x) CullCasterCandidates(tid.x);
 }
@@ -668,8 +645,6 @@ void PublishCS(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= Counts.z) return;
     PageEntry page = PageTable[tid.x];
-    // Both bank passes precede publication through graph dependencies. An
-    // overflowed static page never upgrades its persistent cache validity.
     if (page.physical == 0xffffffffu || (page.flags & (HS_VSM_PAGE_REQUESTED | HS_VSM_PAGE_OVERFLOW)) != HS_VSM_PAGE_REQUESTED) return;
     PageTable[tid.x].publication = 1u;
     if (page.flags & HS_VSM_PAGE_STATIC_REDRAW)

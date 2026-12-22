@@ -65,8 +65,6 @@ std::string EncoderIdentity(ID3D11Device *device)
             SUCCEEDED(adapter->GetDesc(&description)) &&
             SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver)),
             "GPU compressor adapter/driver identity is unavailable");
-    // The actual compression device supplies this identity; adapter enumeration
-    // order and machine-specific LUIDs do not participate in content identity.
     return ".d3d11-bc7." + std::to_string(description.VendorId) + "." +
            std::to_string(description.DeviceId) + "." +
            std::to_string(description.SubSysId) + "." +
@@ -74,7 +72,6 @@ std::string EncoderIdentity(ID3D11Device *device)
            std::to_string(static_cast<std::uint64_t>(driver.QuadPart));
 }
 
-// Predicts EncoderIdentity without creating a device, so an up-to-date action stays cheap.
 std::string DefaultEncoderIdentity()
 {
     Microsoft::WRL::ComPtr<IDXGIFactory> factory;
@@ -186,7 +183,7 @@ void Produce(const fs::path& source_root,const fs::path& build_root,TextureActio
     }
 }
 
-} // namespace
+}
 
 int wmain(int argc, wchar_t** argv)
 {

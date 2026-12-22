@@ -15,7 +15,6 @@ _spec.loader.exec_module(graphics)
 STAGES = ("adapter", "render", "wait", "streaming", "scene_prepare", "ui", "prepare_render_data",
           "graph_build", "graph_prepare", "descriptors", "graph_plan", "graph_record", "graph_submit",
           "post_submit", "present", "diagnostics", "wrapper", "previous_capture_log")
-# Legacy subsets are read only when their columns are present in historical captures.
 SUBSTAGES = {"upload_constants": "prepare_render_data", "ray_geometry_register": "graph_build", "ray_omm_prepare_register": "graph_build",
              "ray_scene_register": "graph_build", "graph_prepare_validation": "graph_prepare",
              "graph_prepare_info_key": "graph_prepare", "graph_prepare_compile": "graph_prepare",
@@ -345,7 +344,6 @@ def utilization(directory, bounds, issues):
     first_target_observation = None
     for end, source_index, start, rows, wall in heapq.merge(*(target_intervals(path, index) for index, path in enumerate(source_paths))):
         source = sources[source_index]
-        # Segments have independent sample IDs. Conservative whole-interval exclusion avoids double weighting overlaps.
         if previous_end is not None and start < previous_end - 1e-9:
             source["overlapping_intervals_excluded"] += 1; continue
         previous_end = end
@@ -462,7 +460,7 @@ def analyze(directory):
                 for stage in STAGES:
                     column = stage + "_us"
                     if stage == "previous_capture_log" and column not in row:
-                        continue  # Historical captures predate this outer-loop timing.
+                        continue
                     value = number(row.get(column, row.get("constants_upload_us") if stage == "prepare_render_data" else None)); target["cpu_stages"][stage].add(value / 1000 if value is not None else None)
                 for stage in SUBSTAGES:
                     if stage + "_us" in row:

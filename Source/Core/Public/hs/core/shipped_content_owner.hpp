@@ -51,4 +51,4 @@ class ShippedContentOwner
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

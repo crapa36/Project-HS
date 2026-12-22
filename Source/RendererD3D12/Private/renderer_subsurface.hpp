@@ -15,7 +15,6 @@
 
 namespace hs
 {
-// Shared with the shader: constants, descriptor slots and graph roles.
 #define HS_SSS_NATIVE
 #include "../../../Content/Shaders/subsurface_abi.hlsli"
 #undef HS_SSS_NATIVE
@@ -53,9 +52,6 @@ class SubsurfaceCandidate
     friend class SubsurfaceSystem;
 };
 
-// Native two-pass RGB screen-space diffusion. Caller selects enabled from
-// resident authored capability, retains all imported resources, waits the frame
-// slot, and completes every attempted graph submission, including failure.
 class SubsurfaceSystem
 {
   public:
@@ -78,11 +74,10 @@ class SubsurfaceSystem
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &, const SubsurfaceInputs &,
         SubsurfaceConstants, SubsurfaceOutputs &, SubsurfaceLayout *, const SubsurfaceLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

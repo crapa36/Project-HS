@@ -1,29 +1,22 @@
 #ifndef HS_GPU_SCENE_ABI_HLSLI
 #define HS_GPU_SCENE_ABI_HLSLI
 
-#define HS_GPU_SCENE_MAGIC 0x37475348u /* "HSG7" */
-// Version 3 stores current/previous deformation strides in the second skin word.
+#define HS_GPU_SCENE_MAGIC 0x37475348u
 #define HS_GPU_SCENE_VERSION 3u
 
-// Instance mesh word: bits 0-7 RenderMesh, 8-15 GroundDetail variant or
-// character clip, then HS_ENVIRONMENT_MESH_FLAG. Scene shaders OR the
-// StaticDrawRef MeshFlags (HS_DRAW_*) into the same word.
 #define HS_INSTANCE_MESH_MASK 255u
 #define HS_INSTANCE_MESH_VARIANT_SHIFT 8u
 #define HS_INSTANCE_MESH_ID(word) ((word) & HS_INSTANCE_MESH_MASK)
 #define HS_INSTANCE_MESH_VARIANT(word) (((word) >> HS_INSTANCE_MESH_VARIANT_SHIFT) & HS_INSTANCE_MESH_MASK)
 
 #define HS_GPU_INSTANCE_FIELDS(X) \
-    X(Float4,position,Position,Zero) /* xyz: center; w: conservative world-space radius. */ \
+    X(Float4,position,Position,Zero) \
     X(Float4,scale,Scale,Zero) \
     X(Uint,color,Color,Zero) \
     X(Uint,mesh,Mesh,Zero) \
     X(Float,yaw,Yaw,Zero) \
     X(Float,padding,Padding,Zero)
 
-// Shared draw reference for immutable static instances and persistent dynamic
-// slots. InstanceGeneration travels with the slot so visibility history can
-// reject a reused slot instead of confusing it with the old object.
 #define HS_STATIC_DRAW_REF_FIELDS(X) \
     X(Uint,instance_index,InstanceIndex,Zero) \
     X(Uint,mesh_flags,MeshFlags,Zero) \

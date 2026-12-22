@@ -396,7 +396,7 @@ RunSimulationExperiment(const hs::ExperimentSpec &spec,
     return {result, tick.tick, tick.checksum, 0};
 }
 
-} // namespace
+}
 
 int main(int argc, char **argv)
 {

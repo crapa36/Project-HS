@@ -293,7 +293,7 @@ void VerifyPublished(const fs::path &directory, std::span<const Product> expecte
     }
 }
 
-} // namespace
+}
 
 struct Sha256Stream::Impl
 {
@@ -435,7 +435,6 @@ struct ProducerRecipe
 
 const ProducerRecipe &CurrentProducerRecipe()
 {
-    // The linked executable captures implementation changes without re-reading source dependencies.
     static const ProducerRecipe recipe = [] {
         ProducerRecipe result;
         result.executable = CurrentExecutablePath();
@@ -444,7 +443,7 @@ const ProducerRecipe &CurrentProducerRecipe()
     }();
     return recipe;
 }
-} // namespace
+}
 
 void UseSourceIdentity(ActionSpec &spec, const fs::path &source_root,
                        std::span<const std::string_view> sources)
@@ -887,4 +886,4 @@ void Publish(const fs::path &build_root, const ActionSpec &spec,
     AtomicWriteIfDifferent(result_path, result.dump(2) + "\n");
 }
 
-} // namespace hs::asset_pipeline
+}

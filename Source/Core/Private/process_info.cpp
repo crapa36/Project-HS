@@ -41,7 +41,7 @@ namespace
 #endif
 }
 
-} // namespace
+}
 
 std::filesystem::path CurrentExecutablePath()
 {
@@ -73,4 +73,4 @@ std::uint64_t CurrentProcessWorkingSetBytes() noexcept
 #endif
 }
 
-} // namespace hs
+}

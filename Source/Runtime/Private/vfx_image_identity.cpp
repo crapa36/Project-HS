@@ -252,7 +252,6 @@ void Binding(CanonicalBytes &b,const ParticleSpriteBinding &r) { b.Fields(r.spri
 
 std::vector<std::byte> CanonicalVfxImageBytes(const VfxImage &image)
 {
-    // The cooked wire pack version and ActionKey identity remain independent.
     CanonicalBytes b("project-hs-vfx-image",25);
     b.Sequence(image.definitions,Definitions<CookedVfxDefinition>); b.Sequence(image.emitters,Emitter); b.Sequence(image.sprites,Sprite);
     b.Sequence(image.authored_mesh_indices,[](CanonicalBytes &out,std::uint8_t x){out.Scalar(x);});

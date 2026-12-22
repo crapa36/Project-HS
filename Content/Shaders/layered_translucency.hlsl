@@ -31,7 +31,6 @@ bool HsRefractedUv(float2 source_uv, float3 exit_world, bool water, out float2 u
     uv=HsSurfaceClipUv(clip);
     if(water)
     {
-        // Fade the displacement over its own footprint at the edge of the available background.
         const float2 offset=uv-source_uv;
         const float2 margin=float2(offset.x<0.0 ? source_uv.x : 1.0-source_uv.x,
             offset.y<0.0 ? source_uv.y : 1.0-source_uv.y);
@@ -62,7 +61,6 @@ float3 HsWaterInScatter(float3 world,float3 transmitted,float path,float sun_vis
     }
     const float3 k_sky=extinction*(1.0+2.0*view_down);
     result+=HsSceneProbeIrradiance(world,float3(0,1,0))*(.5*HsBsdfInvPi)*(1.0-exp(-k_sky*path))/k_sky;
-    // Higher orders repeat the single-scattering albedo.
     return HsWaterScatteringPerM*result*extinction/HsWaterAbsorptionPerM;
 }
 
@@ -153,8 +151,6 @@ float3 HsTranslucencyLighting(HsSurfaceClosure surface, float3 world,
     else background=EnvironmentSkyRadiance(transmitted);
     if(water)
     {
-        // Sky/probe reflection follows Fresnel only; the turbid bottom must not dim it.
-        // Only the direct sun lobe stays bounded against the scene seen through the water.
         const float seen=max(dot(background,float3(.2126,.7152,.0722)),1e-4);
         const float3 direct_specular=max(specular-ambient_specular,0.0);
         const float peak=max(direct_specular.r,max(direct_specular.g,direct_specular.b));
@@ -220,7 +216,6 @@ HsSurfaceClosure HsWaterSurfaceClosure(float thickness, float2 world_xz, HsScene
     water.normal_is_world=true;return water;
 }
 
-// Jelly interior seen along the refracted ray through a unit body: a dense core and trapped bubbles.
 void HsSlimeInterior(inout HsSurfaceClosure surface, float3 world, uint seed)
 {
     const float3 view=normalize(CameraTime.xyz-world);
@@ -404,13 +399,8 @@ TranslucencyWaterOutput TranslucencyWaterPS(SceneOutput input HS_TRANSLUCENCY_DI
 }
 
 
-// Node: x = geometry record low 4 bits << 28 | instance * triangles + draw primitive;
-// y = rebased depth bits << 8 | geometry record high 8 bits. Larger y is nearer under reversed Z.
-// The count keeps stored layers in its low nibble and the saturated number of dropped
-// farther layers in its high nibble.
 static const uint HsMlabLocalBits=28u;
 static const uint HsMlabLocalMask=(1u<<HsMlabLocalBits)-1u;
-// Device depths below 2^-16 tie; above it the key keeps 20 mantissa bits.
 static const uint HsMlabDepthFloor=0x37800000u;
 static const uint HsMlabDepthMax=0xffffffu;
 static const uint HsMlabStoredMask=15u;
@@ -462,9 +452,6 @@ bool HsMlabReconstructLayer(uint2 node,int2 pixel,out SceneOutput input,out HsSc
     return true;
 }
 
-// E is premultiplied emitted radiance and T the per-channel transmittance of one layer.
-// refracted is the share of T that leaves through the refracted path; delta is that path's
-// background offset in pixels, zero when the refracted exit is occluded or off screen.
 void HsMlabShadeLayer(SceneOutput input,HsSceneGradients gradients,HsSurfaceClosure surface,uint page_slot,
     out float3 E,out float3 T,out float refracted,out float2 delta)
 {
@@ -549,7 +536,6 @@ void TranslucencyMlabResolveCS(uint3 dispatch : SV_DispatchThreadID)
     float3 throughput=1.0;
     float3 farthest_E=0.0;
     float3 farthest_T=1.0;
-    // Each layer refracts its share independently; offsets add along a fully refracted path.
     float2 refraction_offset=0.0;
     float unrefracted=1.0;
     bool nearest=true;
@@ -586,13 +572,11 @@ void TranslucencyMlabResolveCS(uint3 dispatch : SV_DispatchThreadID)
         opaque=max(throughput.r,max(throughput.g,throughput.b))<HsMlabOpaqueThroughput;
         if(opaque) break;
     }
-    // Dropped layers lie behind every stored one; the farthest stored layer stands in for each.
     if(!opaque) [loop] for(uint tail=0u;tail<dropped;++tail)
     {
         radiance+=throughput*farthest_E;
         throughput*=farthest_T;
     }
-    // lerp(bg[p], bg[p + offset / blend], blend) keeps the expected offset of all layers.
     const float refraction_blend=1.0-unrefracted;
     float3 behind=background;
     if(refraction_blend>0.0)

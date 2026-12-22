@@ -57,4 +57,4 @@ enum class BarrierMode : std::uint8_t
     Legacy,
 };
 
-} // namespace hs
+}

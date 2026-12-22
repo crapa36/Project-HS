@@ -34,4 +34,4 @@ void Debug(hs::GameSimulation &simulation, hs::DebugCommandKind kind,
 bool HasVfx(const hs::GameSimulation &simulation, hs::DomainSignalKind kind);
 hs::Float2 NormalizedCursor(float x, float y);
 
-} // namespace gameplay_test
+}

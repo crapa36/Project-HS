@@ -9,6 +9,7 @@
 #include "vfx_event_view.hpp"
 #include "vfx_workspace_size.hpp"
 #include "vfx_birth_admission.hpp"
+#include "vfx_birth_retirement.hpp"
 #include <hs/render_data/render_package.hpp>
 #include <hs/render_data/vfx_spawn_command.hpp>
 
@@ -41,10 +42,8 @@ inline std::size_t RingGapPayload(const VfxPayload &payload) noexcept
 
 inline std::size_t RingGapPayload(const VfxEventInput &input) noexcept
 { return RingGapPayload(input.payload); }
-} // namespace vfx_retained_size
+}
 
-// Soft limit for logical retained and frame output bytes, not allocator capacity or process RAM.
-// Authoritative warnings keep their existing path and can grow independently.
 inline constexpr std::size_t kVfxWorkspaceSoftBudgetBytes = 64u * 1024 * 1024;
 
 inline std::size_t AvailableVfxFlashAppendRows(std::size_t held_bytes,
@@ -82,14 +81,12 @@ class ActiveEffectStore
         bool replace_ground_context_owner{};
         std::uint16_t cosmetic_profile_mask{};
         std::uint32_t importance{};
-        const FrameRows *frame_rows{}; // Borrowed for PrepareAppendBatch only.
+        const FrameRows *frame_rows{};
         std::uint32_t ribbon_frame_outputs{};
     };
     struct FrameStorage
     {
-        // row_bytes == 0 excludes this profile from frame-output accounting.
         std::size_t row_bytes{};
-        // Outputs required by the existing active rows.
         std::size_t base_rows{};
     };
     struct ProfileAdmission
@@ -126,9 +123,6 @@ class ActiveEffectStore
     };
     struct PreparedAppendBatch;
 
-    // Stages retained memberships and owned new rows, then reserves destination storage.
-    // Existing membership remains visible exactly as before until CommitPreparedAppendBatch.
-    // Capacity growth may invalidate borrowed rows/views; callers must not retain them.
     [[nodiscard]] bool PrepareAppendBatch(std::span<const AppendRequest> requests,
         PreparedAppendBatch &prepared, ProfileAdmission *admission = nullptr);
     [[nodiscard]] bool CanCommitAppendBatch(const PreparedAppendBatch &prepared) const noexcept;
@@ -155,7 +149,6 @@ class ActiveEffectStore
         BeginFrameBindings();
     }
 
-    // Only attached outputs share current owner geometry; birth/capture inputs stay immutable.
     void BeginFrameBindings() noexcept
     {
         for (const auto row : bound_row_ids_) binding_indices_[row] = VfxEventView::kNoBinding;
@@ -174,7 +167,6 @@ class ActiveEffectStore
         using Expiry = std::remove_cvref_t<decltype(expired)>;
         constexpr bool has_expiry = !std::is_same_v<Expiry, std::nullptr_t>;
         auto &refs = profiles_[static_cast<std::size_t>(profile)];
-        // Recording a completed binding must not fail after its row/count is published.
         const auto additional_bindings = std::min(refs.size(), rows_.size() - bound_row_ids_.size());
         ReserveTo(bound_row_ids_, bound_row_ids_.size() + additional_bindings);
         std::erase_if(refs, [&](Row row) {
@@ -195,7 +187,6 @@ class ActiveEffectStore
                 const bool append_bound = bound_index == bound_rows_.size();
                 if (append_bound) bound_rows_.push_back(rows_[row]);
                 else bound_rows_[bound_index] = rows_[row];
-                // Refresh failure stops the render thread before any binding is published.
                 const bool keep = refresh(bound_rows_[bound_index]);
                 if (keep) binding = static_cast<Row>(bound_row_count_++);
                 else binding = kDroppedBinding;
@@ -465,8 +456,6 @@ struct ActiveEffectStore::PreparedAppendBatch
     std::vector<std::size_t> pending_slots_;
     std::vector<std::size_t> request_pending_indices_;
     std::vector<CosmeticMembership> cosmetic_memberships_;
-    // These nodes have the exact key/value/allocator type of event_rows_ and
-    // can move into it after its buckets have been reserved.
     std::unordered_map<EventKey, Row, EventKeyHash> new_index_;
     std::vector<GroundReplacement> ground_replacements_;
     std::vector<Row> removed_ground_rows_;
@@ -606,7 +595,6 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
 
         const auto key = KeyFor(*request.input);
         auto slot = EventKeyHash{}(key) % slot_count;
-        // At most one pending row per request: half-full slots always reach an empty entry.
         while (prepared.pending_slots_[slot] != no_pending)
         {
             const auto &pending = prepared.pending_rows_[prepared.pending_slots_[slot]];
@@ -699,7 +687,6 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
     }
 
     const auto available_row_ids = static_cast<std::size_t>(std::numeric_limits<Row>::max()) - rows_.size();
-    // Required memberships are never subject to the cosmetic allowance.
     std::size_t required_new_rows{};
     std::array<std::size_t, static_cast<std::size_t>(Profile::Count)> required_profile_rows{};
     std::array<std::size_t, static_cast<std::size_t>(Profile::Count)> required_frame_rows{};
@@ -756,7 +743,7 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
          required_ribbon_outputs > max_distortion_gap_count - admission->ribbon_output_storage.base_rows))
         throw std::length_error("required ribbon output pool exceeds uint32 offsets");
 
-    using SupplementalRows = std::array<std::size_t, 3>; // Ground gaps, distortion gaps, ribbon outputs.
+    using SupplementalRows = std::array<std::size_t, 3>;
     using ProfileCounts = std::array<std::size_t, profile_count>;
     const std::array<const FrameStorage *, 3> supplemental_storage = admission
         ? std::array<const FrameStorage *, 3>{&admission->ground_gap_storage,
@@ -976,7 +963,6 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
                 const auto old_supplemental = pool < 3 ? supplemental_costs[pool] : LogicalCost{};
                 const auto trial_supplemental = pool < 3
                     ? supplemental_cost_for(pool, trial_supplemental_rows[pool]) : LogicalCost{};
-                // Only this membership's row, profile and supplemental pool can change.
                 auto after = admitted_cost;
                 if (!after.second)
                 {
@@ -1031,8 +1017,6 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
                         admitted_profile_rows[static_cast<std::size_t>(Profile::EntitySurface)]));
     }
 
-    // Required bits and selected cosmetics become the final membership mask;
-    // provisional IDs are compacted in the original first-key order.
     std::size_t new_rows_count{};
     for (auto &pending : prepared.pending_rows_)
     {
@@ -1081,7 +1065,6 @@ inline bool ActiveEffectStore::PrepareAppendBatch(std::span<const AppendRequest>
         }
     }
 
-    // Only after final admission do we reserve/copy unique rows and create nodes.
     ReserveTo(prepared.new_rows_, new_rows_count);
     ReserveTo(prepared.new_masks_, new_rows_count);
     ReserveMapTo(prepared.new_index_, new_rows_count);
@@ -1170,7 +1153,6 @@ struct DecodedVfxState
     std::vector<VfxFlashSpawnInput> flashes;
     std::vector<RetainedVfxEntitySurfaceCapture> entity_surface_captures;
 
-    // Process each row once per display frame; later births append after the retained prefix.
     void AppendVisibleFlashes(double display_tick, std::vector<VfxFlashSpawnInput> &visible,
         std::size_t first = 0)
     {
@@ -1227,8 +1209,6 @@ struct TerminalPresentationClock
     FixedStepClock::Clock::time_point started_at{};
 };
 
-// Render-thread retention. Events can arrive before their matching snapshot;
-// a session ID keeps a reset simulation clock from replaying the previous run.
 struct VfxSessionState
 {
     struct NativeEmissionBatch
@@ -1245,7 +1225,6 @@ struct VfxSessionState
 
     };
 
-    // The single simulation producer publishes monotone session/tick order.
     struct RawEventScheduler
     {
         static constexpr std::size_t kCapacity = 4096;
@@ -1270,7 +1249,6 @@ struct VfxSessionState
         }
 
         [[nodiscard]] std::size_t PendingCount() const noexcept { return pending_count_; }
-        // Borrow until the next scheduler mutation.
         [[nodiscard]] const Entry *PendingFront() const noexcept
         { return pending_count_ ? &pending_[pending_head_] : nullptr; }
 
@@ -1286,7 +1264,6 @@ struct VfxSessionState
         template <std::size_t Capacity>
         void DrainIngress(BoundedSpscQueue<PresentationEvent, Capacity> &ingress, auto &&observe)
         {
-            // Bound this drain to its published prefix, not an arbitrary per-frame quota.
             PresentationEvent event;
             for (auto remaining = ingress.Size(); remaining != 0; --remaining)
             {
@@ -1305,7 +1282,6 @@ struct VfxSessionState
                     (entry.event.session_id == session && entry.event.tick <= tick);
             };
             if (!pending_count_ || !ready(pending_[pending_head_])) return in_flight;
-            // Stage the ready prefix; allocation failure propagates to the fatal owner boundary.
             static_assert(std::is_trivially_copyable_v<Entry>);
             std::size_t consumed{};
             while (consumed < pending_count_)
@@ -1327,7 +1303,6 @@ struct VfxSessionState
             return in_flight;
         }
 
-        // A failed CPU activation retains this batch; native submission owns its decoded queues.
         void AcknowledgeActivation() noexcept
         {
             in_flight.events.clear();
@@ -1391,7 +1366,6 @@ struct VfxSessionState
             seen_persistent_bursts_.end(), PersistentBurstKey{stable_id, visual_kind});
     }
 
-    // Prepare the next retained key set before restoring source order for emission.
     void PreparePersistentBursts(std::span<const VfxPersistentInput> owners, std::vector<std::size_t> &indices)
     {
         indices.clear();
@@ -1431,18 +1405,18 @@ struct VfxSessionState
         last_status_burst_tick_ = current_tick;
     }
 
-    void CommitPersistentBursts(const std::vector<ParticleSpawnCommand> &commands,
+    vfx_birth_retirement::PersistentBurstsCommitted CommitPersistentBursts(const std::vector<ParticleSpawnCommand> &commands,
         std::vector<ParticleSpawnCommand> &destination)
     {
-        if (prepared_persistent_bursts_.empty()) return;
+        if (prepared_persistent_bursts_.empty()) return {};
         ReserveTo(destination, CheckedAdd(destination.size(), commands.size()));
         static_assert(std::is_nothrow_copy_constructible_v<ParticleSpawnCommand>);
         destination.insert(destination.end(), commands.begin(), commands.end());
         seen_persistent_bursts_.swap(prepared_persistent_bursts_);
         prepared_persistent_bursts_.clear();
+        return {};
     }
 
-    // Canonical and queued output rows; frame scratch and actual allocator/RSS are separate.
     [[nodiscard]] std::size_t LogicalBytes() const noexcept
     {
         return vfx_retained_size::Add(active_effects.LogicalBytes(),
@@ -1507,8 +1481,6 @@ struct VfxSessionState
         native_batch_active = false;
     }
 
-    // Freeze due prefixes once. A retry returns the same owned vectors and identity;
-    // later decoded output stays pending for the next batch.
     NativeEmissionBatch *PrepareNativeBatch(Tick target, bool stateful_step_needed,
         DecodedVfxState *reusable_storage = nullptr,
         std::span<const ParticleSpawnCommand> snapshot_births = {})
@@ -1540,7 +1512,6 @@ struct VfxSessionState
         const auto prepare_capacity = [](auto &owned, const auto &pending, std::size_t count, auto *scratch) {
             const auto copied = std::min(count, pending.size() - count);
             if (owned.capacity() >= copied) return;
-            // Reuse the larger empty allocation before further growth.
             if (scratch && scratch->capacity() > owned.capacity()) owned.swap(*scratch);
             owned.reserve(copied);
         };
@@ -1564,7 +1535,6 @@ struct VfxSessionState
             }
             if (count > pending.size() - count)
             {
-                // Keep the large due prefix in place; copy only its smaller future tail.
                 owned.swap(pending);
                 pending.assign(owned.begin() + count, owned.end());
                 owned.resize(count);
@@ -1601,9 +1571,6 @@ struct VfxSessionState
 
     void ClearDecoded() noexcept { decoded.Clear(); }
 
-    // Publish staged birth commands only after every destination has capacity.
-    // Retained command contents stay unchanged if any reserve throws; after reservation,
-    // the payload copies cannot throw or allocate.
     [[nodiscard]] bool AppendPreparedBirths(DecodedVfxState &prepared)
     {
         if (std::addressof(prepared) == std::addressof(decoded)) return false;
@@ -1639,11 +1606,9 @@ struct VfxSessionState
     [[nodiscard]] bool CommitPreparedActivation(DecodedVfxState &prepared_births,
         ActiveEffectStore::PreparedAppendBatch &prepared_profiles, bool commit_profiles)
     {
-        // Render-thread ownership keeps profile preflight valid through non-allocating publication.
         if (std::addressof(prepared_births) == std::addressof(decoded) ||
             (commit_profiles && !active_effects.CanCommitAppendBatch(prepared_profiles)))
             return false;
-        // Each queued surface event can transfer to one retained capture after publication.
         constexpr auto surface = ActiveEffectStore::Profile::EntitySurface;
         const auto capture_rows = CheckedAdd(active_effects.ProfileEvents(surface).size(),
             commit_profiles ? prepared_profiles.AdditionalProfileRows(surface) : 0);
@@ -1655,9 +1620,6 @@ struct VfxSessionState
         return true;
     }
 
-    // Terminal simulation stops advancing after the final boss transition.
-    // Keep only this presentation clock on real time; all other VFX clocks
-    // remain tied to the authoritative snapshot tick.
     double UpdateTerminalClock(Tick snapshot_tick, SessionPhase phase,
                              FixedStepClock::Clock::time_point now) noexcept
     {
@@ -1704,4 +1666,4 @@ struct VfxSessionState
         return true;
     }
 };
-} // namespace hs::runtime_detail
+}

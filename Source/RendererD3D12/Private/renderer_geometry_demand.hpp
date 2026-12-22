@@ -10,8 +10,6 @@
 
 namespace hs
 {
-// Lower bound on the minor singular value of the ground-space pixel Jacobian.
-// Degenerate or nonfinite inputs request the finest texture mip.
 [[nodiscard]] inline float ConservativeGroundTextureFootprint(double dx_x,double dx_z,double dy_x,double dy_z) noexcept
 {
     const double norm=std::hypot(std::hypot(dx_x,dx_z),std::hypot(dy_x,dy_z));
@@ -113,9 +111,7 @@ GeometryDemandView PrepareGeometryDemandView(const Planes &planes, const float (
 }
 namespace geometry_demand_detail
 {
-// Covers separate float products/additions, FMA ordering and FTZ. Deliberately
-// loose: uncertain cells fall back to the original per-instance calculation.
-inline double Pad(double magnitude)
+inline double ConservativeFloatError(double magnitude)
 {
     if (!std::isfinite(magnitude) || magnitude > double(std::numeric_limits<float>::max()) / 16)
         return std::numeric_limits<double>::infinity();
@@ -134,7 +130,7 @@ inline bool Interval(const GeometryDemandCell &cell, const std::array<double, 4>
         low += std::min(x, y); high += std::max(x, y);
         magnitude += std::max(std::abs(x), std::abs(y));
     }
-    const double pad = Pad(magnitude);
+    const double pad = ConservativeFloatError(magnitude);
     low -= pad; high += pad;
     return std::isfinite(low) && std::isfinite(high);
 }
@@ -166,16 +162,15 @@ inline double GeometryDemandCellErrorUpperBound(const GeometryDemandCell &cell,
     for (std::size_t axis = 0; axis < 3; ++axis)
         if (!geometry_demand_detail::Interval(cell, view.axes[axis], low[axis], high[axis])) return infinity;
     const double extent = double(maximum_radius) + maximum_error;
-    const double distance = low[2] - extent - geometry_demand_detail::Pad(std::abs(low[2]) + extent);
+    const double distance = low[2] - extent - geometry_demand_detail::ConservativeFloatError(std::abs(low[2]) + extent);
     if (distance <= view.near_plane) return infinity;
     const double x = std::max(std::abs(low[0]), std::abs(high[0])) + extent;
     const double y = std::max(std::abs(low[1]), std::abs(high[1])) + extent;
     const double rho = std::hypot(x, y) / distance;
     const double numerator = double(maximum_error) * view.projection * std::sqrt(1 + rho * rho);
     const double result = numerator / distance;
-    // Float intermediates may overflow even when the double result is finite.
-    if (!std::isfinite(geometry_demand_detail::Pad(x * x + y * y + rho * rho +
+    if (!std::isfinite(geometry_demand_detail::ConservativeFloatError(x * x + y * y + rho * rho +
         numerator)) || !std::isfinite(result)) return infinity;
-    return result + geometry_demand_detail::Pad(result) * 4;
+    return result + geometry_demand_detail::ConservativeFloatError(result) * 4;
 }
-} // namespace hs
+}

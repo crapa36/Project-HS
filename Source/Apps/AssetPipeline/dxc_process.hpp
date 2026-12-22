@@ -65,4 +65,4 @@ inline DWORD WaitForDxcExit(const PROCESS_INFORMATION &process,
     if (!got_code) throw std::runtime_error("cannot read DXC exit code: " + std::to_string(exit_error));
     return code;
 }
-} // namespace hs::shader_content
+}

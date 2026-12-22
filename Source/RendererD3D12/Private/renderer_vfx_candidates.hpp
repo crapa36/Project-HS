@@ -37,7 +37,6 @@ inline bool VfxDecalCandidateBefore(const VfxDecalCandidate &a, const VfxDecalCa
     if (a.area != b.area) return a.area > b.area;
     if (a.source->stable_id != b.source->stable_id) return a.source->stable_id < b.source->stable_id;
     if (a.source->stable_seed != b.source->stable_seed) return a.source->stable_seed < b.source->stable_seed;
-    // All candidates borrow one contiguous input span, preserving stable-sort ties.
     return std::less<const VfxDecalInput *>{}(a.source, b.source);
 }
 
@@ -66,7 +65,6 @@ class VfxDecalCandidates
         candidates[slot] = candidate;
         auto node = kCapacity + slot;
         worst[node] = static_cast<std::uint8_t>(slot);
-        // One comparison per tree level avoids a second heap walk per replacement.
         while ((node /= 2) != 0)
         {
             const auto left = worst[node * 2], right = worst[node * 2 + 1];
@@ -75,7 +73,6 @@ class VfxDecalCandidates
         }
     }
 
-    // Finishes selection; add all inputs before borrowing this span.
     [[nodiscard]] std::span<const VfxDecalCandidate> Sorted() &
     {
         auto *const first = candidates_.data();
@@ -89,4 +86,4 @@ class VfxDecalCandidates
     std::array<std::uint8_t, kCapacity * 2> worst_;
     std::size_t limit_, count_{};
 };
-} // namespace hs
+}

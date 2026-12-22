@@ -117,14 +117,12 @@ PresentationEvent MakeAudioEvent(std::string_view cue, Sequence sequence) noexce
     return event;
 }
 
-} // namespace
+}
 
 ApplicationResult RunApplication(const ApplicationConfig &config, const std::filesystem::path &runtime_directory)
 {
 #ifdef HS_DEVELOPMENT_TOOLS
-    // Visible performance experiments use the same clock and interpolation as interactive play.
     const bool realtime = !config.smoke || config.visible;
-    // Smoke, experiment, recording and replay consumers require complete diagnostic artifacts.
     const bool capture_diagnostics = config.capture_diagnostics || (config.smoke && !config.test_room_capture) ||
         config.record_playtest || config.replay_compare || !config.replay_directory.empty();
     const bool validation_enabled = config.validation || config.gpu_validation;
@@ -337,7 +335,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     const auto audio_startup_ticks = capture_clock
         ? runtime_detail::PerformanceLogState::ElapsedTicks(audio_startup_begin, capture_clock()) : 0;
 #endif
-    // No window owns the foreground yet; suppress even the initial menu cue.
     audio.SetBackgroundMuted(true);
 
     // Bounded event queues carry full gameplay geometry and exceed the default
@@ -376,7 +373,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             if (!runtime_detail::UiFrameExtentMatches(receipt->presented_extent, client_extent))
             {
                 channels.ui_input_rejected.store(true, std::memory_order_release);
-                return; // Wait until the resized target has an accepted UI frame.
+                return;
             }
             const auto cursor = ReferenceUiCursor(client_pixels,
                 {receipt->presented_extent.width, receipt->presented_extent.height});
@@ -502,7 +499,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         const auto page = static_cast<UiPage>(
             channels.ui_page.load(std::memory_order_acquire));
         const auto point = ToReferenceUiPixels(cursor);
-        // Nonzero ids name the hovered button; 0 is none.
         hover_target = [&]() -> std::uint32_t {
             if (phase == SessionPhase::MainMenu && page == UiPage::Root)
                 for (std::uint32_t i = 0; i < ui_layout::kMainMenuButtonCount; ++i)
@@ -715,9 +711,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     }
     if (!result)
     {
-        // Simulation was never started; let Render finish its normal drain.
         finish_simulation();
-        // Teardown can publish another failure through result_mutex.
         render_thread.join();
         return {result};
     }
@@ -797,8 +791,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         return Result::Success();
     };
     const auto rollback_window_placement = [&] {
-        // Requested Auto remains Auto in the document, but rollback must restore
-        // the monitor captured before the move, not the new current monitor.
         GraphicsDisplayId restored_output;
         if (auto resolved = ResolveGraphicsDisplayOutput(window.Handle(),
                                                          display_previous_native_output,
@@ -935,8 +927,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                 {
                     graphics_ui_phase.store(GraphicsUiPhase::Applied,
                                             std::memory_order_release);
-                    // This ack belongs to the earlier graphics request. The
-                    // deferred display switch has not touched the window yet.
                     save_committed_settings();
                 }
             }
@@ -1244,8 +1234,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         if (main_wake.PrepareWait(pending_main_work, processed_wake_sequence))
         {
             const auto generation = main_wake.Sequence();
-            // Recheck immediately before entering the OS wait. A later successful
-            // producer push sets the manual event and cannot be lost by this wait.
             if (!pending_main_work() && main_wake.Sequence() == generation)
             {
                 const auto handle = main_wake.Handle();
@@ -1273,8 +1261,6 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     request_stop();
     if (simulation_thread.joinable()) simulation_thread.join();
     else finish_simulation();
-    // GraphicsSettingsCommit owns any in-flight request snapshot. Join before
-    // that owner can be destroyed, including shutdown with an unconsumed ack.
     render_thread.join();
     audio.Shutdown();
 
@@ -1355,4 +1341,4 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #endif
 }
 
-} // namespace hs
+}

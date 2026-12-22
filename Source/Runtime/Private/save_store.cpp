@@ -209,7 +209,7 @@ template <typename Integer>
         }
         keys[index] = static_cast<std::uint16_t>(value.get<std::uint64_t>());
     }
-    return true; // Key validity is checked once by ValidSettingsValues.
+    return true;
 }
 
 [[nodiscard]] bool ValidProfile(const ProfileData &profile) noexcept
@@ -387,7 +387,6 @@ template <typename T>
 
 [[nodiscard]] Json ToJson(const SettingsDocument &settings)
 {
-    // Recovery writes only documents already admitted by ReadDocument.
     return ToJson(settings, Json::parse(settings.opaque_optional_json));
 }
 
@@ -697,9 +696,6 @@ template <typename Data>
     }
     if (had_corruption)
     {
-        // Without a valid saved document, Runtime must continue to distinguish
-        // first-run/legacy effective defaults from an explicitly saved v2 default.
-        // The corrupt copies are already preserved above; leave the primary absent.
         if constexpr (std::is_same_v<Data, SettingsDocument>)
             return Result::Success();
         return WriteDocument(path, ToJson(data));
@@ -772,7 +768,7 @@ template <typename Data>
         return WriteDocument(path, ToJson(data));
 }
 
-} // namespace
+}
 
 std::filesystem::path SaveStore::DefaultRoot()
 {
@@ -818,4 +814,4 @@ Result SaveStore::SaveProfile(const ProfileData &profile) const
     return Save(root_ / kProfileName, profile);
 }
 
-} // namespace hs
+}

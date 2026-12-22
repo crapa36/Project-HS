@@ -46,7 +46,6 @@ struct CharacterRenderAppearance
     switch (mesh)
     {
     case RenderMesh::Archer: return {{.97174913f, .97174913f, .97174913f}, 0xffffffffu};
-    // Slimes keep the width of their collision circle and sag under their own weight.
     case RenderMesh::MonsterMelee: return {{1.25f, .95f, 1.25f}, 0xff5d66e8u};
     case RenderMesh::MonsterRanged: return {{1.40625f, 1.06f, 1.40625f}, 0xff40b060u};
     case RenderMesh::MonsterSuicide: return {{1.5625f, 1.18f, 1.5625f}, 0xff40d8e8u};
@@ -81,13 +80,11 @@ struct PresentationUiState
     std::uint8_t selected_collection_skill{};
     std::uint8_t selected_character_skill{};
     std::uint8_t loadout_source_slot{0xFF};
-    std::uint8_t settings_group{}; // Seven definition groups, then Audio/Input.
+    std::uint8_t settings_group{};
     std::uint8_t settings_page{};
     std::uint8_t character_details_page{};
 };
 
-// Runtime publishes immutable requested intent and actual renderer receipts.
-// Presentation owns no device queries and never treats an unqueried choice as available.
 struct GraphicsUiChoice
 {
     SettingId setting{};
@@ -101,15 +98,12 @@ struct GraphicsSettingsUiModel
     std::vector<GraphicsUiChoice> choices;
     std::vector<GraphicsUiStatus> resolved;
     std::string transaction_state;
-    // Runtime formats native observations; Presentation owns only these bounded
-    // read-only labels and never queries renderer/device state.
     std::array<std::string, 3> telemetry_status;
     std::uint64_t generation{};
     bool pending{};
     std::optional<std::uint32_t> frame_generation_maximum;
 };
 
-// One immutable owner for the displayed models and the facts that interpret clicks.
 struct UiFrame
 {
     Sequence generation{};
@@ -124,7 +118,6 @@ struct UiFrame
     std::shared_ptr<const UiDrawContent> draw_content;
 };
 inline constexpr std::size_t kGraphicsUiRowsPerPage = 10;
-// Main-menu title + panel + tabs + rows + telemetry + footer + display modal.
 inline constexpr std::size_t kGraphicsUiSnapshotReserve = 2 + 8 + 5 * kGraphicsUiRowsPerPage + 3 + 5 + 4;
 inline constexpr float kGraphicsUiRowY = 250, kGraphicsUiRowStride = 56;
 inline constexpr std::size_t kCharacterUpgradesPerPage = 4, kCharacterRelicsPerPage = 4;
@@ -139,7 +132,6 @@ inline constexpr std::size_t kCharacterUpgradesPerPage = 4, kCharacterRelicsPerP
 [[nodiscard]] std::optional<std::string> NextGraphicsSettingToken(
     const GraphicsSettings &, SettingId, int direction, const GraphicsSettingsUiModel *);
 
-// A toe of the running player landing on or leaving the ground this tick.
 struct PlayerStep
 {
     Float2 position{};
@@ -214,7 +206,6 @@ class RippleTimeline
                                                  const SettingsData &settings,
                                                  Float2 cursor_normalized,
                                                  const GraphicsSettingsUiModel *graphics_ui = nullptr);
-// Derived once when a static scene is admitted, then reused by dynamic projection.
 [[nodiscard]] Result ProjectDynamicTick(const TickReadView &model,
                                         RenderSnapshotStorage &snapshot,
                                         std::shared_ptr<const StaticRenderScene> environment_scene,
@@ -246,4 +237,4 @@ void CaptureUiProjectionFacts(const TickReadView &model,
                                          const GraphicsSettingsUiModel *graphics_ui = nullptr,
                                          std::span<const DomainSignal> retained_visual_links = {});
 
-} // namespace hs
+}

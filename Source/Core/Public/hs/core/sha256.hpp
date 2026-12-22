@@ -25,7 +25,6 @@ class Sha256Stream
 #ifdef _WIN32
     void *hash_{};
     std::uint64_t native_size_ = 0;
-    // Batch scalar serialization; large spans still go directly to CNG.
     std::array<std::byte, 256> pending_{};
     std::size_t pending_size_{};
     void FlushPending();
@@ -40,4 +39,4 @@ class Sha256Stream
 };
 
 [[nodiscard]] std::array<std::byte, 32> Sha256(std::span<const std::byte> bytes);
-} // namespace hs
+}

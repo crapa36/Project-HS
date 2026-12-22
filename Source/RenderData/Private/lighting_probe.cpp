@@ -12,7 +12,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMagic = 0x3142504c; // LPB1.
+constexpr std::uint32_t kMagic = 0x3142504c;
 constexpr std::uint32_t kRec709Linear = 1, kSeparateSun = 1, kCosineSh9 = 1;
 void Require(bool condition, std::string_view message)
 {
@@ -91,7 +91,7 @@ TexturePackageView CubeView(std::span<const std::byte> payload, std::uint32_t ed
         }
     return result;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildLightingProbePackage(AssetId asset_id,
     std::span<const std::string> dependencies, LightingProbeDescription description,
@@ -150,4 +150,4 @@ LightingProbePackageView ReadLightingProbePackage(std::span<const std::byte> byt
         result.irradiance[i] = DecodeTexel(package.chunks[2].bytes, i * 16, true);
     return result;
 }
-} // namespace hs::render_data
+}

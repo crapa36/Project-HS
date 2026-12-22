@@ -94,7 +94,6 @@ enum class MaterialContextInput
     Mesh, Seed, ViewDirection, Metallic, SampledEmission, SampledMetallic,
     DecalTintHdr, DecalProjector, DecalShape,
 };
-// parameter_base is a uniform context field, not a MaterialContextInput.
 [[nodiscard]] constexpr std::uint32_t MaterialContextInputMask(MaterialContextInput input)
 {
     switch (input)
@@ -144,8 +143,6 @@ enum class TerrainField { BaseColor, Normal, Detail, Roughness, Ao, Water };
 // Uint arithmetic wraps modulo 2^32; uint division needs a constant nonzero
 // divisor. No scalar splats, vector truncation or implicit numeric casts occur.
 
-// Explicit texture samples, gradient contexts and normal composition need more
-// nodes than the legacy sampled-value graph. Keep a fixed bounded compiler input.
 inline constexpr std::size_t kMaxMaterialGraphNodes = 128;
 inline constexpr std::size_t kMaxMaterialInputs = 15;
 inline constexpr std::size_t kNoMaterialInput = std::numeric_limits<std::size_t>::max();
@@ -259,7 +256,6 @@ private:
 
 [[nodiscard]] PreparedMaterial PrepareMaterial(MaterialGraph graph,
     MaterialPreparationDomain domain = MaterialPreparationDomain::Environment);
-// Hero evaluates closure opacity even when opaque.
 [[nodiscard]] MaterialContextDemand AnalyzeContextDemand(const PreparedMaterial &material);
 // Returns declared texture slots reachable from masked opacity; implicit alpha
 // context sources conservatively retain every declared texture slot.

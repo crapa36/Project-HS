@@ -12,7 +12,6 @@ namespace hs
 Result D3D12Renderer::Impl::PrepareLocalProbes(const RendererConfig &candidate_config,
     LocalProbeRuntimeCandidate &candidate) const
 {
-    // Shader/parameter adoption preserves the resident geometry and immutable scene owner.
     return local_probes.Prepare(device.Get(), allocator, root_signature.Get(), candidate_config,
         resource_generation_id, candidate, &pipeline_cache);
 }
@@ -114,7 +113,7 @@ constexpr std::array kVirtualShadowProducts{
     "render/shader/virtual_shadow_clear_ps.dxil",
     "render/shader/virtual_shadow_admit_cs.dxil",
     "render/shader/virtual_shadow_dynamic_seed_ps.dxil"};
-} // namespace
+}
 
 bool D3D12Renderer::Impl::VirtualShadowsEnabled(const RendererConfig &candidate_config) const
 {
@@ -136,8 +135,6 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
     profile.enabled = VirtualShadowsEnabled(candidate_config);
     constexpr std::uint64_t mib = 1024ull * 1024ull;
     const auto cache_bytes = UINT64(QualityProfileFor(candidate_config.shadow_quality).shadow_cache_mib) * mib;
-    // Two D32 banks with guarded 132x132 tiles. A rectangular native atlas can
-    // add unused tiles, so use complete square banks within the authored limit.
     auto columns = std::min<UINT>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION / kVirtualShadowTile,
         static_cast<UINT>(std::floor(std::sqrt(double(cache_bytes / (2ull * kVirtualShadowTile * kVirtualShadowTile * sizeof(float)))))));
     while (columns)
@@ -166,7 +163,6 @@ Result D3D12Renderer::Impl::PrepareVirtualShadows(const OwnedView &owner, const 
     profile.gpu_budget_bytes = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
     profile.filter_samples = QualityProfileFor(candidate_config.shadow_quality).shadow_filter_samples;
     profile.max_casters = 131072;
-    // Keep the volume/probe reserve in addition to one receiver per monster caster.
     profile.max_receivers = 65536 + 256;
     profile.command_capacity = 262144;
     profile.frame_slots = kFrameCount;
@@ -233,8 +229,6 @@ Result D3D12Renderer::Impl::PrepareAdaptiveShading(const OwnedView &owner, const
         const auto queried = adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory);
         if (FAILED(queried)) return HResultFailure("Query adaptive shading native byte budget", queried);
         const auto available = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
-        // CurrentUsage already includes live storage; candidate allocations must
-        // fit the observed free budget while the old completed service survives.
         profile.byte_budget = std::min(profile.byte_budget, available);
         if (!profile.byte_budget)
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "No native memory budget remains for adaptive shading preparation.");
@@ -263,16 +257,10 @@ Result D3D12Renderer::Impl::BuildAdaptiveMaterialPolicies(std::vector<AdaptiveSh
             const auto &material = config.packed_materials[handle.value];
             eligible = material.surface.capability_mask == basic && material.flags == 0 &&
                 std::ranges::none_of(material.textures, [](const auto &texture) { return texture.slot >= 3; });
-            // This exact renderer profile replaces terrain by the unlayered
-            // analytic grid. Its actual line/normal/depth edges remain protected
-            // by the pixel+halo classifier; authored terrain never inherits it.
             if (ordinal == kTerrainMaterialOrdinal && config.grid_floor_probe) eligible = true;
             policies.push_back({render_data::kEnvironmentMaterialIdBase + static_cast<std::uint32_t>(ordinal), eligible ? 1u : 0u});
         }
         for (std::size_t hero = 0; hero < kCharacterMaterialNames.size(); ++hero)
-            // The current hero package ABI supplies closure/domain bindings but
-            // no explicit opacity/frequency policy. A masked opaque binding or
-            // advanced closure must never be inferred eligible from its ID.
             policies.push_back({render_data::kCharacterMaterialIdBase + static_cast<std::uint32_t>(hero), 0u});
         std::ranges::sort(policies, {}, &AdaptiveShadingMaterialPolicy::material_id);
         std::uint32_t previous{};
@@ -341,4 +329,4 @@ Result D3D12Renderer::Impl::PrepareLayeredTranslucency(const OwnedView &owner, c
             return ReadBinary(path, bytes);
         }, pipeline_cache, candidate, candidate_config.capture_translucency_diagnostics, candidate_config.translucency_diagnostics_mode);
 }
-} // namespace hs
+}

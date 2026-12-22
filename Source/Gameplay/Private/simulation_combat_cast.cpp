@@ -58,8 +58,8 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
                   source_upgrade};
         if (empowered)
         {
-            arrow.visual_owner_id = cast_id;
-            arrow.visual_fan_angle = fan_angle;
+            arrow.visual.owner_id = cast_id;
+            arrow.visual.fan_angle = fan_angle;
         }
         ScheduleAction(arrow);
     };
@@ -194,7 +194,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                           rear_fan.damage_multiplier,
                           0.0f, 0.0f, 1, miss_retarget_mask,
                           EffectOrigin::Derived, cast_id, 3};
-                rear_arrow.visual_fan_angle = angle;
+                rear_arrow.visual.fan_angle = angle;
                 ScheduleAction(rear_arrow);
             }
         }
@@ -208,7 +208,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                           skill, actors.player.position, Rotate(actors.player.aim, angle),
                           outer.damage_multiplier,
                           0.0f, 0.0f, 1, mask, EffectOrigin::Original, cast_id, 6};
-                outer_arrow.visual_fan_angle = angle;
+                outer_arrow.visual.fan_angle = angle;
                 ScheduleAction(outer_arrow);
             }
         }
@@ -343,7 +343,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                    static_cast<std::uint8_t>(HasUpgrade(mask, 1)
                                                  ? 0
                                                  : kNoSource)};
-        first_arrow.visual_fan_angle = HasUpgrade(mask, 1)
+        first_arrow.visual.fan_angle = HasUpgrade(mask, 1)
                                            ? retreat.replace_with_three_arrows.angles_degrees[0]
                                            : 0.0f;
         ScheduleAction(first_arrow);
@@ -359,7 +359,7 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
                           retreat.replace_with_three_arrows.damage_multiplier_per_arrow,
                           0.0f, 0.0f, 1,
                            mask, EffectOrigin::Original, cast_id, 0};
-                extra_arrow.visual_fan_angle = angle;
+                extra_arrow.visual.fan_angle = angle;
                 ScheduleAction(extra_arrow);
             }
         }
@@ -632,7 +632,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
         {
             DomainSignalGeometry geometry{};
             geometry.kind = DomainSignalGeometryKind::Cone;
-            geometry.range = rules.boss_common.projectile_range;
+            geometry.range = BossProjectileRange();
             geometry.half_angle_degrees = action.arc_degrees * 0.5f;
             geometry.start_tick = tick;
             geometry.end_tick = tick;
@@ -655,7 +655,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                              static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
                     shot.motion.speed = action.speed;
                     shot.motion.velocity = Multiply(Normalize(shot.motion.velocity), shot.motion.speed);
-                    shot.motion.remaining_range = rules.boss_common.projectile_range;
+                    shot.motion.remaining_range = BossProjectileRange();
                     shot.motion.radius = rules.boss_common.projectile_collision_radius;
                 }
             }
@@ -746,7 +746,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
             const auto basic_triple = action.skill == SkillKind::BasicAttack &&
                                       action.origin == EffectOrigin::Original &&
                                       HasUpgrade(action.upgrade_mask, 8) &&
-                                      action.visual_owner_id == action.cast_id;
+                                      action.visual.owner_id == action.cast_id;
             if ((rear_fan || triple_release || outer_fan || basic_triple) &&
                 emitted_fan_casts.emplace(action.cast_id, action.skill,
                                           basic_triple ? std::uint8_t{7}
@@ -782,7 +782,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                 EmitUpgradeVisual(action.skill,
                                   rear_fan ? 4 : triple_release ? 1 : outer_fan ? 7 : 8,
                                   UpgradeVisualStage::Spawn, projectile.motion.position,
-                                  Rotate(action.direction, -action.visual_fan_angle),
+                                  Rotate(action.direction, -action.visual.fan_angle),
                                   projectile.combat.cast_id, projectile.id.value, geometry);
             }
             if (action.skill == SkillKind::BasicAttack &&
@@ -793,8 +793,6 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                                       UpgradeVisualStage::Spawn, projectile.motion.position,
                                       Normalize(projectile.motion.velocity), projectile.combat.cast_id,
                                       projectile.id.value);
-                // The cast already counted this attack; the delayed third arrow is a follow-up,
-                // not another cast, so it must not advance the cadence counter again.
                 ++actors.player.basic_arrow_sequence;
                 if (HasUpgrade(action.upgrade_mask, 4) &&
                     actors.player.basic_arrow_sequence %
@@ -932,7 +930,7 @@ void GameSimulation::SimulationWorld::CastAttackPhase()
                 signal.upgrade_skill = static_cast<std::uint8_t>(action.skill);
                 signal.upgrade_index = action.source_upgrade; signal.upgrade_stage = UpgradeVisualStage::Resolve;
                 signal.upgrade_cast_id = action.cast_id;
-                signal.upgrade_owner_id = action.visual_owner_id != 0 ? action.visual_owner_id : signal.sequence;
+                signal.upgrade_owner_id = action.visual.owner_id != 0 ? action.visual.owner_id : signal.sequence;
                 signal.geometry.source_id = signal.upgrade_owner_id;
                 signal.geometry.start_tick = signal.geometry.end_tick = tick;
             }
@@ -1005,4 +1003,4 @@ void GameSimulation::SimulationWorld::CancelChargedShot(bool released) noexcept
     actors.player.charge_cast_id = 0;
 }
 
-} // namespace hs
+}

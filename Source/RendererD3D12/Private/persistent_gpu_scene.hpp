@@ -191,8 +191,6 @@ struct GpuSceneCanonicalInputs
 class PersistentGpuSceneSlots
 {
   public:
-    // Preparation exposes upload payloads and draw slots without publishing
-    // retained identities. BeginFrame discards an unsubmitted preparation.
     void BeginFrame(bool reset_scene = false);
     [[nodiscard]] PersistentGpuSceneSlot Upsert(PersistentGpuSceneKey key,
                                                 const GpuInstance &instance,
@@ -254,15 +252,10 @@ class PersistentGpuSceneSlots
     std::vector<std::array<std::uint64_t, kGpuSceneChannelCount>> payload_slot_revisions_;
     std::vector<std::uint8_t> pending_payload_channels_;
     std::vector<std::uint32_t> free_slots_;
-    // Only touched payloads need an undo record. Retained slot identity is
-    // unchanged until Commit, while Instances exposes the prepared upload.
     std::unordered_map<PersistentGpuSceneKey, std::uint32_t, KeyHash> pending_new_slots_;
     std::vector<std::uint32_t> pending_active_slots_;
     std::vector<std::uint8_t> pending_seen_;
-    // Prepared in slot order before submission so Commit applies the same
-    // retirement set without rescanning the high-water slot range.
     std::vector<std::uint32_t> pending_removed_slots_;
-    // Retained slots reuse their authoritative lookup and frame-local staging.
     std::vector<Entry> pending_entries_;
     struct PreviousPayload
     {
@@ -287,4 +280,4 @@ class PersistentGpuSceneSlots
     bool dirty_ranges_valid_{true};
 };
 
-} // namespace hs
+}

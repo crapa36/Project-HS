@@ -168,7 +168,6 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec, std::string
     }
     catch (const std::exception &)
     {
-        // Invalid cached products must reach Publish's lease-aware repair path.
         return false;
     }
 }
@@ -198,7 +197,6 @@ void Produce(const fs::path &source_root, const fs::path &build_root)
         spec.inputs.push_back(ap::HashInput("ContentSource/Audio/" + wave, source_audio / wave));
     std::ranges::sort(spec.inputs, {}, &ap::Input::logical_id);
     const auto action_key = ap::ActionKey(spec);
-    // This checks the captured inputs, not an atomic cross-file author revision.
     if (Current(build_root, spec, action_key))
     {
         return;
@@ -239,7 +237,7 @@ void Produce(const fs::path &source_root, const fs::path &build_root)
     }
     ap::RemoveStage(stage);
 }
-} // namespace
+}
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t **argv)

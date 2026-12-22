@@ -80,9 +80,9 @@ struct ApplicationConfig
     std::uint32_t skill_vfx_upgrade_mask{0xFFu};
     Float2 skill_vfx_aim{0.0f, 9.0f};
     bool capture_diagnostics{}; // Opt in to full performance CSV/NDJSON; ordinary play writes no detailed logs.
-    bool capture_gpu_timings{true}; // Diagnostics may record CPU cadence without intrusive GPU queries.
+    bool capture_gpu_timings{true};
     std::uint32_t diagnostic_enemy_count{}; // Smoke + diagnostics only; zero keeps ordinary spawning.
-    bool capture_translucency_diagnostics{}; // Isolated developer native-query capture; ordinary performance runs leave false.
+    bool capture_translucency_diagnostics{};
     TranslucencyDiagnosticsMode translucency_diagnostics_mode{TranslucencyDiagnosticsMode::Full};
     std::optional<GraphicsPreset> graphics_preset;
     std::optional<SurfaceFrontend> surface_frontend;
@@ -128,4 +128,4 @@ struct ApplicationResult
 [[nodiscard]] ApplicationResult RunApplication(const ApplicationConfig &config,
     const std::filesystem::path &runtime_directory = CurrentExecutableDirectory());
 
-} // namespace hs
+}

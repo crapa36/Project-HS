@@ -5,9 +5,6 @@
 
 namespace hs
 {
-// Select decorative grass by canonical source identity, before any view-local
-// visibility ordering. Trees, structural HLOD members and VFX owners retain
-// their authored geometry.
 [[nodiscard]] inline bool RetainDecorativeFoliage(const RenderInstance &source,
     std::size_t source_index, float density) noexcept
 {
@@ -17,4 +14,4 @@ namespace hs
     key ^= key >> 27; key *= 0x94d049bb133111ebull; key ^= key >> 31;
     return double(static_cast<std::uint32_t>(key >> 32)) < double(density) * 4294967296.0;
 }
-} // namespace hs
+}

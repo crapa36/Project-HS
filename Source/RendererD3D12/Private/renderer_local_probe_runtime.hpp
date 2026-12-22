@@ -24,9 +24,6 @@ class RendererPipelineCache;
 struct LocalProbeRuntimeCaptureLayout;
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
-// One complete conventional page per authored environment/terrain material.
-// Use an actual complete resident source/fallback page, never a selected main
-// camera cluster/HLOD cut. Retain both native resource and allocator leases.
 struct LocalProbeCapturePage
 {
     Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
@@ -36,14 +33,12 @@ struct LocalProbeCapturePage
     D3D12_INDEX_BUFFER_VIEW index_view{};
     std::uint32_t first_index{}, index_count{}, generation{}, page_slot{};
     std::int32_t base_vertex{};
-    render_data::GeometryBounds bounds; // Exact complete page.metadata.bounds.
+    render_data::GeometryBounds bounds;
     bool complete{};
-    std::array<std::byte, 32> source_digest{}; // Actual decoded complete geometry page bytes.
+    std::array<std::byte, 32> source_digest{};
 };
 #endif
 
-// Value-only revision facts from the geometry catalog. They let a sample-ready
-// probe check source ownership without constructing native capture pages/leases.
 struct LocalProbePageRevision
 {
     std::uint32_t page_slot{}, generation{}, index_count{};
@@ -64,31 +59,23 @@ struct LocalProbeRuntimeFrameInputs
     std::shared_ptr<const StaticRenderScene> scene;
     std::uint32_t static_instance_generation{};
     float foliage_density{};
-    const renderer_detail::FrameConstants *frame_constants{}; // Copied at Register.
+    const renderer_detail::FrameConstants *frame_constants{};
     std::span<const LocalProbePageRevision> page_revisions;
     CompletionSet completed;
 #if defined(HS_OFFLINE_PROBE_BAKER)
     const RendererConfig *config{};
     RendererPipelineCache *pipeline_cache{};
-    std::span<const LightView> lights; // Same authoritative static lights bound below.
+    std::span<const LightView> lights;
     std::span<const LocalProbeTextureFact> texture_facts;
     bool texture_facts_valid{};
     Microsoft::WRL::ComPtr<ID3D12Resource> static_instances;
     Microsoft::WRL::ComPtr<D3D12MA::Allocation> static_allocation;
     ResourceVersion static_version;
-    // b0 lives inside root table32. Each face gets a private immutable copy of
-    // the frame descriptor prefix with its own CBV; never rewrite the main b0.
-    // Bank6 is a separate immutable static-shadow camera/constants/table slot.
-    // frame_srv_heap retains the original nonvisible CPU descriptor owner.
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> frame_srv_heap, sampler_heap;
-    D3D12_CPU_DESCRIPTOR_HANDLE frame_srv_base{}; // First texture descriptor of this frame.
+    D3D12_CPU_DESCRIPTOR_HANDLE frame_srv_base{};
     D3D12_GPU_DESCRIPTOR_HANDLE sampler_table{};
-    // Complete geometry catalog order, followed by terrain. Material ordinals are separate.
     std::span<const LocalProbeCapturePage> pages;
-    // All actual texture/material/light/shadow/environment/LUT/frame binding
-    // reads. Native vertex/index/static table and private constants are appended.
     std::span<const LocalProbeSceneRead> scene_reads;
-    // Additional owners for resources read through the shared binding tables.
     std::vector<std::shared_ptr<const void>> binding_owners;
     std::uint32_t max_cube_views{6};
     std::function<void(PassBuilder &)> declare_material_sampling, declare_shadow_sampling;
@@ -120,7 +107,6 @@ struct LocalProbeRuntimeFramePlan
 struct LocalProbeRuntimeLayout
 {
     LocalProbeLayout service;
-    // Common renderer objects share this layout with the offline composition.
     std::shared_ptr<LocalProbeRuntimeCaptureLayout> capture;
     bool active{};
 };
@@ -133,8 +119,6 @@ class LocalProbeRuntimeCandidate
     friend class LocalProbeRuntime;
 };
 
-// Concrete native adapter. Root owns its Impl member and lifecycle/frame hooks;
-// this adapter owns actual static capture commands, PSOs and immutable uploads.
 class LocalProbeRuntime
 {
   public:
@@ -186,4 +170,4 @@ class LocalProbeRuntime
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

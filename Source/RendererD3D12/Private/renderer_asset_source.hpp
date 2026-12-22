@@ -58,7 +58,6 @@ struct LooseRendererAsset
         const auto bytes = std::filesystem::file_size(path, error);
         if (error)
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Could not size immutable asset: " + path.string());
-        // Selected metadata is bound before I/O; every full read still verifies actual bytes.
         admitted = WholeFileProof{bytes, parsed};
         return Result::Success();
     }
@@ -72,16 +71,11 @@ struct PackedRendererAsset
 
 struct ImmutableAssetRange
 {
-    std::uint64_t offset{}; // Relative to the product range in the source.
+    std::uint64_t offset{};
     std::uint32_t byte_count{};
     std::array<std::byte, 32> digest{};
 };
 
-// The source kind is selected by content composition. Loose products carry a
-// path and optional whole-file admission proof; packed products carry only a
-// retained owner and one bounded bulk range. Pinned shipping packs have payload
-// SHA verified at build time; runtime packed reads check extent and exact I/O but
-// do not rehash payloads, reducing runtime corruption detection versus loose reads.
 struct RendererAssetSource
 {
     using Storage = std::variant<LooseRendererAsset, PackedRendererAsset>;
@@ -211,7 +205,6 @@ struct RendererAssetSource
         return Result::Success();
     }
 
-    // Offsets are relative to this product, independent of its pack placement.
     [[nodiscard]] Result ReadRanges(std::span<const ImmutableAssetRange> ranges,
         std::span<std::byte> output, const std::atomic<bool> *cancelled = nullptr) const
     {
@@ -238,7 +231,6 @@ struct RendererAssetSource
         }
 
         std::size_t destination{};
-        // Cancelled range batches leave partial output for the request owner to discard.
         for (const auto &range : ranges)
         {
             if (cancelled && cancelled->load(std::memory_order_acquire))
@@ -269,4 +261,4 @@ struct RendererAssetSource
         return ReadRanges(ranges, output);
     }
 };
-} // namespace hs
+}

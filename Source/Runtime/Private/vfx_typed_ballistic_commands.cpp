@@ -136,7 +136,6 @@ void AppendVfxPreparedBallisticBursts(std::span<const VfxPreparedBallisticBurst>
                 plan.tick, plan.birth_tick, recipe.birth_fraction, plan.center, plan.axis,
                 plan.scale, plan.radius, recipe.event_lifetime, plan.sequence, result);
         } while (i < plans.size() && plans[i].event_index == event_index);
-        // Deliberately budgeted-out effects also suppress their legacy decoration.
         if (!admitted || result.size() != before) replaced_event_indices.push_back(event_index);
     }
 }

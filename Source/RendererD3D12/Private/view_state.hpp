@@ -8,15 +8,12 @@ namespace hs
 {
 inline constexpr std::uint32_t kNativeJitterPhaseCount = 8;
 
-// Allocation capacity is independent of the active render rectangle. A change
-// within that capacity does not replace resources or advance the resize epoch.
 struct ViewState
 {
     ViewExtent output_extent;
     ViewExtent render_capacity;
     ViewExtent render_active;
     std::uint64_t resize_epoch{};
-    // The render caller supplies these identities for completed timing samples.
     std::uint32_t view_id{};
     std::uint64_t metric_generation{}, quality_generation{}, provider_generation{};
 };
@@ -24,8 +21,6 @@ struct ViewState
 [[nodiscard]] bool UpdateViewState(ViewState &state, ViewExtent output,
                                    ViewExtent capacity, ViewExtent active) noexcept;
 
-// Percent bounds include the partially covered edge pixel (ceil, minimum 1).
-// Preparation, provider domains and frame selection must use the same rule.
 [[nodiscard]] bool ResolveDynamicResolutionExtent(ViewExtent output, double percent,
                                                   ViewExtent &extent) noexcept;
 
@@ -35,8 +30,6 @@ struct GpuClockCalibrationEvidence
     std::uint64_t gpu_frequency{}, cpu_frequency{};
 };
 
-// Calibration anchors must bracket the measured GPU interval, with monotonic
-// clocks and bounded rate drift. The caller must obtain both native anchors.
 [[nodiscard]] bool QualifiedGpuClockInterval(const GpuClockCalibrationEvidence &clock,
                                              std::uint64_t first_tick,
                                              std::uint64_t last_tick) noexcept;
@@ -47,7 +40,7 @@ struct DynamicResolutionConfig
     double target_render_fps{60.0};
     double min_scale_percent{50.0};
     double max_scale_percent{100.0};
-    std::uint32_t extent_quantum{8}; // Preferred alignment; hard bounds take priority.
+    std::uint32_t extent_quantum{8};
     double hysteresis_fraction{0.05};
     double smoothing{0.2};
     double max_scale_change_percent{2.0};
@@ -89,7 +82,6 @@ struct SourceTimingEndpoint
     std::uint64_t ready_tick{}, ready_frequency{}, ready_qpc{}, qpc_frequency{};
     bool ready_valid{}, clock_anchors_valid{};
     GpuClockCalibrationEvidence clock;
-    // These are native queue/submit and complete closure facts, not timing heuristics.
     bool gpu_backlog_proven{}, cadence_exclusions_valid{}, cpu_supply_gap{}, pacing_gap{};
     bool closure_span_valid{}, closure_clock_valid{}, closure_gap_checked{}, closure_span_gap{};
     double closure_span_ms{};
@@ -110,9 +102,6 @@ struct DynamicResolutionSelection
 class DynamicResolutionController
 {
   public:
-    // SourceOutputReady samples require proven cadence or independently qualified
-    // closure span. OutputDependencyInterval is a same-Direct-queue begin/end
-    // interval ending at the rendered output; ReferenceGraphSpan is legacy.
     [[nodiscard]] DynamicResolutionSelection Select(
         const ViewState &view, const DynamicResolutionConfig &config,
         DynamicResolutionSample sample);
@@ -131,4 +120,4 @@ class DynamicResolutionController
     };
     std::unordered_map<std::uint32_t, ConsumedFrame> consumed_frames_;
 };
-} // namespace hs
+}

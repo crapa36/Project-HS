@@ -186,7 +186,7 @@ void ValidateGeometryMetadataMatch(const GeometryMetadata&m,const GeometryData&g
     std::uint32_t max_material=0;for(const auto&v:g.vertices)max_material=std::max(max_material,std::uint32_t(v.material_index));
     Require(m.flags==g.flags && m.vertex_count==g.vertices.size() && m.index_count==g.indices.size() && m.submesh_count==g.submeshes.size() && m.meshlet_count==g.meshlets.size() && m.vertex_ref_count==g.meshlet_vertex_refs.size() && m.max_material_index==max_material && m.bounds.minimum==g.bounds.minimum && m.bounds.maximum==g.bounds.maximum && m.bounds.sphere==g.bounds.sphere,"page disagrees with metadata");
 }
-} // namespace
+}
 void ValidateGeometryData(const GeometryData&g)
 {
     ValidateExpandedVertices(g.vertices);
@@ -223,7 +223,7 @@ GeometryData UnpackGeometryPage(const PackageView&p,std::uint32_t flags)
     for(std::size_t i=0;i<c[16]->count;++i){auto s=c[16]->bytes.subspan(i*20,20);g.submeshes.push_back({Get(s,0),Get(s,4),Get(s,8),Get(s,12),Get(s,16)});}
     for(std::size_t i=0;i<c[17]->count;++i){auto s=c[17]->bytes.subspan(i*64,64);Require(Get(s,56)==0 && Get(s,60)==0,"meshlet reserved fields");GeometryMeshlet cl;cl.first_vertex_ref=Get(s,0);cl.vertex_ref_count=Get(s,4);cl.first_triangle=Get(s,8);cl.triangle_count=Get(s,12);cl.submesh_index=Get(s,16);for(std::size_t k=0;k<4;++k){cl.sphere[k]=GF(s,20+k*4);cl.cone[k]=GF(s,36+k*4);}cl.flags=Get(s,52);g.meshlets.push_back(cl);}return g;
 }
-} // namespace
+}
 GeometryData DecodeGeometryPagePayload(std::span<const std::byte>b,AssetId id,std::uint32_t flags)
 {
     return PrepareGeometryPagePayload(b,id,flags).geometry;
@@ -448,4 +448,4 @@ std::vector<ExpandedVertex> BuildGroundSupport(std::span<const ExpandedVertex> v
     }
     return support;
 }
-} // namespace hs::render_data
+}

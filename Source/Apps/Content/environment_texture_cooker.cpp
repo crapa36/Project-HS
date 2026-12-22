@@ -118,7 +118,6 @@ std::string OutputName(const rd::EnvironmentTexture& texture)
 }
 void ValidatePngRole(const std::filesystem::path& path, const std::string& role)
 {
-    // Check PNG IHDR, including precision before WIC conversion.
     std::array<unsigned char, 26> header{};
     std::ifstream f(asset_pipeline::NativeFilePath(path), std::ios::binary); f.read(reinterpret_cast<char*>(header.data()), header.size());
     const std::array<unsigned char, 8> signature{137,80,78,71,13,10,26,10};
@@ -150,7 +149,7 @@ public:
             "#"+role+"#"+std::to_string(edge)+"#rgba32-ignore-srgb-wic-directxtex-v1";
         auto found=images_.find(key);
         if(found==images_.end()) {
-            constexpr size_t max_images=3; // One role plus its optional normal and alpha inputs.
+            constexpr size_t max_images=3;
             if(images_.size()==max_images) images_.erase(order_.front()),order_.pop_front();
             order_.push_back(key);
             found=images_.emplace(key,Load(path,role,edge)).first;
@@ -262,7 +261,6 @@ void CookRole(const std::filesystem::path& root,const std::filesystem::path& out
                     const int index=(y-gt)*w+x-gl; pixels[index]=p;
                     if(group.foliage&&p.a>0.f) {nearest[index]=index;queue.push(index);}
                 }
-                // Coverage is measured per entry; a scale is fitted before alpha quantization.
                 if(group.foliage&&mip>0) {
                     const size_t covered=decoded.CoveredAlphaCount(*alpha,rect);
                     const float goal=static_cast<float>(covered)/(rect.w*rect.h);
@@ -274,7 +272,6 @@ void CookRole(const std::filesystem::path& root,const std::filesystem::path& out
                     }
                     for(auto& p:pixels) p.a=std::clamp(p.a*(lo+hi)*.5f,0.f,1.f);
                 }
-                // Multi-source flood fill dilates all material channels, retaining zero gutter alpha.
                 while(!queue.empty()) {
                     const int i=queue.front();queue.pop();
                     const std::array<int,4> adjacent{i%w?i-1:-1,i%w+1<w?i+1:-1,i>=w?i-w:-1,i+w<w*h?i+w:-1};

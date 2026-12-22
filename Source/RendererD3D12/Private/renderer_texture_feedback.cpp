@@ -30,7 +30,7 @@ D3D12_RESOURCE_DESC Buffer(std::uint64_t size)
     result.Width = size; result.Height = 1; result.DepthOrArraySize = 1; result.MipLevels = 1;
     result.SampleDesc = {1, 0}; result.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; return result;
 }
-} // namespace
+}
 struct RendererTextureFeedback::FeedbackFrame
 {
     AllocationResource metadata, requests, readback;
@@ -314,4 +314,4 @@ Result RendererTextureFeedback::ReadTerrainRequests(std::uint32_t slot, const Co
     return Result::Success();
 }
 #endif
-} // namespace hs
+}

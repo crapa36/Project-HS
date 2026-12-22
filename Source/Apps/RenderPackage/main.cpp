@@ -43,8 +43,6 @@ struct PackageInput
     std::uint16_t lod{};
 };
 
-// The legacy HSEM source is still the current MSVC SkinnedVertex image. Keep
-// that ABI assumption local to this importer; HSRPKG writes named fields.
 static_assert(std::endian::native == std::endian::little &&
               std::is_trivially_copyable_v<hs::SkinnedVertex> &&
               sizeof(hs::SkinnedVertex) == rd::kExpandedVertexStride &&
@@ -84,7 +82,6 @@ std::string StructuralMaterialJson(std::string_view source)
             }
             else
             {
-                // Legacy material JSON stores each declaration's default directly.
                 iterator.value() = nullptr;
             }
         }
@@ -351,8 +348,6 @@ void ProduceStandaloneMaterial(std::string_view name, const fs::path &source_roo
     try
     {
         const auto metadata = rd::EncodeRockMaterial(material, dependencies);
-        // Standalone materials use one opaque scene program in the frozen material ABI;
-        // visibility and resolve products remain shader action outputs.
         const std::array programs{
             rd::MaterialProgramSource{shader_id, rd::MaterialProgramKind::OpaqueScenePS}};
         const auto program_bytes = rd::EncodeMaterialPrograms(dependencies, programs);
@@ -421,9 +416,6 @@ std::vector<std::uint16_t> MaterialPartitionMapping(
     for (const auto &vertex : fine) max_entry = std::max(max_entry, vertex.material_index);
     if (fine.data() != coarse.data() || fine.size() != coarse.size())
         for (const auto &vertex : coarse) max_entry = std::max(max_entry, vertex.material_index);
-    // Each RenderPackage action owns one MaterialDefinition. Mesh material
-    // entries are shader/atlas selectors, so every entry maps to that one
-    // actual material partition for geometry error measurement.
     return std::vector<std::uint16_t>(std::size_t(max_entry) + 1u, 0u);
 }
 
@@ -469,9 +461,6 @@ bool CurrentHierarchy(const ap::ActionResultSnapshot &result,
         const auto &page_id = page.logical_id;
         const std::vector<std::string> dependencies{input.mesh_id};
         if (result.ProductMetadata(page_id).at("dependencies") != dependencies) return false;
-        // The matching producer ActionKey certifies the page recipe; stream
-        // its declared extent and digest without decoding the large geometry
-        // payload on a cache hit.
         fs::path page_path;
         result.ReadProduct(page_id, ignored, page_path);
         expected_products.insert(page_id);
@@ -548,7 +537,6 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
                     geometry.flags, expected_products))
                 return false;
         }
-        // Every expected ID was found in the snapshot's unique-ID index above.
         return result.ProductCount() == expected_products.size();
     }
     catch (const std::exception &) { return false; }
@@ -667,8 +655,6 @@ void Produce(std::string_view name, const fs::path &source_root,
         return;
     }
 
-    // Only a cache miss needs semantic source decoding. Each verified byte
-    // buffer is consumed directly so the same upstream file is not reopened.
     const auto parameter_bytes = upstream_products.ReadBytes(
         parameter_namespace, parameter_id, parameter_dependency);
     std::set<std::string> decoded_upstream_ids{parameter_id};
@@ -812,8 +798,6 @@ void Produce(std::string_view name, const fs::path &source_root,
             material_product_entry.dependencies = material_dependencies;
             products.push_back(std::move(material_product_entry));
         }
-        // Grass LODs drop whole blades and widen survivors (SpeedTree-style); coverage
-        // stays, so only the surviving blades' shape bounds the visible error.
         const bool thinned_lods=name.starts_with("grass_");
         float previous_error=0;
         for (const auto &input : packages)
@@ -873,7 +857,7 @@ void Produce(std::string_view name, const fs::path &source_root,
     ap::RemoveStage(stage);
     std::cout << spec.action_id << " published\n";
 }
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

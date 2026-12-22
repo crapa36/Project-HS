@@ -201,8 +201,6 @@ namespace hs::runtime_detail
             found_mask = static_cast<std::uint16_t>(found_mask | profile_bit);
             if (profile_bit == ground_bit)
             {
-                // Ground recipes are emitted in source and output order. Any uncovered
-                // or gameplay-warning output keeps the complete membership required.
                 if (remaining_ground.empty() || remaining_ground.front().output_index != output_index ||
                     remaining_ground.front().kind == VfxGroundRecipeKind::SafeSector ||
                     source.type != VfxSourceType::Direct)
@@ -222,7 +220,6 @@ struct VfxEventProfileAdmission
 {
     std::uint16_t event_mask{};
     std::uint16_t cosmetic_mask{};
-    // All-quality maxima cover later quality changes without another event.
     ActiveEffectStore::FrameRows frame_rows{};
     ActiveEffectStore::FrameRows persistent_frame_rows{};
     std::uint32_t ribbon_frame_outputs{}, persistent_ribbon_frame_outputs{};
@@ -310,8 +307,6 @@ struct VfxEventProfileAdmission
         {
             for (const auto &recipe : image.entity_surface_recipes.subspan(effect.outputs.first, effect.outputs.count))
             {
-                // The emitter consumes this effect's output range directly;
-                // unlike Mesh/Fresnel it does not gate on recipe.effect_handle.
                 if (recipe.min_quality > 2) continue;
                 if (recipe.persistent)
                     ++prepared.persistent_frame_rows[static_cast<std::size_t>(Profile::EntitySurface)];
@@ -322,4 +317,4 @@ struct VfxEventProfileAdmission
     }
     return prepared;
 }
-} // namespace hs::runtime_detail
+}

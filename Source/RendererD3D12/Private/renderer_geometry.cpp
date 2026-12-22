@@ -167,4 +167,4 @@ Result D3D12Renderer::Impl::DrawGeometry(ID3D12GraphicsCommandList *list,
                                   record.first_index, 0, 0);
     return Result::Success();
 }
-} // namespace hs
+}

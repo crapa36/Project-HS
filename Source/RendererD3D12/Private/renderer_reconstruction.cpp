@@ -23,8 +23,6 @@ Result D3D12Renderer::Impl::InitializeReconstructionSessionsBeforeDevice()
     // once; SR evaluation contexts and FG/latency activation remain lazy.
     const StreamlineFeatures features{true, true, true};
     if (!streamline_session) streamline_session = std::make_unique<StreamlineSession>();
-    // Selection reads the concrete failure for fallback; missing SDKs do not
-    // prevent InternalTAAU or an unrelated native provider from initializing.
     if (auto initialized = streamline_session->InitializeBeforeDevice(features); !initialized)
     {
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -32,8 +30,6 @@ Result D3D12Renderer::Impl::InitializeReconstructionSessionsBeforeDevice()
 #endif
     }
 #else
-    // Keep the compiled-out adapter instance for capability/failure queries,
-    // but do not schedule an SDK initialization that cannot exist in this build.
     if (!streamline_session) streamline_session = std::make_unique<StreamlineSession>();
 #endif
     return Result::Success();
@@ -213,4 +209,4 @@ Result D3D12Renderer::Impl::PrepareReconstructionGuides(const OwnedView &owner, 
         }, candidate, composition);
 }
 
-} // namespace hs
+}

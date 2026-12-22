@@ -18,8 +18,6 @@ struct GraphicsSettingsUiModel;
     return phase == SessionPhase::Playing;
 }
 
-// A GetState delta is telemetry, not a newly selected generation multiplier.
-// Keep option receipts/config revisions stable when SDK counts vary per Present.
 [[nodiscard]] inline std::string FrameGenerationMultiplierPolicyToken(const RendererPresentationStatus &status)
 {
     if (status.active_mode == GraphicsFrameGenerationMode::Off) return "0";
@@ -34,13 +32,8 @@ struct GraphicsSettingsUiModel;
     RendererConfig config;
     config.width = legacy.width;
     config.height = legacy.height;
-    // Native graphics options are projected once by RendererD3D12 during
-    // Initialize. Keep the legacy scale as its non-manual fallback.
     config.render_scale_percent = legacy.render_scale_percent;
-    // Overlay intensity is owned by the legacy UI/audio settings document.
     config.screen_overlay_intensity = legacy.screen_overlay_intensity;
-    // Keep the complete request; the render worker projects it before device
-    // creation. The caller may still set a resolved Auto display output.
     config.requested_graphics = graphics;
     return config;
 }
@@ -53,4 +46,4 @@ void UpdateGraphicsTelemetry(GraphicsSettingsUiModel &model,
     D3D12Renderer &renderer, const GraphicsSettings &graphics, std::uint64_t generation,
     const SettingsApplyResult &canonical, HWND window_handle, bool validation);
 
-} // namespace hs
+}

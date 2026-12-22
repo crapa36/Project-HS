@@ -94,4 +94,4 @@ class GameSimulation
     std::unique_ptr<SimulationWorld> impl_;
 };
 
-} // namespace hs
+}

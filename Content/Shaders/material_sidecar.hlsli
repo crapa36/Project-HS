@@ -3,16 +3,6 @@
 
 #include "material_surface.hlsli"
 
-// Consumer-selected packed layout. Family bits T/C/S/Thin/E are 1/2/4/8/16;
-// their word counts are 2/1/2/2/1. offsets0.xyzw locate the first four families,
-// offsets1.x locates Emission. The CPU layout supplies valid selected offsets
-// in [0,7]; unselected offsets are unused. A family may cross the plane boundary.
-// Precision is lossy: tangent oct coordinates and scalar fields use binary16,
-// saturated tints use RGB10 UNORM, and positive HDR radiance uses R11G11B10
-// UFLOAT (5 exponent bits, 6/6/5 fraction bits). R/G saturate at 65024, B at
-// 64512. Values below the smallest subnormal round to zero. Pack finite authored
-// closure values; source validation is the caller's responsibility.
-
 void HsSidecarStoreWord(uint index, uint word, inout uint4 plane0, inout uint4 plane1)
 {
     if (index < 4u) plane0[index] = word;
@@ -71,8 +61,6 @@ float3 HsSidecarUnpackTint(uint word)
 
 uint HsSidecarRoundShiftEven(uint significand, uint shift)
 {
-    // The binary32 significand has at most 24 bits. Larger shifts are below
-    // half of the destination's smallest subnormal, and therefore round to zero.
     if (shift > 24u) return 0u;
     if (shift == 0u) return significand;
     uint integral = significand >> shift;
@@ -108,8 +96,6 @@ float HsSidecarUnpackUnsignedFloat(uint word, uint fraction_bits)
     uint exponent = word >> fraction_bits;
     if (exponent == 0u)
         return (float)fraction * exp2(-14.0 - (float)fraction_bits);
-    // The finite saturating packer never emits exponent 31, but decode the
-    // format's Inf/NaN encodings faithfully when supplied by another producer.
     if (exponent == 31u)
         return asfloat(0x7f800000u | (fraction << (23u - fraction_bits)));
     return asfloat(((exponent + 112u) << 23u) | (fraction << (23u - fraction_bits)));
@@ -129,31 +115,36 @@ float3 HsSidecarUnpackEmission(uint word)
         HsSidecarUnpackUnsignedFloat((word >> 22u) & 0x3ffu, 5u));
 }
 
+// Same bit order as MaterialSidecarLayout::offsets in C++.
+static const uint HsSidecarTangent = 1u;
+static const uint HsSidecarCoat = 2u;
+static const uint HsSidecarSheen = 4u;
+static const uint HsSidecarThinTransmission = 8u;
+static const uint HsSidecarEmission = 16u;
+
 void HsPackMaterialSidecars(HsSurfaceClosure surface, uint mask,
     uint4 offsets0, uint4 offsets1, out uint4 plane0, out uint4 plane1)
 {
     plane0 = 0u;
     plane1 = 0u;
-    if ((mask & 1u) != 0u)
+    if ((mask & HsSidecarTangent) != 0u)
     {
-        // The surface producer has already resolved authored tangent space to
-        // a world-space unit tangent before reaching this storage boundary.
         HsSidecarStoreWord(offsets0.x, HsSidecarPackHalf2(HsSidecarEncodeTangent(surface.tangent)), plane0, plane1);
         HsSidecarStoreWord(offsets0.x + 1u, HsSidecarPackHalf2(float2(clamp(surface.anisotropy, -1.0, 1.0), 0.0)), plane0, plane1);
     }
-    if ((mask & 2u) != 0u)
+    if ((mask & HsSidecarCoat) != 0u)
         HsSidecarStoreWord(offsets0.y, HsSidecarPackHalf2(saturate(float2(surface.coat_weight, surface.coat_roughness))), plane0, plane1);
-    if ((mask & 4u) != 0u)
+    if ((mask & HsSidecarSheen) != 0u)
     {
         HsSidecarStoreWord(offsets0.z, HsSidecarPackTint(surface.sheen_color), plane0, plane1);
         HsSidecarStoreWord(offsets0.z + 1u, HsSidecarPackHalf2(saturate(float2(surface.sheen_weight, surface.sheen_roughness))), plane0, plane1);
     }
-    if ((mask & 8u) != 0u)
+    if ((mask & HsSidecarThinTransmission) != 0u)
     {
         HsSidecarStoreWord(offsets0.w, HsSidecarPackTint(surface.transmission_color / HsThinTransmissionTintMax), plane0, plane1);
         HsSidecarStoreWord(offsets0.w + 1u, HsSidecarPackHalf2(float2(saturate(surface.transmission_weight), 0.0)), plane0, plane1);
     }
-    if ((mask & 16u) != 0u)
+    if ((mask & HsSidecarEmission) != 0u)
     {
         float3 radiance = surface.emission;
         if (surface.unlit) radiance += surface.base_color;
@@ -170,30 +161,30 @@ void HsApplyLiquidFilm(inout HsSurfaceClosure closure, float film)
 HsSurfaceClosure HsApplyMaterialSidecars(HsSurfaceClosure base, uint mask,
     uint4 offsets0, uint4 offsets1, uint4 plane0, uint4 plane1)
 {
-    if ((mask & 1u) != 0u)
+    if ((mask & HsSidecarTangent) != 0u)
     {
         base.tangent = HsSidecarDecodeTangent(HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.x, plane0, plane1)));
         base.anisotropy = HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.x + 1u, plane0, plane1)).x;
     }
-    if ((mask & 2u) != 0u)
+    if ((mask & HsSidecarCoat) != 0u)
     {
         float2 coat = HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.y, plane0, plane1));
         base.coat_weight = coat.x;
         base.coat_roughness = coat.y;
     }
-    if ((mask & 4u) != 0u)
+    if ((mask & HsSidecarSheen) != 0u)
     {
         base.sheen_color = HsSidecarUnpackTint(HsSidecarLoadWord(offsets0.z, plane0, plane1));
         float2 sheen = HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.z + 1u, plane0, plane1));
         base.sheen_weight = sheen.x;
         base.sheen_roughness = sheen.y;
     }
-    if ((mask & 8u) != 0u)
+    if ((mask & HsSidecarThinTransmission) != 0u)
     {
         base.transmission_color = HsSidecarUnpackTint(HsSidecarLoadWord(offsets0.w, plane0, plane1)) * HsThinTransmissionTintMax;
         base.transmission_weight = HsSidecarUnpackHalf2(HsSidecarLoadWord(offsets0.w + 1u, plane0, plane1)).x;
     }
-    if ((mask & 16u) != 0u)
+    if ((mask & HsSidecarEmission) != 0u)
     {
         base.emission = HsSidecarUnpackEmission(HsSidecarLoadWord(offsets1.x, plane0, plane1));
         if (base.unlit) base.base_color = 0.0;

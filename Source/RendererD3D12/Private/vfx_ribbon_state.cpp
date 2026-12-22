@@ -75,7 +75,7 @@ std::uint32_t MotionCode(VfxMotionKind motion)
     {
     case VfxMotionKind::HistoryRibbonTaperedFlow: return 0;
     case VfxMotionKind::ShortTurbulentWake: return 1;
-    case VfxMotionKind::CurvedRecoilArc: return 3; // emitter trajectory is evaluated from the event clock
+    case VfxMotionKind::CurvedRecoilArc: return 3;
     case VfxMotionKind::TwoPhaseNarrowWakes: return 2;
     case VfxMotionKind::CurvedLinkTravelingHead: return 4;
     case VfxMotionKind::CurvesTowardCollector: return 4;
@@ -256,8 +256,8 @@ bool VfxRibbonState::UpdateValidated(std::span<const VfxRibbonSourceInput> sourc
             gpu.widths = {output.width_head, output.width_tail, output.noise_warp, output.phase_offset};
             gpu.color = output.color;
             gpu.material = {output.hdr, source.history_seconds, output.detail_strength, 4.0f};
-            gpu.previous_eye = {previous_eye.x, previous_eye.y, previous_eye.z,
-                                std::bit_cast<float>(static_cast<std::uint32_t>(tick))};
+            gpu.previous_eye = previous_eye;
+            gpu.current_tick = static_cast<std::uint32_t>(tick);
             gpu.detail = {output.detail_slice == std::numeric_limits<std::uint32_t>::max() ? -1.0f : static_cast<float>(output.detail_slice), 1.0f, 0.0f, source.start_alpha};
             gpu.analytic = {source.normalized_age, output.travel_pulse ? 1.0f : 0.0f,
                             source.analytic ? 1.0f : 0.0f,
@@ -292,8 +292,8 @@ bool VfxRibbonState::UpdateValidated(std::span<const VfxRibbonSourceInput> sourc
         for (auto output : slot.outputs)
         {
             output.metadata[0] = static_cast<std::uint32_t>(i);
-            output.previous_eye = {previous_eye.x, previous_eye.y, previous_eye.z,
-                                   std::bit_cast<float>(static_cast<std::uint32_t>(tick))};
+            output.previous_eye = previous_eye;
+            output.current_tick = static_cast<std::uint32_t>(tick);
             outputs_.push_back(output);
         }
     }
@@ -304,7 +304,6 @@ bool VfxRibbonState::UpdateValidated(std::span<const VfxRibbonSourceInput> sourc
         for (const auto &output : outputs_)
             if ((output.metadata[3] & 1u) == profile) grouped.push_back(output);
     outputs_.swap(grouped);
-    // Empty scratch stays out of the conditional state checkpoint's deep copy.
     grouped.clear();
     order.clear();
     last_tick_ = tick;

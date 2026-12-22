@@ -110,4 +110,4 @@ inline constexpr std::uint64_t kFnv1a64Prime = 1099511628211ull;
                                        CookedHeader &header,
                                        std::vector<std::byte> &payload);
 
-} // namespace hs
+}

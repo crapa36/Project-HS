@@ -77,4 +77,4 @@ struct RenderPackage
     // Views do not retime this explicit sample; discontinuities reset their history.
     RenderDisplaySample display_sample;
 };
-} // namespace hs
+}

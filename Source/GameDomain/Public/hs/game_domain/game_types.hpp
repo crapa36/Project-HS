@@ -16,9 +16,8 @@ inline constexpr std::size_t kCombatSkillCount = 9;
 inline constexpr std::size_t kUpgradeCount = 8;
 inline constexpr std::size_t kRelicCount = 20;
 inline constexpr std::size_t kStatCount = 6;
-inline constexpr std::size_t kNormalEnemyKindCount = 3; // EnemyKind
-inline constexpr std::size_t kBossKindCount = 3;        // BossKind
-// Normal enemies followed by bosses.
+inline constexpr std::size_t kNormalEnemyKindCount = 3;
+inline constexpr std::size_t kBossKindCount = 3;
 inline constexpr std::size_t kEnemyArchetypeCount = kNormalEnemyKindCount + kBossKindCount;
 inline constexpr std::size_t kPickupKindCount = 4;
 inline constexpr std::uint32_t kSimulationVersion = 6;
@@ -212,7 +211,6 @@ struct BalanceTelemetry
     bool detailed_balance_captured{true};
     // Independently controls unique hit-rate totals: skill casts with a hit and enemy hits.
     bool hit_rates_captured{true};
-    // Raw skill hit events and attack counts support either detailed balance or hit rates.
     [[nodiscard]] constexpr bool CapturesAttackCounts() const noexcept
     {
         return detailed_balance_captured || hit_rates_captured;
@@ -333,4 +331,4 @@ struct DebugCommand
     Float2 position{};
 };
 
-} // namespace hs
+}

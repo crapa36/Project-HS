@@ -144,4 +144,4 @@ Result LoadPresentationCatalog(const std::filesystem::path &path,
     return Result::Success();
 }
 
-} // namespace hs
+}

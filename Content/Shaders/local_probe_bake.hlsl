@@ -1,6 +1,3 @@
-// Native static-scene cube convolution. Capture itself uses the renderer's
-// common material/opacity path and outputs clean HDR radiance plus hit distance.
-// No local probe sampling, camera exposure or screen histories are used.
 #define HS_LOCAL_PROBE_BAKE
 #include "local_probe_abi.hlsli"
 static const float HsLocalBakePi=3.14159265358979323846;
@@ -28,8 +25,6 @@ float HsLocalBakeBasis(uint coefficient,float3 n)
 }
 float HsLocalBakeArea(float2 p) { return atan2(p.x*p.y,sqrt(dot(p,p)+1)); }
 groupshared float4 HsLocalBakeSums[64];
-// One group per SH coefficient, one completed probe per graph. Parallel texel
-// reduction integrates exact cubemap solid angles, then cosine-convolves SH9.
 [numthreads(64,1,1)]
 void CSSh(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
 {
@@ -61,8 +56,6 @@ void CSSh(uint3 group:SV_GroupID,uint lane:SV_GroupIndex)
     }
 }
 
-// Same N=V=R GGX split-sum convolution as the portable global probe producer.
-// alpha=perceptualRoughness^2; NDF samples are normalized by accumulated NdotL.
 [numthreads(8,8,1)]
 void CSGgx(uint3 id:SV_DispatchThreadID)
 {

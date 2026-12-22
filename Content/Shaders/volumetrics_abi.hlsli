@@ -6,7 +6,6 @@
 #define HS_VM_JOIN(a,b) HS_VM_JOIN_INNER(a,b)
 #define HS_VM_GRADIENT_REGISTER 1
 #define HS_VM_GRADIENT_SPACE 3
-// External owners retain their own shader declarations; these are this pass's table ranges.
 #define HS_VM_EXTERNAL_RANGES(X) \
  X(ProbeSh,8,1,2,23,25) \
  X(ProbeRecords,9,1,4,23,26) \
@@ -34,7 +33,6 @@
  X(Float4,sky_ambient,VmSkyAmbient,Zero) X(Float4,aerial_sun,VmAerialSun,Zero) \
  X(Float4,aerial_params,VmAerialParams,Zero)
 
-// Slot, descriptor offset, shader type/name, graph version, native resource, format.
 #define HS_VM_LOCAL_SRVS(X) \
  X(Texture2D,Depth,0,1,float,VmDepth,in.depth.version,in.depth.resource,kScalar) \
  X(Texture2D,Hdr,1,2,float4,VmHdr,in.hdr.version,in.hdr.resource,kHdr) \

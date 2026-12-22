@@ -96,7 +96,6 @@ float3 HsBsdfToWorld(float3 value, float3 tangent, float3 bitangent, float3 norm
 
 struct HsBsdfGgxView
 {
-    // view_fresnel = (1-NoV)^5: per-view Schlick weight shared by every light.
     float no_v, alpha_squared, view_smith_denominator, view_fresnel;
 };
 
@@ -136,8 +135,6 @@ void HsBsdfBaseEvaluateOpticalComponentsView(HsSurfaceClosure surface, float3 no
     float no_v = raw_no_v;
     float no_l = raw_no_l;
     float no_h = saturate(dot(normal, half_vector));
-    // For unit directions VoH = LoH = |wo + wi| / 2. Computing it
-    // symmetrically preserves reciprocity at grazing angles in float math.
     float vo_h = saturate(0.5 * sqrt(half_vector_length_squared));
     float alpha_squared = prepared.alpha_squared;
     float distribution = HsBsdfDSquared(no_h, alpha_squared);
@@ -148,11 +145,6 @@ void HsBsdfBaseEvaluateOpticalComponentsView(HsSurfaceClosure surface, float3 no
     if (base_fresnel_override >= 0.0)
         fresnel = lerp(fresnel, saturate(base_fresnel_override).xxx,
             saturate(surface.solid_transmission_weight));
-    // A substrate path crosses the dielectric interface on entry and exit.
-    // Use both macro-normal Fresnel transmissions for this conservative
-    // single-scatter diffuse approximation; half-vector Fresnel belongs to
-    // the reflected microfacet path and overcounts diffuse energy at grazing.
-    // Hammon, PBR Diffuse Lighting for GGX+Smith Microsurfaces, GDC 2017.
     const float3 grazing_gain = HsBsdfF90(f0) - f0;
     float3 diffuse_transmission = (1.0 - f0 - grazing_gain * prepared.view_fresnel) *
         (1.0 - f0 - grazing_gain * HsBsdfPow5(1.0 - no_l));
@@ -235,10 +227,6 @@ float HsBsdfBasePdf(HsSurfaceClosure surface, float3 wo, float3 wi)
     float distribution = HsBsdfD(no_h, alpha);
     float alpha_squared = alpha * alpha;
     float smith_denominator = no_v + sqrt(alpha_squared + (1.0 - alpha_squared) * no_v * no_v);
-    // Heitz, "Sampling the GGX Distribution of Visible Normals", JCGT 7(4), 2018,
-    // and PBRT v4's GGX reflection sampler use this solid-angle density:
-    // p(wi|wo) = D(m) G1(wo) / (4 NoV) after the reflection Jacobian.
-    // Invalid VNDF reflections remain null samples in HsBsdfSamplePrepared; never resample.
     float specular_pdf = distribution / (2.0 * smith_denominator);
     float diffuse_pdf = no_l * HsBsdfInvPi;
     float specular_probability = HsBsdfSpecularProbability(surface);

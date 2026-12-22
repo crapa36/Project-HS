@@ -7,7 +7,6 @@ import json
 import math
 from pathlib import Path
 
-# Original capture schema; read-only compatibility for recordings made before RT removal.
 LEGACY_OPTIONS = {
     "preset": ("configuration", (), "Quality preset selects several controls; no separate GPU pass."),
     "display_mode": ("presentation", (), "Window/presentation policy; no isolated graph pass."),
@@ -64,10 +63,8 @@ LEGACY_OPTIONS = {
     "color_grading": ("feature", ("color_grading",), "Color grade plus transient LUT initialization."),
     "adaptive_shading": ("shared_policy", ("adaptive", "surface", "ao", "reflections"), "Classification/rate generation is overhead; savings in affected shared passes need a comparison."),
 }
-# Retain legacy RT mappings only to read original captures made before removal.
 LEGACY_RT_KEYS = frozenset(("ray_tracing_enabled", "rt_trace_distance_m", "neural_ray_reconstruction", "ray_reconstruction_provider"))
 SETTING_IDS = {key: index for index, key in enumerate(LEGACY_OPTIONS, 1)}
-# IDs 53 and 54 were retired; persistence IDs after the gap were not renumbered.
 SETTING_IDS.update(color_grading=55, adaptive_shading=56)
 SETTING_IDS.update(outline=53, outline_width_px=54)
 OPTIONS = {key: value for key, value in LEGACY_OPTIONS.items() if key not in LEGACY_RT_KEYS and key not in ("gi_quality", "lighting_quality")}
@@ -129,7 +126,6 @@ def pass_feature_group(row):
     if name.startswith(("SSR", "HybridReflection", "RRSpecular", "RRReflection", "ReflectionNRD")): return "reflections"
     if name.startswith(("LocalProbe",)): return "shared_probes"
     if name.startswith(("FSR RR", "DLSS RR")) or 3000 <= identity < 4000: return "denoising"
-    # Current SceneGeometry preparation is consumed only by SoftwareHybrid GI.
     if name.startswith("SceneGeometry"): return "gi"
     if name.startswith(("RayScene", "RayGeometry", "OpacityMicromap")): return "ray_scene"
     if name.startswith(("HdrPostSignedCoC", "HdrPostCoCTileMax", "HdrPostForegroundDilation", "HdrPostDepthOfField")): return "depth_of_field"
@@ -203,15 +199,15 @@ def analyze(directory, warmup=10, tick_start=0, tick_end=None):
         manifests[revision][key] = row
     if not manifests or any(not is_supported_manifest(m) for m in manifests.values()):
         raise ValueError("Each configuration revision must contain a complete current or recognized legacy settings set")
-    frames, selected = {}, set()
+    requested_revision_by_frame, selected = {}, set()
     origin = None
     for row in read_csv(directory / "performance.csv"):
         frame, revision = int(row["frame"]), int(row["config_revision"])
-        if frame in frames or revision not in manifests: raise ValueError("Duplicate frame or missing configuration revision")
+        if frame in requested_revision_by_frame or revision not in manifests: raise ValueError("Duplicate frame or missing configuration revision")
         frequency, qpc = float(row["qpc_frequency"]), float(row["frame_qpc"])
         if frequency <= 0 or not math.isfinite(qpc): raise ValueError("Invalid QPC identity")
         if origin is None: origin = qpc / frequency
-        frames[frame] = revision
+        requested_revision_by_frame[frame] = revision
         if qpc / frequency - origin >= warmup and row["session_phase"] == "1" and int(row["tick"]) >= tick_start and (tick_end is None or int(row["tick"]) < tick_end):
             selected.add(frame)
     costs, critical, counts, names, coverage = defaultdict(list), defaultdict(list), defaultdict(int), defaultdict(set), defaultdict(lambda: [0, 0])
@@ -221,10 +217,10 @@ def analyze(directory, warmup=10, tick_start=0, tick_end=None):
         if frame <= last_frame: raise ValueError("GPU frame groups must be unique and increasing")
         last_frame = frame
         rows = list(rows)
-        if frame not in frames: missing += 1; continue
+        if frame not in requested_revision_by_frame: missing += 1; continue
         if frame not in selected: continue
         if any(r["fence_completed"] != "1" for r in rows): rejected += 1; continue
-        revision = frames[frame]  # Never observed_frame: it may already use a different configuration.
+        revision = requested_revision_by_frame[frame]
         totals, scheduled, incomplete, identities = defaultdict(float), set(), set(), set()
         for row in rows:
             identity = int(row["pass_id"])
@@ -239,7 +235,6 @@ def analyze(directory, warmup=10, tick_start=0, tick_end=None):
             if row["measured"] != "1" or not math.isfinite(frequency) or frequency <= 0 or duration < 0 or not math.isfinite(duration): incomplete.add(group)
             else: totals[group] += duration
         counts[revision] += 1
-        # Keep sparse frame records until groups are known, allowing cache-hit frames with no scheduled work to count as zero.
         costs[revision].append((totals, incomplete))
         for group in scheduled:
             coverage[(revision, group)][0] += 1

@@ -1,23 +1,18 @@
 #ifndef HS_SCENE_HLOD_ABI_HLSLI
 #define HS_SCENE_HLOD_ABI_HLSLI
-// Scene HLOD selection pass and its main-pass leaf export share space 25.
 #define HS_HLOD_SPACE 25
 #define HS_HLOD_CBV_REGISTER 0
 #define HS_HLOD_VIEW_COUNT 4
 #define HS_HLOD_JOIN_INNER(a,b) a##b
 #define HS_HLOD_JOIN(a,b) HS_HLOD_JOIN_INNER(a,b)
 
-// Native and shader names share one field order. The last argument is an
-// array extent (or empty).
 #define HS_HLOD_FIELDS(X) \
- X(Uint4,counts,Counts,) /* groups, members, proxies, static-slot capacity */ \
- X(Uint4,limits,Limits,) /* pages, buckets, command capacity, enabled */ \
- X(Uint4,identity,Identity,) /* content generation, rendered-frame lo/hi, history valid */ \
- X(Uint4,options,Options,) /* active view bits, maximum ancestor steps, 0, 0 */ \
+ X(Uint4,counts,Counts,) \
+ X(Uint4,limits,Limits,) \
+ X(Uint4,identity,Identity,) \
+ X(Uint4,options,Options,) \
  X(View,views,Views,[HS_HLOD_VIEW_COUNT])
 
-// Selection-pass descriptor table: SRVs then UAVs, in register order.
-// Slots 0-4 are storage-owned; the remaining SRVs are rebound per frame.
 #define HS_HLOD_SRVS(X) \
  X(Groups,0,StructuredBuffer<HlodGroup>) \
  X(Members,1,StructuredBuffer<HlodMember>) \
@@ -40,7 +35,6 @@
  X(PageDemand,6,RWStructuredBuffer<uint>) \
  X(Status,7,RWByteAddressBuffer)
 
-// Main-pass exports: t0 leaf masks, t1 optional proxy selection.
 #define HS_HLOD_EXPORT_LEAVES_REGISTER 0
 #define HS_HLOD_EXPORT_COUNT 2
 

@@ -17,7 +17,6 @@ Result D3D12Renderer::Impl::PrepareLodStateBuffer(GpuLodStateBuffer &buffer,
         return retired.completion.IsSatisfiedBy(completed);
     });
 
-    // Reserve before any graph can submit the staging or preserved prefix.
     if (requested_capacity && (!buffer.initialized || requested_capacity > buffer.capacity))
         buffer.retired.reserve(buffer.retired.size() + 1);
 
@@ -75,9 +74,6 @@ Result D3D12Renderer::Impl::PrepareLodStateBuffer(GpuLodStateBuffer &buffer,
     std::memset(mapped, 0, static_cast<std::size_t>(bytes));
     next_upload.resource->Unmap(0, nullptr);
 
-    // Preparation before graph execution can leave an unsubmitted replacement
-    // in the fields below. It is safe to drop; the committed source remains
-    // the only prefix source we ever preserve.
     AllocationResource preserved_prefix;
     const auto preserved_capacity = buffer.capacity;
     if (!buffer.prefix_source.resource && buffer.initialized && buffer.states.resource)
@@ -118,4 +114,4 @@ void D3D12Renderer::Impl::CommitLodStateBuffer(GpuLodStateBuffer &buffer)
     buffer.initialized = true;
 }
 
-} // namespace hs
+}

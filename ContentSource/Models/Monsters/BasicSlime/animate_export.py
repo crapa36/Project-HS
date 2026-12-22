@@ -21,7 +21,6 @@ def export(path,animated=False):
         bake_anim_force_startend_keying=True,bake_anim_step=1.0,bake_anim_simplify_factor=0.0,
         path_mode='AUTO',mesh_smooth_type='FACE')
 export(BASE/'BasicSlime.fbx')
-# frame, horizontal width, depth, height, hop, forward body stretch
 clips={
  'Idle':[(1,1,1,1,0,0),(31,1.025,1.025,.95,0,0),(61,1,1,1,0,0),(91,.985,.985,1.03,0,0),(121,1,1,1,0,0)],
  'Run':[(1,1.14,1.12,.75,0,0),(10,.9,.93,1.22,.035,0),(23,.96,.98,1.10,.09,0),(37,1,1,1,.025,0),(46,1.14,1.12,.75,0,0)],
@@ -47,7 +46,6 @@ for name,keys in clips.items():
     scene.frame_start=1; scene.frame_end=keys[-1][0]; scene.frame_set(1)
     export(ANIMS/(name+'.fbx'),True)
 rig.animation_data.action=authored_actions['Idle']; scene.frame_start=1; scene.frame_end=121; scene.frame_set(1)
-# A separate camera/lights leave existing scene content intact.
 world=bpy.data.worlds.new('Slime_Studio'); world.use_nodes=True
 world.node_tree.nodes['Background'].inputs[0].default_value=(.045,.075,.105,1)
 world.node_tree.nodes['Background'].inputs[1].default_value=.4; scene.world=world

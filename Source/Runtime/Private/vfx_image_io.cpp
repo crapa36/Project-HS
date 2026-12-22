@@ -160,7 +160,7 @@ void PrepareVfxOutputProfiles(VfxProgramView program, std::vector<std::uint32_t>
     }
 }
 
-} // namespace
+}
 
 static void PrepareVfxMoteRecipes(VfxImageData &image)
 {
@@ -469,7 +469,6 @@ static void PrepareVfxMoteRecipes(VfxImageData &image)
             schedule.output_index = static_cast<std::uint32_t>(i);
             schedule.lifetime = static_cast<float>(spacing);
             schedule.birth_ticks.reserve(source.count);
-            // Spark effects last at most 60 seconds, so relative ticks fit in 16 bits.
             for (std::uint32_t ordinal = 0; ordinal < source.count; ++ordinal)
                 schedule.birth_ticks.push_back(static_cast<std::uint16_t>(
                     std::ceil((start + spacing * ordinal) * 60.0 - 0.000001)));
@@ -2171,7 +2170,6 @@ void PrepareVfxGroundRecipes(VfxProgramView p, std::vector<VfxRange> &ranges,
                 case VfxGroundRecipeKind::BrokenHex:
                 case VfxGroundRecipeKind::AxialFracture: group.source_outputs |= GroundContactShape; break;
                 default:
-                    // Wave context emits its arena circle through the dedicated wave path.
                     if (recipe.direct_output && effect.payload_kind != hs::vfx_payload::PresentationContext)
                         group.source_outputs |= GroundDirectShape;
                     break;
@@ -3073,7 +3071,7 @@ void PrepareVfxMeshRecipes(VfxProgramView p,
         effect_row.outputs.count=static_cast<std::uint32_t>(outputs.size())-effect_row.outputs.first;
     }
 }
-} // namespace
+}
 
 Result DecodeVfxImage(std::span<const std::byte> legacy, std::span<const std::byte> program_bytes,
                       VfxImageData &output)

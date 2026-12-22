@@ -41,8 +41,6 @@ struct TextureStreamingCapabilities
 {
     bool tiled_resources{}, packed_mip_arrays{}, unified_memory{};
 };
-// Select whole authenticated subresources under a host-payload limit. A single
-// subresource is never split because its digest authenticates the full range.
 [[nodiscard]] inline std::size_t TextureReadChunkEnd(
     std::span<const std::uint32_t> subresources,
     std::span<const render_data::TextureSubresourceLayout> layouts,
@@ -97,9 +95,6 @@ struct TextureStreamingCapabilities
     }
     return end;
 }
-// Find the first mip whose complete remaining authenticated payload fits beside
-// prepared metadata. Registration validates the immutable descriptor; keep the
-// checks here so malformed ranges cannot be mistaken for optional quality.
 [[nodiscard]] inline bool TextureReadMinimumHostMip(
     const render_data::TextureDescription &description,
     std::span<const render_data::TextureSubresourceLayout> layouts,
@@ -121,8 +116,6 @@ struct TextureStreamingCapabilities
         }
     return true;
 }
-// Clamp requested software detail using the intrinsic host ceiling. Other
-// owners' temporary holds are accounted separately when admitting each chunk.
 [[nodiscard]] inline std::uint32_t TextureReadTargetMip(
     const render_data::TextureDescription &description,
     std::span<const render_data::TextureSubresourceLayout> layouts,
@@ -142,8 +135,6 @@ struct TextureStreamingCapabilities
 {
     if (minimum_host_mip > tail) return fallback;
     const auto target = std::max(requested, minimum_host_mip);
-    // A host ceiling limits transfers. It does not justify evicting detail
-    // already published at a finer mip than the cap permits us to reload.
     return has_published_backing && minimum_host_mip > requested
         ? std::min(target, resident_mip) : target;
 }
@@ -176,7 +167,6 @@ struct TextureStreamRegistration
     RendererAssetSource source;
     std::shared_ptr<const void> generation_lease;
     render_data::TextureDescription description;
-    // Renderer-owned immutable subresource storage outlives this registration.
     render_data::TextureDescriptor descriptor{};
     Microsoft::WRL::ComPtr<ID3D12Resource> fallback;
     std::uint32_t fallback_first_mip{};
@@ -224,11 +214,10 @@ struct TextureStreamingLayout
     std::vector<Entry> entries;
 };
 inline constexpr std::uint32_t kTextureFeedbackPixelPhaseCount = 16;
-// uint4 GPU ABI, indexed by the actual material texture binding slot.
 struct TextureMipMetadata
 {
     std::uint32_t first_mip{}, resident_min_mip{}, mip_count{};
-    std::uint32_t feedback_phase_anisotropy{}; // Bits 0-7: pixel phase + 1, or 0 when off. Bits 8-15: max anisotropy.
+    std::uint32_t feedback_phase_anisotropy{};
 };
 static_assert(sizeof(TextureMipMetadata) == 16);
 
@@ -243,21 +232,16 @@ class RendererTextureStreaming
         GraphicsQuality, std::uint32_t finest_mip, std::uint32_t budget_mib, TextureStreamingCapabilities,
         std::uint32_t frame_count);
     [[nodiscard]] Result Register(TextureStreamRegistration, ResidencyManager &, TextureStreamId &);
-    // A budget refusal is a successful, non-admitted transaction with zero IDs.
-    // Input registrations may be moved from even on failed admission; owner IDs publish as a batch.
     [[nodiscard]] Result RegisterBatch(std::span<TextureStreamRegistration>, ResidencyManager &,
                                        std::span<TextureStreamId>, bool &admitted,
                                        std::uint64_t *required_budget_bytes = nullptr);
     [[nodiscard]] Result ValidateConfiguration(GraphicsQuality, std::uint32_t budget_mib) const;
     [[nodiscard]] Result Configure(GraphicsQuality, std::uint32_t finest_mip, std::uint32_t budget_mib);
-    // The caller supplies the actual scene's conservative set when that set
-    // changes. These are optional quality targets, not pinned allocations.
     [[nodiscard]] Result SetPreferredWorkingSet(std::span<const TextureStreamId> ids);
     void Demand(TextureStreamId, std::uint32_t logical_first_mip, std::uint32_t priority,
                 std::uint64_t frame_number) noexcept;
     [[nodiscard]] Result Pump(std::uint64_t frame_number, const CompletionSet &completed,
         RendererAssetIo &, StreamingManager &, ResidencyManager &);
-    // Upload declarations own only the actual Copy/mapping inputs and targets.
     [[nodiscard]] bool HasPendingUploads() const noexcept;
     [[nodiscard]] Result AddUploadPass(RenderGraphBuilder &, ID3D12CommandQueue *, std::uint32_t pass_id);
     [[nodiscard]] Result ImportViews(RenderGraphBuilder &,
@@ -279,4 +263,4 @@ class RendererTextureStreaming
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

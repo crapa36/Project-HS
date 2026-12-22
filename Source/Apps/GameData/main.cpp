@@ -200,7 +200,7 @@ void Produce(std::string_view mode, const fs::path &source_root,
     ap::RemoveStage(stage);
     std::cout << spec.action_id << " published\n";
 }
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

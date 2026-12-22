@@ -40,7 +40,6 @@ def textures(variant, stem, folder):
     bu = (u - .015) / .72
     theta = (bu - .5) * 2 * math.pi
     base = np.array(COLORS[variant])
-    # Broad authored color depth: saturated foot, warm luminous center, cool crown.
     front = np.exp(-((bu-.5)/.26)**2)
     lift = .12*np.sin(v*math.pi) + .045*np.cos(theta-.6)*np.sin(v*math.pi)
     rgb = base[None,None,:] * (.62 + .37*v[...,None])
@@ -60,7 +59,6 @@ def textures(variant, stem, folder):
         roughness=roughness*(1-mask)+rough*mask
     if variant != 'Projectile':
         for x in (.434,.566):
-            # Soft colored eye rim, a deep navy oval, and asymmetric catchlights.
             rim=ellipse(x,.57,.0365,.081, .15)
             paint(rim,base*.72,1,.31)
             paint(ellipse(x,.573,.032,.073),(.012,.029,.052),1,.18)
@@ -73,12 +71,10 @@ def textures(variant, stem, folder):
             mouth=ellipse(.5,.437,.023,.025)
             mouth*=1-ellipse(.5,.455,.029,.021)
             paint(mouth,(.02,.055,.07),1,.25)
-        # The restrained soft reflection complements runtime coat lighting.
         reflection=ellipse(.367,.773,.028,.034,.60)*.55
         paint(reflection,(.70,.94,.90),.76,.20)
         paint(ellipse(.402,.809,.008,.015,.12),(.82,.98,.94),
               .80,.18)
-    # Reserved atlas strips for sculpted side droplets, stem, petals, flower center.
     for lo,hi,color,alpha,rough in [(.75,.8125,base, .72,.22),
                                    (.8125,.875,(.17,.39,.065),1,.42),
                                    (.875,.9375,(1,.85,.58),1,.34),
@@ -117,7 +113,6 @@ def make_material(variant, stem, images):
     nm=nodes.new('ShaderNodeNormalMap'); nm.inputs['Strength'].default_value=.65
     links.new(nt.outputs['Color'],nm.inputs['Color']); links.new(nm.outputs['Normal'],p.inputs['Normal'])
     links.new(nt.outputs['Alpha'],p.inputs['Roughness'])
-    # Alpha is runtime coverage; export must retain it while Blender shows the same mass.
     links.new(tex.outputs['Alpha'],p.inputs['Alpha'])
     if variant!='Melee':
         p.inputs['Transmission Weight'].default_value=.18
@@ -208,7 +203,6 @@ def make_mesh(variant, collection, mat):
             ellipsoid((sign*.485,.015,.375),(.065,.078,.145),'ornament_left' if sign<0 else 'ornament_right',.75,sign*.65,True)
     if variant=='Suicide':
         ellipsoid((0,.020,.695),(.020,.020,.10),'flower_stem',.8125,rotation=-.10,segments=16,rings=10)
-        # Five softly cupped petals in a tilted flower disk, closed and overlapping.
         for i in range(5):
             t=2*math.pi*i/5
             ellipsoid((.065*math.sin(t),.018+.045*math.cos(t),.795+.012*math.cos(t)),(.043,.068,.025),'flower_head',.875,rotation=.2*math.sin(t),segments=20,rings=10)
@@ -245,7 +239,6 @@ def build():
         mat=make_material(variant,stem,textures(variant,stem,folder/(stem+'.fbm')))
         obj,bindings=make_mesh(variant,collection,mat); rig=make_rig(variant,collection,obj,bindings)
         scene['mesh']=obj.name; scene['rig']=rig.name; scenes.append(scene.name)
-    # Authored closed sphere, prewarped for the fixed projectile presentation scale.
     scene,collection=new_scene('Projectile'); stem='SlimeGelProjectile'
     mat=make_material('Projectile',stem,textures('Projectile',stem,BASE/'Projectile'/(stem+'.fbm')))
     bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=.5)
@@ -286,7 +279,7 @@ def author_actions(scene,rig,variant):
     def action(name,keys):
         a=bpy.data.actions.new('Slime'+variant+'_'+name); a.use_fake_user=True
         rig.animation_data_create(); rig.animation_data.action=a
-        pose(rig,0) # Neutral FBX default transform, outside the exported frame range.
+        pose(rig,0)
         for frame,kwargs in keys:pose(rig,frame,**kwargs)
         actions[name]=(a,keys[-1][0])
     action('Idle',[(1,{}),(31,dict(width=1.018,depth=1.018,height=.965,flower=.08)),(61,{}),(91,dict(width=.985,depth=.985,height=1.03,flower=-.05)),(121,{})])

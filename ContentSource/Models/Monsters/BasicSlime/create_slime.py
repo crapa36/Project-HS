@@ -9,14 +9,12 @@ BASE = Path(__file__).resolve().parent
 ANIMS = BASE.parents[2] / 'Animations' / 'Monsters' / 'BasicSlime'
 ANIMS.mkdir(parents=True, exist_ok=True)
 (BASE/'BasicSlime.fbm').mkdir(exist_ok=True)
-# Preserve the user's scene, including unsaved objects, in the blend file.
 scene = bpy.data.scenes.new('BasicSlime_Authoring')
 bpy.context.window.scene = scene
 scene.unit_settings.system = 'METRIC'
 scene.unit_settings.scale_length = 1.0
 scene.render.fps = 60
 
-# Continuous spherical UVs; broad painted lighting remains readable without transparency.
 N = 1024
 u, v = np.meshgrid((np.arange(N)+.5)/N, (np.arange(N)+.5)/N)
 theta = (u-.5)*2*math.pi
@@ -27,7 +25,6 @@ def paint(mask, color):
     rgb = rgb*(1-mask[...,None]) + np.array(color)*mask[...,None]
 def ellipse(x,y,rx,ry):
     return np.clip((1-((u-x)/rx)**2-((v-y)/ry)**2)*70,0,1)
-# Two oversized fixed eyes, visible from above, and one small smile.
 for x in (.435,.565):
     paint(ellipse(x,.55,.032,.079),(.012,.037,.073))
     paint(ellipse(x-.008,.575,.010,.021),(.93,1,1))
@@ -64,7 +61,6 @@ nm=nodes.new('ShaderNodeNormalMap')
 mat.node_tree.links.new(nt.outputs['Color'],nm.inputs['Color'])
 mat.node_tree.links.new(nm.outputs['Normal'],p.inputs['Normal'])
 
-# Closed lathed jelly body: broad stable bottom and gently domed upper body.
 verts=[]; faces=[]; uvfaces=[]
 RINGS=32; SEG=64
 verts.append((0,0,0))

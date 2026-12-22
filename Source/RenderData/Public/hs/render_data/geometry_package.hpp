@@ -13,7 +13,6 @@ namespace hs::render_data
 {
 inline constexpr std::uint32_t kGeometryAbi = 2;
 inline constexpr std::uint32_t kLegacyGeometryAbi = 1;
-// Fixed geometry page pool shared by CPU and shaders; streamed pages compete for its slots by priority.
 inline constexpr std::uint32_t kGeometryPageCapacity = 1024;
 inline constexpr std::uint32_t kGeometryBuffersPerPage = 4;
 inline constexpr std::uint32_t kGeometryDescriptorCount = 1 + kGeometryPageCapacity * kGeometryBuffersPerPage;
@@ -110,4 +109,4 @@ struct PreparedGeometryPage
     std::span<const std::byte> bytes, AssetId page_asset_id, std::uint32_t flags);
 [[nodiscard]] GeometryData DecodeGeometryPagePayload(
     const PackageView &validated_package, std::uint32_t flags);
-} // namespace hs::render_data
+}

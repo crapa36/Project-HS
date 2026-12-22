@@ -37,8 +37,6 @@ using detail::PutFloat;
 
 using detail::GetFloat;
 
-// Keep exact FBX labels, including namespaces and non-ASCII labels, while
-// rejecting malformed UTF-8, embedded NULs and control characters.
 void ValidateName(std::string_view name, std::size_t maximum)
 {
     Require(!name.empty() && name.size() <= maximum, "name length");
@@ -158,7 +156,7 @@ const ChunkView &Find(const PackageView &package, ChunkType type)
     Require(found != package.chunks.end() && found->required, "missing required chunk");
     return *found;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildCharacterAnimationExtension(
     AssetId asset_id, std::span<const std::string> dependencies,
@@ -183,8 +181,6 @@ std::vector<std::byte> BuildCharacterAnimationExtension(
         Put(record, offset + 4, name.size());
         for (const auto byte : name) names.push_back(std::byte(static_cast<unsigned char>(byte)));
     };
-    // names may reallocate while appending, so write its bone directory after
-    // the append rather than retaining a span into the vector across growth.
     for (std::size_t i = 0; i < bones; ++i)
     {
         const auto offset = names.size();
@@ -333,7 +329,7 @@ void ValidateBinding(const CharacterAnimationExtensionData &animation,
             animation.inverse_bind_matrices == character.inverse_bind_matrices,
             "ordered skeleton binding mismatch");
 }
-} // namespace
+}
 
 void ValidateCharacterAnimationBinding(
     const CharacterAnimationExtensionData &animation,
@@ -348,4 +344,4 @@ void ValidateCharacterAnimationBinding(
 {
     ValidateBinding(animation, character, expected_character_asset_id);
 }
-} // namespace hs::render_data
+}

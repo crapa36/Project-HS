@@ -24,7 +24,6 @@ namespace hs
 namespace
 {
 
-// Whole-string numeric parse; destination is unchanged on failure.
 template <class T>
 bool ParseExact(std::string_view text, T &destination)
 {
@@ -63,7 +62,6 @@ std::optional<Float3> ParseTriplet(std::string_view text)
     return value;
 }
 
-// <yaw>,<pitch>,<distance>[@<x>,<y>,<z>]
 std::optional<PreviewCamera> ParsePreviewCamera(std::string_view text)
 {
     const auto split = text.find('@');
@@ -79,8 +77,6 @@ std::optional<PreviewCamera> ParsePreviewCamera(std::string_view text)
     return PreviewCamera{.yaw = orbit->x, .pitch = orbit->y, .distance = orbit->z, .target = target};
 }
 
-// {"ticks": <hold>, "views": [{"name": <file stem>, "camera": <preview camera>, "ticks": <hold>}]}
-// Each view holds its camera for its own or the plan's tick count, then captures.
 std::expected<std::vector<CaptureView>, std::string> LoadCapturePlan(const std::filesystem::path &path)
 {
     using Json = nlohmann::json;
@@ -119,7 +115,6 @@ std::expected<std::vector<CaptureView>, std::string> LoadCapturePlan(const std::
     return views;
 }
 
-// Offscreen scripted capture: hidden window, unpaced frames.
 void EnableOffscreenSmoke(ApplicationConfig &config)
 {
     config.smoke = true;
@@ -129,7 +124,7 @@ void EnableOffscreenSmoke(ApplicationConfig &config)
 }
 #endif
 
-} // namespace
+}
 
 ApplicationConfig ParseProjectHsArguments(
     std::span<const std::string_view> args)
@@ -137,7 +132,6 @@ ApplicationConfig ParseProjectHsArguments(
     ApplicationConfig config;
     for (const std::string_view argument : args)
     {
-        // Every recognized option ends in `continue`; reaching the end means unknown.
         const auto invalid = [&] { WarnIgnored(argument, "invalid"); };
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (argument == "--test-room") { config.test_room = true; continue; }
@@ -191,7 +185,6 @@ ApplicationConfig ParseProjectHsArguments(
         if (argument == "--character-preview") { config.character_preview = true; continue; }
         if (const auto value = OptionValue(argument, "--monster-preview="))
         {
-            // <asset>,<clip>,<normalized time>; assets are the normal enemies then the bosses.
             const auto first = value->find(',');
             const auto second = first == std::string_view::npos ? first : value->find(',', first + 1);
             std::uint32_t asset{}, clip{};
@@ -354,7 +347,6 @@ ApplicationConfig ParseProjectHsArguments(
             else invalid();
             continue;
         }
-        // The next three options snap to the two supported tiers.
         if (const auto value = OptionValue(argument, "--render-scale="))
         {
             std::uint32_t percent{};
@@ -434,4 +426,4 @@ ApplicationConfig ParseProjectHsArguments(
     return config;
 }
 
-} // namespace hs
+}

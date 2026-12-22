@@ -4,7 +4,6 @@
 
 namespace hs::runtime_detail
 {
-// Check both buffered writes and close, and still release the file after flush failure.
 inline bool FinishRecordingFile(std::ofstream &file) noexcept
 {
     bool complete = true;
@@ -14,4 +13,4 @@ inline bool FinishRecordingFile(std::ofstream &file) noexcept
     catch (...) { complete = false; }
     return complete;
 }
-} // namespace hs::runtime_detail
+}

@@ -35,7 +35,6 @@ bool SimulationRulesHaveSafeProgression(const SimulationRules &rules) noexcept
         u.charged_shot.boss_or_fifth_pierce_split.projectile_count <= u.charged_shot.boss_or_fifth_pierce_split.angles_degrees.size() &&
         u.retreat_shot.replace_with_three_arrows.projectile_count <= u.retreat_shot.replace_with_three_arrows.angles_degrees.size();
 }
-// Spawn placement includes cooker-derived max-zoom view bounds.
 namespace
 {
 
@@ -489,7 +488,7 @@ void HashRelics(CanonicalHash &hash, const RelicDefinitions &r) noexcept
     hash.Add(r.low_health_survival.cooldown_ticks);
 }
 
-} // namespace
+}
 
 SkillTagMask SkillTags(SkillKind skill) noexcept
 {
@@ -918,7 +917,7 @@ static_assert(offsetof(SimulationRules, player_health) == 3280);
 static_assert(offsetof(SimulationRules, relics) + sizeof(RelicDefinitions) ==
               sizeof(SimulationRules));
 
-} // namespace
+}
 
 std::vector<std::byte> CanonicalSimulationRulesBytes(const SimulationRules &rules)
 {
@@ -1126,4 +1125,4 @@ std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept
     return hash.Value();
 }
 
-} // namespace hs
+}

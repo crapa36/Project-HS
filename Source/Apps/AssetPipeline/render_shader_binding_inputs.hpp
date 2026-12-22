@@ -12,4 +12,4 @@ inline void AddRenderBindingInputs(std::vector<asset_pipeline::Input> &inputs, c
         source_root / "Source/RenderData/Public/hs/render_data/material_schema.hpp",
         asset_pipeline::Sha256Bytes(std::as_bytes(std::span(contract.data(), contract.size())))});
 }
-} // namespace hs::shader_content
+}

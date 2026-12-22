@@ -67,9 +67,6 @@ inline void BindStatusVisual(DomainSignal &signal, ConstEnemyRow enemy,
                              SkillKind skill, std::uint8_t source_upgrade,
                              std::size_t episode_index) noexcept
 {
-    // A status application is owned by the enemy's actual status episode. It
-    // can be applied by a transferred burn or an area before damage flush, so
-    // do not borrow the enemy's last damage cast as its activation identity.
     signal.source_entity_id = enemy.id.value;
     signal.status_episode_generation = enemy.cold.status_visual_episodes[episode_index].generation;
     if (skill >= SkillKind::Count || source_upgrade >= kUpgradeCount) return;
@@ -87,4 +84,4 @@ inline void BindUpgradeLink(DomainSignal &signal, SkillKind skill,
     signal.upgrade_cast_id = cast_id;
 }
 
-} // namespace hs::gameplay_detail
+}

@@ -24,7 +24,7 @@ void WriteTextureSrv(ID3D12Device *device, ID3D12Resource *resource, DXGI_FORMAT
 void WriteTextureArraySrv(ID3D12Device *device, ID3D12Resource *resource, DXGI_FORMAT format, std::uint32_t slices, D3D12_CPU_DESCRIPTOR_HANDLE handle);
 void WriteTextureUav(ID3D12Device *device, ID3D12Resource *resource, DXGI_FORMAT format, D3D12_CPU_DESCRIPTOR_HANDLE handle);
 void WriteTextureArrayUav(ID3D12Device *device, ID3D12Resource *resource, DXGI_FORMAT format, std::uint32_t slices, D3D12_CPU_DESCRIPTOR_HANDLE handle);
-} // namespace translucency_detail
+}
 
 enum TranslucencyPipeline : std::uint32_t
 {
@@ -110,4 +110,4 @@ struct TranslucencySystem::Impl
         bool composition_registered{};
     } pending;
 };
-} // namespace hs
+}

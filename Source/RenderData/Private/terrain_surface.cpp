@@ -13,7 +13,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMagic = 0x31465354; // TSF1
+constexpr std::uint32_t kMagic = 0x31465354;
 constexpr std::size_t kHeader = 68, kStride = 32;
 void Require(bool valid, std::string_view reason)
 {
@@ -54,7 +54,6 @@ std::vector<TerrainSurfaceTile> BuildTerrainSurfaceTiles(std::span<const Terrain
         ValidateSection(s);
         const auto nx = std::ceil(std::abs(static_cast<double>(s.span_x)) / 24.0);
         const auto ny = std::ceil(std::abs(static_cast<double>(s.span_z)) / 24.0);
-        // Each nonzero source span contributes at least one tile on each axis.
         Require(nx * ny <= kTerrainSurfaceMaxTiles - tiles.size(), "too many terrain tiles");
         const auto count_x = static_cast<std::uint32_t>(nx), count_y = static_cast<std::uint32_t>(ny);
         const auto span_x = static_cast<double>(s.span_x) / count_x;
@@ -164,4 +163,4 @@ TerrainSurfacePackageView ReadTerrainSurfacePackage(std::span<const std::byte> p
     }
     return result;
 }
-} // namespace hs::render_data
+}

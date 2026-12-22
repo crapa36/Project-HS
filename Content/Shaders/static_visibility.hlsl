@@ -33,23 +33,21 @@ RWByteAddressBuffer ChunkCounts : register(u3, space3);
 
 void ClearEmptyGeometryArguments(VisibilityRange range, uint bucket, uint view)
 {
-    const uint offset = (view * range.ArgumentStride + bucket) * 24u;
+    const uint offset = (view * range.ArgumentStride + bucket) * HS_GEOMETRY_ARGUMENT_STRIDE;
     Draws.Store4(offset, (range.Flags & HsVisibilityMeshEligible) != 0u ? uint4(0u, 0u, 1u, 1u) : uint4(0u, 0u, 0u, 0u));
     Draws.Store2(offset + 16u, uint2(0u, 0u));
     if ((range.Flags & HsVisibilityStaticSource) != 0u && view == 0u)
     {
-        RejectedArgs.Store4(bucket * 24u, uint4(0u, 0u, 0u, 0u));
-        RejectedArgs.Store2(bucket * 24u + 16u, uint2(0u, 0u));
+        RejectedArgs.Store4(bucket * HS_GEOMETRY_ARGUMENT_STRIDE, uint4(0u, 0u, 0u, 0u));
+        RejectedArgs.Store2(bucket * HS_GEOMETRY_ARGUMENT_STRIDE + 16u, uint2(0u, 0u));
     }
 }
 
-// Every bucket/view owns a 24-byte slot. Indexed commands are constant+20B;
-// mesh commands are constant+12B and leave the final eight bytes unused.
 void StoreGeometryArguments(VisibilityRange range, uint bucket, uint view, uint count)
 {
     const uint record_id = range.DrawRecordBase + view;
     const uint record_offset = record_id * 64u;
-    const uint argument_offset = (view * range.ArgumentStride + bucket) * 24u;
+    const uint argument_offset = (view * range.ArgumentStride + bucket) * HS_GEOMETRY_ARGUMENT_STRIDE;
     const uint pass_value = (record_id << 2u) | view;
     GeometryDrawRecords.Store(record_offset + 24u, count);
     if ((range.Flags & HsVisibilityMeshEligible) != 0u)
@@ -170,10 +168,7 @@ uint SelectLodBucket(LodPage pages[3], uint canonical[3], float errors[3],
     return selected;
 }
 
-// Grass LOD k vertices carry their LOD k+1 shape (environment_mesh_cooker).
-// Progress reaches 1 before the coarser LOD is chosen, through the hysteresis
-// band, so the swap shows the same surface. LodThreshold stores 1 - progress.
-static const float kLodMorphStart = 2.0;
+static const float kLodMorphStartErrorRatio = 2.0;
 
 float LodMorphThreshold(InstanceData instance, LodPage pages[3], uint canonical[3],
                         float errors[3], uint current, float tolerance)
@@ -183,12 +178,10 @@ float LodMorphThreshold(InstanceData instance, LodPage pages[3], uint canonical[
         if (canonical[bucket] == bucket &&
             pages[bucket].PhysicalLod == pages[current].PhysicalLod + 1u)
             return saturate((errors[bucket] - tolerance * (1.0 + LodOptions.y)) /
-                (tolerance * (kLodMorphStart - 1.0 - LodOptions.y)));
+                (tolerance * (kLodMorphStartErrorRatio - 1.0 - LodOptions.y)));
     return 1.0;
 }
 
-// Each persistent scene slot owns one state per view. Only the first bucket in
-// its family evaluates the unique input span and writes these states.
 uint ResolveFamilyLod(VisibilityRange range, uint view, LodPage pages[3],
                       uint canonical[3], uint finest, uint epoch,
                       InstanceData instance, float3 center, float radius,
@@ -298,7 +291,6 @@ struct PreparedFrustum
 
 PreparedFrustum PrepareFrustum(float4x4 view_projection, uint view)
 {
-    // Row-vector clip coordinates: planes are c3 +/- c0, c3 +/- c1, c2, c3 - c2.
     const float4 c0 = float4(view_projection._11, view_projection._21,
                              view_projection._31, view_projection._41);
     const float4 c1 = float4(view_projection._12, view_projection._22,
@@ -334,7 +326,6 @@ void ResolveVisibilitySphere(InstanceData instance, StaticDrawRef draw,
 {
     center = instance.Position.xyz;
     radius = instance.Position.w;
-    // Qualified cooked bounds already enclose every interpolated skin position.
     if ((draw.MeshFlags & HS_DRAW_CACHED_SKIN) != 0u && (draw.MeshFlags & HS_DRAW_COOKED_SKIN_BOUNDS) == 0u)
     {
         const uint skin_slot = HsLoadGpuSceneSkin(draw.InstanceIndex).x;
@@ -368,14 +359,34 @@ struct PreparedHzb
     float far_z;
 };
 
+// C++ EncodeGrassDeformationRadius sets the sign bit to switch occlusion off.
+bool OcclusionEnabledByRadiusSign()
+{
+    return isfinite(GrassDeformationRadius) && (asuint(GrassDeformationRadius) & 0x80000000u) == 0u;
+}
+
+struct HzbLayout
+{
+    uint2 extent;
+    uint level_count;
+    uint element_count;
+};
+
+// The record after the last visibility range describes the HZB instead of a range.
+HzbLayout LoadHzbLayoutFromTrailingRange()
+{
+    const VisibilityRange trailing = Ranges[Ranges[0].ArgumentStride];
+    HzbLayout layout;
+    layout.extent = uint2(trailing.Begin, trailing.Count);
+    layout.level_count = trailing.IndexCount;
+    layout.element_count = trailing.ArgumentStride;
+    return layout;
+}
+
 PreparedHzb PrepareHzb(float4x4 view_projection, bool active)
 {
     PreparedHzb hzb = (PreparedHzb)0;
-    // A negative deformation radius is the explicit conservative-disable mode
-    // used when previous HZB history is invalid or for paths that do not yet
-    // participate in occlusion history.
-    hzb.enabled = active && isfinite(GrassDeformationRadius) &&
-        GrassDeformationRadius >= 0.0 && all(isfinite(TemporalOptions.zw));
+    hzb.enabled = active && OcclusionEnabledByRadiusSign() && all(isfinite(TemporalOptions.zw));
     if (!hzb.enabled) return hzb;
 
     const float3 clip_x_axis = float3(view_projection._11,
@@ -388,12 +399,10 @@ PreparedHzb PrepareHzb(float4x4 view_projection, bool active)
     hzb.len_w = length(clip_w_axis);
     hzb.min_w_limit = max(TemporalOptions.w, 0.0001);
 
-    // The trailing range-sized record carries producer layout metadata without
-    // increasing the already-full 64-DWORD root signature or changing record stride.
-    const VisibilityRange layout = Ranges[Ranges[0].ArgumentStride];
-    hzb.extent = uint2(layout.Begin, layout.Count);
-    hzb.level_count = layout.IndexCount;
-    hzb.element_count = layout.ArgumentStride;
+    const HzbLayout layout = LoadHzbLayoutFromTrailingRange();
+    hzb.extent = layout.extent;
+    hzb.level_count = layout.level_count;
+    hzb.element_count = layout.element_count;
 
     const float near_z = max(TemporalOptions.z, TemporalOptions.w + 0.0001);
     hzb.far_z = max(TemporalOptions.w, 0.0001);
@@ -412,9 +421,6 @@ bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_proj
         minimum_w <= hzb.min_w_limit) return false;
     const float2 uv = float2(clip.x / clip.w * 0.5 + 0.5,
                              0.5 - clip.y / clip.w * 0.5);
-    // Bound (X+dX)/(W+dW)-X/W over the entire world-space sphere.
-    // Projection diagonals alone omit camera rotation and the denominator's
-    // variation, underestimating the HZB rectangle near/off the view axis.
     const float2 uv_radius = 0.5 * radius *
         (hzb.len_xy + abs(clip.xy / clip.w) * hzb.len_w) / minimum_w;
     float2 uv_min = uv - uv_radius;
@@ -445,14 +451,8 @@ bool SphereOccludedByPreparedHzb(float3 center, float radius, float4x4 view_proj
         if (!isfinite(depth) || depth <= 0.0 || depth > 1.0) return false;
         region_farthest = min(region_farthest, depth);
     }
-    // Reversed-Z clear is zero. A region touching background cannot be a
-    // conservative full occluder.
     if (region_farthest <= 0.0) return false;
 
-    // The renderer currently stores the reverse perspective near/far pair in
-    // TemporalOptions.zw. For a perspective projection clip.w is view Z, so the
-    // sphere's nearest possible point is viewZ-radius. Projecting that value
-    // gives a conservative maximum reversed-Z depth for the entire sphere.
     const float nearest_view_z = max(minimum_w, hzb.far_z);
     const float conservative_nearest =
         saturate(hzb.projection_a + hzb.projection_b / nearest_view_z);
@@ -641,9 +641,9 @@ void StaticVisibilityWriteCS(uint3 group_id : SV_GroupID, uint thread_id : SV_Gr
         if (view == 0u &&
             (GeometryDrawRecords.Load(member_range.DrawRecordBase * 64u + 28u) & 4u) != 0u)
         {
-            RejectedArgs.Store4((bucket + member) * 24u,
+            RejectedArgs.Store4((bucket + member) * HS_GEOMETRY_ARGUMENT_STRIDE,
                 uint4(0u, member_range.IndexCount, chunk_total[3u + member], 0u));
-            RejectedArgs.Store2((bucket + member) * 24u + 16u, uint2(0u, 0u));
+            RejectedArgs.Store2((bucket + member) * HS_GEOMETRY_ARGUMENT_STRIDE + 16u, uint2(0u, 0u));
         }
     }
 }
@@ -656,13 +656,13 @@ void VisibilityRetestCS(uint3 group_id : SV_GroupID, uint thread_id : SV_GroupIn
     {
         if (thread_id == 0u)
         {
-            const uint offset = group_id.x * 24u;
+            const uint offset = group_id.x * HS_GEOMETRY_ARGUMENT_STRIDE;
             Draws.Store4(offset, (range.Flags & HsVisibilityMeshEligible) != 0u ? uint4(0u, 0u, 1u, 1u) : uint4(0u, 0u, 0u, 0u));
             Draws.Store2(offset + 16u, uint2(0u, 0u));
         }
         return;
     }
-    const uint candidate_count = RejectedArgs.Load(group_id.x * 24u + 8u);
+    const uint candidate_count = RejectedArgs.Load(group_id.x * HS_GEOMETRY_ARGUMENT_STRIDE + 8u);
     const uint output_begin = GeometryDrawRecords.Load(range.DrawRecordBase * 64u + 20u);
     const PreparedHzb hzb = PrepareHzb(ViewProjection, true);
     uint running_visible = 0u;

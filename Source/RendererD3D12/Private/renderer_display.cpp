@@ -38,7 +38,7 @@ void UseSdr(DisplayState &state, DisplayUnavailableReason reason,
     state.availability = availability;
     state.reason = reason;
 }
-} // namespace
+}
 
 Result QueryDisplayState(IDXGIAdapter *adapter, HWND window,
                          const RendererConfig &config, DisplayState &state)
@@ -150,8 +150,6 @@ Result QueryDisplayState(IDXGIAdapter *adapter, HWND window,
     }
     if (!config.hdr_peak_nits)
     {
-        // Auto derives its luminance ceiling from the actual output. Invalid
-        // output data cannot turn a requested HDR path into a calibrated one.
         if (!std::isfinite(description.MaxLuminance) || description.MaxLuminance < 80.0f ||
             description.MaxLuminance > 10000.0f)
         {
@@ -223,12 +221,9 @@ Result ApplyDisplayState(IDXGISwapChain4 *swap_chain, DisplayState &state)
     metadata.WhitePoint[0] = 15635; metadata.WhitePoint[1] = 16450;
     metadata.MaxMasteringLuminance = static_cast<UINT>(std::lround(state.peak_nits));
     metadata.MinMasteringLuminance = static_cast<UINT>(std::lround(state.min_luminance_nits * 10000.0f));
-    // The tone mapper bounds every pixel by peak_nits. Without measured content
-    // statistics the same bound is conservative for both MaxCLL and MaxFALL;
-    // the panel's full-frame capability is not a measured content MaxFALL.
     metadata.MaxContentLightLevel = static_cast<UINT16>(std::ceil(state.peak_nits));
     metadata.MaxFrameAverageLightLevel = metadata.MaxContentLightLevel;
     applied = swap_chain->SetHDRMetaData(DXGI_HDR_METADATA_TYPE_HDR10, sizeof(metadata), &metadata);
     return SUCCEEDED(applied) ? Result::Success() : HResultFailure("Set swap-chain HDR10 metadata", applied);
 }
-} // namespace hs
+}

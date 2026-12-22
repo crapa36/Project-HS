@@ -1,5 +1,3 @@
-// Static transport capture shares the authored forward closure and opacity
-// context. Common IBL explicitly selects the global baseline under this define.
 #define HS_LOCAL_PROBE_CAPTURE 1
 #include "project_hs.hlsl"
 #include "local_probe_draw.hlsli"
@@ -9,11 +7,10 @@ SceneOutput LocalProbeCaptureSourceBaseVS(SceneInput input,uint instance_id : SV
     const uint source_slot=HsLocalProbeSourceSlot(PassValue,instance_id);
     HsSceneVertexContext context=(HsSceneVertexContext)0;
     context.skinSlot=0xffffffffu; context.rasterRecordId=0xffffffffu;
-    context.restPose=true; // Static captures bake the unanimated pose, independent of CameraTime.
+    context.restPose=true;
     context.instanceKey=uint2(source_slot+1u,SkinCacheOptions.w);
     uint4 h0,h1,h2,h3;
     const bool valid=HsGpuSceneSlotValid(source_slot,h0,h1,h2,h3);
-    // A capture draw is the exact source slot, not a main-view visible-ref index.
     const uint generation=valid ? HsGpuSceneTables.Load(h1.x+source_slot*h2.z+20u) : 0u;
     context.instance=HsLoadGpuSceneInstance(source_slot);
     context.draw.InstanceIndex=source_slot; context.draw.InstanceGeneration=generation;
@@ -21,7 +18,7 @@ SceneOutput LocalProbeCaptureSourceBaseVS(SceneInput input,uint instance_id : SV
     output.MaterialId=HS_ENVIRONMENT_MATERIAL_ID_BASE+HsLocalProbeMaterialOrdinal(PassValue);
     output.HistoryConfidence=0.0; output.ShadowClipDistance=1.0;
     if(!valid || generation!=SkinCacheOptions.w)
-        output.Position=float4(0,0,-1,1); // Invalid generation has no coverage.
+        output.Position=float4(0,0,-1,1);
     return output;
 }
 
@@ -32,9 +29,7 @@ struct LocalProbeCaptureOutput
 };
 float HsCaptureStaticShadowVisibility(float3 world)
 {
-    if(ShadowAtlasTexelSize.x<=0.0 || ShadowAtlasTexelSize.y<=0.0 || ShadowAtlasTexelSize.w<=0.0) return 1.0; // No shadow-requested directional owner.
-    // This full-scene map is rendered from the exact retained static slots and
-    // complete pages. Its camera and residency do not depend on the main view.
+    if(ShadowAtlasTexelSize.x<=0.0 || ShadowAtlasTexelSize.y<=0.0 || ShadowAtlasTexelSize.w<=0.0) return 1.0;
     const float4 clip=mul(float4(world,1),ShadowViewProjection[0]);
     if(!(clip.w>0.0)) return 1.0;
     const float3 projected=clip.xyz/clip.w;
@@ -57,12 +52,8 @@ void CaptureStaticShadowPS(SceneOutput input,bool front : SV_IsFrontFace)
 LocalProbeCaptureOutput HsCaptureStaticSurface(SceneOutput input,bool front,bool opaque)
 {
     const float distance=length(input.WorldPosition-CameraTime.xyz);
-    // The authored miss/far distance is radial, while a cube face's projection
-    // clips along its axis. Hits beyond the radial bound remain global sky.
     if(distance>TemporalOptions.z) discard;
     const HsSceneGradients gradients=RasterSceneGradients(input);
-    // A signed opaque exit lets the offline baker reject embedded nodes.
-    // Reflection captures retain the authored front-face coverage policy.
     const bool solid_exit=TemporalOptions.x>0 && opaque && !front;
     if(!HsSceneCovered(input,front || solid_exit,opaque,gradients,SceneDrawMaterial)) discard;
     const HsMaterialContext context=EnvironmentMaterialContext(input,front,gradients,SceneDrawMaterial);
@@ -82,8 +73,6 @@ LocalProbeCaptureOutput HsCaptureStaticSurface(SceneOutput input,bool front,bool
         float3 diffuse,specular,ambient_specular,ambient_diffuse,local_diffuse,local_specular;
         EnvironmentLightingComponents(surface,input.WorldPosition,HsCaptureStaticShadowVisibility(input.WorldPosition),-1.0,
             diffuse,specular,ambient_specular,ambient_diffuse);
-        // Capture is independent of the main camera grid; scan the same actual
-        // authoritative light records once for all local light shapes/shadows.
         HsLightListEvaluateComponentsOptical(surface,input.WorldPosition,CameraTime.xyz,1.0,
             HsLightLocalMask,true,-1.0,local_diffuse,local_specular);
         radiance=diffuse+specular+local_diffuse+local_specular;

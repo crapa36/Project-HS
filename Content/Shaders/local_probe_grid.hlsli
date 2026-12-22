@@ -5,7 +5,7 @@
 
 float HsLocalProbeIsotropicBasis()
 {
-    return 0.0897935610625833; // Y00 / pi for cosine-convolved SH.
+    return 0.0897935610625833;
 }
 struct HsProbeGridCell
 {
@@ -26,7 +26,6 @@ HsProbeGridCell HsLocateProbeCell(float3 world)
     c.spacing=header.reserved1.xyz;
     c.world_position=world;
     const float3 q=(world-c.origin)/c.spacing;
-    // Extend the lowest layer down to the ground below the capture near plane.
     c.inside=all(q>=float3(0,-.5,0)) && all(q<=float3(c.dims-1u));
     c.border_fade=c.inside
         ? saturate(min(min(q.x,q.z),min(float(c.dims.x-1u)-q.x,float(c.dims.z-1u)-q.z))*1.5)*
@@ -63,8 +62,6 @@ uint HsLocalProbeSubcellMask(uint3 dims,uint3 cell,uint3 sub)
 void HsLocalProbeGridSubcellVisibility(HsProbeGridCell c,out float corner_vis[8],
     out float3 norm_lo,out float3 norm_hi)
 {
-    // Trilinearly filter per-corner subcell reachability across the 4x4x4 subcells
-    // so blocked grid pockets blend smoothly instead of snapping on 3 m subcell edges.
     const uint3 max_sub=(c.dims-1u)*4u-1u;
     const float3 g_coord=clamp((float3(c.cell)+c.fraction)*4.0-0.5,0.0,float3(max_sub));
     const uint3 g0=uint3(floor(g_coord));
@@ -165,7 +162,6 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
         {
             const float4 row=HsLocalProbeData[first+block];
             HsAccumulateProbeShBlock(front_value,row,block,basis,1.0);
-            // Only band 1 (blocks 0..2) flips under -n: back = front - 2*odd.
             if(need_back && block==0u) odd_value.x+=row.w*basis[1];
             else if(need_back && block<3u) HsAccumulateProbeShBlock(odd_value,row,block,basis,1.0);
         }

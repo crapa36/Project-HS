@@ -93,8 +93,6 @@ HsMaterialContext EnvironmentMaterialContext(SceneOutput input, bool front,
     ctx.seed = input.EnvironmentSeed;
     ctx.view_direction = CameraTime.xyz - input.WorldPosition;
     ctx.parameter_base = materialWord >> 1;
-    // Legacy sampled-value library calls use neutral values. Authored graphs
-    // read their reflected declarations from MaterialParameters.
     ctx.roughness_scale = 1.0;
     ctx.metallic = 0.0;
     ctx.sampled_base_color = input.Color.rgb;
@@ -175,50 +173,49 @@ float3 ShapePlaceholder(float3 position, uint mesh)
     else if (mesh == HS_MESH_DIRT_PATCH) position.y *= 0.035;
     return position;
 #else
-    // Runtime-only primitives: boxes, tapered boxes, wedges, and planes.
-    if (mesh == HS_MESH_ENEMY_RANGED) // narrow column
+    if (mesh == HS_MESH_ENEMY_RANGED)
     {
         position.xz *= 0.72;
     }
-    else if (mesh == HS_MESH_ENEMY_SUICIDE) // tapered warning shape
+    else if (mesh == HS_MESH_ENEMY_SUICIDE)
     {
         position.xz *= lerp(1.0, 0.28, saturate(position.y + 0.5));
     }
-    else if (mesh == HS_MESH_PLAYER_PROJECTILE) // arrow-like wedge
+    else if (mesh == HS_MESH_PLAYER_PROJECTILE)
     {
         position.x *= lerp(0.25, 1.0, saturate(0.5 - position.z));
         position.y *= 0.55;
     }
-    else if (mesh == HS_MESH_AREA) // ground plane
+    else if (mesh == HS_MESH_AREA)
     {
         position.y *= 0.1;
     }
-    else if (mesh == HS_MESH_PICKUP) // tilted marker
+    else if (mesh == HS_MESH_PICKUP)
     {
         const float sine = 0.70710678;
         const float cosine = 0.70710678;
         position.xy = float2(position.x * cosine - position.y * sine,
                              position.x * sine + position.y * cosine);
     }
-    else if (mesh == HS_MESH_GROUND) // test ground
+    else if (mesh == HS_MESH_GROUND)
     {
         position.y *= 0.1;
     }
-    else if (mesh == HS_MESH_TREE_TRUNK) // faceted tree trunk
+    else if (mesh == HS_MESH_TREE_TRUNK)
     {
         position.xz *= lerp(0.72, 0.42, saturate(position.y + 0.5));
     }
-    else if (mesh == HS_MESH_TREE_CANOPY) // faceted tree canopy
+    else if (mesh == HS_MESH_TREE_CANOPY)
     {
         position.y = position.y * 0.72 + 0.55;
         position.xz *= lerp(0.95, 0.58, saturate(position.y));
     }
-    else if (mesh == HS_MESH_ROCK) // low-poly rock
+    else if (mesh == HS_MESH_ROCK)
     {
         position.y = (position.y + 0.5) * 0.62 - 0.5;
         position.xz *= lerp(0.82, 0.58, saturate(position.y + 0.5));
     }
-    else if (mesh == HS_MESH_GRASS) // thin grass blade
+    else if (mesh == HS_MESH_GRASS)
     {
         position.x *= 0.08;
         position.z *= 0.8;
@@ -311,7 +308,6 @@ struct HsSceneVertexContext
     uint rasterRecordId;
     uint2 instanceKey;
     bool restPose;
-    // Virtual shadow level-0 sway fades to the cached rest pose at the sway radius.
     float windFade;
 };
 
@@ -330,7 +326,6 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     uint environment_entry;
     EnvironmentVertex(input, instance, vertex_id, environment_seed, environment_entry);
 #endif
-    // Static shadow layers cache the rest pose; their pages redraw at unrelated times.
     const HsEnvironmentInstance environment_instance = HsPrepareEnvironmentInstance(instance, draw,
         context.geometryValid ? context.geometry.Flags : 0u, context.skinSlot, context.skinVertexOffsets, context.skinVertexStrides,
         context.restPose, context.windFade, context.gpuSceneRefs, evaluate_history);
@@ -347,9 +342,8 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
         : 0.0;
     output.Color = UnpackColor(instance.Color);
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
-    // Rigid canopy vertices carry baked sky occlusion in the unused blend weights.
     if (mesh == HS_MESH_TREE_CANOPY && (instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) != 0u)
-        output.Color.a = 1.0 - input.BoneWeights.x;
+        output.Color.a = 1.0 - HsCanopySkyOcclusion(input.BoneWeights);
 #endif
     output.Mesh = mesh;
     output.Uv = input.Uv;
@@ -371,8 +365,6 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
     output.HistoryConfidence = environment_instance.previousVertex ? 1.0 : 0.0;
     if (context.geometryValid)
     {
-        // Material binding identity is separate from a foliage atlas entry or
-        // a character's vertex submaterial index.
         if ((context.geometry.Flags & HS_GEOMETRY_BUILTIN) == 0u)
             output.MaterialId = HsCharacterOpaqueOrdinalValid(output.MaterialBindings.x)
                 ? HsCharacterMaterialIdBase + output.MaterialBindings.x
@@ -383,8 +375,6 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
         if (environment && !environment_instance.wind && !environment_instance.canopy && environment_instance.previousStaticInstance)
             output.HistoryConfidence = 1.0;
     }
-    // GPU selection invalidates history for new instances and skinned LOD swaps;
-    // static LOD and cluster swaps keep it under the variance clip.
     if ((draw.MeshFlags & HS_DRAW_HISTORY_INVALID) != 0u)
         output.HistoryConfidence = 0.0;
     if (context.gpuSceneRefs && context.geometryValid && (context.geometry.Flags & HS_GEOMETRY_STATIC_INSTANCES) != 0u &&
@@ -455,7 +445,6 @@ SceneOutput EvaluateSceneVertex(SceneInput input, uint instance_id, uint vertex_
         context.geometry = LoadGeometryDrawRecord(shadow.geometry_record);
         context.geometryValid = true;
         context.rasterRecordId = shadow_pass;
-        // Layer 0 is the cached static bank for both virtual and local shadows.
         context.restPose = shadow.layer == 0u;
         if (HsVirtualShadowIsDraw(PassValue) && !context.restPose)
         {
@@ -483,14 +472,12 @@ SceneOutput SceneVS(SceneInput input, uint instance_id : SV_InstanceID, uint ver
 
 SceneOutput SceneCurrentVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
-    // Coverage/peeling consume current geometry; motion consumers use SceneVS.
     return EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
                                (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
 }
 
 uint ShadowCascadeIndex()
 {
-    // Record IDs start at 1; legacy procedural draws retain cascades 0..2.
     return PassValue >= 4u ? (PassValue & 3u) - 1u : PassValue;
 }
 
@@ -508,7 +495,6 @@ float3 HsShadowWorldPosition(SceneOutput output)
 
 SceneOutput ShadowVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
-    // Shadows consume current coverage only; previous deformation is for motion vectors.
     SceneOutput output = EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
         (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
     const float3 shadow_world = HsShadowWorldPosition(output);
@@ -552,4 +538,4 @@ void EnvironmentMaskedShadowPS(SceneOutput input, bool front : SV_IsFrontFace)
     EnvironmentShadowPS(input, true, front);
 }
 
-#endif // HS_PROJECT_SCENE_GEOMETRY_HLSLI
+#endif

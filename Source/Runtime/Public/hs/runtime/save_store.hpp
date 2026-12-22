@@ -61,4 +61,4 @@ class SaveStore
     std::filesystem::path root_;
 };
 
-} // namespace hs
+}

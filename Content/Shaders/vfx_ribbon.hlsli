@@ -13,7 +13,8 @@ struct GpuRibbonOutput
     float4 Widths;
     float4 Color;
     float4 Material;
-    float4 PreviousEye;
+    float3 PreviousEye;
+    uint CurrentTick;
     float4 Detail;
     float4 Analytic;
 };
@@ -73,7 +74,6 @@ void RibbonUpdateCS(uint3 id : SV_DispatchThreadID)
     }
     if (reset)
     {
-        // Initialize all bytes before current/previous history is read.
         for (uint b = 0; b < RibbonHistoryStride; b += 16) RibbonHistoryWrite.Store4(base+b,0);
         RibbonStorePoint(RibbonHistoryWrite,slot,0,source.PreviousInterpolation.xyz,0,tick > 0 ? tick-1 : 0);
         RibbonStorePoint(RibbonHistoryWrite,slot,1,source.PositionDuration.xyz,
@@ -100,10 +100,9 @@ void RibbonArgsCS(uint3 id : SV_DispatchThreadID)
     GpuRibbonOutput output=RibbonOutputs[id.x];
     uint slot=output.Metadata.x;
     uint4 header=RibbonHistoryWrite.Load4(RibbonSlotOffset(slot));
-    uint now=asuint(output.PreviousEye.w), segments=0;
+    uint now=output.CurrentTick, segments=0;
     float3 lo=asfloat(RibbonHistoryWrite.Load4(RibbonSlotOffset(slot)+16)).xyz;
     float3 hi=lo;
-    // Keep one sample beyond lifetime; VS clips it to the tail boundary.
     for(uint i=0;i<header.y;++i)
     {
         uint p=RibbonPointOffset(slot,(header.x+RibbonHistorySamples-i)%RibbonHistorySamples);
@@ -157,7 +156,6 @@ RibbonOutput RibbonVS(uint vertex : SV_VertexID)
     GpuRibbonOutput material=RibbonOutputs[output_index];
     uint slot=material.Metadata.x;
     uint4 header=RibbonHistoryRead.Load4(RibbonSlotOffset(slot));
-    // Interleave two strands per segment so both share history and culling.
     const bool ground_rails=material.Metadata.z==7;
     uint strands=(material.Metadata.z==2 || ground_rails)?2:1;
     uint segment=vertex/(6*strands),strand=(vertex/6)%strands,corner=vertex%6;
@@ -171,19 +169,18 @@ RibbonOutput RibbonVS(uint vertex : SV_VertexID)
     float age;
     [branch] if (analytic)
     {
-        // RibbonSample(slot,header,0).w: only the head point's arc length is used.
         const float total_arc = asfloat(RibbonHistoryRead.Load(RibbonPointOffset(slot,header.x%RibbonHistorySamples)+12));
         age = total_arc > 0.000001 ? saturate(sample.w/total_arc) : 1.0-float(ordinal)/float(max(header.y-1,1u));
     }
     else
     {
         const uint tick=RibbonHistoryRead.Load(RibbonPointOffset(slot,physical)+16);
-        age = float(asuint(material.PreviousEye.w)-tick)/(material.Material.y*60.0);
+        age = float(material.CurrentTick-tick)/(material.Material.y*60.0);
     }
     if(!analytic && age>1 && ordinal>0)
     {
         uint newer_tick=RibbonHistoryRead.Load(RibbonPointOffset(slot,(physical+1)%RibbonHistorySamples)+16);
-        float newer_age=float(asuint(material.PreviousEye.w)-newer_tick)/(material.Material.y*60.0);
+        float newer_age=float(material.CurrentTick-newer_tick)/(material.Material.y*60.0);
         sample=lerp(newer,sample,saturate((1-newer_age)/max(age-newer_age,1e-5)));
         age=1;
     }
@@ -206,8 +203,6 @@ RibbonOutput RibbonVS(uint vertex : SV_VertexID)
     if(strands==2) offset+=(strand==0?-1.0:1.0)*width*(0.75+0.25*wave);
     if(ground_rails)
     {
-        // Positive time moves phase toward the older, smaller arc: the rails
-        // tear backward while their centerlines stay inside the dash lane.
         const float rail=(strand==0?-1.0:1.0);
         const float separation=max(0.0,material.Analytic.w*0.5-width*0.68);
         offset=rail*separation+wave*width*0.18*saturate(age);

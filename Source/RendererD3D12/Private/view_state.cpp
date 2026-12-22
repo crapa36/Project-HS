@@ -32,13 +32,10 @@ bool ValidConfig(const DynamicResolutionConfig &config) noexcept
            std::isfinite(config.max_scale_change_percent) && config.max_scale_change_percent > 0.0;
 }
 
-// Alignment is a preference, never a reason to keep an out-of-domain extent.
 std::uint32_t SelectDimension(std::uint32_t output, std::uint32_t current,
                               double desired_scale, double global_minimum, double global_maximum,
                               double rate, std::uint32_t quantum) noexcept
 {
-    // Configuration changes first establish a feasible interval. Ordinary DRS
-    // samples additionally remain within the configured change from this extent.
     const bool current_in_range = current >= global_minimum && current <= global_maximum;
     const double minimum = current_in_range
         ? std::max(global_minimum, std::ceil(current - output * rate)) : global_minimum;
@@ -53,7 +50,7 @@ std::uint32_t SelectDimension(std::uint32_t output, std::uint32_t current,
     }
     return static_cast<std::uint32_t>(std::clamp(std::round(output * desired_scale), minimum, maximum));
 }
-} // namespace
+}
 
 bool ResolveDynamicResolutionExtent(ViewExtent output, double percent, ViewExtent &extent) noexcept
 {
@@ -239,7 +236,7 @@ DynamicResolutionSelection DynamicResolutionController::Select(
         has_sample = true;
     }
     else
-        consumer->has_sample = false; // A recovery span must not seed the cadence filter.
+        consumer->has_sample = false;
     const double filtered = source_ready ? consumer->filtered_ms : filtered_ms_;
     selection.sample_accepted = true;
     selection.filtered_critical_path_ms = filtered;
@@ -268,8 +265,6 @@ DynamicResolutionSelection DynamicResolutionController::Select(
         !recovery && std::abs(filtered - target_ms) <= target_ms * config.hysteresis_fraction)
         return selection;
 
-    // Pixel work grows approximately with scale squared. Bound each accepted
-    // sample's change before choosing the quantized extent inside fixed capacity.
     const double rate = config.max_scale_change_percent * 0.01;
     const double bounded_current = std::clamp(current_scale, minimum_scale, maximum_scale);
     const double lower_scale = std::max(minimum_scale, bounded_current - rate);
@@ -285,4 +280,4 @@ DynamicResolutionSelection DynamicResolutionController::Select(
     selection.changed = selection.active_extent != view.render_active;
     return selection;
 }
-} // namespace hs
+}

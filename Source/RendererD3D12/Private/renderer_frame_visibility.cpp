@@ -24,7 +24,7 @@ Result BuildVisibilityRanges(const VisibilityRangeInputs &inputs, VisibilityRang
             static_cast<std::uint32_t>(begin), static_cast<std::uint32_t>(count),
             0,
             static_cast<std::uint32_t>(kGpuVisibilityBucketCount)};
-        if (inputs.cluster_active[asset / 3]) ranges.static_ranges[asset].count = 0;
+        if (inputs.cluster_active[EnvironmentBucketOrdinal(asset)]) ranges.static_ranges[asset].count = 0;
     }
     ranges.visible_ref_count = static_output_count;
     ranges.visible_ref_stride = std::max<std::size_t>(ranges.visible_ref_count, 1);
@@ -170,4 +170,4 @@ void DeclareGBufferTargetWrites(PassBuilder &pass, const SurfaceVersionRefs &sur
     surface.depth = retest ? pass.ReadWrite(surface.depth, Access::DepthWrite)
         : pass.Write(surface.depth, Access::DepthWrite);
 }
-} // namespace hs
+}

@@ -62,8 +62,6 @@ float3 BloomBrightPass(float3 color)
 
 float4 TemporalPS(FullScreenOutput input) : SV_Target0
 {
-    // Output/history coordinates are unjittered. Current color and guides live
-    // in the jittered active render rectangle inside the capacity allocation.
     const float2 current_uv = input.Uv + SurfaceJitterUv.xy;
     const HsSurfaceSample surface = HsLoadSurface(current_uv);
     int2 nearest_pixel = surface.pixel;
@@ -221,14 +219,12 @@ float4 BloomPS(FullScreenOutput input) : SV_Target0
 {
     const float3 center = BloomSource(input.Uv);
     const float3 wide = BloomHalfCombined.SampleLevel(LinearClamp, input.Uv, 0).rgb;
-    // Keep the diffuse halo below the exact additive ground silhouette.
     const float3 halo = min(max(wide, 0.0) * 0.35, max(center, 0.0) * 0.18 + 0.08);
     return float4(center + (RenderOptions.y > 0.5 ? halo * max(PostOptions.x, 0.0) : 0.0), 1.0);
 }
 
 float4 ToneMapPS(FullScreenOutput input) : SV_Target0
 {
-    // Apply sharpening (and bloom composition when grading is off) directly here.
     float3 scene;
     if (PostOptions.z > 0.5)
         scene = PostB.SampleLevel(LinearClamp, input.Uv, 0).rgb;
@@ -238,13 +234,10 @@ float4 ToneMapPS(FullScreenOutput input) : SV_Target0
         if (RenderOptions.y > 0.5)
         {
             const float3 wide = BloomHalfCombined.SampleLevel(LinearClamp, input.Uv, 0).rgb;
-            // Keep the diffuse halo below the exact additive ground silhouette.
             const float3 halo = min(max(wide, 0.0) * 0.35, max(scene, 0.0) * 0.18 + 0.08);
             scene += halo * max(PostOptions.x, 0.0);
         }
     }
-    // No artistic grading transform exists in the current shader. The grading
-    // toggle never bypasses the required scene-to-display tone map.
     const float3 display_linear = DisplayOptions.x > 0.5
         ? HsDisplayToneMapHdr(scene, DisplayOptions.y, DisplayOptions.z)
         : HsDisplayToneMapSdr(scene);
@@ -277,8 +270,6 @@ float4 FxaaPS(FullScreenOutput input) : SV_Target0
 
 float4 UiPS(FullScreenOutput input) : SV_Target0
 {
-    // CPU rasterization already maps the authored logical canvas into an
-    // output-sized bitmap, including its transparent letterbox margins.
     float4 ui = HsDisplayDecodePremultipliedUi(UiTexture.SampleLevel(LinearClamp, input.Uv, 0));
     if (DisplayOptions.w > 0.5)
     {
@@ -293,4 +284,4 @@ float4 UiPS(FullScreenOutput input) : SV_Target0
     return float4(encoded, 1.0);
 }
 
-#endif // HS_PROJECT_POST_PROCESS_HLSLI
+#endif

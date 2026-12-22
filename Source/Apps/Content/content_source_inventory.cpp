@@ -56,7 +56,7 @@ void AppendNamedFile(std::uint64_t &hash, std::vector<asset_pipeline::Input> &in
     inputs.push_back({std::string(name), path, digest.Finish()});
 }
 
-} // namespace
+}
 
 std::filesystem::path GameDataCategoryPath(const std::string_view category)
 {
@@ -201,4 +201,4 @@ std::uint64_t ScanSourceIdentity(bool include_presentation,
     return hash;
 }
 
-} // namespace hs::content
+}

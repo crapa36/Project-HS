@@ -50,4 +50,4 @@ Result ResolveNativeReconstruction(const Options &options, bool dynamic_resoluti
     }
     return Result::Success();
 }
-} // namespace hs
+}

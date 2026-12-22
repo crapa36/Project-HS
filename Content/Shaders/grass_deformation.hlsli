@@ -2,6 +2,7 @@
 #define HS_GRASS_DEFORMATION_HLSLI
 
 #include "contact_map.hlsli"
+#include "grass_plant_abi.hlsli"
 
 ByteAddressBuffer ContactMap : register(t31, space3);
 
@@ -10,10 +11,8 @@ uint HsGrassCandidateMask(float2 world, uint bender_count, float4 grid, uint4 ma
     const uint count = min(bender_count, 32u);
     const uint all_benders = count == 32u ? 0xffffffffu : ((1u << count) - 1u);
     if (count <= 3u || grid.w < 0.5) return all_benders;
-    // Match the CPU's subtract-then-scale coordinates even far from the origin.
     precise float2 cell = (world - grid.xy) * grid.z;
     if (any(cell < -1e-3) || any(cell > 8.001)) return 0u;
-    // The producer clamps each padded influence range to the same edge cells.
     const uint2 index = uint2(clamp(cell, 0.0, 7.0));
     const uint flat = index.y * 8u + index.x;
     return masks[flat >> 2u][flat & 3u];
@@ -27,7 +26,6 @@ struct HsGrassDeformation
     float3 dz;
 };
 
-// Lean of grass pressed by the player's body, and the lean it had when last touched.
 struct HsGrassPressSample
 {
     float2 lean, previous_lean, touch;
@@ -70,25 +68,24 @@ HsGrassPressSample HsSampleGrassPress(float2 world, bool bush)
     return result;
 }
 
-// Middle (xy) and root (zw) of the plant a vertex belongs to, cooked by StoreGrassPlants.
 float4 HsGrassPlant(uint4 stored, float2 world, float3 instance_position, float3 scale, float sine_yaw, float cosine_yaw)
 {
     if (stored.x == 0u) return world.xyxy;
-    const float4 local = (float4(stored) - 1024.0) / 200.0 * scale.xzxz;
+    const float4 local = float4(GrassPlantMetres(stored.x), GrassPlantMetres(stored.y), GrassPlantMetres(stored.z),
+        GrassPlantMetres(stored.w)) * scale.xzxz;
     return instance_position.xzxz + local.xyzw * cosine_yaw + local.yxwz * float4(sine_yaw, -sine_yaw, sine_yaw, -sine_yaw);
 }
-
-// LOD k grass vertices carry the offset to their LOD k+1 shape
-// (environment_mesh_cooker, Ghost of Tsushima style): kept blades resize and
-// dropped blades shrink onto their root as the LOD progress reaches 1.
-static const float kLodMorphReach = 2.0;
 
 float3 HsLodMorph(float3 position, uint mesh, float4 bone_weights, float threshold)
 {
     const float progress = 1.0 - threshold;
     if (progress <= 0.0 || mesh != HS_MESH_GRASS || bone_weights.x + bone_weights.y <= 0.0) return position;
-    return position + (bone_weights.yzw * 6.0 - 1.0) * (kLodMorphReach * progress);
+    return position + float3(LodMorphMetres(bone_weights.y), LodMorphMetres(bone_weights.z),
+        LodMorphMetres(bone_weights.w)) * progress;
 }
+
+// Canopies are rigid, so their unused skinning weight carries the baked sky occlusion.
+float HsCanopySkyOcclusion(float4 bone_weights) { return bone_weights.x; }
 
 float2 HsGrassBladeAxis(float3 local_tangent, float3 scale, float sine_yaw, float cosine_yaw)
 {
@@ -110,9 +107,7 @@ HsGrassDeformation HsDeformGrass(float3 world, float4 plant, float local_height,
     const float blade_height = max(0.0, local_height * height_scale);
     float2 lean = bush ? press.lean : 0.0;
     const float touch = length(press.touch);
-    // A short blade slips under parts of the body that only bend a tall one.
     if (!bush && touch > 0.001) lean = press.lean * (saturate(1.0 - 0.4 * (1.0 - touch) / max(height_scale, 0.05)) / touch);
-    // Bender 0 is the player, whose body is already in the map.
     uint candidates = HsGrassCandidateMask(plant.xy, bender_count, grid, masks) & ~1u;
     while (candidates != 0u)
     {
@@ -122,14 +117,12 @@ HsGrassDeformation HsDeformGrass(float3 world, float4 plant, float local_height,
         const float2 offset = (plant.xy - benders[index].xz) * inverse_radius;
         const float distance_sq = dot(offset, offset);
         if (distance_sq >= 1.0) continue;
-        // A slime's soft body only parts the grass under it.
         const float pressure = 0.3 * saturate(2.45 * (1.0 - distance_sq));
         lean += offset * (pressure * rsqrt(max(distance_sq, 0.06)));
     }
     const float lean_length = length(lean);
     if (lean_length > 1.0) lean /= lean_length;
     const float flatness = bush ? 0.0 : dot(lean, lean);
-    // A trampled blade also turns around its root toward the side it falls to.
     const float2 along = plant.xy - plant.zw;
     if (flatness > 0.0 && dot(along, along) > 1e-4)
     {
@@ -190,7 +183,6 @@ float HsSoilDent(int2 cell)
     return HsUnpackDent(stored) * (1.0 - smoothstep(25.0, 30.0, HsContactAge(stored, cell, 11, ContactStep.z)));
 }
 
-// Depth in metres and its gradient over world xz.
 float3 HsFootprints(float2 world)
 {
     if (ContactWindow.z == 0) return 0.0;
@@ -209,7 +201,6 @@ float3 HsFootprints(float2 world)
     return 0.026 * result;
 }
 
-// Surface tilt of the expanding rings: a short wave packet rides just behind each front.
 float2 HsRippleTilt(float2 world)
 {
     float2 tilt = 0.0;
@@ -239,10 +230,6 @@ float3 HsDeformTreeCanopy(float3 world, float flex, float time)
     return world + float3(s0 * amp + s1 * (0.35 * amp), s1 * (0.20 * amp), s0 * (0.72 * amp));
 }
 
-// Bends the unnormalized normal and tangent frame (any positive scale). The bent
-// normal is linear in the normal and the bent tangent is linear in the tangent
-// once the unit bent normal is fixed, and both are renormalized, so a scale
-// cancels. Only a rejected (degenerate) frame needs the plain normalized input.
 void HsGrassDeformFrame(HsGrassDeformation deformation, inout float3 normal,
     inout float3 tangent, inout float handedness)
 {

@@ -19,7 +19,6 @@ namespace hs::gameplay_detail
 {
 struct StatusVisualEpisode { Tick started{}; std::uint64_t generation{}; };
 
-// Each column owns an access group, never an AoS mirror.
 struct EnemyMotion
 {
     Float2 position{};
@@ -96,10 +95,8 @@ struct ProjectileMotion
 {
     Float2 position{};
     Float2 previous_position{};
-    // Where the projectile was fired; presentation keeps its flight height from here.
     Float2 launch_position{};
     Float2 velocity{};
-    // Preserve the assigned magnitude instead of remeasuring rounded velocity during homing.
     float speed{};
     float remaining_range{};
     float radius{};
@@ -230,7 +227,6 @@ template <bool Constant> struct BasicEnemyRow
 using EnemyRow = BasicEnemyRow<false>;
 using ConstEnemyRow = BasicEnemyRow<true>;
 
-// Owning unpublished spawn preparation only, never retained for execution.
 struct PreparedEnemy
 {
     EntityId id{};
@@ -261,7 +257,6 @@ template <bool Constant> struct BasicProjectileRow
 using ProjectileRow = BasicProjectileRow<false>;
 using ConstProjectileRow = BasicProjectileRow<true>;
 
-// Owning unpublished spawn preparation only, never retained for execution.
 struct PreparedProjectile
 {
     EntityId id{};
@@ -587,4 +582,4 @@ class ProjectileStore
     mutable ActorColumnMutation mutation_;
 };
 
-} // namespace hs::gameplay_detail
+}

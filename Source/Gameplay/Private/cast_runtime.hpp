@@ -60,4 +60,4 @@ struct CastCleanupMembership
     }
 };
 
-} // namespace hs::gameplay_detail
+}

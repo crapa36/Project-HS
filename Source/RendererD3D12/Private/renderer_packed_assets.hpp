@@ -31,4 +31,4 @@ inline Result ValidatePackedRendererAssets(const ShippedContentOwner &owner,
     return Result::Success();
 }
 
-} // namespace hs
+}

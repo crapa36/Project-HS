@@ -2,8 +2,6 @@
 #define HS_SCENE_HLOD_SAMPLING_HLSLI
 #include "scene_hlod_abi.hlsli"
 
-// Generation-qualified static-slot export. A null descriptor, an absent slot
-// or a recycled static slot retains the complete original representation.
 StructuredBuffer<uint4> HsHlodLeaves : register(HS_HLOD_JOIN(t,HS_HLOD_EXPORT_LEAVES_REGISTER), HS_HLOD_JOIN(space,HS_HLOD_SPACE));
 uint4 HsHlodLeaf(uint slot, uint generation)
 {

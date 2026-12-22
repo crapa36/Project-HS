@@ -14,7 +14,6 @@
 
 namespace hs
 {
-// One immutable binding per HLOD/content owner; view history and residency stay separate.
 struct HlodScenePreparation
 {
     std::shared_ptr<const StaticRenderScene> source;
@@ -84,4 +83,4 @@ struct HlodScenePreparation
         return true;
     }
 };
-} // namespace hs
+}

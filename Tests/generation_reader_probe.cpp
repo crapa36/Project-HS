@@ -65,7 +65,7 @@ int main(int argc, char **argv)
                     throw std::runtime_error("failed selection changed previous selection");
             }
             retained = selected;
-            selected = {}; // Copy must keep the shared lease alive.
+            selected = {};
         }
         std::ofstream(argv[3]) << "ready\n";
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);

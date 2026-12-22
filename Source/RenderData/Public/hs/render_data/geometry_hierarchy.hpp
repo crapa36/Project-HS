@@ -98,7 +98,6 @@ void ValidateGeometryHierarchyPages(const GeometryHierarchy &hierarchy,
 [[nodiscard]] std::vector<std::byte> EncodeGeometryHierarchy(const GeometryHierarchy &hierarchy);
 [[nodiscard]] GeometryHierarchy DecodeGeometryHierarchy(std::span<const std::byte> bytes);
 
-// Owns decoded, validated metadata and page-local cluster references for offline admission.
 class AdmittedGeometryHierarchy
 {
 public:
@@ -109,4 +108,4 @@ private:
     GeometryHierarchy hierarchy_;
     std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>> page_clusters_;
 };
-} // namespace hs::render_data
+}

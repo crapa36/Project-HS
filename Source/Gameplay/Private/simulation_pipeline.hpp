@@ -28,4 +28,4 @@ enum class SimulationPhaseId : std::uint8_t
 };
 #undef HS_SIMULATION_PHASE_ID
 
-} // namespace hs::gameplay_detail
+}

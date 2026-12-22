@@ -132,7 +132,7 @@ void Dispatch(ID3D12GraphicsCommandList *list, std::uint32_t elements)
     const auto groups = (UINT64(elements) + 63u) / 64u;
     if (groups) list->Dispatch(UINT(std::min<UINT64>(groups, 65535u)), UINT((groups + 65534u) / 65535u), 1u);
 }
-} // namespace
+}
 
 void HlodSlotSet::Resize(std::uint32_t capacity)
 {
@@ -494,8 +494,6 @@ Result HlodSystem::RegisterFrame(RenderGraphBuilder &graph,const HlodFrameInputs
     const auto slot=prepared->slot,previous_slot=prepared->previous,bucket_count=prepared->bucket_count;
     auto &frame=storage->frames[slot];
     const auto offset = storage->metadata_bytes + UINT64(slot) * storage->upload_stride;
-    // Valid snapshots overwrite every active element; padding/bucket tails are
-    // outside shader counts. Keep deterministic zero input for disabled paths.
     if (!enabled) std::memset(storage->mapped + offset, 0, SIZE_T(storage->upload_stride));
     HlodConstants constants;
     constants.counts = {UINT(scene.groups.size()), UINT(scene.members.size()), UINT(scene.proxies.size()), storage->slot_capacity};
@@ -696,4 +694,4 @@ Result HlodSystem::ResetAfterCompletion(const CompletionSet &completed)
         return Failure(ErrorCode::InvalidState, "HLOD reset requires completed resource and history-reader leases.");
     impl_->storage.reset(); return Result::Success();
 }
-} // namespace hs
+}

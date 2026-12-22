@@ -186,8 +186,6 @@ void CheckAsyncAssetPreparation()
         cancelled_output.bytes.empty() && canceled_done->load(std::memory_order_acquire) &&
         !residency.Contains(cancelled_storage) && !io.HasPendingReads(),
         "cancelled preparation published bytes or leaked its owner");
-    // CPU work admission is independent of host bytes. A saturated read owner
-    // remains Requested and can be retried after accepted futures reach terminal.
     constexpr std::uint32_t cpu_task_limit = 32;
     auto task_release = std::make_shared<std::promise<void>>();
     struct ReleaseTaskGate
@@ -471,7 +469,6 @@ int main()
         Check(accounting.live_total == 0 && accounting.retiring_total == 0 && accounting.reclaimed_total == 0 &&
             !residency.Budget().valid, "reset retained native bytes or budget observations");
 
-        // Admission uses cached domain totals on the normal reservation lifecycle.
         hs::ResidencyManager admission;
         Check(!admission.CanAdmit(1) && !admission.CanStage(1),
             "optional native or host work was admitted without an initial observation");

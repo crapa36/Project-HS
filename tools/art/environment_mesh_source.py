@@ -13,7 +13,6 @@ from pathlib import Path
 MESHES = Path(__file__).resolve().parents[2] / 'ContentSource/Models/Environment/Meshes'
 HEADER = struct.Struct('<4s2I')
 COUNTS = struct.Struct('<2I')
-# Mirrors render_data::kEnvironmentGeometryLodCount in Source/RenderData/Public/hs/render_data/material_schema.hpp.
 MAGIC, VERSION, LODS = b'HSMS', 2, 3
 
 

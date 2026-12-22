@@ -9,8 +9,6 @@
 
 namespace hs
 {
-// NotIntegrated is a source implementation gap, not a device capability result.
-// CompiledOut becomes meaningful only when an implemented adapter is excluded.
 enum class ReconstructionAvailability : std::uint8_t
 {
     Available,
@@ -62,9 +60,7 @@ struct ReconstructionPlan
            plan.effective_provider.value == "off";
 }
 
-// Resolves the existing output-history temporal/spatial kernel. It does not
-// create SDK contexts or claim that an external provider executes.
 [[nodiscard]] Result ResolveInternalReconstruction(const ReconstructionRequest &request,
                                                    ViewExtent output,
                                                    ReconstructionPlan &plan);
-} // namespace hs
+}

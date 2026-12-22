@@ -43,4 +43,4 @@ Result D3D12Renderer::Impl::PrepareDecalMaterialParameters(const RendererConfig 
     return Result::Success();
 }
 
-} // namespace hs
+}

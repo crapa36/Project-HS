@@ -67,7 +67,6 @@ inline void AppendCsvText(std::string &row, std::string_view value)
     row += '"';
 }
 
-// Runtime captures one main view; slot reuse and capture can observe completions out of order.
 class PerformanceLogState
 {
   public:
@@ -113,13 +112,10 @@ class PerformanceLogState
     }
   private:
     std::uint64_t previous_qpc_{}, completed_gpu_frame_{}, contiguous_gpu_frame_{}, gpu_frames_{};
-    // Match the renderer capture stream bound without allocating a lifetime-long ID set.
     std::bitset<240> pending_gpu_frames_;
     bool gpu_frame_overflowed_{};
 };
 
-// One thread owns each log. Capture writes fixed chunks synchronously; a slow
-// disk applies backpressure without a second unbounded queue or writer thread.
 class DiagnosticLog
 {
   public:

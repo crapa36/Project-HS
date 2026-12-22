@@ -123,8 +123,6 @@ void FsrLog(uint32_t type, const wchar_t *message)
     if (message) std::fwprintf(stderr, L"hs.fsr.sdk level=%u message=%ls\n", type, message);
 }
 
-// Trust validation precedes execution of any DLL code. The package bootstrap
-// also pins the publisher's release digest; this validates its signed publisher.
 bool SignedByAmd(const std::filesystem::path &path)
 {
     WINTRUST_FILE_INFO file{};
@@ -215,7 +213,7 @@ Result WaitFence(ID3D12Fence *fence, std::uint64_t value)
     return Result::Success();
 }
 #endif
-} // namespace
+}
 
 struct FsrSession::Impl
 {
@@ -403,7 +401,7 @@ struct FsrSession::Impl
         FsrCompositionCall call;
         call.commands = static_cast<ID3D12GraphicsCommandList *>(params->commandList);
         call.source = static_cast<ID3D12Resource *>(params->currentBackBuffer.resource);
-        call.ui = lease->frame.ui;
+        call.ui = lease->frame.premultiplied_ui;
         call.output = static_cast<ID3D12Resource *>(params->outputSwapChainBuffer.resource);
         call.source_state = EngineState(params->currentBackBuffer.state);
         call.ui_state = lease->frame.ui_state;
@@ -434,7 +432,7 @@ struct FsrSession::Impl
         {
             if (!lease->submitted)
             {
-                if (allow_cancelled) continue; // Caller has reset these unsubmitted lists.
+                if (allow_cancelled) continue;
                 return FsrFailure(ErrorCode::InvalidState, "Submit or reset the outstanding FSR Prepare list before draining.");
             }
             if (auto result = WaitFence(lease->graph_fence.Get(), lease->graph_value); !result) return result;
@@ -449,8 +447,6 @@ struct FsrSession::Impl
 FsrSession::FsrSession() = default;
 FsrSession::~FsrSession()
 {
-    // Completion is a renderer shutdown precondition, never inferred in a
-    // destructor. If omitted, retain the native contexts, DLLs and GPU owners.
     if (impl_)
     {
 #if defined(HS_DEVELOPMENT_TOOLS)
@@ -832,7 +828,6 @@ Result FsrSession::CreatePresentationFromDescription(ID3D12CommandQueue *queue, 
     impl_->presentation_version.header.pNext = swapchain_variant_id ? &impl_->presentation_override.header : &impl_->backend.header;
     impl_->presentation_override.header.pNext = &impl_->backend.header;
     code = impl_->generation_api.create(&impl_->presentation, &impl_->presentation_desc.header, nullptr);
-    // Preserve an output reference even on native failure, for explicit cleanup.
     if (impl_->created_swapchain) impl_->swapchain.Attach(impl_->created_swapchain);
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::Presentation, "ffxCreateContext(FrameGenerationSwapChainForHwnd)", code);
     if (!impl_->swapchain) return FsrFailure(ErrorCode::TaskFailed, "FSR swapchain creation returned no proxy.");
@@ -884,7 +879,7 @@ Result FsrSession::PreparePresent(ID3D12GraphicsCommandList *commands, const Sdk
     if (auto result = impl_->RequireOwner(); !result) return result;
     std::lock_guard lock(impl_->api_mutex);
     if (impl_->prepared) return FsrFailure(ErrorCode::InvalidState, "Present the prepared FSR render frame exactly once before preparing another.");
-    if (!commands || frame.owners.empty() || frame.render_rect.x || frame.render_rect.y ||
+    if (!commands || frame.backing_allocation_owners.empty() || frame.render_rect.x || frame.render_rect.y ||
         !frame.render_rect.width || !frame.render_rect.height || frame.render_rect.width > impl_->generation_maximum.width ||
         frame.render_rect.height > impl_->generation_maximum.height || frame.output_rect.x || frame.output_rect.y ||
         frame.output_rect.width != impl_->display.width || frame.output_rect.height != impl_->display.height ||
@@ -903,11 +898,11 @@ Result FsrSession::PreparePresent(ID3D12GraphicsCommandList *commands, const Sdk
         current_buffer.Get() != frame.back_buffer)
         return FsrFailure(ErrorCode::InvalidArgument, "FSR packet does not reference the current SDK proxy backbuffer.");
     if (auto result = impl_->Texture(frame.hudless, frame.output_rect, frame.output_format, frame.hudless_state, false, "display-encoded HUD-less image"); !result) return result;
-    if (auto result = impl_->Texture(frame.ui, frame.output_rect, frame.output_format, frame.ui_state, false, "display-encoded premultiplied UI"); !result) return result;
+    if (auto result = impl_->Texture(frame.premultiplied_ui, frame.output_rect, frame.output_format, frame.ui_state, false, "display-encoded premultiplied UI"); !result) return result;
     auto lease = std::make_shared<Impl::Lease>();
     lease->frame = frame;
     lease->resources[0] = frame.hudless;
-    lease->resources[1] = frame.ui;
+    lease->resources[1] = frame.premultiplied_ui;
     lease->resources[2] = frame.depth;
     lease->resources[3] = frame.motion;
     lease->resources[4] = frame.back_buffer;
@@ -919,7 +914,7 @@ Result FsrSession::PreparePresent(ID3D12GraphicsCommandList *commands, const Sdk
     // the real backbuffer. The SDK compositor (or custom callback) adds UI once.
     ffxConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 ui{};
     ui.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_REGISTERUIRESOURCE_DX12;
-    if (!impl_->composition) ui.uiResource = NativeResource(frame.ui, frame.ui_state);
+    if (!impl_->composition) ui.uiResource = NativeResource(frame.premultiplied_ui, frame.ui_state);
     ui.flags = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA;
     auto code = impl_->generation_api.configure(&impl_->presentation, &ui.header);
     if (code != FFX_API_RETURN_OK) return impl_->Fail(FsrEffect::Presentation, "ffxConfigure(RegisterUiResource)", code);
@@ -1155,8 +1150,6 @@ Result FsrSession::DestroyPresentationAfterCompletion(bool gpu_idle_acknowledged
     std::lock_guard lock(impl_->api_mutex);
     if ((impl_->generation || impl_->presentation || impl_->swapchain) && !gpu_idle_acknowledged)
         return FsrFailure(ErrorCode::InvalidState, "FSR presentation destruction requires completed graph work, reset unsubmitted lists and released external proxy references.");
-    // Explicit completion acknowledgement also certifies any unsubmitted Prepare
-    // list was reset; remove its CPU expectation before the SDK disable/flush.
     impl_->prepared = false;
     if (impl_->generation && impl_->presentation)
     {
@@ -1274,4 +1267,4 @@ bool FsrSession::FrameGenerationEnabled() const noexcept
     return false;
 #endif
 }
-} // namespace hs
+}

@@ -1,14 +1,10 @@
 #ifndef HS_PROBE_IBL_HLSLI
 #define HS_PROBE_IBL_HLSLI
 
-// Same authored scene-linear Rec709 radiance supplies the background and IBL.
-// Exposure/display conversion are later passes. The cube excludes the sun disk.
 #include "lighting_probe_abi.hlsli"
 
 float3 HsProbeLocalDirection(float3 worldDirection)
 {
-    // Inverse of the authored positive +Y rotation: local probe -> world.
-    // Explicit-LOD cubemap lookups use direction ratios; only SH needs unit length.
     const float3 d=worldDirection;
     return float3(ProbeOptions.x*d.x-ProbeOptions.y*d.z,d.y,
                   ProbeOptions.y*d.x+ProbeOptions.x*d.z);
@@ -37,8 +33,6 @@ float3 HsProbeIrradiance(float3 worldNormal, float3 kernel)
     float3 irradiance=0;
     [unroll] for(uint i=0;i<9;++i)
         irradiance+=HsProbeCosineSh[i].rgb*basis[i]*kernel[i==0?0:i<4?1:2];
-    // SH truncation can produce a small negative reconstruction. Irradiance is
-    // nonnegative; the baker stores signed coefficients without clamping them.
     return max(irradiance,0.0);
 }
 float3 HsProbeIrradiance(float3 worldNormal)

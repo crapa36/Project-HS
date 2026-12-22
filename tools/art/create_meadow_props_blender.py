@@ -23,7 +23,7 @@ g = importlib.util.module_from_spec(spec)
 saved_argv = sys.argv[:]
 try:
     sys.argv = [sys.argv[0], '--', '--root', str(ROOT), '--stage', 'verify']
-    spec.loader.exec_module(g)  # Import helpers without executing their main stage.
+    spec.loader.exec_module(g)
 finally:
     sys.argv = saved_argv
 OUT = ROOT / 'ContentSource/Models/Environment/MeadowProps'
@@ -40,7 +40,6 @@ PREVIEWS = 'COL-meadow-prop-preview'
 
 
 def vary_wood_uvs(builder, first_face, seed):
-    # Crop and 180-degree rotation preserve longitudinal grain and stay inside the existing atlas tile.
     rng=random.Random(seed)
     scale=(rng.uniform(.73,.94),rng.uniform(.70,.93))
     offset=(rng.uniform(.015,1-scale[0]-.015),rng.uniform(.015,1-scale[1]-.015))
@@ -50,7 +49,7 @@ def vary_wood_uvs(builder, first_face, seed):
         source=builder.uvs[index]
         normalized=[((u-lo[0])/(hi[0]-lo[0]),(v-lo[1])/(hi[1]-lo[1])) for u,v in source]
         if not all(-.001<=u<=1.001 and -.001<=v<=1.001 for u,v in normalized):
-            continue  # End-grain lives in a different atlas cell and retains its mapping.
+            continue
         result=[]
         for u,v in normalized:
             if reverse:u,v=1-u,1-v
@@ -77,7 +76,6 @@ def plank(b, a, z, width, depth, lod, seed, flat=False):
 
 
 def ring(b, center, radius, width, thickness, lod, axis='Z', gap=False):
-    # Closed annular wood bands; no cylinder stand-in for hoops or wheel rims.
     center = Vector(center)
     count = (32, 20, 12)[lod]
     def p(angle, radial, axial):
@@ -110,7 +108,6 @@ def shrub(lod):
             end = start + Vector((math.cos(theta)*.16,math.sin(theta)*.16,rng.uniform(.06,.16)))
             bend = start.lerp(end,.5) + Vector((0,0,.025))
             b.tube([start,bend,end],[.007,.004,.0015],'twig_bark',sides=(6,5,4)[lod])
-            # Seed every leaf independently so all LODs retain matching canopy landmarks.
             for k in range(6):
                 if lod==1 and k in (1,4): continue
                 if lod==2 and k not in (0,5): continue
@@ -128,7 +125,6 @@ def shrub(lod):
 
 def stump(lod):
     b = g.Builder(); sides=(56,36,22)[lod]
-    # One continuous trunk/buttress surface: irregular roots merge into the trunk, not separate cones.
     roots=((.18,.73,.18), (1.32,.53,.23), (2.63,.88,.16), (3.51,.61,.25), (4.75,.78,.18), (5.60,.47,.20))
     heights=(.004,.035,.10,.23,.43,.60,.69) if lod==0 else (.004,.07,.23,.47,.69) if lod==1 else (.004,.13,.39,.69)
     rings=[]
@@ -220,7 +216,6 @@ def barrel(lod, broken=False):
 
 def cart(lod):
     b = g.Builder()
-    # Wheel centres at x +/- .82: 1.64 m track, shared with terrain rut placement.
     for x in (-.82,.82):
         broken = x > 0
         ring(b,(x,0,.53),.52,.105,.065,lod,axis='X',gap=broken)

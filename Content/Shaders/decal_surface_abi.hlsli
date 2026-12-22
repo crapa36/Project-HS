@@ -17,8 +17,6 @@
  X(Uint4Array,receivers,DecalReceivers) \
  X(Uint4,parameter_bases,DecalParameterBases)
 
-// Generated material functions own t8/t9 declarations; the rows still own
-// their native slots and graph reads.
 #define HS_DECAL_SRVS(X) \
  X(Texture2D,Depth,0,float,DecalDepth,input.depth) \
  X(Texture2D,Metadata,1,uint,DecalMetadata,input.metadata) \

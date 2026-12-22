@@ -43,7 +43,7 @@ Result QueryActiveDisplayConfig(std::vector<DISPLAYCONFIG_PATH_INFO> &paths,
     return Result::Success();
 }
 
-} // namespace
+}
 
 Result EnumerateWindowDisplayPlacements(std::vector<RendererDisplayOutput> &outputs)
 {
@@ -655,8 +655,6 @@ LRESULT Window::HandleMessage(HWND window, UINT message, WPARAM wparam, LPARAM l
 #if defined(HS_DEVELOPMENT_TOOLS)
         test_room_keys_.fill(false);
 #endif
-        // System messages can overtake deferred input while the native token is
-        // parked. Those queued values belong to the closing focus epoch.
         MSG stale{};
         while (PeekMessageW(&stale, window, WM_INPUT, WM_INPUT, PM_REMOVE))
             if (GET_RAWINPUT_CODE_WPARAM(stale.wParam) == RIM_INPUT)
@@ -840,4 +838,4 @@ void Window::PushAction(GameAction action, EdgeKind kind) noexcept
     }
 }
 
-} // namespace hs
+}

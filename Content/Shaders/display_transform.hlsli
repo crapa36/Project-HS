@@ -19,8 +19,6 @@ float3 HsSrgbEncode(float3 display_linear)
 
 float3 HsLinearRec709ToRec2020(float3 color)
 {
-    // D65 primaries conversion, derived from the BT.709 and BT.2020
-    // RGB-to-XYZ matrices. No transfer function belongs in this transform.
     return float3(dot(color, float3(0.627403896, 0.329283038, 0.043313066)),
                   dot(color, float3(0.069097289, 0.919540395, 0.011362316)),
                   dot(color, float3(0.016391439, 0.088013308, 0.895595253)));
@@ -28,8 +26,6 @@ float3 HsLinearRec709ToRec2020(float3 color)
 
 float3 HsPqEncodeNits(float3 nits)
 {
-    // SMPTE ST 2084 inverse EOTF; ITU-R BT.2100 Table 4. PQ is absolute
-    // luminance in cd/m^2 with 10,000 nits represented by encoded value 1.
     const float m1 = 2610.0 / 16384.0;
     const float m2 = 2523.0 / 4096.0 * 128.0;
     const float c1 = 3424.0 / 4096.0;
@@ -41,10 +37,7 @@ float3 HsPqEncodeNits(float3 nits)
 
 float3 HsDisplayToneMapSdr(float3 scene)
 {
-    // Anchor metered 18% grey at display-linear 18%; the unscaled fit lifts it to 26.7%.
-    // UI is composed later and never receives this scene-only exposure compensation.
     scene = max(scene, 0.0) * 0.7231708;
-    // Blend per-channel ACES with a luminance-mapped curve so bright blue sky keeps its hue.
     const float3 channel = (scene * (2.51 * scene + 0.03)) / (scene * (2.43 * scene + 0.59) + 0.14);
     const float y = max(dot(scene, float3(0.2126, 0.7152, 0.0722)), 1e-6);
     const float mapped = (y * (2.51 * y + 0.03)) / (y * (2.43 * y + 0.59) + 0.14);
@@ -53,8 +46,6 @@ float3 HsDisplayToneMapSdr(float3 scene)
 
 float3 HsDisplayToneMapHdr(float3 scene, float paper_white_nits, float peak_nits)
 {
-    // A luminance shoulder preserves Rec.709 chromaticity and approaches the
-    // display peak. Output units remain 1=paper white, including UI composition.
     scene = max(scene, 0.0);
     float peak_relative = max(peak_nits, paper_white_nits) / paper_white_nits;
     float luminance = dot(scene, float3(0.2126, 0.7152, 0.0722));
@@ -71,8 +62,6 @@ float3 HsDisplayEncodeHdr10(float3 display_linear, float paper_white_nits, float
     float3 nits = max(HsLinearRec709ToRec2020(display_linear), 0.0) * paper_white_nits;
     float maximum = max(nits.x, max(nits.y, nits.z));
     float peak = min(max(peak_nits, paper_white_nits), 10000.0);
-    // Rec.709 fits inside Rec.2020. Compress out-of-peak colors uniformly to
-    // preserve their chromaticity rather than clipping channels independently.
     if (maximum > peak) nits *= peak / maximum;
     return HsPqEncodeNits(nits);
 }

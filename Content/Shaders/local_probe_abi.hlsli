@@ -4,19 +4,13 @@
 #define HS_LOCAL_PROBE_JOIN_INNER(a,b) a##b
 #define HS_LOCAL_PROBE_JOIN(a,b) HS_LOCAL_PROBE_JOIN_INNER(a,b)
 
-// Consumer SRVs exported by the local-probe system and copied into the shared
-// native descriptor table's space23 range (and the bake table's first slots).
-// X(name,slot,shader type,shader name)
 #define HS_LOCAL_PROBE_SRVS(X) \
  X(RawCube,0,TextureCubeArray<float4>,HsLocalProbeRawCube) \
  X(GgxCube,1,TextureCubeArray<float4>,HsLocalProbeGgxCube) \
- X(Data,2,StructuredBuffer<float4>,HsLocalProbeData) /* packed SH, then grid cells. */ \
+ X(Data,2,StructuredBuffer<float4>,HsLocalProbeData) \
  X(Distance,3,Texture2DArray<float>,HsLocalProbeDistance) \
  X(Records,4,StructuredBuffer<HsLocalProbeRecord>,HsLocalProbeRecords)
 
-// Offline/startup bake compute root: b0 constants, SRV table, UAV table, s0
-// linear-clamp static sampler. RawCube aliases the consumer slot 0 descriptor.
-// X(native field,shader name); every field is a uint in one packed cbuffer.
 #define HS_LOCAL_PROBE_BAKE_FIELDS(X) \
  X(edge,BakeEdge) X(mip_count,BakeMipCount) X(probe_count,BakeProbeCount) X(sample_count,BakeSampleCount) \
  X(write_mip,BakeWriteMip) X(write_edge,BakeWriteEdge) X(write_probe,BakeWriteProbe) X(reserved1,BakeReserved)
@@ -74,7 +68,7 @@ struct HsLocalProbeRecord
     float4 influence_max_bias;
     float4 projection_min_visibility_fade;
     float4 projection_max_capture_distance;
-    float4 parameters; // GGX maximum mip, cube index, enabled, active probe count.
+    float4 parameters;
     float4 reserved0,reserved1;
 };
 HS_LOCAL_PROBE_SRVS(HS_LOCAL_PROBE_SRV)

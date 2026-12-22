@@ -20,4 +20,4 @@ inline RuntimeCameraPose ComputeRuntimeCameraPose(float base_distance_m,
     return {base_pitch_degrees + (18.0f - base_pitch_degrees) * blend,
             base_distance_m * zoom_percent / 100.0f, blend};
 }
-} // namespace hs
+}

@@ -54,7 +54,6 @@ struct PreparedVfxFrameBindings
     std::vector<SlowAreaAlias> slow_area_aliases;
     std::vector<AreaSupplement> area_supplements;
     std::vector<DamageSupplement> damage_supplements;
-    // Stable gameplay ABI: nine skill ordinals, eight upgrades per skill.
     static constexpr std::size_t skill_count = 9;
     std::vector<std::array<std::uint8_t, skill_count>> upgrade_memberships;
     const VfxEffectRecord *wave_timer{};
@@ -78,8 +77,6 @@ struct VfxLegacyGroundSuppression
     bool segment_solid_trail{};
 };
 
-// Borrows the event and immutable catalog through the current activation only.
-// Emitter offsets address caller-owned shared scratch, which may grow during preparation.
 struct VfxPreparedLegacyEvent
 {
     const PresentationEvent *event{};
@@ -98,7 +95,6 @@ class VfxCatalog
     VfxCatalog() = default;
     VfxCatalog(const VfxCatalog &) = delete;
     VfxCatalog &operator=(const VfxCatalog &) = delete;
-    // External immutable backing must outlive the catalog and its users.
     [[nodiscard]] Result Bind(const VfxImage &image);
     [[nodiscard]] const VfxImage &Image() const noexcept { return image_; }
     [[nodiscard]] const runtime_detail::PreparedVfxFrameBindings &FrameBindings() const noexcept
@@ -108,7 +104,6 @@ class VfxCatalog
     [[nodiscard]] const PreparedVfxMeshRecipeView &MeshRecipeView() const noexcept
     { return mesh_recipe_view_; }
     [[nodiscard]] const CookedVfxDefinition *FindEffect(EffectId id) const noexcept;
-    // A failed activation is terminal; discard its emitter scratch.
     [[nodiscard]] Result PrepareEvent(const PresentationEvent &event, float decorative_fraction,
         VfxPreparedLegacyEvent &prepared, std::vector<std::uint32_t> &emitter_indices,
         VfxLegacyGroundSuppression ground_suppression) const;
@@ -127,4 +122,4 @@ class VfxCatalog
     PreparedVfxMeshRecipeView mesh_recipe_view_{};
 };
 
-} // namespace hs
+}

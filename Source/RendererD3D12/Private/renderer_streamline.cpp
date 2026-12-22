@@ -73,9 +73,6 @@ bool Unsupported(sl::Result result)
 }
 Result CandidateFailure(const char *operation, sl::Result native)
 {
-    // Planning/configuration failure belongs to this candidate, not the live
-    // feature capability. The previous viewport must remain restorable after
-    // drain; execution and resource-release failures still use Impl::Fail.
     return StreamlineFailure(Unsupported(native) || native == sl::Result::eErrorInvalidParameter
         ? ErrorCode::InvalidArgument : ErrorCode::TaskFailed, NativeFailure(operation, native));
 }
@@ -158,7 +155,7 @@ sl::Resource NativeResource(ID3D12Resource *resource, D3D12_RESOURCE_STATES stat
     return native;
 }
 #endif
-} // namespace
+}
 
 struct StreamlineSession::Impl
 {
@@ -342,7 +339,7 @@ struct StreamlineSession::Impl
         constants.clipToPrevClip = NativeMatrix(current_to_previous);
         constants.prevClipToClip = NativeMatrix(previous_to_current);
         constants.jitterOffset = {camera.jitter_pixels[0], camera.jitter_pixels[1]};
-        constants.mvecScale = {1.0f, 1.0f}; // PreviousUV - CurrentUV is already normalized UV displacement.
+        constants.mvecScale = {1.0f, 1.0f};
         constants.cameraPinholeOffset = {0.0f, 0.0f};
         constants.cameraPos = {camera.position.x, camera.position.y, camera.position.z};
         constants.cameraRight = {camera.right.x, camera.right.y, camera.right.z};
@@ -434,8 +431,6 @@ StreamlineSession::~StreamlineSession()
 {
     if (auto result = ShutdownAfterCompletion(); !result)
     {
-        // Teardown cannot unload proxy/plugin code or release resources while
-        // SDK work remains. Report the missing drain and retain the one session.
 #if defined(HS_DEVELOPMENT_TOOLS)
         std::fprintf(stderr, "hs.streamline.shutdown error=%s\n", std::string(result.Message()).c_str());
 #endif
@@ -443,8 +438,6 @@ StreamlineSession::~StreamlineSession()
     }
     else if (impl_)
     {
-        // The session cannot inspect all external proxy references. Explicit
-        // UnloadAfterProxyRelease is the renderer's proof that they are gone.
 #if defined(HS_DEVELOPMENT_TOOLS)
         std::fprintf(stderr, "hs.streamline.shutdown error=UnloadAfterProxyRelease was not called; proxy DLL remains loaded\n");
 #endif
@@ -504,7 +497,7 @@ Result StreamlineSession::InitializeBeforeDevice(StreamlineFeatures requested)
     preferences.flags = sl::PreferenceFlags::eUseManualHooking | sl::PreferenceFlags::eUseDXGIFactoryProxy |
         sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eUseFrameBasedResourceTagging;
     preferences.engine = sl::EngineType::eCustom;
-    preferences.engineVersion = "ProjectHS 0.2.0"; // Actual project(CMake) version, no fabricated NVIDIA application ID.
+    preferences.engineVersion = "ProjectHS 0.2.0";
     preferences.applicationId = 0;
     // Stable Project HS identity for NGX's custom-engine ProjectID API.
     // Streamline 2.14.1 supports this GUID path without a NVIDIA application ID.
@@ -587,7 +580,7 @@ Result StreamlineSession::BindDevice(ID3D12Device *device)
         if (Availability(StreamlineFeature::Reflex) != ReconstructionAvailability::Available)
             static_cast<void>(state.Fail(StreamlineFeature::FrameGeneration, "DLSS-G requires active Reflex", sl::Result::eErrorFeatureMissingDependency));
     }
-    return Result::Success(); // Capability failures are reported individually for actual provider resolution.
+    return Result::Success();
 }
 
 Result StreamlineSession::UpgradeDevice(void **device)
@@ -701,7 +694,6 @@ Result StreamlineSession::ConfigureReconstruction(const GraphicsModeId &quality,
     state.sr_options.useAutoExposure = sl::Boolean::eFalse;
     const auto native = state.sr_set_options(sl::ViewportHandle(state.viewport), state.sr_options);
     if (native != sl::Result::eOk) return CandidateFailure("slDLSSSetOptions", native);
-    // Native options have changed; keep them releasable if later allocation fails.
     state.reconstruction_configured = true;
     state.output = output;
     state.quality = quality;
@@ -745,13 +737,13 @@ Result StreamlineSession::ExecuteSuperResolution(ID3D12GraphicsCommandList *comm
     if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::SuperResolution, "slSetTagForFrame(DLSS-SR)", native);
     const sl::ViewportHandle viewport(state.viewport);
     const sl::BaseStructure *inputs[]{&viewport};
-    // Evaluation can record work before reporting failure; teardown must still
-    // require completion of this command list.
-    // Evaluation may create the native viewport before reporting a failure;
-    // retain ownership through cleanup once this call is entered.
-    state.reconstruction_evaluated = true;
-    state.sr_viewport_owned = true;
-    native = state.evaluate(sl::kFeatureDLSS, *state.frame_token, inputs, 1, commands);
+    // A failed evaluation may still have recorded work and created the viewport, so teardown owns both from here on.
+    const auto evaluate_and_own_leftovers = [&] {
+        state.reconstruction_evaluated = true;
+        state.sr_viewport_owned = true;
+        return state.evaluate(sl::kFeatureDLSS, *state.frame_token, inputs, 1, commands);
+    };
+    native = evaluate_and_own_leftovers();
     if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::SuperResolution, "slEvaluateFeature(DLSS-SR)", native);
     state.evaluated_frame = frame.identity.render_id;
     state.force_reset = false;
@@ -965,7 +957,7 @@ Result StreamlineSession::ConfigureFrameGeneration(GraphicsFrameGenerationMode m
     const auto native = state.fg_set_options(sl::ViewportHandle(0u), options);
     if (native != sl::Result::eOk) return state.Fail(StreamlineFeature::FrameGeneration, "slDLSSGSetOptions", native);
     state.fg_options = options;
-    state.fg_last_state_query_qpc = 0; // Do not bridge mode changes with an old counter window.
+    state.fg_last_state_query_qpc = 0;
     state.fg_input = {};
     state.presentation_recreate_required = true;
     return Result::Success();
@@ -984,13 +976,13 @@ Result StreamlineSession::PreparePresent(const SdkPresentationFrame &frame)
         return StreamlineFailure(ErrorCode::InvalidState, "DLSS-G needs active Reflex and completion of the previous prepared presentation.");
     if (frame.identity.render_id != frame.identity.presentation_id || frame.identity.viewport_id != 0)
         return StreamlineFailure(ErrorCode::InvalidArgument, "DLSS-G requires matching render/presentation IDs at viewport 0.");
-    if (frame.owners.empty() || std::any_of(frame.owners.begin(), frame.owners.end(), [](const auto &owner) { return !owner; }))
+    if (frame.backing_allocation_owners.empty() || std::any_of(frame.backing_allocation_owners.begin(), frame.backing_allocation_owners.end(), [](const auto &owner) { return !owner; }))
         return StreamlineFailure(ErrorCode::InvalidArgument, "DLSS-G presentation inputs require actual allocation owners through SDK completion.");
-    if (!FitsRect(frame.hudless, frame.output_rect) || !FitsRect(frame.ui, frame.output_rect) ||
+    if (!FitsRect(frame.hudless, frame.output_rect) || !FitsRect(frame.premultiplied_ui, frame.output_rect) ||
         !FitsRect(frame.depth, frame.render_rect) || !FitsRect(frame.motion, frame.render_rect) ||
         !FitsRect(frame.back_buffer, frame.output_rect) || !DepthFormat(frame.depth) || !MotionFormat(frame.motion) ||
         frame.back_buffer->GetDesc().Format != frame.output_format || frame.hudless->GetDesc().Format != frame.output_format ||
-        !Format(frame.ui, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        !Format(frame.premultiplied_ui, {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
                           DXGI_FORMAT_R32G32B32A32_FLOAT}))
         return StreamlineFailure(ErrorCode::InvalidArgument, "DLSS-G needs valid undilated depth/motion, matching display color HUDless/backbuffer and a premultiplied UI buffer with sufficient alpha precision.");
     if (!ShaderReadable(frame.hudless_state) || !ShaderReadable(frame.ui_state) || !ShaderReadable(frame.depth_state) ||
@@ -1010,8 +1002,6 @@ Result StreamlineSession::PreparePresent(const SdkPresentationFrame &frame)
     if (auto begun = BeginFrame(frame.identity); !begun) return begun;
     if (auto constants = state.Constants(frame.camera, frame.render_rect); !constants) return constants;
     state.RetireCompleted();
-    // Six is the SDK's own finite frame-token capacity. At capacity, apply
-    // backpressure at the true SDK fence rather than accumulating old leases.
     if (state.retired.size() >= sl::MAX_FRAMES_IN_FLIGHT - 1)
     {
         if (auto waited = state.WaitLease(state.retired.front()); !waited) return waited;
@@ -1019,15 +1009,15 @@ Result StreamlineSession::PreparePresent(const SdkPresentationFrame &frame)
     }
     state.pending = {};
     state.pending.identity = frame.identity;
-    state.pending.owners = frame.owners;
-    state.pending.resources = {ComPtr<ID3D12Resource>(frame.hudless), ComPtr<ID3D12Resource>(frame.ui),
+    state.pending.owners = frame.backing_allocation_owners;
+    state.pending.resources = {ComPtr<ID3D12Resource>(frame.hudless), ComPtr<ID3D12Resource>(frame.premultiplied_ui),
         ComPtr<ID3D12Resource>(frame.depth), ComPtr<ID3D12Resource>(frame.motion), ComPtr<ID3D12Resource>(frame.back_buffer)};
-    state.presentation_prepared = true; // Retain even if tagging reports a partial failure.
+    state.presentation_prepared = true;
     state.presented_without_fence = false;
     const auto render = NativeRect(frame.render_rect), output = NativeRect(frame.output_rect);
     std::array<sl::Resource, 5> resources{
         NativeResource(frame.hudless, frame.hudless_state),
-        NativeResource(frame.ui, frame.ui_state),
+        NativeResource(frame.premultiplied_ui, frame.ui_state),
         NativeResource(frame.depth, frame.depth_state),
         NativeResource(frame.motion, frame.motion_state),
         NativeResource(frame.back_buffer, frame.back_buffer_state)};
@@ -1370,4 +1360,4 @@ bool StreamlineSession::Initialized() const noexcept { return false; }
 bool StreamlineSession::FrameGenerationEnabled() const noexcept { return false; }
 bool StreamlineSession::ReconstructionConfigured() const noexcept { return false; }
 #endif
-} // namespace hs
+}

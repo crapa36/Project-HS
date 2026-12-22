@@ -24,7 +24,7 @@ Result Invalid(std::string message)
 {
     return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", std::move(message));
 }
-} // namespace
+}
 
 Result D3D12Renderer::Impl::UploadVfxNoiseVolume(std::vector<AllocationResource> &uploads)
 {
@@ -154,4 +154,4 @@ Result D3D12Renderer::Impl::UploadVfxNoiseVolume(std::vector<AllocationResource>
     }
     return Result::Success();
 }
-} // namespace hs
+}

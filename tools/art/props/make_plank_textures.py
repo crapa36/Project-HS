@@ -43,15 +43,15 @@ def assemble(img):
         pos += n - FADE
         if pos >= W + FADE: break
     res = out[:, :W].copy()
-    w = np.linspace(0, 1, FADE)[None, :, None]  # wrap the last join into the first columns
+    w = np.linspace(0, 1, FADE)[None, :, None]
     res[:, :FADE] = out[:, W:W + FADE] * (1 - w) + res[:, :FADE] * w
     return res
 col = assemble(maps['diff'])
 lin = np.where(col <= 0.04045, col / 12.92, ((col + 0.055) / 1.055) ** 2.4)
-lin *= 0.22 / max(float(np.median(lin.mean(axis=2))), 1e-4)  # weathered mid-brown, matches meadow exposure
+lin *= 0.22 / max(float(np.median(lin.mean(axis=2))), 1e-4)
 srgb = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.clip(lin, 0, 1) ** (1 / 2.4) - 0.055)
 save('mesh_plank_basecolor', srgb)
-nor = assemble(maps['nor_gl']); nor[..., 1] = 1.0 - nor[..., 1]  # runtime V-down
+nor = assemble(maps['nor_gl']); nor[..., 1] = 1.0 - nor[..., 1]
 save('mesh_plank_normal', nor)
 ra = np.stack([assemble(maps['rough'])[..., 0], assemble(maps['ao'])[..., 0], np.zeros((2048, W), np.float32)], -1)
 save('mesh_plank_surface_ra', ra)

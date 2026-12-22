@@ -16,25 +16,16 @@ namespace hs
 {
 struct MonsterLodConsumer
 {
-    // The caller supplies every camera, shadow and probe consumer of this
-    // instance. Projection is pixels per world unit at the conservative
-    // nearest point of its animated interval bound.
     float pixels_per_world_unit{};
     float maximum_error_pixels{};
 };
 
 struct MonsterLodWorldSphere
 {
-    // Arena-local metres; caller supplies a qualified interval enclosure for
-    // every candidate LOD, including the current and previous pose if needed.
     Float3 center{};
     double radius{};
     bool pose_bounds_qualified{};
 };
-// Directional shadow taps span +-2 texels (shadow_filter.hlsli), so silhouette
-// error below two texels is filtered away. Shadow consumers therefore permit
-// that many texels per camera error pixel, as engines bias shadow LOD instead of
-// letting a fine clipmap level force the camera's mesh to full detail.
 inline constexpr double kMonsterLodShadowFilterTexels = 2.0;
 
 struct MonsterLodShadowWindow
@@ -48,11 +39,9 @@ struct MonsterLodProjectionInputs
     std::span<const RenderViewSample> camera_views;
     std::span<const LightView> local_lights;
     std::array<double, 3> csm_world_texels{}, vsm_world_texels{};
-    double maximum_error_pixels{}; // Existing geometry quality policy.
+    double maximum_error_pixels{};
     std::uint32_t local_shadow_face_resolution{};
     bool csm_active{}, vsm_active{}, local_shadows_active{};
-    // The caller has enumerated every active view and requested local light.
-    // Missing consumers cannot silently qualify a reduced page.
     bool camera_views_complete{}, local_lights_complete{};
     std::span<const MonsterLodShadowWindow> vsm_windows;
     std::span<const MonsterLodShadowWindow> csm_windows;
@@ -60,7 +49,6 @@ struct MonsterLodProjectionInputs
 
 struct MonsterLodProjection
 {
-    // max(pixels_per_world_unit / permitted_pixels) over every consumer.
     double maximum_normalized_projection{};
     bool valid{true}, has_consumer{};
 
@@ -127,12 +115,9 @@ using Vec3 = std::array<double, 3>;
         std::abs(x) > depth*view.tangent_x+sphere.radius*std::hypot(1.0,view.tangent_x) ||
         std::abs(y) > depth*view.tangent_y+sphere.radius*std::hypot(1.0,view.tangent_y))
         return true;
-    // A near-plane crossing can have unbounded perspective displacement.
     const double nearest = depth-sphere.radius;
     if (nearest <= view.near_plane) return false;
     const double xmax = std::abs(x)+sphere.radius, ymax = std::abs(y)+sphere.radius;
-    // Frobenius norm bounds the 2x3 perspective Jacobian everywhere inside
-    // the qualified sphere; off-axis depth derivatives are included.
     const double xscale = view.focal_x_pixels/nearest;
     const double yscale = view.focal_y_pixels/nearest;
     out.Include(std::sqrt(xscale*xscale+yscale*yscale+
@@ -149,18 +134,14 @@ using Vec3 = std::array<double, 3>;
     if (!std::isfinite(distance)) return false;
     const double nearest = distance-sphere.radius-light.emitter_bound;
     if (nearest > light.far_plane) return true;
-    // Face selection bounds z by nearest radial distance, including cube-edge
-    // and spot-cone angles. An emitter's every sample lies within its bound.
     const double minimum_depth = std::max(light.near_plane,
         nearest/std::sqrt(1.0+light.angular));
     out.Include(light.focal_pixels/minimum_depth*std::sqrt(2.0+light.angular),
         permitted_pixels);
     return out.valid;
 }
-} // namespace monster_lod_detail
+}
 
-// Compute camera bases, light projections and global texel budgets once per
-// frame. The actor pass below only measures its qualified world sphere.
 template<class OutputExtentForView>
 [[nodiscard]] inline MonsterLodPreparedConsumers PrepareMonsterLodConsumers(
     const MonsterLodProjectionInputs &inputs, OutputExtentForView &&output_extent_for_view)
@@ -322,8 +303,6 @@ template<class OutputExtentForView>
     return 0;
 }
 
-// The mask contains only pages with their own completed resident allocation;
-// a descriptor that currently resolves to its LOD0 fallback is not resident.
 [[nodiscard]] inline std::uint16_t SelectMonsterLod(
     std::span<const render_data::GeometryMetadata> lods,
     std::uint32_t own_resident_mask, float maximum_world_scale,
@@ -337,4 +316,4 @@ template<class OutputExtentForView>
     }
     return SelectMonsterLod(lods,own_resident_mask,maximum_world_scale,projection);
 }
-} // namespace hs
+}

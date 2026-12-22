@@ -23,7 +23,6 @@ struct AudioCueRow
     AudioPriority priority{};
     bool spatial{}, preload{}, arrow_impact_family{}, loop{};
 };
-// One verified preload run or one independently evictable transition sample.
 struct AudioPcmChunk
 {
     std::uint64_t offset{}, bytes{};

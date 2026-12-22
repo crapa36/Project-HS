@@ -31,7 +31,6 @@ bool PrepareVisibleMoteOutputs(const VfxImage &image, VfxSessionState &session,
     VfxMoteRowQuota quota{remaining / (2 * sizeof(VfxFlashSpawnInput))};
     persistent_sparks.Append(image, persistent, ground_tick, interpolation, active_flashes, &quota);
 
-    // The retained prefix plus every newly retained row bounds the visible projection.
     visible_flashes.reserve(Add(active_flashes.size(), required_suffix));
     session.decoded.AppendVisibleFlashes(display_tick, visible_flashes, retained_flash_count);
     session.active_effects.EraseIf(ActiveEffectStore::Profile::PointRate, [&](const auto &input) {
@@ -70,7 +69,6 @@ VfxVisibleFireAdmission AppendVisibleFireAndStamps(
     bool budget_limited{};
     if (!prepared_fire_sources.empty())
     {
-        // Required fire and stamps retain their suffix before decorative growth.
         visible_flashes.reserve(Add(visible_flashes.size(), required_suffix));
         admission_bytes = measure_held_bytes();
         const auto available = AvailableVfxFlashAppendRows(admission_bytes, budget_bytes, visible_flashes);

@@ -12,8 +12,6 @@
 
 namespace hs
 {
-// Software streaming demand is independent of GPU draw compaction. Each view
-// is the camera frustum at 0, then the active shadow cascades.
 struct StreamingDemandViews
 {
     std::array<std::array<DirectX::XMFLOAT4, 6>, kGpuVisibilityViewCount> planes{};
@@ -25,13 +23,10 @@ struct StreamingDemandViews
 [[nodiscard]] Result BuildStreamingDemandViews(const FrameConstants &constants,
     DirectX::FXMMATRIX camera_view_projection, const DirectX::XMFLOAT4X4 &camera_view,
     std::uint32_t count, StreamingDemandViews &views);
-// GPU cluster refinement and HLOD selection cull against the same active views.
-// hlod_views is empty when this view has no enabled HLOD frame.
 void WriteClusterDemandViews(const StreamingDemandViews &views, const FrameConstants &constants,
     std::span<const std::uint32_t> material_parameter_bases, bool mesh_shader_enabled,
     std::span<ClusterCutInput> cluster_inputs, std::span<GpuHlodView> hlod_views);
 
-// Immutable static-scene facts streaming demand reads; empty without a static scene.
 struct StaticStreamingSource
 {
     std::span<const RenderInstance> instances;
@@ -46,8 +41,6 @@ struct StaticStreamingSource
     std::span<const RenderInstance> instances, std::span<const TextureStreamId> material_texture_ids,
     RendererTextureStreaming &textures);
 
-// Camera and cascade error merged per environment ordinal before a family's
-// finer resident page is requested.
 struct EnvironmentGeometryDemand
 {
     std::array<float, kEnvironmentMaterialNames.size()> error{};
@@ -87,4 +80,4 @@ struct MaterialTextureDemandInputs
     bool grid_floor_probe{}, environment_textures_ready{}, terrain_preferred{};
 };
 void DemandMaterialTextures(const MaterialTextureDemandInputs &inputs, RendererTextureStreaming &textures);
-} // namespace hs
+}

@@ -276,10 +276,8 @@ struct RendererConfig
     bool warp{};
     bool validation{};
     bool gpu_validation{};
-    // Opt in to CPU timing capture and the optional completed GPU timing stream.
     bool capture_timing_stream{};
     bool capture_gpu_timings{true}; // Full pass timing requires capture_timing_stream too.
-    // Intrusive per-contributor native queries/readbacks. Keep false for normal A/B.
     bool capture_translucency_diagnostics{};
     TranslucencyDiagnosticsMode translucency_diagnostics_mode{TranslucencyDiagnosticsMode::Full};
     bool vsync{true};
@@ -327,7 +325,6 @@ struct RendererConfig
     bool temporal_reconstruction{true};
     std::optional<RendererReconstructionRequest> reconstruction_request;
     RendererPresentationRequest presentation_request;
-    // Composition may suppress FG outside gameplay while retaining the requested setting.
     bool frame_generation_allowed{true};
     float sharpening{0.2f};
     GraphicsHdrMode hdr_mode{GraphicsHdrMode::Auto};
@@ -350,7 +347,6 @@ struct RendererConfig
     GeometryFrontend geometry_frontend{GeometryFrontend::Automatic};
     SurfaceFrontend surface_frontend{SurfaceFrontend::VisibilityBuffer};
     std::filesystem::path artifact_directory;
-    // Pipeline cache lifetime is separate from diagnostics.
     std::filesystem::path pipeline_cache_directory;
     std::string content_generation_id;
     std::shared_ptr<const void> content_generation_lease;
@@ -407,9 +403,8 @@ struct RendererCpuTimings
     std::uint64_t wait_us{}, streaming_us{}, scene_prepare_us{}, ui_us{};
     std::uint64_t prepare_render_data_us{}, graph_build_us{}, graph_prepare_us{}, descriptors_us{};
     std::uint64_t graph_plan_us{}, graph_record_us{}, graph_submit_us{};
-    bool graph_frontend_reused{}; // RestorePlan selected before producer declarations.
+    bool graph_frontend_reused{};
     std::uint64_t post_submit_us{}, present_us{}, diagnostics_us{}, wrapper_us{};
-    // Capture-only QPC interval around frame-slot completion admission.
     std::uint64_t frame_slot_wait_begin_qpc{}, frame_slot_wait_end_qpc{};
     // Capture-only nested Prepare scopes are included in graph_prepare_us, with cleanup left as residual.
     // Do not add these values to the outer stage totals.
@@ -469,7 +464,7 @@ struct RendererFrameCapture
     std::uint32_t typed_vfx_ground_count{};
     std::uint32_t typed_vfx_flash_count{};
     std::uint32_t typed_vfx_mesh_count{};
-    std::uint32_t typed_vfx_fresnel_count{}; // Actual boss mesh draws.
+    std::uint32_t typed_vfx_fresnel_count{};
     std::uint32_t typed_vfx_ribbon_count{};
     std::uint32_t typed_vfx_ribbon_dropped{};
     std::uint32_t typed_vfx_light_count{};
@@ -499,7 +494,6 @@ struct GpuPassTiming
     RenderQueue queue{};
     std::uint64_t nanoseconds{};
     bool measured{};
-    // Raw queue-domain timestamps are retained only after frame completion.
     std::uint64_t begin_ticks{}, end_ticks{}, timestamp_frequency{};
     std::uint64_t begin_qpc{}, end_qpc{}, qpc_frequency{};
     bool clock_calibrated{};
@@ -541,8 +535,6 @@ struct GpuFrameTiming
     // A source-output endpoint, not a cadence or a measured dependency span.
     std::uint64_t output_ready_ticks{}, output_ready_frequency{}, output_ready_qpc{}, output_ready_qpc_frequency{};
     bool output_ready_valid{}, output_ready_clock_calibrated{};
-    // W12 qualification is supplied only by completed native producer evidence.
-    // A single output-ready endpoint leaves all of these validity flags false.
     std::uint64_t source_frame_id{}, source_frame_sequence{};
     std::uint64_t quality_generation{}, provider_generation{};
     // Direct queue calibration anchors bracketing the source-ready timestamp.
@@ -704,4 +696,4 @@ class D3D12Renderer
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace hs
+}

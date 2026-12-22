@@ -10,8 +10,6 @@
 namespace hs
 {
 
-// Cause is part of the transport contract so recovery can be distinguished
-// from an ordinary user edit without carrying UI or renderer state into Core.
 enum class GraphicsSettingsRequestCause : std::uint8_t
 {
     User,
@@ -82,8 +80,6 @@ struct GraphicsCapabilitiesView
     std::vector<GraphicsDisplayAvailability> displays;
 };
 
-// This is intentionally a compact, portable summary. Detailed resolved graph
-// and provider state stays in the renderer-owned status types.
 struct GraphicsSettingsResolutionSummary
 {
     GraphicsPreset resolved_profile{GraphicsPreset::Custom};
@@ -104,4 +100,4 @@ struct SettingsApplyResult
     ErrorCode error{ErrorCode::None};
 };
 
-} // namespace hs
+}

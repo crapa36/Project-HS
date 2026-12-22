@@ -112,7 +112,6 @@ Result D3D12Renderer::Impl::CreateEnvironmentMeshes(
             (index%3 == 0 ? std::string{} : "_lod" + std::to_string(index%3));
         const auto geometry_ordinal = static_cast<std::uint32_t>(index / 3);
         const auto material_ordinal = render_data::EnvironmentGeometryMaterialOrdinal(geometry_ordinal);
-        // The procedural water template supplies its own transmission closure.
         const auto domains = geometry_ordinal == render_data::kMeadowWaterGeometry
             ? procedural_water_material : GeometryMaterialDomains{};
         std::fill_n(geometry_material_domains.begin() + geometry_ordinal * render_data::kEnvironmentGeometryLodCount,
@@ -235,7 +234,6 @@ Result D3D12Renderer::Impl::CreateEnvironmentMeshes(
                 material_bindings = std::move(selected_bindings);
                 material_bindings_initialized[material_ordinal] = true;
             }
-            // Every geometry selector must fit, including later meshes sharing this material.
             for (std::size_t slot = 0; slot < material_bindings.texture_indices.size(); ++slot)
             {
                 const auto texture_index = material_bindings.texture_indices[slot];
@@ -299,7 +297,6 @@ Result D3D12Renderer::Impl::CreateEnvironmentMeshes(
             stream.target_index = static_cast<std::uint32_t>(index);
             stream.fallback_index = fallback_page_slot;
         }
-        // Runtime starts from a complete fallback; capture consumes the selected source page.
         if (index % 3 == 0 && material_residency == EnvironmentMaterialResidency::RuntimeFallback) continue;
         std::vector<std::byte> page_bytes;
         if (auto read = ReadBinary(page_path, page_bytes); !read) return read;
@@ -441,8 +438,6 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
                 return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                        "Streamed geometry target index is out of range.");
             auto &mesh = environment_meshes[stream.target_index];
-            // Each fallback keeps its own allocation. Per-frame descriptor tables
-            // publish this immutable finer page only after its upload completes.
             static_cast<GeometryPageGpu &>(mesh) = std::move(stream.candidate);
             stream.candidate.Reset();
             stream.generation = mesh.generation;
@@ -631,4 +626,4 @@ Result D3D12Renderer::Impl::PumpEnvironmentGeometryStreaming()
         if (auto pumped = pump_page(environment_geometry_streams[ordinal]); !pumped) return pumped;
     return Result::Success();
 }
-} // namespace hs
+}

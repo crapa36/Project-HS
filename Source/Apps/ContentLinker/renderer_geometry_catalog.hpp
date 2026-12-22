@@ -15,11 +15,9 @@
 
 namespace hs::apps
 {
-// One offline admission invocation; owns contexts, never native objects or page bytes.
 class RendererGeometryCatalog
 {
 public:
-    // Borrowed bytes must remain alive through descriptor compilation.
     struct PreparedCharacter
     {
         std::string product_id;
@@ -73,8 +71,6 @@ private:
         auto &entry=Context(package.dependencies[m.page_dependency_index],m.flags);
         if(entry.direct)
         {
-            // Compare fields through the codec, never C++ padding. Dependency
-            // table ordinals are local to each metadata owner.
             auto previous=*entry.direct, current=m;
             previous.page_dependency_index=current.page_dependency_index;
             previous.fallback_dependency_index=current.fallback_dependency_index;

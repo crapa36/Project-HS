@@ -21,8 +21,6 @@ int main()
     hs::UiCommand command;
     auto candidate=previous;
     while(commands.TryPush({hs::UiCommandKind::CancelSkillRebind})) {}
-    // Production resolver's settings Back click mutates the page and emits
-    // CancelSkillRebind. A full command queue must preserve the prior page.
     hs::PresentationUiState settings_previous;
     settings_previous.page=hs::UiPage::MainMenuSettings;
     auto settings_candidate=settings_previous;
@@ -64,8 +62,6 @@ int main()
         displayed,actions,commands,rejected));
     Check(commands.TryPop(command) && command.kind==hs::UiCommandKind::CancelSkillRebind && !commands.TryPop(command));
 
-    // The click handler drops any click that misses a projected Button, so each
-    // terminal screen must project the button its resolver answers.
     hs::PlayerView player{};
     hs::ArenaBoundary boundary{};
     hs::SessionSummaryView summary{};

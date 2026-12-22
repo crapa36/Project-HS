@@ -30,7 +30,6 @@ inline bool IsMonsterMesh(RenderMesh mesh) noexcept
 
 struct GrassContactInputs
 {
-    // The first ordered Archer, or null without one.
     const RenderInstance *player{};
     std::span<const RenderInstance> monsters;
     const std::array<DirectX::XMFLOAT4, 32> &previous_benders;
@@ -47,7 +46,6 @@ struct GrassContactInputs
 struct GrassContactFrame
 {
     float visibility_radius{};
-    // The main view stamps the contact map; a restart clears it first.
     bool advance_contact{}, contact_restart{};
 };
 
@@ -56,15 +54,12 @@ GrassContactFrame WriteGrassContactConstants(const GrassContactInputs &inputs, F
 struct MonsterProjectionInputs
 {
     std::span<const RenderInstance> instances;
-    // Poses by original snapshot ordinal, reached through each instance's ordinal.
     std::span<const AnimationPoseRef *const> poses_by_source;
     std::span<const std::uint32_t> original_source_ordinals;
     std::span<const MonsterAsset> assets;
     const MonsterLodPreparedConsumers &consumers;
 };
 
-// Projections of monsters whose certified clip bounds enclose the sampled pose.
-// Blended, named-clip and uncertified monsters keep LOD 0 and get no entry.
 void CollectMonsterProjections(const MonsterProjectionInputs &inputs, std::vector<MonsterProjection> &projections);
 
 struct MonsterLodSelectionInputs
@@ -75,12 +70,9 @@ struct MonsterLodSelectionInputs
     std::span<const MonsterAsset> assets;
     const std::array<std::array<GeometryPageGpu, 2>, 6> &reduced_geometry;
     const ResidencyManager &residency;
-    // Skin ranges of the last submitted canonical frame; null before the first.
     const SkinVertexRanges *previous_skin{};
 };
 
-// Writes the LOD of each projected monster. Only reduced pages resident now
-// are eligible; a coarser LOD than last frame's needs 25% more headroom.
 void SelectMonsterLods(const MonsterLodSelectionInputs &inputs, std::span<std::uint16_t> selected_lods);
 
 struct SkinCullInputs
@@ -108,7 +100,6 @@ struct DynamicSkinInputs
     const GeometryPageGpu &archer_geometry;
     std::span<const float> environment_variant_radii;
     float archer_ground_offset{};
-    // Null unless the previous deformation frame is a valid history source.
     const SkinVertexRanges *previous_ranges{};
     std::uint32_t previous_vertex_stride{};
     std::uint64_t previous_vertex_bytes{};
@@ -117,8 +108,6 @@ struct DynamicSkinInputs
     const SkinCullInputs &cull;
 };
 
-// Packs every ordered instance and reserves skin cache ranges for the skinned
-// instances some view, shadow or attachment can observe.
 [[nodiscard]] Result PrepareDynamicSkins(const DynamicSkinInputs &inputs, SkinCache &history,
     DynamicSkinRows &rows, std::span<GpuInstance> gpu_instances, SkinVertexRanges &ranges);
 
@@ -129,10 +118,8 @@ struct DynamicSceneReconcileInputs
     std::span<const std::uint32_t> ordered_source_indices;
     std::span<const std::uint32_t> original_source_ordinals;
     const EntitySurfaceFrame &entity_surfaces;
-    // Empty without a previous instance snapshot.
     std::span<const InstanceHistory> previous_identities;
     std::uint32_t previous_skin_vertex_stride{};
-    // Indexed by persistent slot.
     std::byte *view_skins{};
     bool new_session{};
 };
@@ -143,8 +130,6 @@ struct DynamicSceneReconcile
     bool reads_previous_instance_scene{};
 };
 
-// Keeps transform, material and deformation payloads in stable GPU slots; draw
-// order, LOD fade and draw flags go to the per-frame draw reference stream.
 [[nodiscard]] Result ReconcileDynamicScene(const DynamicSceneReconcileInputs &inputs, PersistentGpuSceneSlots &slots,
     DynamicSkinRows &rows, std::span<GpuStaticDrawRef> draw_refs, DynamicSceneReconcile &reconcile);
 
@@ -155,8 +140,6 @@ struct StaticDrawInputs
     float foliage_density{};
 };
 
-// Leaf references per environment family, then the static ground. All three
-// LOD buckets of a family share its reference range.
 [[nodiscard]] Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws);
 
 constexpr std::uint32_t kMaxDistortions = 32;
@@ -194,4 +177,4 @@ struct FrameUploadLayout
 };
 
 [[nodiscard]] Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layout);
-} // namespace hs
+}

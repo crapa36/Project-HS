@@ -53,4 +53,4 @@ Result RecordDeferredLighting(RenderPassContext &context, const DeferredLighting
     list->DrawInstanced(3, 1, 0, 0);
     return Result::Success();
 }
-} // namespace hs
+}

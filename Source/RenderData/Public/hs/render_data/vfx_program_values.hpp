@@ -4,8 +4,6 @@
 namespace hs
 {
 enum class VfxOutputProfile : std::uint32_t { SpriteSdfAdd, MeshEmissiveOit, SpriteAdd, RibbonAdd, GroundSdfSoft, GroundSdfAdd, Distortion, GroundSdfOit, SpriteFlameOit, Light, RibbonOit, LocalVolume, Decal, SpriteNoiseOit, ScreenOverlay, EntitySurface, FresnelShellOit, FresnelShellEmissive, SpriteSmoke6WayOit };
-// Every authored motion string has a stable typed opcode. Unknown authored text
-// is rejected by the cooker; the renderer must never infer behavior from text.
 enum class VfxMotionKind : std::uint32_t {
     ShardsLiftFall, BakedSixWayPlume, BallisticBurstGravitySpin, BoundaryPulseAccelerates,
     BriefRadialResponse, BuoyantTurbulentSmoke, ChevronsDissipate, CompressSnapOutward,
@@ -29,4 +27,4 @@ enum class VfxMotionKind : std::uint32_t {
     TwoFrameSnapPerpendicular, VelocityAligned, VelocityAlignedHeavyLance,
     VelocityAlignedSharpHead, VeryShortLocalDrift
 };
-} // namespace hs
+}

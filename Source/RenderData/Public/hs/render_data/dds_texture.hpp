@@ -64,7 +64,7 @@ inline bool Block(std::uint32_t format)
     return format == kTextureFormatBc4 || format == kTextureFormatBc5 || format == 84 ||
         format == kTextureFormatBc7 || format == kTextureFormatBc7Srgb;
 }
-} // namespace dds_detail
+}
 
 [[nodiscard]] inline DdsTextureView DecodeDdsTexture(std::span<const std::byte> bytes)
 {
@@ -126,8 +126,6 @@ inline bool Block(std::uint32_t format)
     return result;
 }
 
-// Role rules are separate from byte decoding. A legacy import proof cannot
-// stand in for a final BC7 proof, even for an identical width and mip count.
 inline void ValidateDdsTextureRole(const DdsTextureView &dds, DdsTextureRole role, TextureDescription expected)
 {
     using namespace dds_detail;
@@ -186,4 +184,4 @@ inline void ValidateDdsTextureRole(const DdsTextureView &dds, DdsTextureRole rol
              s.format == kTextureFormatBc7Srgb || s.format == kTextureFormatRgba32Float) &&
             (block || (dds.flags & 0x80000u) == 0), "environment format/depth");
 }
-} // namespace hs::render_data
+}

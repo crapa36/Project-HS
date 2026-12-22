@@ -186,9 +186,6 @@ struct GrowthRules
     float magnet_pickup_chance_multiplier{};
 };
 
-// Progression values authored in level.json. GrowthRules keeps the legacy
-// aliases used by existing gameplay code while this block is the canonical
-// fixed-layout attachment for progression/cooker data.
 struct ProgressionRules
 {
     std::array<std::uint32_t, 3> enemy_xp{};
@@ -284,7 +281,6 @@ struct BossReward
     float maximum_hp_heal_fraction{};
 };
 
-// Typed superset for the six authored pattern logics.
 struct BossPatternDefinition
 {
     BossPatternLogic logic{};
@@ -623,4 +619,4 @@ struct SimulationRules
 [[nodiscard]] std::vector<std::byte> CanonicalSimulationRulesBytes(const SimulationRules &rules);
 
 
-} // namespace hs
+}

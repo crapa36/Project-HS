@@ -53,8 +53,6 @@ hs_check_module(RendererD3D12 "game_domain|game_rules|gameplay|presentation|asse
 hs_check_module(Runtime)
 hs_check_module(Apps)
 
-# Link checks consume the generated, configuration-specific File API graph.
-# CMakeLists requests codemodel 2.9 for each configure/generate invocation.
 if(NOT DEFINED BUILD_ROOT OR NOT DEFINED CONFIG)
     message(FATAL_ERROR "architecture.layers requires BUILD_ROOT and CONFIG from the generated test")
 endif()
@@ -166,7 +164,7 @@ endfunction()
 
 function(hs_reject_target_links target)
     if(NOT DEFINED "hs_id_${target}")
-        return() # Target is genuinely absent in this build configuration.
+        return()
     endif()
     set(root "${hs_id_${target}}")
     set(forbidden_targets ${ARGN})
@@ -175,8 +173,6 @@ function(hs_reject_target_links target)
         list(APPEND forbidden_targets
             hs_render_data_package hs_render_data_material hs_render_data_texture)
     endif()
-    # Keep link and compile-only usage requirements distinct. A dependency's
-    # private implementation edges do not propagate to its consumers.
     foreach(kind IN ITEMS link compile)
         if(kind STREQUAL "link")
             set(direct_member linkLibraries)
@@ -230,7 +226,6 @@ foreach(renderer IN ITEMS hs_renderer_d3d12 hs_renderer_d3d12_common hs_probe_ba
 endforeach()
 hs_reject_target_links(hs_runtime hs_material_compiler)
 
-# Shipping executables and runtime must never acquire cookers or offline-only code.
 foreach(shipping IN ITEMS ProjectHS hs_runtime hs_renderer_d3d12)
     hs_reject_target_links(${shipping} hs_asset_pipeline hs_material_compiler
         hs_geometry_cooker hs_meshoptimizer_cook hs_scene_hlod_cooker

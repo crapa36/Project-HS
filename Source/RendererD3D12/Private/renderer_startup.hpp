@@ -11,8 +11,6 @@
 namespace hs::renderer_detail
 {
 #ifdef HS_DEVELOPMENT_TOOLS
-// Only the synchronous Initialize owner installs this pointer. Runtime reload,
-// frame allocation/waits and capture=false never read a clock through these scopes.
 inline thread_local RendererStartupTimings *active_startup_timings{};
 
 class StartupTimer
@@ -124,4 +122,4 @@ private:
     std::chrono::steady_clock::time_point begin_{};
 };
 #endif
-} // namespace hs::renderer_detail
+}

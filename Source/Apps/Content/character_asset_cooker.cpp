@@ -649,8 +649,6 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
         }
     }
 
-    // Ground the retargeted archer using its lowest skinned body point, rather
-    // than the pelvis height. Do not apply this to authored slime hops.
     std::vector<const hs::SkinnedVertex *> support_vertices;
     double bind_floor = std::numeric_limits<double>::max();
     if (ground_archer)
@@ -726,7 +724,6 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
             }
             if (!std::isfinite(support_y))
                 throw std::runtime_error("Archer skinned support is non-finite");
-            // Retargeting mirrors the pelvis rise, so the authored height comes from the source pelvis.
             supports[frame] = {support_y, support_y - target_globals.front().GetT()[1] +
                                               current_globals.front().GetT()[1]};
         }
@@ -745,7 +742,6 @@ void GatherAnimation(FbxScene &scene, const std::vector<BoneSource> &model_bones
         auto &corrected_globals = frame_globals[frame];
         if (ground_archer)
         {
-            // Most frames stand on the ground: keep the rise above it and drop any sinking below it.
             const auto correction = bind_floor - supports[frame].skinned +
                 std::max(0.0, supports[frame].authored - authored_floor);
             FbxAMatrix ground_correction;
@@ -909,9 +905,6 @@ bool ImportCharacterAsset(CharacterIR &character, std::string &error_message,
             GatherAnimation(*animation, bones, clip, looping, character, animation_path, ground_archer);
             animation->Destroy();
         }
-        // Reuse the five imported samples exactly. Extra authored files pass
-        // through the same hierarchy, coordinate, retargeting and TRS checks,
-        // but never become a sixth legacy slot or survive in its transform data.
         std::unordered_set<std::string> named_names;
         std::unordered_set<std::string> named_files;
         for (const auto &authored : source.named_animations)
@@ -949,8 +942,6 @@ bool ImportCharacterAsset(CharacterIR &character, std::string &error_message,
             character.clips.resize(legacy_clip_count);
             character.transforms.resize(legacy_transform_count);
         }
-        // This was the legacy reader's source-bounds admission; retain it at
-        // the direct import boundary after all authored clips are prepared.
         if (!std::isfinite(character.bounds_min[1]) || !std::isfinite(character.bounds_max[1]) ||
             character.bounds_min[1] >= character.bounds_max[1])
             throw std::runtime_error("Invalid character source bounds");
@@ -965,4 +956,4 @@ bool ImportCharacterAsset(CharacterIR &character, std::string &error_message,
     return true;
 }
 
-} // namespace hs::content
+}

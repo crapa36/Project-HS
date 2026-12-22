@@ -1,5 +1,3 @@
-# Process/thread CPU uses QPC wall time; GPU engine counters are PID-specific.
-# MaxSeconds=0 follows the original PID/start time until exit. Whole-device metrics include other applications.
 param(
     [int]$ProcessId,
     [ValidateRange(0, 2147483647)][int]$MaxSeconds = 0,
@@ -60,7 +58,7 @@ function Gpu-CounterStartState([string]$ReadyFile, [bool]$GpuEnabled, [bool]$Tar
     if (!$GpuEnabled -or !$ReadyFile) { return 'ready' }
     try {
         if ([IO.File]::Exists($ReadyFile) -and [IO.FileInfo]::new($ReadyFile).Length -gt 0) { return 'ready' }
-    } catch [IO.IOException] { } # Creation/replacement can race this length check; retry within the same bounds.
+    } catch [IO.IOException] { }
     return 'waiting_gpu_ready'
 }
 function Target-Alive($Process, [long]$StartTicks) {
@@ -110,7 +108,6 @@ function Write-SamplingMetadata([bool]$Complete) {
 
 
 function Read-SharedJson([string]$Path) {
-    # Permit atomic replacement while reading the old complete snapshot.
     for ($attempt=0;$attempt -lt 5;++$attempt) {
         try {
             $share=[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
@@ -124,8 +121,6 @@ function Read-SharedJson([string]$Path) {
     }
 }
 function Finish-CounterWorker($Worker, [string]$StatusPath) {
-    # A 1 Hz query still has to return its next sample, close PDH and publish its receipt.
-    # Keep startup/enumeration stalls bounded, but do not kill normal finalization at 1 second.
     $stoppedByOwner = !$Worker.WaitForExit(5000)
     $exited = $true
     $errorMessage = $null
@@ -393,7 +388,7 @@ $counterAssembly = [Microsoft.PowerShell.Commands.GetCounterCommand].Assembly
 $counterResourceName = @($counterAssembly.GetManifestResourceNames() | Where-Object { $_.EndsWith('GetEventResources.resources') })[0]
 $counterResources = [Resources.ResourceManager]::new($counterResourceName.Substring(0, $counterResourceName.Length - '.resources'.Length), $counterAssembly)
 $invalidSampleMessage = $counterResources.GetString('CounterSampleDataInvalid')
-$pdhMessageArguments = @([uint32]2147485650, 'pdh.dll', '') # PDH_MORE_DATA, enumeration can grow during startup.
+$pdhMessageArguments = @([uint32]2147485650, 'pdh.dll', '')
 $pdhMessageMethod = $counterAssembly.GetType('Microsoft.PowerShell.Commands.Diagnostics.Common.CommonUtilities').GetMethod('FormatMessageFromModule', [Reflection.BindingFlags]'Static,Public,NonPublic')
 if ($pdhMessageMethod.Invoke($null, $pdhMessageArguments) -ne 0) { throw 'Cannot resolve the PDH_MORE_DATA diagnostic.' }
 $moreDataMessage = [string]$pdhMessageArguments[2]
@@ -508,9 +503,7 @@ try {
     if (Duration-Reached (([Diagnostics.Stopwatch]::GetTimestamp()-$startQpc)/$qpcFrequency) $MaxSeconds) { $reason='max_seconds'; throw [OperationCanceledException]::new($reason) }
     Start-Sleep -Milliseconds 100
     }
-} catch [OperationCanceledException] {
-    # Normal bounded exit from the persistent PDH query.
-} catch {
+} catch [OperationCanceledException] { } catch {
     $targetProcess.Refresh()
     if ($targetProcess.HasExited) { $reason = 'process_exit' }
     else { $reason = 'error'; $failure = $_.Exception.Message }

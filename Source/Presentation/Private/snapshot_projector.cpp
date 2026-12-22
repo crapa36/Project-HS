@@ -28,7 +28,6 @@ constexpr Tick Seconds(float v) noexcept { return static_cast<Tick>(v*60.0f+0.5f
 constexpr Tick kRecoilClipTicks=41, kAnimationBlendOutTicks=6;
 constexpr float kPi=std::numbers::pi_v<float>;
 constexpr std::uint64_t kPlayerRenderId=1ull<<60,kEnemyRenderId=2ull<<60,kProjectileRenderId=3ull<<60,kAreaRenderId=4ull<<60,kPickupRenderId=5ull<<60;
-// Ground covered by one cycle of the run clip while its feet stay planted.
 constexpr float kRunCycleMetres = 3.12f;
 constexpr std::uint8_t kBossTelemetryBase =
     static_cast<std::uint8_t>(EnemyKind::Suicide) + 1u;
@@ -36,7 +35,6 @@ bool HasUpgrade(std::uint8_t m,std::uint8_t o) noexcept{return o&&(m&(1u<<(o-1))
 bool HasRelic(RelicMask m,RelicKind r) noexcept{return m&(RelicMask{1}<<static_cast<unsigned>(r));}
 Float2 Add(Float2 a,Float2 b) noexcept{return {a.x+b.x,a.y+b.y};} Float2 Subtract(Float2 a,Float2 b) noexcept{return {a.x-b.x,a.y-b.y};} Float2 Multiply(Float2 v,float s) noexcept{return {v.x*s,v.y*s};}
 float LengthSquared(Float2 v) noexcept{return v.x*v.x+v.y*v.y;} Float2 Normalize(Float2 v) noexcept{auto l=std::sqrt(LengthSquared(v));return l>.0001f?Multiply(v,1/l):Float2{0,1};} Float2 Rotate(Float2 v,float r) noexcept{auto c=std::cos(r),s=std::sin(r);return {v.x*c-v.y*s,v.x*s+v.y*c};}
-// Nonzero FNV-1a over little-endian parts; renderer state slots key on these ids.
 std::uint64_t StableVisualId(std::initializer_list<std::uint64_t> parts) noexcept
 {
     std::uint64_t identity = 14695981039346656037ull;
@@ -48,7 +46,7 @@ std::uint64_t StableVisualId(std::initializer_list<std::uint64_t> parts) noexcep
         }
     return identity ? identity : 1;
 }
-} // namespace
+}
 
 void EnemyAnimationState::AdvancePlayerRun(const TickReadView &model, bool next_tick)
 {
@@ -59,11 +57,9 @@ void EnemyAnimationState::AdvancePlayerRun(const TickReadView &model, bool next_
     if (!next_tick) return;
     const float distance = std::sqrt(LengthSquared(travel));
     const float before = player_run_phase_;
-    // A dash outruns the legs, so the cycle stops speeding up at 25 ticks.
     const float after = before + std::min(distance / kRunCycleMetres, 1.0f / 25.0f);
     player_run_phase_ = after - std::floor(after);
     if (!player.locomotion_moving || distance < .001f) return;
-    // Toe landings and lift-offs of the run clip: its phase, then metres ahead of the hips and to the right.
     struct Contact { float phase, ahead, right; bool landing; };
     constexpr std::array contacts{Contact{.154f, -.61f, .08f, false}, Contact{.356f, .35f, -.08f, true},
                                   Contact{.673f, -.61f, -.08f, false}, Contact{.856f, .35f, .08f, true}};
@@ -142,7 +138,6 @@ void EnemyAnimationState::Update(const TickReadView &model,
             pose.recoil = model.tick;
             pose.attack_recoil = false;
         }
-        // An attack supersedes a hit reaction; it must not resume afterwards.
         if (enemy.attacking || (pose.recoil && model.tick >= *pose.recoil && model.tick - *pose.recoil >= 18))
         {
             pose.recoil.reset();
@@ -210,7 +205,7 @@ const auto *FindLivingPose(const std::vector<Entry> &living, std::uint64_t id) n
         [](const Entry &entry, std::uint64_t key) { return entry.id < key; });
     return it != living.end() && it->id == id ? &it->pose : nullptr;
 }
-} // namespace
+}
 
 EnemyAnimationState::Sample EnemyAnimationState::AnimationSample(std::uint64_t id) const
 {
@@ -261,7 +256,6 @@ void RippleTimeline::Advance(const TickReadView &model, const std::optional<Play
         ripples_.push_back({position, strength, model.tick});
     };
     if (step && ground.Wet(step->position)) leave(step->position, step->landing ? 1.0f : .6f);
-    // A roll or dash drags the whole body through the water instead of stepping.
     constexpr float kSplashSpacing = .45f;
     if (model.tick >= player.retreat_until) last_splash_ = player.position;
     else if (LengthSquared(Subtract(player.position, last_splash_)) >= kSplashSpacing * kSplashSpacing)
@@ -271,11 +265,9 @@ void RippleTimeline::Advance(const TickReadView &model, const std::optional<Play
     }
     for (const auto &enemy : model.enemies)
     {
-        // A crowd leaves room for the player and lets running rings finish.
         if (ripples_.size() + 4 >= kWaterRippleCapacity) break;
         const auto beat = model.tick + enemy.id.value * 17;
         if (enemy.dead || beat % 20 != 0 || LengthSquared(enemy.velocity) <= .0001f) continue;
-        // A wide body touches water at its rim, so the rings start where the rim is wet.
         constexpr std::array<Float2, 4> rim{Float2{1, 0}, Float2{0, 1}, Float2{-1, 0}, Float2{0, -1}};
         for (std::size_t side = 0; side < rim.size(); ++side)
         {
@@ -388,7 +380,7 @@ EnemyProjection ProjectEnemy(const EnemyView &enemy, Tick tick,
     PopulateRenderInstanceIdentity(instance);
     return {instance, enemy_pose, facing};
 }
-} // namespace
+}
 
 Result MeadowGroundQuery::Prepare(std::span<const RenderInstance> instances)
 {
@@ -463,7 +455,6 @@ Result ProjectDynamicTick(const TickReadView &model,
     const auto terrain_height = [&](Float2 position) {
         return ground.Height(position);
     };
-    // A rigid slime rests on the mean ground under its body.
     const auto body_height = [&](Float2 position, float radius) {
         float height = ground.Height(position);
         for (const auto side : {Float2{.7f, 0}, Float2{-.7f, 0}, Float2{0, .7f}, Float2{0, -.7f}})
@@ -475,7 +466,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         position.y += ground.Height({position.x, position.z});
         return position;
     };
-    // Project simulation-relative heights exactly once, including independent trail endpoints.
     const auto add_instance = [&](RenderInstance instance, const float *prepared_height = nullptr) {
         if (prepared_height) instance.position.y += *prepared_height;
         else instance.position = grounded(instance.position);
@@ -484,8 +474,6 @@ Result ProjectDynamicTick(const TickReadView &model,
     };
     const auto add_visual = [&](PersistentVfxVisual visual,
                                 const ProjectileGroundHeights *projectile_ground = nullptr) {
-        // Projectile-owned visuals, trail segments behind the body included,
-        // share the projectile's flight heights instead of sampling terrain.
         visual.position.y += projectile_ground
             ? projectile_ground->current : ground.Height({visual.position.x, visual.position.z});
         if (projectile_ground && visual.projectile_hitbox_radius > 0.0f) {
@@ -507,7 +495,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             visual.return_start_position = grounded(visual.return_start_position);
         snapshot.AddPersistentVfx(visual);
     };
-    // Runtime's camera configuration owns the grounded target height.
 
     if (model.player.revive_invulnerable_until > model.tick)
     {
@@ -576,7 +563,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         model.player.charging_skill == SkillKind::ChargedShot &&
         model.player.charge_start <= model.tick)
     {
-        // Live charge presence ends this draw; there is no scheduled release tick.
         add_player_attachment(PersistentVfxKind::PlayerBowDraw,
             "particle.player.bow_draw", model.player.charge_start, 2,
             model.player.charge_start, 0, SkillKind::ChargedShot,
@@ -631,7 +617,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         model.player.active_animation_start <= model.tick &&
         model.tick < model.player.retreat_until)
     {
-        // The tumble of the clip, from the crouch to standing up again, fills the forced move.
         constexpr double kTumbleStart = 14.0 / 60.0, kTumbleEnd = 84.0 / 60.0;
         const auto move_seconds = static_cast<double>(
             model.player.retreat_until - model.player.active_animation_start) / 60.0;
@@ -650,8 +635,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         player_instance.animation_clip_id = HS_STATIC_ASSET_ID("character/archer/animation/RunForwardStop");
         player_instance.animation_time_seconds =
             static_cast<double>(model.tick - model.player.movement_stopped_tick) / 60.0;
-        // The authenticated non-looping clip clamps at its authored final pose;
-        // there is no guessed duration or render-clock state transition here.
     }
     add_instance(player_instance);
     AnimationPoseRef pose;
@@ -770,7 +753,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         for(std::size_t i=0;i<enemy.status_episodes.size();++i) {
             const auto &episode=enemy.status_episodes[i];
             if(episode.generation==0||episode.started>model.tick||episode.expires<=model.tick||episode.expires<=episode.started||enemy.footprint_radius<=0) continue;
-            // Session, entity and activation distinguish repeated status episodes.
             PersistentVfxVisual status;
             status.position={enemy.position.x,0,enemy.position.y};status.yaw=std::atan2(facing.x,facing.y);
             status.radius=enemy.footprint_radius;status.kind=status_kinds[i];status.stable_id=StableVisualId({model.session_id,enemy.id.value,static_cast<std::uint64_t>(i),episode.generation});
@@ -901,7 +883,6 @@ Result ProjectDynamicTick(const TickReadView &model,
     {
         if (!death.enemy.boss || death.sequence == 0 || death.tick > model.tick) continue;
         const auto actions = death.has_action ? std::span(&death.action, 1) : std::span<const BossActionView>{};
-        // Same mesh, transform and pose path even without a prior live snapshot.
         auto projected = ProjectEnemy(death.enemy, death.tick, actions, nullptr);
         projected.instance.position = grounded(projected.instance.position);
         snapshot.AddCapturedInstance({model.session_id, death.enemy.id.value,
@@ -942,8 +923,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         PersistentVfxVisual visual{};
         visual.kind = PersistentVfxKind::ScheduledAreaDelivery;
         visual.stable_id = StableVisualId({model.session_id, delivery.owner_id});
-        // This is the real landing circle and schedule. Runtime derives the
-        // authored final approach window from the selected cooked recipe.
         visual.position = {delivery.position.x, 0.016f, delivery.position.y};
         visual.radius = delivery.landing_radius;
         visual.active_tick = delivery.scheduled_tick;
@@ -1021,10 +1000,6 @@ Result ProjectDynamicTick(const TickReadView &model,
              projectile.player_owned ? RenderMesh::PlayerProjectile
                                       : RenderMesh::EnemyProjectile,
               kProjectileRenderId | projectile.id.value}, &projectile_ground.current);
-        // The head is a persistent snapshot visual whose presence is exactly
-        // the actor's presence. Its owner POD is copied from gameplay so the
-        // runtime does not infer a future expiry or integrate cosmetic trail
-        // positions.
         PersistentVfxVisual head;
         head.position = {projectile.position.x, render_height, projectile.position.y};
         head.yaw = std::atan2(projectile.velocity.x, projectile.velocity.y);
@@ -1057,8 +1032,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             projectile.spawned_tick <= model.tick &&
             model.tick - projectile.spawned_tick < 18)
         {
-            // The derived child exists only after a real target was acquired
-            // and FireProjectile succeeded. Its birth is the retarget clock.
             PersistentVfxVisual retarget = head;
             retarget.kind = PersistentVfxKind::MultishotRetarget;
             retarget.stable_id = projectile_effect_id(1, projectile.spawned_tick);
@@ -1209,9 +1182,6 @@ Result ProjectDynamicTick(const TickReadView &model,
     for (const auto &area : model.areas)
     {
         if (area.dead) continue;
-        // AreaActor lifetime is authoritative for every persistent visual.  The
-        // read model can briefly retain an actor on its expiry tick, so do not
-        // let a stale AreaView render past its explicit end tick.
         if (area.expires != 0 && model.tick >= area.expires) continue;
         const auto add_area_visual = [&](Float3 position, float yaw, float radius,
                                          float length, PersistentVfxKind kind) {
@@ -1276,8 +1246,6 @@ Result ProjectDynamicTick(const TickReadView &model,
                 std::atan2(area.direction.x, area.direction.y), area.radius,
                 area.half_length * 2.0f, PersistentVfxKind::DamageTrail);
         }
-        // Trap and Arrow Rain keep one persistent visual across activation.
-        // Other AreaActor visuals begin at active_tick.
         if (model.tick < area.active_tick) continue;
         if (area.kind == AreaViewKind::EnemyDamage &&
             area.ring_outer_radius <= 0.0f && area.safe_gap_count == 0)
@@ -1384,7 +1352,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         warning.skill = static_cast<std::uint8_t>(SkillKind::ExplosiveArrow); warning.source_upgrade = 1;
         add_visual(warning);
     }
-    // Runtime admits only current-session, targeted, already-reached line signals.
     for (const auto &link : retained_visual_links)
     {
         PersistentVfxVisual visual{};
@@ -1588,13 +1555,12 @@ Result ProjectDynamicTick(const TickReadView &model,
             trail.position = instance.position;
             trail.link_target_position = {model.player.position.x, 0.55f,
                                           model.player.position.y};
-            // Cosmetic XP render footprint, separate from collection/attraction radii.
             trail.link_width = instance.scale.x * 0.04f;
             trail.radius = pickup.motion_initial_distance;
             trail.length = std::hypot(model.player.position.x - pickup.position.x,
                                       model.player.position.y - pickup.position.y);
             trail.active_tick = pickup.motion_started;
-            trail.expires = model.tick + 1; // Only actually moving owners survive.
+            trail.expires = model.tick + 1;
             trail.effect_asset = HS_STATIC_ASSET_ID("particle.pickup.xp.magnet_trail");
             add_visual(trail);
         }
@@ -2470,14 +2436,9 @@ void CaptureUiProjectionFacts(const TickReadView &model,
                 for (const auto key : settings.skill_virtual_keys) word(key);
                 word(pending_rebind_slot);
             }
-            // Graphics rows, status text and telemetry are keyed by the
-            // immutable GraphicsSettingsUiModel owner in SameUiDrawInputs.
         }
         return;
     }
-    // The HUD remains visible beneath gameplay selection/results overlays and
-    // the pause root. Keep its facts aligned with the labels and bars emitted
-    // by ProjectTickUi; page-specific facts follow after this shared block.
     if (probe.phase == SessionPhase::Playing ||
         probe.phase == SessionPhase::CardSelection ||
         probe.phase == SessionPhase::RelicSelection ||
@@ -2503,9 +2464,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
             if (skill == SkillKind::Count) continue;
             const auto index = static_cast<std::size_t>(skill);
             word(probe.skill_levels[index]);
-            // ProjectTickUi displays this value with {:.1f}s. Key the emitted
-            // label, not the underlying tick counter, so hidden sub-tenth
-            // changes do not invalidate an unchanged button.
             std::array<char, 16> cooldown_text{};
             const auto cooldown_end = std::format_to(
                 cooldown_text.begin(), "{:.1f}",
@@ -2522,7 +2480,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
             ++shown_relics;
         }
 
-        // Match the first visible wave branch and its displayed countdown.
         bool wave_visible{};
         for (const auto &wave : model.waves)
         {
@@ -2544,9 +2501,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
         }
         if (!wave_visible) word(0);
 
-        // The HUD sorts boss bars before drawing. Store only those emitted rows
-        // and use the same ordering; SessionProbe::boss_count avoids querying
-        // enemy rows at all for the common no-boss case.
         if (probe.boss_count)
         {
             const auto count_index = facts.size();
@@ -2560,8 +2514,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
                 word(enemy.health); word(enemy.max_health);
                 ++boss_count;
             }
-            // Sort the packed rows in place to match ProjectTickUi's final-boss
-            // then spawn-time order without a second per-frame boss allocation.
             for (std::size_t row = 1; row < boss_count; ++row)
             {
                 const auto offset = rows_begin + row * 4;
@@ -2781,8 +2733,6 @@ void CaptureUiProjectionFacts(const TickReadView &model,
     }
     if (probe.phase == SessionPhase::Paused)
     {
-        // Root pause draws the same HUD above its panel; nonstandard paused
-        // pages also retain that HUD even when they add no known overlay.
         word(ui.page);
     }
 }
@@ -2807,4 +2757,4 @@ Result ProjectTick(const TickReadView &model,
     return Result::Success();
 }
 
-} // namespace hs
+}

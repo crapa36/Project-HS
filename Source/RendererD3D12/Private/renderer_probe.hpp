@@ -13,7 +13,6 @@
 
 namespace hs
 {
-// Shared with the shader: descriptor slots, register space and graph roles.
 #define HS_PROBE_NATIVE
 #include "../../../Content/Shaders/lighting_probe_abi.hlsli"
 #undef HS_PROBE_NATIVE
@@ -39,26 +38,18 @@ struct LightingProbeOutputs
 {
     ResourceVersion radiance, prefiltered, irradiance;
     ID3D12Resource *radiance_resource{}, *prefiltered_resource{}, *irradiance_resource{};
-    // Copy these immutable CPU descriptors, in ProbeSrvSlot order, into the
-    // existing native table's kProbeRegisterSpace range.
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,ProbeSrvCount> srvs{};
-    DirectX::XMFLOAT4 options{}; // cosYaw,sinYaw,prefilter maximum mip,enabled.
+    DirectX::XMFLOAT4 options{};
 };
 struct LightingProbeLayout
 {
     std::uint64_t storage_generation{};
-    std::array<ResourceHandle,4> imports{}; // cubes, SH, optional staging
+    std::array<ResourceHandle,4> imports{};
     std::array<ResourceVersion,ProbeSrvCount> outputs{};
     std::uint32_t upload_pass_index{};
     bool upload{};
 };
 
-// One immutable scene probe. Preparation validates and stages package bytes but
-// submits no work. The first registered graph uploads the actual HDR cubes/SH;
-// subsequent graphs import their exact native state and completion requirements.
-// Renderer consumers must declare reads of the returned ResourceVersions and
-// call CompleteSubmission even after partial/failed graph submission. Replacement
-// and shutdown require completed leases. Resize does not recreate this probe.
 class LightingProbeSystem
 {
   public:
@@ -80,11 +71,10 @@ class LightingProbeSystem
     [[nodiscard]] DirectX::XMFLOAT4 FrameOptions() const noexcept;
     [[nodiscard]] DirectX::XMFLOAT3 AmbientRadiance() const noexcept;
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const CompletionSet &,
         LightingProbeOutputs &,LightingProbeLayout *,const LightingProbeLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

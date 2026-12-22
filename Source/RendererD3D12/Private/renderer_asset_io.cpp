@@ -57,7 +57,6 @@ struct ReadOwner
     AssetReadBuffer bytes;
     std::future<AssetReadBuffer> future;
     std::uint32_t *cpu_task_count{};
-    // The owner joins its tasks before destroying their cancellation flag.
     std::atomic_bool cancelled{};
     ~ReadOwner()
     {
@@ -65,7 +64,7 @@ struct ReadOwner
         if (cpu_task_count) --*cpu_task_count;
     }
 };
-} // namespace
+}
 struct RendererAssetIo::Impl
 {
     std::uint32_t active_cpu_tasks{};
@@ -108,7 +107,7 @@ Result RendererAssetIo::Enqueue(ImmutableAssetRead input, StreamingManager &stre
             return IoFailure("Immutable asset range total differs from its host reservation.");
     }
     if (impl_->active_cpu_tasks >= kMaxConcurrentAssetCpuTasks)
-        return Result::Success(); // Requested remains eligible for a later pump.
+        return Result::Success();
     auto read = std::make_unique<ReadOwner>();
     read->input = std::move(input);
     read->storage = storage;
@@ -168,7 +167,6 @@ Result RendererAssetIo::CompleteRead(StreamingRequestId request, StreamingManage
 {
     output.ready = output.cancelled = false;
     output.storage = {};
-    // Release the previous payload without allocating another Debug iterator proxy.
     output.bytes.Reset();
     const auto found = impl_->reads.find(request.value);
     if (found == impl_->reads.end()) return IoFailure("Asset read owner is missing.");
@@ -231,7 +229,7 @@ Result RendererAssetIo::CollectCancelled(StreamingManager &streaming, ResidencyM
         const bool cancelled = iterator->second->cancelled.load(std::memory_order_relaxed) || !page ||
             page->state == StreamingPageState::Cancelled ||
             page->content_generation != iterator->second->input.generation;
-        ++iterator; // Poll may erase the retained owner, but never inserts one.
+        ++iterator;
         if (!cancelled) continue;
         Cancel(request, streaming);
         AssetReadCompletion output;
@@ -251,4 +249,4 @@ Result RendererAssetIo::DrainSubmitted(StreamingManager &streaming, ResidencyMan
     return Result::Success();
 }
 void RendererAssetIo::SwapState(RendererAssetIo &other) noexcept { impl_.swap(other.impl_); }
-} // namespace hs
+}

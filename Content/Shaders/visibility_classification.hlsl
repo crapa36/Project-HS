@@ -7,7 +7,6 @@ Texture2D<uint2> HsVisibility : register(t9, space7);
 RWByteAddressBuffer HsClassifiedPixelsWrite : register(u9, space7);
 RWByteAddressBuffer HsVariantCountsWrite : register(u10, space7);
 RWByteAddressBuffer HsDispatchArgsWrite : register(u11, space7);
-// Same visibility table slots as visibility_buffer.hlsl.
 RWTexture2D<float4> HsSurfaceBaseWrite : register(u1, space7);
 RWTexture2D<float2> HsSurfaceNormalWrite : register(u2, space7);
 RWTexture2D<uint> HsSurfaceMetaWrite : register(u3, space7);
@@ -44,10 +43,11 @@ bool HsLoadClassifiedPixel(uint2 pixel, out HsRasterRecord record,
     return HsClassifiedVariant(visibility, record, geometry, variant);
 }
 
-// ClassifyCountCS stores each in-bounds pixel's variant (or this sentinel) in
-// the metadata plane, which nothing reads before Material.Resolve rewrites it.
-// ClassifyScatterCS then skips the record, geometry and vertex loads.
 static const uint HsClassifyUnclassified = 0xffffffffu;
+
+// Material resolve rewrites the metadata plane, so until then it carries the variant from count to scatter.
+void HsStoreScratchVariant(uint2 pixel, uint variant) { HsSurfaceMetaWrite[pixel] = variant; }
+uint HsLoadScratchVariant(uint2 pixel) { return HsSurfaceMetaWrite[pixel]; }
 
 groupshared uint HsClassifyGroupCounts[HsVisibilityVariantCount];
 groupshared uint HsClassifyGroupOffsets[HsVisibilityVariantCount];
@@ -64,7 +64,7 @@ void ClassifyCountCS(uint3 dispatchId : SV_DispatchThreadID,
     uint variant;
     const bool valid = HsLoadClassifiedPixel(dispatchId.xy, record, variant);
     if (HsVisibilityPixelInBounds(dispatchId.xy))
-        HsSurfaceMetaWrite[dispatchId.xy] = valid ? variant : HsClassifyUnclassified;
+        HsStoreScratchVariant(dispatchId.xy, valid ? variant : HsClassifyUnclassified);
     if (valid)
     {
         uint ignored;
@@ -118,11 +118,8 @@ void ClassifyScatterCS(uint3 dispatchId : SV_DispatchThreadID,
     GroupMemoryBarrierWithGroupSync();
 
     const uint variant = HsVisibilityPixelInBounds(dispatchId.xy)
-        ? HsSurfaceMetaWrite[dispatchId.xy] : HsClassifyUnclassified;
+        ? HsLoadScratchVariant(dispatchId.xy) : HsClassifyUnclassified;
     const bool valid = variant < HsVisibilityVariantCount;
-    // Material.Resolve writes every classified pixel, so only the rest need
-    // the surface clear. A full-screen clear before raster rewrote the planes
-    // under every covered pixel, which is nearly all of a top-down view.
     if (!valid && HsVisibilityPixelInBounds(dispatchId.xy))
     {
         const uint2 pixel = dispatchId.xy;

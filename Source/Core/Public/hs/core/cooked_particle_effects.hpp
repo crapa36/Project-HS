@@ -113,4 +113,4 @@ struct CookedVfxDefinition
 
 inline constexpr std::uint64_t kParticleEffectsSchemaHash = 0x4853504658563034ull;
 
-} // namespace hs
+}

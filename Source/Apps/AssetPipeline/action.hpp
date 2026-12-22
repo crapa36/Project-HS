@@ -19,7 +19,6 @@ namespace hs::asset_pipeline
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 
-// Extend only OS-bound Windows paths; action identities and depfiles keep their original paths.
 [[nodiscard]] inline fs::path NativeFilePath(const fs::path &path)
 {
 #ifdef _WIN32
@@ -88,7 +87,6 @@ class ActionResultSnapshot
     [[nodiscard]] const Json &ProductMetadata(std::string_view product_id) const;
     void ReadProduct(std::string_view product_id, UpstreamProduct &dependency,
                      fs::path &product_path) const;
-    // Decode this owned buffer instead of reopening the verified product path.
     [[nodiscard]] std::string ReadProductBytes(std::string_view product_id,
                                                UpstreamProduct &dependency) const;
 
@@ -154,7 +152,6 @@ void RequireDirectory(const fs::path &path);
 void MakeDirectory(const fs::path &path);
 [[nodiscard]] fs::path CreateStage(const fs::path &actions);
 void RemoveStage(const fs::path &stage);
-// Best-effort cleanup while propagating an earlier producer failure.
 void RemoveStageAfterFailure(const fs::path &stage) noexcept;
 void Publish(const fs::path &build_root, const ActionSpec &spec,
              const fs::path &stage, std::vector<Product> products);
@@ -163,4 +160,4 @@ void ReportFailure(std::string_view producer_id, std::string_view reason,
                    const Json &context,
                    std::string_view error_code = "HS_ASSET_ACTION_FAILED");
 
-} // namespace hs::asset_pipeline
+}

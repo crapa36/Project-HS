@@ -21,7 +21,6 @@ namespace hs { class VfxCatalog; }
 namespace hs::runtime_detail
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
-// Uses the same immutable identity-to-owner binding as normal presentation.
 [[nodiscard]] std::optional<PersistentVfxKind> TestRoomPersistentKind(std::uint64_t effect_id,
     const VfxEffectRecord &effect) noexcept;
 #endif
@@ -33,8 +32,6 @@ struct VfxTypedFrameInputs
     std::size_t unsupported_input_count{};
 };
 
-// Indexes ordered row identities of the retained publication pair, never its addresses.
-// Duplicate identities retain the first source-order match; unidentified inputs rebuild.
 class PreparedPairFacts
 {
   public:
@@ -46,7 +43,6 @@ class PreparedPairFacts
         bool operator==(const Key &) const = default;
     };
 
-    // Returns whether the publication indexes were rebuilt; unknown identities always rebuild.
     bool Prepare(Key key, std::span<const PersistentVfxVisual> previous,
                  std::span<const PersistentVfxVisual> current,
                  std::span<const RenderInstance> instances,
@@ -97,9 +93,6 @@ class PreparedPairFacts
     std::pmr::unordered_map<CaptureKey, std::size_t, CaptureHash> captures_{&node_pool_};
 };
 
-// Convert the presentation contracts into typed v4 renderer inputs. The
-// function owns no state and does not create a lifetime or geometry value when
-// the source contract does not provide one.
 void BuildVfxTypedFrameInputs(
     const VfxCatalog &catalog,
     std::span<const PresentationEvent> events,
@@ -125,7 +118,6 @@ struct SnapshotParticleScratch
     std::vector<StatusEpisodes> status_episodes;
 };
 
-// Expand snapshot births once for the native batch, after decoded births.
 void AppendPersistentSnapshotParticleBirths(
     const RenderSnapshotPair &snapshots, const RenderVfxFrameInput &typed,
     Tick stateful_target, Tick last_accepted_target, bool reset,
@@ -133,9 +125,6 @@ void AppendPersistentSnapshotParticleBirths(
     bool preview, const PreparedPairFacts &pair_facts,
     SnapshotParticleScratch &scratch, std::vector<ParticleSpawnCommand> &output);
 
-// Retain only the captured endpoints of a successful second retreat. The
-// movement is instantaneous in gameplay; fixed authored seconds own the fade.
-// Clear on session reset.
 class VfxUpgradeMovementState
 {
   public:
@@ -156,8 +145,6 @@ class VfxUpgradeMovementState
     std::vector<Owner> owners_;
 };
 
-// Refresh one retained warning event from its authoritative persistent owner.
-// False means its owner/recipe/age contract is no longer retainable.
 [[nodiscard]] bool RefreshVfxGroundEventOwner(
     VfxEventInput &event, std::span<const PersistentVfxVisual> owners,
     Tick current_tick, double display_tick, const PreparedPairFacts &pair_facts,
@@ -166,4 +153,4 @@ class VfxUpgradeMovementState
 
 
 
-} // namespace hs::runtime_detail
+}

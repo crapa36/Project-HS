@@ -447,7 +447,6 @@ bool GameSimulation::SimulationWorld::ProcessInput()
             continue;
         }
 
-        // A new press replaces the previous buffered intent, even when it succeeds now.
         actors.player.ClearBufferedSkill();
         if (TryBeginSkill(skill))
         {
@@ -495,7 +494,6 @@ void GameSimulation::SimulationWorld::CollectEnemiesWithin(Float2 position, floa
 
 void GameSimulation::SimulationWorld::CollectEnemies(Float2 minimum,Float2 maximum,EnemyQuery &query,bool canonical_order) const
 {
-    // Only the current post-movement grid is safe to use; every other case scans canonical rows.
     if(pipeline_phase>=SimulationPhaseId::CollisionHit&&pipeline_phase<=SimulationPhaseId::DeathDrop&&
         std::isfinite(minimum.x)&&std::isfinite(minimum.y)&&std::isfinite(maximum.x)&&std::isfinite(maximum.y)&&
         combat_state.enemy_grid.IsCurrent(tick,actors.enemies.StructuralGeneration()))
@@ -697,7 +695,6 @@ void GameSimulation::SimulationWorld::RetireBalanceHitCauses()
     for (const auto &area : actors.areas) collect_area(area);
     for (const auto &area : actors.pending_area_spawns) collect_area(area);
 
-    // Scheduled actions are player skill causes; boss actions are enemy causes.
     for (const auto &action : combat_state.scheduled_actions) add_player(action.cast_id);
     for (const auto &action : combat_state.boss_actions)
     {
@@ -709,7 +706,6 @@ void GameSimulation::SimulationWorld::RetireBalanceHitCauses()
     const auto collect_enemy = [&](ConstEnemyRow enemy) {
         add_enemy(static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)),
                   enemy.action.attack_cast_id);
-        // This cause can still be consulted by a later death/proc path.
         add_player(enemy.cold.last_damage_cast);
     };
     for (const auto &enemy : actors.enemies) collect_enemy(enemy);
@@ -736,6 +732,10 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
         static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T>);
         HashBytes(hash, &item, sizeof(item));
     };
+    // Later additions are hashed only when set, so sessions that never use them keep their recorded checksums.
+    const auto value_if_set = [&](const auto &item) {
+        if (item != 0) value(item);
+    };
     const auto vector2 = [&](Float2 item) {
         value(item.x);
         value(item.y);
@@ -751,8 +751,8 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
     value(config.scenario.auto_collect_progression);
     if (!config.scenario.automatic_spawning)
     {
-        // Optional development-policy extension preserves all existing default replay oracles.
-        value(std::uint32_t{0x53504157});
+        constexpr std::uint32_t kManualSpawningTag = 0x53504157;
+        value(kManualSpawningTag);
         value(config.scenario.automatic_spawning);
     }
     value(tick);
@@ -801,7 +801,6 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
     value(actors.player.basic_arrow_sequence);
     value(actors.player.active_basic_empower_until);
     value(actors.player.movement_since_echo);
-    // History can affect a later relic acquisition, so hash it even without the relic.
     count(actors.player_position_history.size());
     for (const auto position : actors.player_position_history) vector2(position);
     value(actors.player.last_active);
@@ -822,9 +821,7 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
     value(actors.player.charging_skill);
     value(actors.player.charging_slot);
     value(actors.player.charge_start);
-    // Reserve checksum changes for an active charge that actually owns a cast ID.
-    if (actors.player.charge_cast_id != 0)
-        value(actors.player.charge_cast_id);
+    value_if_set(actors.player.charge_cast_id);
     value(actors.player.retreat_until);
     vector2(actors.player.retreat_velocity);
     value(actors.player.active_cast_tick);
@@ -1100,8 +1097,7 @@ GameplayChecksum GameSimulation::SimulationWorld::CalculateChecksum() const
         value(runtime.kills);
         value(runtime.transfer_count);
         value(runtime.spawn_count);
-        // Unused budgets preserve the checksum stream of unaffected casts.
-        if (runtime.cooldown_ticks_saved != 0) value(runtime.cooldown_ticks_saved);
+        value_if_set(runtime.cooldown_ticks_saved);
         value(runtime.basic_relic_triggers);
         value(runtime.triggered);
         value(runtime.refund_triggered);
@@ -1377,8 +1373,6 @@ void GameSimulation::SimulationWorld::BossAi(EnemyRow boss)
     {
         DomainSignalGeometry geometry{};
         geometry.kind = DomainSignalGeometryKind::Circle;
-        // The dash sweeps this contact radius against the player's center.
-        // Its endpoint visual must not invent a larger explosion footprint.
         geometry.radius = rules.boss_common.collision_radius + rules.stats.player_collision_radius;
         geometry.start_tick = geometry.end_tick = tick;
         geometry.source_id = boss.id.value;
@@ -1513,7 +1507,7 @@ void GameSimulation::SimulationWorld::BossAi(EnemyRow boss)
             const auto volley_direction = Rotate(aim_direction, action.angle_offset);
             DomainSignalGeometry geometry{};
             geometry.kind = DomainSignalGeometryKind::Cone;
-            geometry.range = rules.boss_common.projectile_range;
+            geometry.range = BossProjectileRange();
             geometry.half_angle_degrees = action.arc_degrees * 0.5f;
             geometry.start_tick = tick;
             geometry.end_tick = action.due;
@@ -1654,10 +1648,6 @@ void GameSimulation::SimulationWorld::BossAi(EnemyRow boss)
         {
             if (index != 0)
             {
-                // The authored interval starts after the preceding dash has
-                // travelled its configured distance.  Keeping this delay in
-                // the scheduling phase preserves the original sequential
-                // double-charge pattern.
                 const auto travel_ticks = selected.speed > 0.0f
                                                ? Seconds(selected.distance / selected.speed)
                                                : Tick{};
@@ -1839,4 +1829,4 @@ void GameSimulation::SimulationWorld::AiIntentPhase()
     }
 }
 
-} // namespace hs
+}

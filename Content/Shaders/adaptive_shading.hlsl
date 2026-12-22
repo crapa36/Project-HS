@@ -46,8 +46,6 @@ void AdaptiveShadingClassifyCS(uint3 group:SV_GroupID,uint3 thread:SV_GroupThrea
     }
     const AdGuide center=AdCenter;
     bool sensitive=false;
-    // The100 pixels of the tile plus one-pixel halo are all visited. Active
-    // bounds are checked before every guide load; partial/boundary tiles stay1x1.
     [unroll(2)]for(int y=int(thread.y)-1;y<=8;y+=8)
         [unroll(2)]for(int x=int(thread.x)-1;x<=8;x+=8)
         {
@@ -67,14 +65,14 @@ void AdaptiveShadingRateCS(uint3 dispatch:SV_DispatchThreadID)
     uint width,height;AdRateOutput.GetDimensions(width,height);
     if(any(dispatch.xy>=uint2(width,height)))return;
     const uint2 first=dispatch.xy*AdExtent.w,last=min(first+AdExtent.w,AdExtent.xy);
-    uint rate=0u; // D3D12_SHADING_RATE_1X1. No extra-rate hardware assumption.
+    uint rate=0u;
     if(all(first<AdExtent.xy)&&all(last-first==AdExtent.w))
     {
         bool coarse=true;
         const uint2 begin=first/8u,end=(last+7u)/8u;
         [loop]for(uint y=begin.y;y<end.y;++y)[loop]for(uint x=begin.x;x<end.x;++x)
             coarse=coarse&&AdDensity.Load(int3(uint2(x,y),0))==2u;
-        if(coarse)rate=5u; // Actual D3D12_SHADING_RATE_2X2 encoding.
+        if(coarse)rate=5u;
     }
     AdRateOutput[dispatch.xy]=rate;
 }

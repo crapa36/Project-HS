@@ -4,7 +4,6 @@
 
 namespace hs::vfx_payload
 {
-// Existing uint32 wire IDs; shared by authoring and prepared consumers.
 [[nodiscard]] constexpr std::uint32_t Id(std::string_view name) noexcept
 {
     std::uint32_t value = 2166136261u;

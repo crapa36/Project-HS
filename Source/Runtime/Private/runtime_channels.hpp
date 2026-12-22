@@ -46,8 +46,6 @@ class ResizeMailbox
         return true;
     }
     std::size_t Size() const noexcept { return pending_.load(std::memory_order_acquire) != 0; }
-    // A minimized window has no visible client area. The render thread throttles
-    // its frame cadence until restore; a pending size is retained meanwhile.
     void SetMinimized(bool minimized) noexcept { minimized_.store(minimized, std::memory_order_release); }
     [[nodiscard]] bool Minimized() const noexcept { return minimized_.load(std::memory_order_acquire); }
   private:
@@ -158,7 +156,6 @@ struct SimulationPorts
         else NotifyMain();
     }
 
-    // The same owned values feed recording and one live destination in source order.
     void ProjectDomainSignalsOnce(std::span<const DomainSignal> signals, const MeadowGroundQuery &ground,
                                   bool capture_trace, std::vector<PresentationEvent> *record_events)
     {
@@ -173,8 +170,6 @@ struct SimulationPorts
                 if (event.kind == PresentationKind::Audio)
                 {
                     PublishAudioEvent(event);
-                    // Explicit capture retains the original ordered diagnostic trace.
-                    // Runtime's renderer logs this copy but never plays it.
                     if (!capture_trace) continue;
                 }
                 if (!presentation_events.TryPush(event))
@@ -217,15 +212,12 @@ struct RuntimeChannels
     runtime_detail::MainWake *main_wake{};
     void NotifyMain() noexcept { if (main_wake) main_wake->Notify(); }
     ResizeMailbox resize_commands;
-    // Requests carry a pointer to the commit owner's immutable in-flight graphics
-    // snapshot. Release/acquire queue publication and the acknowledgment queue
-    // protect it until the render consumer finishes; Runtime joins before teardown.
     BoundedSpscQueue<GraphicsSettingsCommitRequest, 8> renderer_settings;
     BoundedSpscQueue<GraphicsSettingsAck, 8> renderer_settings_acks;
     BoundedSpscQueue<SettingsData, 8> presentation_settings;
     BoundedSpscQueue<runtime_detail::UiActionEnvelope, 64> ui_actions;
     BoundedSpscQueue<UiCommand, 64> ui_commands;
-    std::uint64_t rejected_ui_commands{}; // Main-thread admission counter.
+    std::uint64_t rejected_ui_commands{};
     std::atomic<bool> ui_input_rejected{};
     BoundedSpscQueue<NativeWindowMessage, 256> window_messages;
     BoundedSpscQueue<DebugCommand, 64> debug_commands;
@@ -251,9 +243,6 @@ struct RuntimeChannels
     std::atomic<std::uint8_t> settings_group{};
     std::atomic<std::uint8_t> settings_page{};
     std::atomic<std::uint8_t> character_details_page{};
-    // A renderer receipt is published at initialization/apply/reload boundaries
-    // and for completed native telemetry while a settings page is open.
-    // Main combines it with validated requested intent; simulation only reads it.
     std::atomic<std::shared_ptr<const GraphicsSettingsUiModel>> renderer_graphics_ui;
     std::atomic<std::shared_ptr<const GraphicsSettingsUiModel>> presentation_graphics_ui;
     runtime_detail::UiDrawPackets ui_packets;
@@ -297,4 +286,4 @@ struct RuntimeChannels
     }
 };
 
-} // namespace hs
+}

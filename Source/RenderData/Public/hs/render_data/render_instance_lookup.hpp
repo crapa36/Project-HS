@@ -50,7 +50,6 @@ class RenderInstanceLookup
             }
             previous_ids_.push_back(id);
         }
-        // Retained entries all have one generation, including across unsigned wrap.
         std::erase_if(entries_, [this](const auto &entry) {
             return entry.second.generation != generation_;
         });
@@ -72,4 +71,4 @@ class RenderInstanceLookup
     std::uint64_t generation_{};
     bool valid_{true};
 };
-} // namespace hs
+}

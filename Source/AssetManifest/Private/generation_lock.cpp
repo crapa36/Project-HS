@@ -85,8 +85,6 @@ GenerationFileLock::GenerationFileLock(const std::filesystem::path &path, Mode m
     }
 #endif
     state_->locked = true;
-    // GC/repair may have retired the path between open and lock acquisition.
-    // Never protect an old inode while resolving products from its replacement.
     if (mode == Mode::Shared)
     {
 #ifdef _WIN32
@@ -113,4 +111,4 @@ GenerationFileLock::GenerationFileLock(const std::filesystem::path &path, Mode m
 #endif
     }
 }
-} // namespace hs
+}

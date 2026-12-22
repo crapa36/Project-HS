@@ -102,6 +102,7 @@ class RenderSnapshotExchange
                      const RenderSnapshot *previous_sample,
                      std::shared_ptr<const UiFrame> ui_frame);
     void AbandonSlot(std::size_t index) noexcept;
+    [[nodiscard]] Sequence ClaimedPublishSequence(std::size_t index) const noexcept;
     void ReleaseRead(std::optional<std::size_t> &index) noexcept;
 
     std::array<Slot, 3> slots_;
@@ -109,4 +110,4 @@ class RenderSnapshotExchange
     friend class Consumer;
 };
 
-} // namespace hs
+}

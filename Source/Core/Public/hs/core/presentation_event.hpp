@@ -30,7 +30,6 @@ enum class PresentationGeometryKind : std::uint8_t
     EntityAttachment,
 };
 
-// Explicit gameplay shape, kept outside the retained 32-byte event payload.
 struct PresentationGeometry
 {
     PresentationGeometryKind kind{PresentationGeometryKind::None};
@@ -107,4 +106,4 @@ struct PresentationEvent
     std::uint64_t upgrade_cast_id{}, upgrade_owner_id{};
 };
 
-} // namespace hs
+}

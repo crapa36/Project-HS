@@ -198,7 +198,7 @@ TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInput
     std::size_t water_candidate_count{}, slime_candidate_count{};
     for (const auto &draw : inputs.draws)
     {
-        if (draw.bucket >= kEnvironmentVisibilityBucketCount || draw.bucket % 3 == 0)
+        if (draw.bucket >= kEnvironmentVisibilityBucketCount || EnvironmentBucketLod(draw.bucket) == 0)
         {
             if (IsWaterBucket(draw.bucket)) water_candidate_count += draw.count;
             else slime_candidate_count += draw.count;
@@ -210,8 +210,7 @@ TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInput
     bool slime_all_outside = slime_bounds_complete;
     for (const auto &draw : inputs.draws)
     {
-        // Environment LODs share one source range; its first cut supplies coverage.
-        if (draw.bucket < kEnvironmentVisibilityBucketCount && draw.bucket % 3 != 0) continue;
+        if (draw.bucket < kEnvironmentVisibilityBucketCount && EnvironmentBucketLod(draw.bucket) != 0) continue;
         const bool is_water = IsWaterBucket(draw.bucket);
         bool &group_bounds_complete = is_water ? water_bounds_complete : slime_bounds_complete;
         bool &group_all_outside = is_water ? water_all_outside : slime_all_outside;
@@ -230,7 +229,7 @@ TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInput
                 const auto &source = inputs.static_instances[slot];
                 const auto scale = std::max({std::abs(source.scale.x), std::abs(source.scale.y), std::abs(source.scale.z)});
                 sphere = {source.position.x, source.position.y, source.position.z,
-                    inputs.environment_radii[draw.bucket / 3] * scale};
+                    inputs.environment_radii[EnvironmentBucketOrdinal(draw.bucket)] * scale};
             }
             else
             {
@@ -288,4 +287,4 @@ void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bind
     list->RSSetScissorRects(1, &scissor);
     DrawFullscreen(list, pipeline, target, bindings.tables.texture);
 }
-} // namespace hs
+}

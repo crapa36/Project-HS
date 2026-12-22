@@ -1,10 +1,6 @@
 #ifndef HS_ENVIRONMENT_VERTEX_HLSLI
 #define HS_ENVIRONMENT_VERTEX_HLSLI
 
-// The one environment vertex path (grass and bush wind, benders, canopy flex,
-// LOD morph, previous position) shared by the scene, visibility, shadow,
-// probe and resolve passes. A pass prepares the instance once and differs
-// only by the arguments of HsPrepareEnvironmentInstance.
 struct HsEnvironmentInstance
 {
     InstanceData instance;
@@ -28,7 +24,6 @@ struct HsEnvironmentInstance
     bool previousDynamicGrass;
     bool canopyHistory;
     bool cachedSkinHistory;
-    // Cleared by a pass that discards this instance's motion.
     bool previousVertex;
 };
 
@@ -41,10 +36,6 @@ struct HsEnvironmentVertex
     float4 tangent;
 };
 
-// rest_pose: cached static shadow layers keep the unmorphed, undeformed pose.
-// wind_fade: 1 holds wind-deformed vertices at rest (virtual shadow sway radius).
-// lod_morph: the draw carries a GPU-selected LOD threshold.
-// history: the pass writes motion, so previous-frame terms are evaluated.
 HsEnvironmentInstance HsPrepareEnvironmentInstance(InstanceData instance, StaticDrawRef draw,
     uint geometry_flags, uint skin_slot, uint2 skin_vertex_offsets, uint2 skin_vertex_strides,
     bool rest_pose, float wind_fade, bool lod_morph, bool history)
@@ -72,7 +63,6 @@ HsEnvironmentInstance HsPrepareEnvironmentInstance(InstanceData instance, Static
     const bool previous_valid = history && PreviousGrassState.z > 0.5 && SurfaceViewOrigin.w > 0.5;
     const bool previous_static_page = (geometry_flags & (HS_GEOMETRY_STATIC_INSTANCES | HS_GEOMETRY_PREVIOUS_PAGE)) ==
         (HS_GEOMETRY_STATIC_INSTANCES | HS_GEOMETRY_PREVIOUS_PAGE);
-    // A retained static lease keeps the same native instance/vertex coordinates.
     e.previousStaticInstance = previous_valid && previous_static_page;
     e.previousDynamicGrass = (geometry_flags & HS_GEOMETRY_PREVIOUS_PAGE) != 0u && (draw.MeshFlags & HS_DRAW_WIND_HISTORY) != 0u;
     e.grassHistory = previous_valid && e.wind && (previous_static_page || e.previousDynamicGrass);
@@ -105,7 +95,7 @@ HsEnvironmentVertex HsEvaluateEnvironmentVertex(SceneInput input, uint vertex_id
     v.world = v.stableWorld;
     const float grass_height = local_position.y + ((instance.Mesh & HS_ENVIRONMENT_MESH_FLAG) != 0u ? 0.0 : 0.5);
     const float canopy_flex = e.mesh == HS_MESH_TREE_CANOPY
-        ? saturate(1.0 - input.BoneWeights.x)
+        ? saturate(1.0 - HsCanopySkyOcclusion(input.BoneWeights))
         : saturate((local_position.y - 1.5) * 0.16);
     const bool bush = HsBushWind(instance.Mesh);
     HsGrassDeformation grass_deformation = (HsGrassDeformation)0;

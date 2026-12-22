@@ -1,4 +1,3 @@
-# Keep BC7's block work unchanged while amortizing constant-buffer maps and dispatches.
 function(hs_patch_directxtex_bc7 source)
     set(path "${source}/DirectXTex/BCDirectCompute.cpp")
     file(READ "${path}" text)

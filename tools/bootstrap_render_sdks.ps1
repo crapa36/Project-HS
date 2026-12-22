@@ -55,8 +55,6 @@ $required = @($entry.headers) + @($entry.libraries) + @($entry.runtime) +
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Invoke-GitComponentsBootstrap {
-    # SHA256 values are checked together with the exact commit's Git blob IDs.
-    # No mutable installed receipt is used as the digest authority.
     $origin = [string]$entry.component_origin
     if ($origin -cne ("https://raw.githubusercontent.com/" +
         ([uri]$entry.repository).AbsolutePath.Trim('/') + "/$($entry.commit)/")) {
@@ -101,7 +99,6 @@ function Invoke-GitComponentsBootstrap {
             finally { $hasher.Dispose() }
             if ($blob -cne $component.blob_sha1) { throw "Pinned Git blob mismatch: $relative" }
         }
-        # Publish only after all components pass; existing altered files fail above.
         foreach ($file in $publish) {
             New-Item -ItemType Directory -Force -Path (Split-Path $file.target -Parent) | Out-Null
             Move-Item -LiteralPath (Assert-SdkPath $file.source) -Destination (Assert-SdkPath $file.target)
@@ -144,8 +141,6 @@ function Invoke-SdkBootstrap {
     $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
     $partialRoot = Assert-SdkPath ($versionRoot + '.partial-' + [guid]::NewGuid().ToString('N'))
     try {
-        # The release may wrap files in a top directory. Locate exactly one SDK
-        # prefix, then require every locked component from that same prefix.
         $anchor = [string]$entry.headers[0]
         $anchors = @($archive.Entries | Where-Object {
             $name = $_.FullName.Replace('\', '/')
@@ -166,8 +161,6 @@ function Invoke-SdkBootstrap {
         }
 
         if (Test-Path -LiteralPath $versionRoot) {
-            # Compare installed bytes against entries of the verified archive,
-            # rather than trusting a mutable local receipt as the digest authority.
             $missingComponents = @()
             foreach ($component in $components) {
                 $installed = Assert-SdkPath (Join-Path $versionRoot $component.path)
@@ -178,8 +171,6 @@ function Invoke-SdkBootstrap {
                     throw "Existing renderer SDK component differs from its pinned archive: $installed"
                 }
             }
-            # Extend a verified partial installation from the same immutable
-            # archive. Validate every staged byte before publishing new files.
             if ($missingComponents.Count) {
                 New-Item -ItemType Directory -Path $partialRoot | Out-Null
                 foreach ($component in $missingComponents) {

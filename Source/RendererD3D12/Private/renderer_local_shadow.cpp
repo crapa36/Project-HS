@@ -72,7 +72,6 @@ using FacePlanes=std::array<ClipPlane,6>;
 
 FacePlanes ShadowFacePlanes(const DirectX::XMFLOAT4X4 &matrix,float guard)
 {
-    // Row-vector clip planes are matrix columns. Only XY expands into the atlas guard.
     const auto plane=[&](int axis,float sign,float w)
     {
         const auto coefficient=[&](int row){return sign*matrix.m[row][axis]+w*matrix.m[row][3];};
@@ -88,7 +87,7 @@ bool Overlap(const DirectX::XMFLOAT4 &sphere,const FacePlanes &planes)
         if(sphere.x*p.x+sphere.y*p.y+sphere.z*p.z+p.w < -sphere.w*p.normal_length)return false;
     return true;
 }
-} // namespace
+}
 
 struct LocalShadowFramePlanData
 {
@@ -120,7 +119,6 @@ GpuLocalShadowRecord Record(const LocalShadowStorage &s,const LightView &light)
     const XMFLOAT3 directions[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     const XMFLOAT3 ups[6]{{0,1,0},{0,1,0},{0,0,-1},{0,0,1},{0,1,0},{0,1,0}};
     const float fov=spot?light.outer_cone_radians*2:XM_PIDIV2;
-    // Swapping the native near/far arguments creates the established reversed Z.
     const float far_plane=float(double(light.range));
     const auto projection=XMMatrixPerspectiveFovLH(fov,1,far_plane,near_plane);
     for(UINT face=0;face<record.revision.w;++face)
@@ -186,7 +184,6 @@ bool AppendLightDraws(const GpuLocalShadowRecord &record,const std::array<UINT,2
                         draws.resize(begin);
                         return false;
                     }
-                    // The slot is assigned after all surviving cached owners are known.
                     draws.push_back({caster.geometry_record,caster.source_ref,caster.instance_index,
                         caster.instance_generation,0,layer,group,face});
                 }
@@ -194,7 +191,7 @@ bool AppendLightDraws(const GpuLocalShadowRecord &record,const std::array<UINT,2
         }
     return true;
 }
-} // namespace
+}
 
 Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     LocalShadowFramePlan &plan)
@@ -223,7 +220,6 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     auto &bucket_offsets=impl_->scratch_bucket_offsets;bucket_offsets.clear();
     auto &bucket_cursors=impl_->scratch_bucket_cursors;bucket_cursors.clear();
     auto &ordered_casters=impl_->scratch_ordered_casters;ordered_casters.clear();
-    // Empty light sets still publish empty records and invalidate old owners without reading casters.
     if(!ranked.empty())
     {
         if(in.casters.size()>s->profile.max_casters||group_count>s->profile.max_draw_groups||stable_group_count>group_count)
@@ -231,12 +227,11 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
         auto &stable=impl_->stable;
         const auto stable_opacity=std::span(in.temporal_opacity_groups).first(
             std::min(stable_group_count,in.temporal_opacity_groups.size()));
-        if(!in.stable_caster_owner||!in.stable_caster_revision||stable.owner!=in.stable_caster_owner||
-            stable.revision!=in.stable_caster_revision||stable.count!=in.casters.stable.size()||stable.groups!=stable_group_count||
+        if(!in.stable_caster_snapshot.Reusable()||stable.snapshot!=in.stable_caster_snapshot||stable.count!=in.casters.stable.size()||stable.groups!=stable_group_count||
             !std::ranges::equal(stable.temporal_opacity_groups,stable_opacity))
         {
             Impl::StableClassification next;
-            next.owner=in.stable_caster_owner;next.revision=in.stable_caster_revision;
+            next.snapshot=in.stable_caster_snapshot;
             next.count=in.casters.stable.size();next.groups=stable_group_count;next.buckets.resize(stable_group_count*2);
             next.temporal_opacity_groups.assign(stable_opacity.begin(),stable_opacity.end());
             for(std::size_t index=0;index<in.casters.stable.size();++index)
@@ -267,7 +262,6 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
             const auto &c=in.casters.stable[index];
             changed_dynamic.push_back({&c,StaticCaster(c),StaticCaster(c,true)});
         }
-        // Stable buckets are laid out over the stable group prefix; map them onto the live layout.
         const auto live_bucket=[&](std::size_t stable_bucket)
         { return stable_bucket/stable_group_count*group_count+stable_bucket%stable_group_count; };
         bucket_counts.assign(group_count*2,0);
@@ -292,7 +286,6 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
             bucket_offsets[bucket+1]=bucket_offsets[bucket]+bucket_counts[bucket];
         bucket_cursors.assign(bucket_offsets.begin(),bucket_offsets.end()-1);
         ordered_casters.resize(bucket_offsets.back());
-        // Stable scatter preserves the legacy caster sequence inside each layer/group.
         for(std::size_t bucket=0;bucket<stable.buckets.size();++bucket)
             for(const auto index:stable.buckets[bucket]) ordered_casters[bucket_cursors[live_bucket(bucket)]++]=&in.casters.stable[index];
         for(const auto &caster:in.casters.dynamic)if(caster.present&&!caster.grass)
@@ -335,9 +328,6 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
         selected.push_back({&light,record,old_slot,UINT_MAX,dirty,draws.size()});
         reserved_tiles+=faces;
     }
-    // First reserve stable record slots and the exact tiles of every surviving
-    // owner. New higher-priority lights can evict unselected owners, but cannot
-    // displace a surviving light merely because it appears later in the ranking.
     auto cache=s->cache;for(auto &c:cache)c.selected=false;
     for(auto &choice:selected)if(choice.old_slot!=UINT_MAX)
     {choice.slot=choice.old_slot;cache[choice.slot].selected=true;}
@@ -437,7 +427,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
             records[slot]=record;
         }
     }
-    for(auto &c:cache)if(!c.selected){c.valid_faces=0;c.face_count=0;c.face_tiles.fill(UINT_MAX);} // No stale cache or tile ownership after an unobserved frame.
+    for(auto &c:cache)if(!c.selected){c.valid_faces=0;c.face_count=0;c.face_tiles.fill(UINT_MAX);}
     if(status.unsupported_lights)status.reason="Requested local raster shadow input has unsupported type or invalid authored emitter geometry.";
     if(status.budget_lights||status.overflow_lights)status.reason+=(status.reason.empty()?"":" ")+std::string("Unselected or command-overflow lights keep unshadowed lighting within the explicit budget.");
     LocalShadowMetadata metadata;metadata.counts={UINT(records.size()),status.selected_lights,s->profile.maximum_lights*6,1};
@@ -449,7 +439,6 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     if(!draws.empty())std::memcpy(frame.mapped+s->draw_offset,draws.data(),draws.size()*sizeof(draws[0]));
     data->opacity_owner=std::move(in.opacity_owner);data->opacity_bindings=std::move(in.opacity_bindings);
     data->cache=std::move(cache);data->status=std::move(status);
-    // Only batch-reachable prefixes are published; unused capacity has no reader.
     data->draw_count=static_cast<std::uint32_t>(draws.size());
     data->mesh_count=mesh_count;
     data->indexed_count=indexed_count;
@@ -636,4 +625,4 @@ Result LocalShadowSystem::CompleteSubmission(const RenderGraphBuilder &graph,con
     else{s->usable=false;impl_->status.reason="Local shadow partial submission requires drain and fresh preparation.";}
     p={};return Result::Success();
 }
-} // namespace hs
+}

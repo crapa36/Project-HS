@@ -41,7 +41,7 @@ bool ScaledExtent(ViewExtent output, double scale, ViewExtent &extent)
     };
     return dimension(output.width, extent.width) && dimension(output.height, extent.height);
 }
-} // namespace
+}
 
 Result ResolveInternalReconstruction(const ReconstructionRequest &request,
                                      ViewExtent output, ReconstructionPlan &plan)
@@ -85,8 +85,6 @@ Result ResolveInternalReconstruction(const ReconstructionRequest &request,
     {
         scale = request.manual_scale_percent * 0.01;
         candidate.effective_quality.value = "manual";
-        // NativeTAA is a native-resolution mode. Arbitrary render extents use the
-        // already connected InternalTAAU kernel; do not multiply a quality ratio.
         if (native && request.manual_scale_percent != 100.0f)
         {
             candidate.effective_provider.value = "internal_taau";
@@ -125,4 +123,4 @@ Result ResolveInternalReconstruction(const ReconstructionRequest &request,
     plan = std::move(candidate);
     return Result::Success();
 }
-} // namespace hs
+}

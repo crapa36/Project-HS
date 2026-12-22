@@ -150,4 +150,4 @@ Result ReconstructionProvider::Execute(ID3D12GraphicsCommandList *commands, cons
     }
     return ProviderFailure(ErrorCode::InvalidState, "Reconstruction provider does not support direct execution.");
 }
-} // namespace hs
+}

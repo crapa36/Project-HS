@@ -170,10 +170,10 @@ void TestFullGraphicsTransactions()
     controller.EditGraphics(GraphicsCommand(hs::SettingId::HdrMode, "on"));
     const auto later = controller.NextRequest();
     Check(later.has_value(), "newer intent creates a native apply request");
-    const auto *packet = later->graphics;
+    const auto *packet = later->graphics_until_ack;
     controller.EditGraphics(GraphicsCommand(hs::SettingId::DynamicMaxPercent, "90"));
     controller.MarkTimedOut();
-    Check(controller.HasPending() && controller.TimedOut() && packet == later->graphics &&
+    Check(controller.HasPending() && controller.TimedOut() && packet == later->graphics_until_ack &&
               !controller.NextRequest(), "timeout retains native read lease and blocks replacement");
     Check(controller.Acknowledge({later->generation, hs::ErrorCode::None}) ==
               hs::GraphicsSettingsCommit::AckOutcome::Recovering &&
@@ -188,14 +188,14 @@ void TestFullGraphicsTransactions()
               hs::GraphicsSettingsCommit::AckOutcome::Restored,
           "timeout restore is acknowledged before newer intent is sent");
     const auto followup = controller.NextRequest();
-    Check(followup && followup->graphics->dynamic_max_percent == 90.0f &&
+    Check(followup && followup->graphics_until_ack->dynamic_max_percent == 90.0f &&
               controller.Acknowledge({followup->generation, hs::ErrorCode::None}) ==
                   hs::GraphicsSettingsCommit::AckOutcome::Applied,
           "newer edit is applied after the timeout restore");
 }
 
 
-} // namespace
+}
 
 void TestGraphicsSettings()
 {

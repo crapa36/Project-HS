@@ -169,9 +169,6 @@ int ProduceSceneProbe(int argc, char **argv)
         spec.recipe_id = "project-hs.render.scene-probes/native-irradiance-grid";
         spec.recipe_version = 7;
         ap::UseSourceIdentity(spec, source, kProducerSources);
-        // The bake layout is an explicit byte input. Its logical product id is
-        // also the final baked product id, so it must not be represented as
-        // an upstream product of this Action.
         spec.inputs.push_back({"scene-probe/layout-input", layout_path, layout_sha});
         const auto source_path = source / "ContentSource/Lighting/local_probes.json";
         const auto source_bytes = ap::ReadBytes(source_path);
@@ -211,7 +208,6 @@ int ProduceSceneProbe(int argc, char **argv)
         std::set<std::string> closure;
         std::vector<std::string> pending;
         pending.insert(pending.end(), layout.dependencies.begin(), layout.dependencies.end());
-        // Capture uploads source-only terrain records and never dispatches page-bake kernels.
         for (const auto id : {"game-data/arena-layout", "render/config/quality_profiles.rpkg",
                 "render/lighting/coated_ggx_dfg.dds", "render/shader/light_list_cs.dxil"})
             pending.emplace_back(id);
@@ -225,7 +221,6 @@ int ProduceSceneProbe(int argc, char **argv)
             auto verified = inputs.Verify(id);
             const auto &dependencies = generation.product_dependencies.at(id);
             if (id != kProduct) spec.upstream.push_back(std::move(verified));
-            // Probe capture uses its named capture/shadow programs, not the material's runtime raster programs.
             for (const auto &dependency : dependencies)
                 if (!hs::app::IsRuntimeSurfaceShaderDependency(id, dependency)) pending.push_back(dependency);
         }

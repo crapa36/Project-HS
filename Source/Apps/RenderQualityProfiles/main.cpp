@@ -16,8 +16,6 @@ namespace fs = std::filesystem;
 constexpr std::string_view kId = "render/config/quality_profiles.rpkg";
 void Require(bool valid, std::string_view reason)
 { if (!valid) throw std::runtime_error("hs_render_quality_profiles: " + std::string(reason)); }
-// This source schema uses only the checked keywords below. Validation reads the
-// same immutable schema that participates in the Action identity.
 void ValidateSchema(const ap::Json &value, const ap::Json &schema)
 {
     const auto type = schema.at("type").get<std::string>();

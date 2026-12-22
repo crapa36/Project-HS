@@ -189,8 +189,6 @@ void CertifyOpticalComponents(rd::GeometryData &geometry,
         closed[component] = closed[component] && ClosedManifold(
             geometry, triangles, edge_map, component, components);
 
-    // A vertex fan shared by separate shells is non-manifold even when each
-    // edge-connected shell has its own closed edge count.
     for (std::uint32_t vertex = 0; vertex < vertex_triangles.size(); ++vertex)
     {
         std::map<std::uint32_t, std::vector<std::uint32_t>> link;
@@ -229,7 +227,7 @@ void CertifyOpticalComponents(rd::GeometryData &geometry,
                 closed[components[triangle]] = false;
     }
 
-    using Pair = std::pair<std::uint32_t, std::uint32_t>; // component, compatible profile
+    using Pair = std::pair<std::uint32_t, std::uint32_t>;
     std::vector<std::uint32_t> component_profiles(component_count);
     std::vector<bool> profile_valid(component_count, true);
     for (std::uint32_t triangle = 0; triangle < triangles.size(); ++triangle)
@@ -290,7 +288,6 @@ void IndexVertices(std::span<const rd::ExpandedVertex> source,
     static_assert(std::is_trivially_copyable_v<rd::ExpandedVertex>);
     constexpr auto stride = sizeof(rd::ExpandedVertex);
     static_assert(stride == rd::kExpandedVertexStride);
-    // The fields fill this stride, so binary comparison includes every field without padding.
     std::vector<unsigned> remap(source.size());
     const auto count = meshopt_generateVertexRemap(remap.data(), nullptr, source.size(),
         source.data(), source.size(), stride);
@@ -317,7 +314,6 @@ render_data::GeometryData CookGeometry(std::span<const rd::ExpandedVertex>source
         const auto occurrence_count = static_cast<std::uint32_t>((end - first) / 3);
         std::vector<std::uint32_t> next_occurrence(occurrence_count);
         std::map<Triangle, std::uint32_t> occurrences;
-        // Prepend in reverse authored order to retain FIFO without a deque per triangle.
         for (auto local = occurrence_count; local > 0;)
         {
             --local;
@@ -358,8 +354,6 @@ std::vector<rd::ExpandedVertex> SimplifySkinnedGeometry(const rd::GeometryData &
 {
     Require((fine.flags&rd::kGeometryFlagSkinned)!=0 && std::isfinite(absolute_error) && absolute_error>0,
         "invalid skinned simplification budget");
-    // Bone IDs are categorical. The simplifier returns only indices into the
-    // original buffer; survivors keep exact weights, UVs, normals and tangents.
     using Attributes=std::array<float,9>;
     std::vector<Attributes> attributes;attributes.reserve(fine.vertices.size());
     for(const auto &vertex:fine.vertices)

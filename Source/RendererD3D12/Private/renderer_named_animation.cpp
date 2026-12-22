@@ -38,7 +38,7 @@ CharacterLocalTransform Blend(const CharacterLocalTransform &first,
     output.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
     return output;
 }
-} // namespace
+}
 
 template<class Animation, class Transform>
 Result SampleNamedAnimation(
@@ -121,4 +121,4 @@ Result SampleNamedCharacterAnimation(const render_data::AnimationDescriptor &ani
     std::span<const render_data::PackedCharacterTransform> transforms,
     const RenderInstance &instance, std::span<DirectX::XMFLOAT4X4> output)
 { return SampleNamedAnimation(animation, transforms, instance, output); }
-} // namespace hs
+}

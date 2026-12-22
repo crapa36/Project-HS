@@ -91,7 +91,6 @@ Result WriteTypedVfxCommands(const TypedVfxInputs &inputs, TypedVfxCounts &count
         auto &flash = inputs.flash_destination[flash_write_indices[appearance.oit ? 1u : 0u]++];
         flash = {};
         const float attachment_alpha = source.interpolate_owner_position ? inputs.interpolation : 1.0f;
-        // Avoid touching unused burst history (including caller sentinel values).
         const auto previous_position = source.interpolate_owner_position ? source.previous_position : source.position;
         flash.position_lifetime_min = {
             std::lerp(previous_position.x, source.position.x, attachment_alpha),
@@ -272,7 +271,6 @@ ParticleUploadCounts PackParticleSpawns(const ParticleUploadInputs &inputs)
     ParticleUploadCounts counts;
     for (const auto &source : inputs.spawns)
     {
-        // Public commands were admitted once; local commands keep mesh_index=0 and authored_ballistic=false.
         if (source.authored_ballistic && (inputs.stateful_target < source.authored_birth_tick ||
             (inputs.stateful_target == source.authored_birth_tick && source.authored_birth_fraction > 0))) continue;
         if (counts.particle_count == capacity) break;
@@ -341,7 +339,6 @@ void AppendVfxLights(const VfxLightInputs &inputs, std::vector<VfxLightCandidate
         DirectX::XMStoreFloat3(&view_position, DirectX::XMVector3TransformCoord(world, cull.view));
         bool on_screen = view_position.z + source.radius > cull.near_plane && view_position.z - source.radius < cull.far_plane;
         const float distance = std::max(view_position.z, cull.near_plane);
-        // Sphere distance to each slanted frustum plane, not a box at center depth.
         if (std::abs(view_position.x) - view_position.z * cull.tangent_x > source.radius * cull.plane_x_scale ||
             std::abs(view_position.y) - view_position.z * cull.tangent_y > source.radius * cull.plane_y_scale) on_screen = false;
         candidates.push_back({&source, on_screen ? std::min(1.0f, source.radius * source.radius / (distance * distance)) : 0.0f});
@@ -435,7 +432,6 @@ std::uint32_t WriteVfxDecals(const VfxDecalInputs &inputs)
     for (const auto &source : inputs.sources)
     {
         if (inputs.limit == 0 || source.alpha == 0) continue;
-        // Ground-only projector slab follows its source anchor, including elevated death events.
         DirectX::XMFLOAT3 center;
         DirectX::XMStoreFloat3(&center, DirectX::XMVector3TransformCoord(DirectX::XMVectorSet(source.position.x, source.position.y - .375f, source.position.z, 1), cull.view));
         const float radius = std::hypot(source.radius, 1.625f);
@@ -463,4 +459,4 @@ std::uint32_t WriteVfxDecals(const VfxDecalInputs &inputs)
     }
     return count;
 }
-} // namespace hs
+}

@@ -19,7 +19,6 @@
 namespace hs
 {
 struct AllocationResource;
-// Shared with the shader; matrices use the row-vector HLSL convention.
 #define HS_AO_NATIVE
 #include "../../../Content/Shaders/ambient_occlusion_abi.hlsli"
 #undef HS_AO_NATIVE
@@ -42,8 +41,8 @@ struct AmbientOcclusionInputs
     std::uint64_t frame_index{};
     CompletionSet completed;
     bool reset_history{};
-    AmbientOcclusionGuide adaptive_density; // Actual R8 tile8 density, only for the selected adaptive GTAO consumer.
-    QueueHint queue{QueueHint::Direct}; // Only the qualified Main caller selects Compute.
+    AmbientOcclusionGuide adaptive_density;
+    QueueHint queue{QueueHint::Direct};
 };
 
 struct AmbientOcclusionOutputs
@@ -74,9 +73,6 @@ class AmbientOcclusionCandidate
     friend class AmbientOcclusionSystem;
 };
 
-// Concrete native service. The caller retains all imported guide resources,
-// waits the frame slot before Register, and calls CompleteSubmission after every
-// attempted graph submission (including failure). No SDK/provider abstraction.
 class AmbientOcclusionSystem
 {
   public:
@@ -90,8 +86,6 @@ class AmbientOcclusionSystem
         ViewExtent render_capacity, GraphicsQuality quality, const render_data::QualityProfile &, bool ao_enabled,
         bool contact_enabled, std::uint32_t frame_slot_count, const ShaderReader &read_shader,
         AmbientOcclusionCandidate &candidate, bool adaptive_compute=false) const;
-    // Completion must cover every previous use before publishing replacement
-    // storage. Preparation never alters the current targets or history.
     [[nodiscard]] Result Commit(AmbientOcclusionCandidate &&candidate,
                                 const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
@@ -112,7 +106,6 @@ class AmbientOcclusionSystem
     [[nodiscard]] bool AdaptiveComputeApplied() const noexcept;
     [[nodiscard]] std::array<const AllocationResource *, 5> DiagnosticResources() const noexcept;
 
-    // Called only after all old submissions have reliably completed.
   private:
     [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &, const AmbientOcclusionInputs &,
         AmbientOcclusionConstants, AmbientOcclusionOutputs &,
@@ -120,4 +113,4 @@ class AmbientOcclusionSystem
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-} // namespace hs
+}

@@ -6,10 +6,16 @@ static const int2 HsShadowFilterOffsets[16] = {
     int2(0,-1), int2(0,1), int2(-1,0), int2(1,0),
     int2(-2,-1), int2(2,1), int2(-1,2), int2(1,-2),
     int2(-2,1), int2(2,-1), int2(1,2), int2(-1,-2)};
-// XY: 2x2 gather's upper-left offset; Z/W: active xyzw lanes for 8/12 taps.
-// The six-entry suffix covers 16 taps with its Z masks.
-static const int4 HsShadowGatherFootprints[10] = {
-    int4(-2,-1,6,14), int4(1,0,9,11), int4(-1,1,12,13), int4(0,-2,3,7),
-    int4(-2,-2,7,0), int4(0,0,7,0), int4(-2,1,14,0),
-    int4(1,-2,11,0), int4(-1,-1,5,0), int4(1,1,5,0)};
+struct HsShadowGather
+{
+    int2 upper_left;
+    uint lanes;
+    uint lanes_for_12;
+};
+static const uint HsShadowGatherCount8Or12 = 4u;
+static const uint HsShadowGatherCount16 = 6u;
+static const HsShadowGather HsShadowGathers[HsShadowGatherCount8Or12 + HsShadowGatherCount16] = {
+    {int2(-2,-1),6u,14u}, {int2(1,0),9u,11u}, {int2(-1,1),12u,13u}, {int2(0,-2),3u,7u},
+    {int2(-2,-2),7u,0u}, {int2(0,0),7u,0u}, {int2(-2,1),14u,0u},
+    {int2(1,-2),11u,0u}, {int2(-1,-1),5u,0u}, {int2(1,1),5u,0u}};
 #endif

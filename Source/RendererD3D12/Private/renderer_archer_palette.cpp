@@ -133,9 +133,6 @@ Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPos
                                    "Blended animation produced an invalid skin pose.");
         DirectX::XMStoreFloat4x4(&output[bone_index], DirectX::XMMatrixTranspose(skin));
     }
-    // Local-TRS blending changes foot height even when both clips are grounded.
-    // Correct the final skin pose before the instance ground offset. Death uses
-    // the cooker's whole-body grounding instead of the standing support surface.
     if (pose.clip != CharacterAnimationClip::Death && !rig.support_vertices.empty())
     {
         float support_y = std::numeric_limits<float>::max();
@@ -152,7 +149,6 @@ Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPos
             support_y = std::min(support_y, y);
         }
         float correction = -rig.ground_offset - support_y;
-        // The run leaves the ground between strides.
         if (correction < 0.0f && pose.secondary_clip == CharacterAnimationClip::Run)
             correction *= 1.0f - EasedWeight(pose.secondary_weight);
         for (std::uint32_t bone = 0; bone < rig.bone_count; ++bone)
@@ -160,7 +156,7 @@ Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPos
     }
     return Result::Success();
 }
-} // namespace
+}
 
 const AnimationPoseRef &ArcherPoseLookup::operator()(std::size_t ordered) const
 {
@@ -214,4 +210,4 @@ Result PrepareArcherPalettes(const ArcherPaletteInputs &inputs,
     }
     return Result::Success();
 }
-} // namespace hs
+}

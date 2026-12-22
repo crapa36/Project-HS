@@ -21,7 +21,6 @@ struct UiQuad
 #undef HS_UI_RECT
 #undef HS_UI_UINT
 
-// Declaration order is the native root index. Register indices are per shader register class.
 #define HS_UI_BINDINGS(SRV, CONSTANTS) \
     SRV(Quads, StructuredBuffer<UiQuad>, quads, 0, VERTEX) \
     SRV(Atlas, ByteAddressBuffer, coverageAtlas, 1, PIXEL) \

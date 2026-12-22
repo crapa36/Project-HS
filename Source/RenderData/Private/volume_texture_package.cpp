@@ -14,7 +14,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint32_t kMetadataMagic = 0x31565854; // TXV1
+constexpr std::uint32_t kMetadataMagic = 0x31565854;
 constexpr std::uint32_t kMetadataVersion = 1;
 constexpr std::size_t kMetadataHeader = 40;
 constexpr std::size_t kRecordStride = 20;
@@ -85,7 +85,7 @@ std::vector<LayoutRecord> Layout(VolumeTextureDescription description)
     }
     return records;
 }
-} // namespace
+}
 
 std::vector<std::byte> BuildVolumeTexturePackage(
     AssetId asset_id, std::span<const std::string> dependencies,
@@ -265,4 +265,4 @@ VolumeTexturePackageView BindVolumeTextureDescriptor(std::span<const std::byte> 
     }
     return view;
 }
-} // namespace hs::render_data
+}

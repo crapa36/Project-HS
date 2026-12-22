@@ -30,4 +30,4 @@ class FixedStepClock
     Duration accumulator_{};
 };
 
-} // namespace hs
+}

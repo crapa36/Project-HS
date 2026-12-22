@@ -30,9 +30,6 @@ constexpr size_t kSize = HS_TERRAIN_SOURCE_TEXTURE_EDGE, kMips = HS_TERRAIN_HIST
     kLayers = HS_TERRAIN_HISTOGRAM_LAYERS, kLutWidth = HS_TERRAIN_HISTOGRAM_WIDTH,
     kMeanRow = HS_TERRAIN_HISTOGRAM_MEAN_ROW, kLutHeight = HS_TERRAIN_HISTOGRAM_HEIGHT;
 constexpr double kSigma = 1.0 / 6.0;
-// PCA marginal Gaussianization and inverse-LUT prefiltering follow the Unity Labs
-// procedural-stochastic-texturing reference (ProceduralTexture2DEditor.cs).
-// This implementation uses deterministic Gaussian-quantile quadrature.
 struct Basis { V3 origin{}; Matrix axes{}; };
 using Lut = std::array<std::array<F3, kLutWidth>, kMips>;
 struct LayerData { Basis basis; Lut lut{}; };
@@ -45,7 +42,6 @@ double Linear(double value)
 {
     return value <= .04045 ? value / 12.92 : std::pow((value + .055) / 1.055, 2.4);
 }
-// Acklam's inverse normal CDF approximation. Mid-ranks never request an endpoint.
 double NormalQuantile(double p)
 {
     p = std::clamp(p, 1e-12, 1.0 - 1e-12);
@@ -143,7 +139,6 @@ Basis PrincipalComponents(const std::vector<F3>& pixels)
 }
 float Lookup(const std::array<F3,kLutWidth>& row, double coordinate, size_t channel)
 {
-    // Match normalized texture sampling: inverse-quantile values live at texel centers.
     const double index=std::clamp(coordinate*static_cast<double>(kLutWidth)-.5,0.0,static_cast<double>(kLutWidth-1));
     const size_t low=static_cast<size_t>(index), high=std::min(low+1,kLutWidth-1);
     return static_cast<float>(row[low][channel]+(row[high][channel]-row[low][channel])*(index-static_cast<double>(low)));
@@ -180,7 +175,6 @@ LayerData CookLayer(const std::filesystem::path& path, size_t layer, DirectX::Sc
             sorted[i]={static_cast<float>(projected),static_cast<uint32_t>(i)};
         }
         std::sort(sorted.begin(),sorted.end(),[](const auto& a,const auto& b){return a.first<b.first || (a.first==b.first && a.second<b.second);});
-        // Equal projected values share their middle rank; constant channels map to exactly .5.
         for (size_t begin=0;begin<count;) {
             size_t end=begin+1;
             while (end<count && sorted[end].first==sorted[begin].first) ++end;
@@ -215,7 +209,6 @@ LayerData CookLayer(const std::filesystem::path& path, size_t layer, DirectX::Sc
         if (mip+1<kMips) { transformed=Downsample(transformed,width); width/=2; }
     }
     const auto* lutImage=histogram.GetImage(0,layer,0);
-    // Affine PCA reconstruction commutes with LUT filtering; include the origin once.
     for (size_t row=0;row<kLutHeight;++row) for (size_t x=0;x<kLutWidth;++x) {
         auto* dst=reinterpret_cast<float*>(lutImage->pixels+row*lutImage->rowPitch)+x*4;
         for (size_t c=0;c<3;++c) {
@@ -252,7 +245,7 @@ void MeasureDecoded(const DirectX::ScratchImage& compressed, size_t layer,
         for (size_t c=0;c<3;++c) center[c]=static_cast<float>(gaussianMean[c]);
     }
 }
-} // namespace
+}
 
 std::vector<std::filesystem::path> EnvironmentHistogramInputs(const std::filesystem::path& source)
 {
@@ -311,4 +304,4 @@ void CookEnvironmentHistogram(const std::filesystem::path& source,
     Check(DirectX::SaveToDDSFile(compressed.GetImages(),compressed.GetImageCount(),compressed.GetMetadata(),DirectX::DDS_FLAGS_FORCE_DX10_EXT,asset_pipeline::NativeFilePath(gaussianPath).c_str()),"Save Gaussian terrain");
     Check(DirectX::SaveToDDSFile(histogram.GetImages(),histogram.GetImageCount(),histogram.GetMetadata(),DirectX::DDS_FLAGS_FORCE_DX10_EXT,asset_pipeline::NativeFilePath(histogramPath).c_str()),"Save histogram terrain LUT");
 }
-} // namespace hs::content
+}

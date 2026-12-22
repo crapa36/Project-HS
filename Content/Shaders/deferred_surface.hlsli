@@ -1,23 +1,15 @@
 #ifndef HS_DEFERRED_SURFACE_HLSLI
 #define HS_DEFERRED_SURFACE_HLSLI
 
-// Include after FrameConstants, compact surface resources, and the generated
-// deferred evaluators. This reconstructs the authored closure without sampling
-// author textures again. All consumers receive the same resolved decal Surface;
-// its emission is appended after authored sidecars, exactly once.
-
 #include "decal_surface_abi.hlsli"
 Texture2D<float4> HsDecalSurfaceEmission : register(HS_DECAL_JOIN(t,HS_DECAL_EMISSION_REGISTER), HS_DECAL_JOIN(space,HS_DECAL_SPACE));
 HsSurfaceClosure HsApplyDecalSurfaceEmission(HsSurfaceClosure closure,uint2 activePixel)
 {
-    // Empty frames retain capacity but do not write or read the export images.
     if(VfxDecalCount.x>0u)
         closure.emission+=HsDecalSurfaceEmission.Load(int3(activePixel,0)).rgb;
     return closure;
 }
 
-// This auxiliary is exactly the environment-specular term included in opaque
-// lighting. SSR subtracts it once before composing its replacement.
 float4 HsDeferredEnvironmentSpecular(float3 ambient_specular)
 {
     return float4(ambient_specular,1.0);
@@ -41,7 +33,6 @@ void HsConditionDeferredClosure(inout HsSurfaceClosure closure, uint2 metadata, 
     }
     if (HsSurfaceModel(metadata) == HsSurfaceModelEnvironment)
     {
-        // Fold the visible surface's shading normal toward the camera at grazing angles.
         const float normal_shift = 0.06 - 2.0 * dot(closure.normal, view);
         if (normal_shift > 0.0 && HsBsdfThinTransmissionWeight(closure) == 0.0)
             closure.normal = normalize(closure.normal + normal_shift * view);
@@ -62,7 +53,6 @@ HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 pac
     const uint hero = metadata.x - HsCharacterMaterialIdBase;
     if (environment < HsAuthoredMaterialCount)
     {
-        // The diagnostic grid terrain is produced without authored layers.
         if (!((LodClock.w & HS_FRAME_GRID_FLOOR_PROBE) != 0u && environment == 14u))
         {
             ctx.parameter_base = MaterialParameterBases[environment / 4u][environment % 4u];

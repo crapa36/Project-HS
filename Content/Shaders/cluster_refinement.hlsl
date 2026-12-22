@@ -1,9 +1,6 @@
 #include "render_binding_contract.hlsli"
 #include "hzb_region.hlsli"
 #include "streaming_priority.hlsli"
-// Runtime hierarchy cut transaction. ABI: renderer_cluster_catalog.hpp.
-// Inputs and page residency stay immutable across Count/Prefix/Emit. One cut is
-// shared by camera and three cascades, using the largest output-pixel error.
 cbuffer ClusterRefinementConstants : register(b0, space6)
 {
     uint CandidateCount, GroupCount, ClusterCount, ChildCount;
@@ -34,7 +31,7 @@ struct ClusterGroup
     uint ClusterCount, MaterialPartition, Flags, MaterialSelector;
     float4 Sphere;
     float4 MinimumError;
-    uint4 RepresentationPages; // first page-list entry, unique page count
+    uint4 RepresentationPages;
     uint CatalogIndex, Generation, AncestorSteps, NextSubtree;
 };
 struct ClusterRecord
@@ -79,6 +76,8 @@ RWStructuredBuffer<StaticDrawRef> CutRefs : register(u7, space6);
 RWByteAddressBuffer IndexedCommands : register(u8, space6);
 RWByteAddressBuffer MeshCommands : register(u9, space6);
 RWByteAddressBuffer CommandCounts : register(u10, space6);
+static const uint PublishedCascadeSuffixOffset = 4u;
+static const uint UnpublishedCascadeSuffixOffset = 20u; // A later fault can still discard the whole cut.
 RWByteAddressBuffer RasterRecords : register(u11, space6);
 RWStructuredBuffer<uint> HistoryBits : register(u12, space6);
 RWStructuredBuffer<uint> HistoryGenerations : register(u13, space6);
@@ -102,8 +101,6 @@ void Fault(uint flags)
     uint ignored;
     CutStatus.InterlockedOr(16u, flags, ignored);
     CutStatus.Store(20u, 0u);
-    // Emit never republishes live counts. Cull may trim cascade counts only
-    // after every Emit completes and the transaction is known to be fault-free.
     CommandCounts.Store4(0u, uint4(0u, 0u, 0u, 0u));
     CommandCounts.Store(16u, 0u);
 }
@@ -131,7 +128,6 @@ bool CandidateValid(ClusterCandidate candidate, out InstanceData instance)
 {
     instance = (InstanceData)0;
     uint4 h0, h1, h2, h3;
-    // Candidate/catalog constants are admitted before this owner's first upload.
     if (candidate.InstanceIndex >= HistoryInstanceCapacity ||
         !HsGpuSceneSlotValid(candidate.InstanceIndex, h0, h1, h2, h3))
     {
@@ -157,7 +153,6 @@ bool GroupValid(uint id, ClusterCandidate candidate, out ClusterGroup group)
         Fault(FailureAncestorRange); return false;
     }
     group = Groups[id];
-    // Generation table construction admits the immutable child, cluster and page spans.
     return true;
 }
 bool Resident(uint page_slot)
@@ -179,7 +174,6 @@ bool DemandRepresentation(ClusterGroup group, float priority)
         const uint page_slot = RepresentationPages[group.RepresentationPages.x + offset];
         uint ignored;
         InterlockedMax(PageDemand[page_slot], encoded, ignored);
-        // Missing pages still need demand; inspect the complete representation.
         complete = Resident(page_slot) && complete;
     }
     return complete;
@@ -190,9 +184,6 @@ float4 WorldSphere(ClusterGroup group, ClusterCandidate candidate, InstanceData 
     const float3 local = group.Sphere.xyz * instance.Scale.xyz;
     const float3 center = instance.Position.xyz + float3(local.x * cosine_yaw + local.z * sine_yaw,
         local.y, -local.x * sine_yaw + local.z * cosine_yaw);
-    // The group encloses every cluster in its selected representation. Retain
-    // that conservative enclosure rather than treating undeformed mesh bounds
-    // as a qualification for deformed geometry.
     const float radius = group.Sphere.w * scale + candidate.DeformationRadius;
     return float4(center, radius);
 }
@@ -220,8 +211,6 @@ uint Projection(ClusterGroup group, ClusterCandidate candidate, InstanceData ins
     if (mask == 0u) return mask;
     if ((group.Flags & ReferencePose) != 0u)
     {
-        // No reference-pose geometric error participates in a qualified cut.
-        // An explicit bounded-deformation policy requires complete original leaves.
         priority = MaximumPriority; return mask;
     }
     const float error = group.MinimumError.w * scale;
@@ -384,7 +373,6 @@ void CountCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
     if (thread != 0u) return;
     if (failure != 0u) { Fault(failure); return; }
     const uint count = traversal_cluster_count;
-    // Publish directory only after the immutable traversal completes.
     CutCounts[CandidateCount + candidate_index] = uint2(count, selected_groups);
     CutCounts[candidate_index] = uint2(count, 0u);
 }
@@ -399,7 +387,6 @@ void PrefixCuts(uint3 dispatch : SV_DispatchThreadID, uint3 group_id : SV_GroupI
     const uint block_index = group_id.x + group_id.y * 65535u;
     if (PrefixStage == 0u)
     {
-        // All lanes participate in every barrier, including the final partial block.
         const uint2 count = thread_index < CandidateCount ? CutCounts[thread_index] : uint2(0u, 0u);
         scan_values[lane] = count;
         GroupMemoryBarrierWithGroupSync();
@@ -431,8 +418,6 @@ void PrefixCuts(uint3 dispatch : SV_DispatchThreadID, uint3 group_id : SV_GroupI
         if (total.y != 0u || total.x > OutputCapacity) Fault(FailureCapacity);
         const uint committed = CutStatus.Load(16u) == 0u ? total.x : 0u;
         CutStatus.Store(20u, committed);
-        // Main is published by fault-immutable Cull from its final live commands.
-        // Keep the full selected transaction for Emit/history/current-depth Retest.
         CommandCounts.Store4(0u, uint4(0u, committed, committed, committed));
         return;
     }
@@ -504,8 +489,6 @@ void EmitCluster(uint selection, uint cluster_id, uint group_id, ClusterGroup gr
     reference.LodThreshold = 1.0; reference.InstanceGeneration = candidate.InstanceGeneration;
     CutRefs[visible_ref] = reference;
     SelectedBounds[selection] = sphere;
-    // Membership belongs to the complete transaction. A concurrent Emit fault
-    // invalidates its status, so none of these bits can qualify the next frame.
     const uint word = history_word_base + (local_cluster >> 5u);
     const uint bit = 1u << (local_cluster & 31u);
     if (word == pending_history_word)
@@ -561,7 +544,6 @@ void EmitCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     if (prior_cut_failure != 0u) return;
     const uint2 expected = CutCounts[candidate_index];
-    // Count validated the immutable cut; an empty cut has no records or history to emit.
     if (all(expected == uint2(0u, 0u))) return;
     ClusterCandidate candidate = Candidates[candidate_index];
     InstanceData instance;
@@ -593,7 +575,7 @@ void EmitCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
     uint pending_history_word = Invalid;
     uint pending_history_mask = 0u;
     uint count = 0u;
-    uint3 cascade_suffix = uint3(0u, 0u, 0u);
+    uint3 unpublished_cascade_suffix = uint3(0u, 0u, 0u);
     for (uint chunk = 0u; chunk < selected.y; chunk += 64u)
     {
         const uint selected_index = chunk + thread;
@@ -623,9 +605,9 @@ void EmitCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
                         candidate_history_valid, history_word_base, pending_history_word, pending_history_mask);
                 }
                 const uint end = base.x + first + group.ClusterCount;
-                if ((mask & 2u) != 0u) cascade_suffix.x = max(cascade_suffix.x, end);
-                if ((mask & 4u) != 0u) cascade_suffix.y = max(cascade_suffix.y, end);
-                if ((mask & 8u) != 0u) cascade_suffix.z = max(cascade_suffix.z, end);
+                if ((mask & 2u) != 0u) unpublished_cascade_suffix.x = max(unpublished_cascade_suffix.x, end);
+                if ((mask & 4u) != 0u) unpublished_cascade_suffix.y = max(unpublished_cascade_suffix.y, end);
+                if ((mask & 8u) != 0u) unpublished_cascade_suffix.z = max(unpublished_cascade_suffix.z, end);
             }
         }
         count += total;
@@ -641,13 +623,11 @@ void EmitCuts(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
         if (thread == 0u) Fault(FailureCatalog);
         return;
     }
-    // Scratch only: a concurrent Emit fault may still invalidate all commands.
-    // Publish indirect counts later, after the complete transaction is immutable.
     [unroll] for (uint cascade = 0u; cascade < 3u; ++cascade)
     {
-        if (cascade_suffix[cascade] == 0u) continue;
+        if (unpublished_cascade_suffix[cascade] == 0u) continue;
         uint ignored;
-        CommandCounts.InterlockedMax(20u + cascade * 4u, cascade_suffix[cascade], ignored);
+        CommandCounts.InterlockedMax(UnpublishedCascadeSuffixOffset + cascade * 4u, unpublished_cascade_suffix[cascade], ignored);
     }
 }
 
@@ -671,8 +651,6 @@ bool SphereOccluded(float4 sphere, float4x4 view_projection)
         !all(isfinite(z_axis)) || !all(isfinite(w_axis))) return false;
     const float w_len = length(w_axis);
     const float minimum_w = clip.w - sphere.w * w_len;
-    // Perspective clip.w is view depth. Any near-plane intersection, including
-    // the actual physical near distance in a reversed projection, stays visible.
     if (!isfinite(minimum_w) || minimum_w <= OcclusionExtentNearFar.z) return false;
     const float2 uv = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
     const float2 uv_radius = 0.5 * sphere.w *
@@ -701,9 +679,6 @@ bool SphereOccluded(float4 sphere, float4x4 view_projection)
         if (!isfinite(depth) || depth <= 0.0 || depth > 1.0) return false;
         region_farthest = min(region_farthest, depth);
     }
-    // Bound homogeneous Z/W over the entire world sphere using this HZB's
-    // actual projection. This includes rotation and denominator variation and
-    // remains conservative without reconstructing a different near/far matrix.
     const float center_depth = clip.z / clip.w;
     const float nearest_depth = center_depth + sphere.w *
         (length(z_axis) + abs(center_depth) * w_len) / minimum_w;
@@ -718,24 +693,19 @@ void CullClusters(uint3 dispatch : SV_DispatchThreadID)
     const uint committed = CutStatus.Load(20u);
     if (selection == 0u)
     {
-        const uint3 cascade_suffix = CommandCounts.Load3(20u);
-        // This pass follows every Emit. Keep holes and command order, trimming
-        // only empty cascade suffixes even when camera HZB/history is disabled.
+        const uint3 unpublished_cascade_suffix = CommandCounts.Load3(UnpublishedCascadeSuffixOffset);
         if (failure != 0u)
-            CommandCounts.Store3(4u, uint3(0u, 0u, 0u));
-        else if (committed <= OutputCapacity && all(cascade_suffix <= committed))
-            CommandCounts.Store3(4u, cascade_suffix);
-        // An unexpected scratch bound leaves the original full prefix intact.
+            CommandCounts.Store3(PublishedCascadeSuffixOffset, uint3(0u, 0u, 0u));
+        else if (committed <= OutputCapacity && all(unpublished_cascade_suffix <= committed))
+            CommandCounts.Store3(PublishedCascadeSuffixOffset, unpublished_cascade_suffix);
     }
     uint live_end = 0u;
     if (selection < OutputCapacity && selection < committed && failure == 0u)
     {
         PreviousRejected[selection] = 0u;
-        const uint address = selection * 24u; // Only main-camera commands.
+        const uint address = selection * 24u;
         const uint2 draw = GeometryFrontendFlags == 0u ? IndexedCommands.Load2(address + 4u)
             : MeshCommands.Load2(selection * 16u + 4u);
-        // Newly selected clusters, reused instance slots and new page versions
-        // carry history-reset membership and cannot trust previous depth.
         if (draw.x != 0u && draw.y != 0u)
         {
             const StaticDrawRef reference = CutRefs[ClusterRefBase + selection];
@@ -752,8 +722,6 @@ void CullClusters(uint3 dispatch : SV_DispatchThreadID)
             }
         }
     }
-    // Prefix1 cleared this count before Emit/Cull. No Fault writer remains;
-    // preserve every surviving command, including history-disabled/new cuts.
     const uint wave_end = WaveActiveMax(live_end);
     if (WaveIsFirstLane() && wave_end != 0u)
     {
@@ -789,7 +757,6 @@ void RetestClusters(uint3 dispatch : SV_DispatchThreadID)
         }
         if (visible) live_end = selection + 1u;
     }
-    // Count cleared this word; preserve every live draw and omit only an empty suffix.
     const uint wave_end = WaveActiveMax(live_end);
     if (WaveIsFirstLane() && wave_end != 0u)
     {

@@ -9,8 +9,6 @@
 #include <vector>
 namespace hs::runtime_detail
 {
-// Shared across one frame's owned/persistent mote builders. Only
-// non-authoritative CurlMotes output rows spend this budget.
 struct VfxMoteRowQuota
 {
     std::size_t remaining_rows{};
@@ -28,15 +26,12 @@ struct VfxPreparedMoteBurst
     bool cosmetic{};
     Sequence event_sequence{};
 };
-// Split route preparation from row generation so admission can reserve all
-// supported raw-event mote fanout before sampling any ordinal geometry.
 void PrepareVfxTypedMoteBursts(const VfxImage &image, VfxEventView inputs,
     std::span<const Sequence> consumed_event_sequences,
     std::vector<VfxPreparedMoteBurst> &prepared);
 void AppendVfxPreparedMoteBursts(std::span<const VfxPreparedMoteBurst> prepared,
     std::vector<VfxFlashSpawnInput> &result);
 
-// Reconstruct only live indexed emissions from an authoritative owner clock.
 void AppendVfxOwnedMoteCommands(const VfxImage &image, VfxEventView inputs,
     double current_tick, std::vector<VfxFlashSpawnInput> &result,
     VfxMoteRowQuota *quota = nullptr);
@@ -48,16 +43,10 @@ void PrepareVfxOwnedStatusTickOutputs(const VfxImage &image, VfxEventView events
     std::vector<VfxPreparedMoteBurst> &prepared,
     std::vector<std::size_t> &owner_indices);
 
-// Reconstruct the currently visible indexed births for gameplay-owned entity
-// status effects. This is intentionally stateless: callers submit the result
-// directly for the current frame instead of retaining the records as flashes.
 void AppendVfxPersistentMoteCommands(const VfxImage &image,
     std::span<const VfxPersistentInput> owners, std::vector<VfxFlashSpawnInput> &result,
     VfxMoteRowQuota *quota = nullptr);
 
-// One cursor per live projectile/source. The six supported micro_sparks sources
-// each have one velocity_billboard output. Past births are skipped when snapshots
-// jump; only the owner present at a scheduled birth can create its spark.
 class VfxPersistentSparkState
 {
   public:

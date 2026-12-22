@@ -31,16 +31,16 @@
  X(Float4,light_right,LightRight,Zero) \
  X(Float4,light_up,LightUp,Zero) \
  X(Float4,light_forward,LightForward,Zero) \
- X(Float4,bank,Bank,Zero) /* Width, height, columns, 132. */ \
- X(Float4,depth,Depth,Zero) /* Stable light-space minimum Z, inverse span, receiver bias, span. */ \
+ X(Float4,bank,Bank,Zero) \
+ X(Float4,depth,Depth,Zero) \
  X(Float4,view_origin,ViewOrigin,Zero) \
  X(Float4xL,clipmaps,Clipmaps,Zero) \
  X(Int4xL,windows,Windows,Zero) \
- X(Uint4,counts,Counts,Zero) /* Casters, receivers, virtual entries, physical pages. */ \
+ X(Uint4,counts,Counts,Zero) \
  X(Uint4,limits,Limits,Zero) \
- X(Uint4,identity,Identity,Zero) /* Light stable ID lo/hi, generation, depth epoch. */ \
- X(Uint4,frame,Frame,Zero) /* Rendered frame ID lo/hi, request words, active draw-group segment count. */ \
- X(Uint4,options,Options,Zero) /* Reset cache, enabled, total fixed command capacity, filter samples. */ \
+ X(Uint4,identity,Identity,Zero) \
+ X(Uint4,frame,Frame,Zero) \
+ X(Uint4,options,Options,Zero) \
  X(Float4,selection,Selection,Zero) \
  X(Float4,sway,Sway,Zero)
 
@@ -51,7 +51,7 @@
  X(ClearPageTable,3,StructuredBuffer<PageEntry>) \
  X(CachedStaticDepth,4,Texture2D<float>)
 #define HS_VSM_COMPUTE_ROOT_SRVS(X) \
- X(CommandSegments,6,ByteAddressBuffer) /* Per-frame {first, capacity, index count, first index, base vertex, meshlet count, frontend, reserved}; each 32-byte segment repeats its group's immutable draw template. */
+ X(CommandSegments,6,ByteAddressBuffer)
 #define HS_VSM_COMPUTE_UAVS(X) \
  X(PageTable,0,RWStructuredBuffer<PageEntry>) \
  X(Residents,1,RWStructuredBuffer<ResidentPage>) \
@@ -72,8 +72,6 @@
  X(DynamicBank,3,Texture2D<float>,HsShadowDynamicBank) \
  X(DrawRecords,4,StructuredBuffer<HsShadowDrawRecord>,HsShadowDrawRecords)
 
-// Byte offsets of VirtualShadowConstants fields for raw ByteAddress reads of the
-// metadata copy. Native static_asserts below bind every one to offsetof.
 #define HS_VSM_OFFSET_LightRight 64u
 #define HS_VSM_OFFSET_LightUp 80u
 #define HS_VSM_OFFSET_LightForward 96u
@@ -175,7 +173,6 @@ cbuffer VirtualShadowConstants : HS_VSM_REGISTER(b,0)
 };
 cbuffer ClearConstants : HS_VSM_REGISTER(b,HS_VSM_CLEAR_CBV_REGISTER) { uint ClearEntry; };
 cbuffer PhaseConstants : HS_VSM_REGISTER(b,HS_VSM_CLEAR_CBV_REGISTER) { uint Phase; };
-// Resource element structs are declared by the consumer before the binding macro.
 #define HS_VSM_DECLARE_COMPUTE_BINDINGS \
  HS_VSM_COMPUTE_SRVS(HS_VSM_SRV) HS_VSM_COMPUTE_ROOT_SRVS(HS_VSM_SRV) HS_VSM_COMPUTE_UAVS(HS_VSM_UAV)
 #define HS_VSM_SRV(name,slot,type) type name : HS_VSM_REGISTER(t,slot);

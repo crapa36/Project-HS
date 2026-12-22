@@ -276,7 +276,7 @@ void Produce(std::string_view mode, const fs::path &source_root,
     }
     ap::RemoveStage(stage);
 }
-} // namespace
+}
 
 int wmain(int argc, wchar_t **argv)
 {

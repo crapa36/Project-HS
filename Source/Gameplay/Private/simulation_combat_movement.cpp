@@ -15,7 +15,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                    tick < actors.player.active_cast_tick;
     if (actors.player.retreat_landing_pending && tick >= actors.player.retreat_until)
     {
-        // Movement skills pass over obstacles; landing resolves to the nearest free edge.
         actors.player.position = ProjectOutsideObstacles(
             actors.player.position, rules.stats.player_collision_radius, ArenaObstacles());
         if (actors.player.forced_move_skill == SkillKind::RetreatShot)
@@ -129,7 +128,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
         }
         actors.player.retreat_followup_tick = 0;
     }
-    // The follow-up owns this tick's movement, including the position used to fire.
     if (!second_retreat && tick < actors.player.retreat_until && !config.scenario.player_stationary)
     {
         actors.player.position = MoveDisc2D(actors.player.position,
@@ -139,9 +137,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
     }
     else if (!second_retreat && !config.scenario.player_stationary && actors.player.has_move_target && !stationary_attack)
     {
-        // A click takes the shortest route: straight when the segment is clear, otherwise the
-        // flow field. Holding the button steers straight at the cursor and slides along
-        // obstacles; once a wall stalls the slide it falls back to the same shortest route.
         const auto target_delta = Subtract(actors.player.move_target, actors.player.position);
         const auto charge_multiplier = actors.player.charging
                                            ? rules.skills[static_cast<std::size_t>(
@@ -174,13 +169,11 @@ void GameSimulation::SimulationWorld::MovementPhase()
             const auto progress = moved.x * heading.x + moved.y * heading.y;
             if (!direct && actors.player.move_steering && progress < step * 0.5f)
             {
-                // The held direction is walled off: route around it this tick instead.
                 heading = Normalize(Subtract(route_waypoint(), before), heading);
                 actors.player.position = MoveDisc2D(before, Multiply(heading, step), radius,
                                              navigation.arena, obstacles, &actors.player.tick_motion);
                 moved = Subtract(actors.player.position, before);
             }
-            // No route and no slide out of the pocket: stop instead of pushing in place.
             if (LengthSquared(moved) < step * step * 0.01f)
                 actors.player.has_move_target = false;
             actors.player.facing = Normalize(moved, Normalize(target_delta, actors.player.facing));
@@ -218,7 +211,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
     }
     const bool forced_motion = tick < actors.player.retreat_until;
     const bool locomotion_moving = !forced_motion && moved > 0.0f;
-    // Moving before the arrow leaves the bow cancels the motion and its shot.
     if (locomotion_moving)
         CancelPendingBasicAttack();
     if (forced_motion || locomotion_moving)
@@ -306,7 +298,6 @@ void GameSimulation::SimulationWorld::MovementPhase()
 
 void GameSimulation::SimulationWorld::SpatialGridPhase()
 {
-    // Keep pair order, but avoid striding through large actor records for every pair.
     auto &positions = combat_state.separation_positions;
     positions.resize(actors.enemies.size());
     for (std::size_t index = 0; index < actors.enemies.size(); ++index)
@@ -344,7 +335,6 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
         const auto left_anchored = anchored(left);
         const auto right_anchored = anchored(right);
         if (left_anchored && right_anchored) return;
-        // One sqrt serves both the direction and the push; the branches match Normalize.
         const auto distance = std::sqrt(distance_squared);
         const auto direction = distance_squared > 0.0000000001f
             ? (distance > 0.00001f ? Float2{delta.x / distance, delta.y / distance}
@@ -410,9 +400,8 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
             radius, navigation.arena, EnemyObstacles(enemy));
         enemy.motion.tick_motion.final_position = enemy.motion.position;
     }
-    // Separation uses final centers once; only projectile collision needs swept bounds.
     rebuild(true);
     combat_state.enemy_grid.MarkBuilt(tick,actors.enemies.StructuralGeneration());
 }
 
-} // namespace hs
+}

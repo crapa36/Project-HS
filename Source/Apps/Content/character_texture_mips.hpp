@@ -23,15 +23,9 @@ struct CharacterMip
 struct CharacterAlphaPolicy
 {
     float cutoff{};
-    // Slime alpha also carries continuous body opacity. Coverage correction
-    // may change boundary samples, never the homogeneous translucent body.
     bool preserve_translucent{};
 };
 
-// Apply only to mip0 AFTER building the original normal mip chain. Current
-// shaders normalize TBN*N, so removing positive source magnitude preserves the
-// point-sampled direction. It does change bilinear weights and mip0/1 blends;
-// that filtering difference requires separate optical qualification.
 inline void CanonicalizeCharacterNormalBase(CharacterMip &base)
 {
     if (!base.width || !base.height || std::uint64_t(base.width) * base.height != base.pixels.size())
@@ -82,9 +76,6 @@ inline std::uint32_t CharacterFullMipCount(std::uint32_t width, std::uint32_t he
     return count;
 }
 
-// The coverage target is rounded to the nearest representable texel count.
-// Alpha-zero remains zero. For mixed translucent/opaque slime textures, only
-// filter footprints containing an opaque sample may be promoted to opaque.
 inline void PreserveCharacterAlphaCoverage(CharacterMip &mip, double base_coverage,
     CharacterAlphaPolicy policy, std::span<const bool> opaque_support)
 {
@@ -100,7 +91,6 @@ inline void PreserveCharacterAlphaCoverage(CharacterMip &mip, double base_covera
             ? mip.pixels[left][3] > mip.pixels[right][3] : left < right;
     });
     const auto selected = std::min(target, candidates.size());
-    // Sorting and a fixed index tie-break make equal-alpha coverage deterministic.
     for (std::size_t rank = 0; rank < candidates.size(); ++rank)
     {
         auto &alpha = mip.pixels[candidates[rank]][3];
@@ -177,4 +167,4 @@ inline void PreserveCharacterAlphaCoverage(CharacterMip &mip, double base_covera
     }
     return result;
 }
-} // namespace hs::content
+}

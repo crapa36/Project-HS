@@ -52,8 +52,6 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
         nonlocal_admitted = !nonlocal_bytes || residency.CanAdmit(nonlocal_bytes, 10, ResidencySegment::NonLocal);
         if (!need_cluster_slot && local_admitted && nonlocal_admitted) return Result::Success();
     }
-    // Existing streamed allocations can free local native memory; an upload-only
-    // shortfall cannot be repaired by retiring local resident pages.
     if (local_admitted && !nonlocal_admitted) return Result::Success();
     const auto completed = graph_queue_executor.Completed();
     std::uint32_t kind = UINT32_MAX, index{};
@@ -95,8 +93,6 @@ Result D3D12Renderer::Impl::TryRelieveStreamingPressure(std::uint64_t local_byte
         if (!streaming.Retire(stream.request, stream.retirement) ||
             !residency.Retire(stream.page->residency, stream.retirement))
             return StreamFailure("Shared pressure could not retire a hierarchy page.");
-        // Only future snapshots change. Mesh cuts retain a pinned ancestor;
-        // optional scene HLOD retains original members. Old cuts keep buffers.
         runtime.cpu.pages[index].resident = 0u;
         stream.retiring = true;
         ++runtime.evictions;
@@ -264,8 +260,6 @@ void D3D12Renderer::Impl::MarkClusterFrameUse(std::uint32_t frame_slot,
     if (frame.page_upload_pending) frame.page_table_current = true;
     frame.page_upload_pending = false;
     for (auto &cut : frame.cuts) cut.completion = completion;
-    // Conservatively retain every resident descriptor in this immutable frame
-    // snapshot. No CPU visible list or GPU draw readback is required for safety.
     for (std::size_t logical = 0; logical < frame.snapshot.size(); ++logical)
     {
         const auto &snapshot = frame.snapshot[logical];
@@ -285,8 +279,6 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
         return StreamFailure("Cluster runtime belongs to a stale selected Generation.");
     UpdateResidencyBudget();
     const auto completed = graph_queue_executor.Completed();
-    // Demand and capacity are the only GPU readbacks; draw/ref visibility stays
-    // GPU owned. A pending readback retains its generation and native buffers.
     for (auto &frame : runtime.frames)
         for (auto &cut : frame.cuts)
         {
@@ -340,8 +332,6 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
             stream.retiring = false;
             stream.request = {};
             stream.last_use = {}; stream.retirement = {};
-            // Demand received while retirement was in flight remains pending;
-            // this starts a new request only after the old physical page ends.
             if (stream.last_demand_epoch == runtime.epoch && stream.priority)
                 if (auto result = DemandClusterPage(stream.logical_slot, runtime.generation, stream.priority); !result) return result;
         }
@@ -401,7 +391,6 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
             const auto host_factor = stream.compiled ? 1u : 3u;
             if (file_bytes > UINT64_MAX / host_factor)
                 return StreamFailure("Hierarchy read admission overflow.");
-            // Development decoding reserves its vector growth before IO; compiled pages retain only authenticated bytes.
             if (!residency.CanStage(file_bytes * host_factor)) continue;
             const auto ticket = residency.ReserveHost(file_bytes);
             if (!stream.compiled) stream.decoded_residency = residency.ReserveHost(file_bytes * 2u);
@@ -496,7 +485,7 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
         if (!admission)
         {
             if (auto result = TryRelieveStreamingPressure(resident_bytes, staging_bytes, stream.priority); !result) return result;
-            continue; // Full decoded payload stays accounted until admission.
+            continue;
         }
         if (auto result = PrepareClusterPageUpload(stream.logical_slot, physical); !result) return result;
         admission.Complete();
@@ -515,4 +504,4 @@ Result D3D12Renderer::Impl::PumpClusterStreaming(std::uint32_t frame_slot)
             [](const auto &page) { return page.hlod_admitted && page.physical_slot == UINT32_MAX; }));
     return Result::Success();
 }
-} // namespace hs
+}

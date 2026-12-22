@@ -45,7 +45,6 @@ Result ReadFallbackTexture(const RendererConfig &config, const std::string &id,
     const auto &descriptor = config.packed_textures[handle.value];
     const auto &desc = descriptor.description;
     const UINT first_mip = FallbackFirstMip(desc.mip_count);
-    // Catalogue admission proves that each slice's mip chain is contiguous.
     const auto &first = descriptor.subresources[first_mip];
     const auto &last = descriptor.subresources[desc.mip_count - 1];
     const auto slice_bytes = static_cast<std::size_t>(last.offset + last.byte_count - first.offset);
@@ -75,7 +74,7 @@ Result ReadFallbackTexture(const RendererConfig &config, const std::string &id,
     return Result::Success();
 }
 
-} // namespace
+}
 
 auto D3D12Renderer::Impl::TerrainSectionFrom(const RenderInstance &r) -> std::optional<TerrainSection>
 {
@@ -162,8 +161,6 @@ Result D3D12Renderer::Impl::PrepareMaterialParameters(
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                "Invalid material parameter package: " + std::string(error.what()));
     }
-    // The render thread owns publication. Drain readers before reusing the
-    // initialization command allocator; old table/descriptors stay live.
     if (auto waited = WaitForGpu(); !waited) return waited;
     const auto size = slots.size() * sizeof(render_data::MaterialParameterSlot);
     D3D12MA::ALLOCATION_DESC allocation{};
@@ -201,7 +198,6 @@ Result D3D12Renderer::Impl::PrepareMaterialParameters(
     material_parameter_upload_pending = true;
     if (auto waited = SubmitResidentUtilityUpload(command_list.Get(), frames[0].allocator.Get(), uploads); !waited)
     {
-        // Keep both submitted buffers alive through Shutdown/device removal.
         frame_submission_faulted = true;
         return waited;
     }
@@ -213,8 +209,6 @@ Result D3D12Renderer::Impl::PrepareMaterialParameters(
 
 void D3D12Renderer::Impl::CommitMaterialParameters() noexcept
 {
-    // Preparation completed and drained all readers. Publishing every frame
-    // slot together prevents raster, shadow and compute observing mixed values.
     material_parameters = std::move(material_parameter_candidate);
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = DXGI_FORMAT_UNKNOWN;
@@ -492,7 +486,6 @@ Result D3D12Renderer::Impl::LoadEnvironmentMaterialTexture(
     description.Height = std::max(1u, source_description.height >> first_mip);
     description.DepthOrArraySize = static_cast<UINT16>(source_description.array_size);
     description.MipLevels = static_cast<UINT16>(target_mips);
-    // Color packages carry the sRGB format. The SRV performs the sole decode.
     description.Format = static_cast<DXGI_FORMAT>(source_description.format);
     description.SampleDesc = {1, 0};
     EnvironmentMaterialTextureGpu texture;
@@ -578,7 +571,6 @@ void D3D12Renderer::Impl::WriteEnvironmentMaterialTextureDescriptor(
 {
     auto &bank = environment_descriptor_banks[frame_slot];
     auto &entry = bank.entries[material * render_data::kMaterialTextureSlots + slot];
-    // This fixed SRV depends only on the retained resource's immutable native description.
     if (entry.written && entry.resource.Get() == resource) return;
     StartupOperationScope startup_timing(RendererStartupOperation::DescriptorWrite);
     auto handle = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
@@ -651,4 +643,4 @@ void D3D12Renderer::Impl::ResetEnvironmentStreaming() noexcept
     residency.Reset();
     last_budget_poll = {};
 }
-} // namespace hs
+}

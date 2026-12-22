@@ -34,11 +34,10 @@ struct RenderViewSample
     bool camera_cut{};
 };
 
-// Resolved CPU projection/output facts; frame producers submit only the sample.
 struct RenderViewInput : RenderViewSample
 {
     ViewExtent output_extent, render_capacity;
 
     [[nodiscard]] const RenderViewSample &Sample() const noexcept { return *this; }
 };
-} // namespace hs
+}

@@ -1,8 +1,6 @@
 #include "frame_constants.hlsli"
 #include "contact_map.hlsli"
 
-// Skinning packs mesh, clip and vertex count into PassValue (8, 4 and 20 bits)
-// and passes the normalized animation time in SceneDrawMaterial.
 ByteAddressBuffer SkinSource : register(t0, space3);
 struct SkinMatrixElement
 {
@@ -22,8 +20,6 @@ uint4 LoadBoneIndices(uint base)
                  packed.y & 0xffffu, packed.y >> 16u);
 }
 
-// Only the affine 3x4 rows are consumed. A zero-weight influence adds a signed
-// zero, so skipping it saves its three row fetches without changing the blend.
 float3x4 BlendSkinMatrices(uint matrix_base, uint4 bone_indices, float4 bone_weights)
 {
     float3x4 skin = (float3x4)SkinMatrices[matrix_base + bone_indices.x].value * bone_weights.x;
@@ -58,8 +54,6 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
     {
         const float3x4 skin = BlendSkinMatrices(0u, bone_indices, bone_weights);
         position = mul(skin, float4(position, 1.0));
-        // Match the monster deformation path: blended/sheared skin matrices
-        // require the cofactor inverse-transpose for correct normals.
         const float3x3 linear_skin = (float3x3)skin;
         const float3x3 cofactor = float3x3(
             cross(linear_skin[1], linear_skin[2]),
@@ -84,13 +78,9 @@ void SkinCacheCS(uint3 dispatch_id : SV_DispatchThreadID)
         const uint matrix_base1 = MonsterAssetMeta[asset].x + clip_meta.x +
                                   frame1 * clip_meta.w;
         const float3x4 skin0 = BlendSkinMatrices(matrix_base0, bone_indices, bone_weights);
-        // The last clip frame clamps frame1 to frame0: reuse the blend (lerp(x, x, a) == x).
         float3x4 skin1 = skin0;
         [branch] if (matrix_base1 != matrix_base0)
             skin1 = BlendSkinMatrices(matrix_base1, bone_indices, bone_weights);
-        // Cached deformation is the authoritative raster/shadow/history input.
-        // Interpolating the two authored matrix frames removes the stepped
-        // clip sampling that the legacy VS fallback still uses.
         const float3x4 skin = lerp(skin0, skin1, frame_alpha);
         position = mul(skin, float4(position, 1.0));
         const float3x3 linear_skin = (float3x3)skin;
@@ -160,7 +150,6 @@ void SkinBoundsCS(uint thread_id : SV_GroupIndex)
 RWByteAddressBuffer ContactMap : register(u2, space3);
 
 static const float kContactReach = 0.4;
-// The weight of the body pushes it this far into soft soil.
 static const float kSoilSink = 0.05;
 
 void RaiseContact(uint word, float clearance)
@@ -173,14 +162,12 @@ float ContactClearance(uint word)
     return kContactReach * (1.0 - ContactMap.Load(4u * word) / 65535.0);
 }
 
-// PassValue: first word to clear.
 [numthreads(256, 1, 1)]
 void ContactClearCS(uint3 dispatch_id : SV_DispatchThreadID)
 {
     ContactMap.Store(4u * (PassValue + dispatch_id.x), 0u);
 }
 
-// Ground position in fine cells from the window corner, then height above the ground.
 float3 ContactVertex(uint index)
 {
     float s, c;
@@ -193,7 +180,6 @@ float3 ContactVertex(uint index)
     return float3(world / kSoilCellMetres - float2(corner), p.y);
 }
 
-// PassValue: triangle count. SkinSource holds the indices.
 [numthreads(64, 1, 1)]
 void ContactProjectCS(uint3 dispatch_id : SV_DispatchThreadID)
 {
@@ -223,7 +209,6 @@ void ContactProjectCS(uint3 dispatch_id : SV_DispatchThreadID)
         }
 }
 
-// Presses the touching parts of the body into the soil and raises a rim around them.
 [numthreads(8, 8, 1)]
 void ContactSoilCS(uint3 dispatch_id : SV_DispatchThreadID)
 {
@@ -255,7 +240,6 @@ void ContactSoilCS(uint3 dispatch_id : SV_DispatchThreadID)
     ContactMap.Store(address, uint(int(round(merged * 127.0))) << 24u | HsContactStamp(cell, 11, ContactStep.z));
 }
 
-// Trampled grass rises slowly back over 16 s; the blade's drop follows the square of its lean.
 float GrassRebound(float age)
 {
     return sqrt(1.0 - smoothstep(0.0, 16.0, age));
@@ -295,13 +279,11 @@ void ContactGrassCS(uint3 dispatch_id : SV_DispatchThreadID)
                 best = max(best, weight);
                 push -= weight * weight * float2(x, y);
             }
-        // A body flattens grass long before it reaches the ground.
         const float flat = saturate(4.0 * best);
         if (flat > 0.08 && flat >= 0.9 * length(standing))
         {
             const float push_length = length(push);
             if (push_length > 1.0) push /= push_length;
-            // A passing body drags the grass along; a still one only parts it.
             push = 0.5 * push + ContactStep.xy + 0.05 * float2(sin(ContactBody.w), cos(ContactBody.w));
             const float2 lean = lerp(standing, normalize(push) * flat, 1.0 - exp(-40.0 * ContactStep.w));
             next.x = next.z = HsPackLean(lean);

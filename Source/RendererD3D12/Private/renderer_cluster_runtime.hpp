@@ -27,15 +27,13 @@ inline constexpr std::uint32_t kClusterCutUavCount = 18;
 inline constexpr std::uint32_t kClusterCutDescriptorCount = 30;
 inline constexpr std::uint32_t kClusterCutClearOffset = kClusterCutDescriptorCount;
 inline constexpr std::uint32_t kClusterOcclusionPhases = 2;
-inline constexpr std::uint32_t kClusterConstantStride = 768; // 688 bytes, CBV aligned
+inline constexpr std::uint32_t kClusterConstantStride = 768;
 inline constexpr std::uint32_t kClusterOcclusionConstantStride = 256;
 
-// b1/space6. Both matrices retain FrameConstants' column-major upload layout
-// and include the corresponding world-space camera origin and raster jitter.
 struct alignas(16) GpuClusterOcclusionConstants
 {
     std::array<float, 16> current_view_projection{}, previous_view_projection{};
-    std::array<float, 4> extent_near_far{}; // HZB width/height, physical near/far
+    std::array<float, 4> extent_near_far{};
     std::uint32_t level_count{}, element_count{}, history_valid{}, phase{};
 };
 static_assert(sizeof(GpuClusterOcclusionConstants) == 160);
@@ -49,8 +47,6 @@ struct ClusterPageStream
     ClusterPageStream(const ClusterPageStream &) = delete;
     ClusterPageStream &operator=(const ClusterPageStream &) = delete;
     std::uint32_t catalog{}, local_page{}, logical_slot{}, priority{};
-    // Both mesh hierarchy and scene HLOD pages share this directory, pool,
-    // request state machine and fence publication. The catalog after all environment geometries is scene HLOD.
     std::string source_id, logical_id;
     RendererAssetSource source;
     std::shared_ptr<const RendererDevelopmentCatalog> development_catalog;
@@ -58,7 +54,6 @@ struct ClusterPageStream
     std::function<Result(std::span<const std::byte>, render_data::GeometryData &)> decode;
     std::uint32_t physical_slot{UINT32_MAX}, version{};
     bool pinned{}, upload_pending{}, upload_submitted{}, retiring{};
-    // Scene HLOD pages accept demand only while their complete group is admitted.
     bool hlod_admitted{};
     std::uint64_t last_demand_epoch{};
     std::uint64_t read_bytes{};
@@ -90,7 +85,6 @@ struct ClusterCatalogRange
 struct ClusterCutBuffers
 {
     AllocationResource candidates, constants, occlusion_constants;
-    // Published only after validation and successful upload to this allocation.
     std::shared_ptr<const std::vector<GpuClusterCandidate>> candidate_owner;
     std::uint32_t candidate_generation{};
     bool candidate_static_error{};
@@ -102,14 +96,13 @@ struct ClusterCutBuffers
     ResidencyTicket residency, staging_residency;
     CompletionSet completion{}, readback_completion{};
     std::uint32_t candidate_capacity{}, output_capacity{}, candidate_count{};
-    std::uint32_t allocated_output_capacity{}; // Physical scratch capacity; output_capacity is this frame's logical range.
+    std::uint32_t allocated_output_capacity{};
     std::uint32_t geometry_draw_base{}, generation{}, required_capacity{};
     std::uint32_t geometry_frontend_flags{};
     std::uint32_t history_instance_capacity{}, history_words_per_instance{};
     std::uint32_t previous_history_slot{UINT32_MAX};
     std::uint64_t actual_frame_id{};
     bool readback_pending{};
-    // Cut growth and view-bank replacement reset this together with the owned resources.
     bool descriptors_initialized{};
     GpuClusterCutStatus last_status{};
 };
@@ -131,14 +124,10 @@ struct ClusterFrameRuntime
     std::uint64_t epoch{};
     std::uint64_t history_frame_id{};
     std::uint64_t history_generation{};
-    // Previous raster dimensions and physical depth range belong to this view,
-    // not the shared FrameConstants upload scratch.
     std::array<float, 4> history_extent_depth{};
     bool page_upload_pending{};
     bool page_table_current{};
 };
-// Root supplies persistent-slot candidates, including the actual instance
-// generation. These are candidates, never a CPU visible-list or selected cut.
 struct ClusterCutInput
 {
     std::shared_ptr<const std::vector<GpuClusterCandidate>> candidates;
@@ -169,34 +158,4 @@ struct ClusterRuntimeState : ClusterViewRuntime
     std::vector<AllocationResource> initial_uploads;
     std::vector<ResidencyTicket> initial_upload_residency;
 };
-
-// The root-owned graph imports pages as CopyDest when page_upload_pending,
-// copies page_upload -> pages, then reads pages/groups/children/clusters as
-// ComputeRead. Candidates/constants are immutable GENERIC_READ uploads.
-// Per-catalog scratch is cleared, Count -> Prefix0/1/2 -> Emit uses UAV barriers;
-// records and refs transition to raster/resolve reads, arguments/counts to
-// IndirectArgs. Readback copies demand then48B status at page_count*4 bytes.
-// SubmitClusterCutReadback carries the graph's COPY completion, and
-// MarkClusterFrameUse carries ALL queue uses of snapshots/records/cut refs.
-// A frame may be rewritten/grown only after its previous completion finishes.
-// Each of two phase shader tables contains 11 SRVs followed by 18 UAVs and one
-// HLOD leaf export SRV for root4; each bank reserves four raw clear UAVs outside
-// the shader ABI. t9 is that phase's HZB; t10 is the immutable representation
-// page list. t5/t6/t7/t8 are previous
-// membership/generations/pages/status; u12/u13 are current membership/generations.
-// History is keyed by persistent instance slot and catalog-local cluster ID,
-// qualified within its owning view by immediate successful frame and view,
-// content/instance/page generations. Camera/session/scene invalidation applies
-// to membership as well as previous HZB tests, independently of TAA enablement.
-// Graph imports the previous resources with their completion, and commit extends
-// that frame slot's lifetime through its new GPU readers before reuse/growth.
-// Root restores srv_heap
-// before drawing, binds frame.refs at t29 space3, and binds the shared records via
-// existing GeometryBuffers[0]. View arguments are contiguous OutputCapacity
-// records per view:24B DRAW and16B DISPATCH_MESH. Count buffer offsets=view*4.
-// CompactDeferred sets RasterRecordBase=UINT32_MAX: u11 binds a valid32B raw
-// status buffer, and no raster record is read or written by the cut kernel.
-// u14 stores each selected cluster's conservative world sphere; u15 marks
-// previous-HZB rejects. The selected u16/u17 contains sparse camera-only retest commands.
-// Main/shadow counts are at bytes0/4/8/12; the retest count is at byte16.
-} // namespace hs
+}

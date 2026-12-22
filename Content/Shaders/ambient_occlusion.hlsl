@@ -1,5 +1,3 @@
-// Cosine-weighted horizon AO in view space; guide/history sampling is restricted
-// to the active rectangle, independently of texture allocation capacity.
 #include "surface_metadata.hlsli"
 
 #include "ambient_occlusion_abi.hlsli"
@@ -201,8 +199,6 @@ AoGuide AoGuideForSample(uint2 aoPixel)
     int2 first = int2(floor(rasterPixel - 0.5));
     bool halfResolution = AoRenderSize.x > AoSize.x || AoRenderSize.y > AoSize.y;
     AoGuide selected = AoLoadGuide(halfResolution ? first : int2(round(rasterPixel - 0.5)));
-    // Half resolution selects the nearest surface of its footprint; full
-    // resolution follows the jittered sample nearest its logical AO location.
     if (halfResolution)
     {
         [unroll] for (int y = 0; y < 2; ++y)
@@ -220,8 +216,6 @@ float AoArcIntegral(float h, float n)
 {
     return (cos(n) + 2.0 * h * sin(n) - cos(2.0 * h - n)) * 0.25;
 }
-// Abramowitz & Stegun 4.4.45 sqrt-polynomial arccos (max abs error 6.8e-5 rad),
-// the same family as XeGTAO_FastACos and UE5 acosFast, replacing per-slice acos/atan2.
 float AoFastAcos(float x)
 {
     const float ax = min(abs(x), 1.0);
@@ -259,7 +253,6 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
     float radiusSquared = radius * radius;
     float falloffStart = radius * (saturate(AoParameters.z) * 0.55);
     float falloffRange = max(radius - falloffStart, 1e-4);
-    // 1 - saturate((d - start) / range) as one mad per sample.
     const float falloffMul = -rcp(falloffRange);
     const float falloffAdd = 1.0 - falloffStart * falloffMul;
     float3 view = normalize(-g.position);
@@ -278,7 +271,6 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
     const float sliceAngle = AoPi / float(slices);
     const float2 inverseProjection = rcp(max(abs(float2(AoProjection[0][0], AoProjection[1][1])), 1e-6));
     const float rcpViewDepthY = rcp(max(AoViewDepth.y, 1e-6));
-    // Slice directions advance by a fixed rotation instead of a sin/cos pair per slice.
     const float2 sliceRotation = float2(cos(sliceAngle), sin(sliceAngle));
     const float firstPhi = rotation + 0.5 * sliceAngle;
     float2 nextDirection = float2(cos(firstPhi), sin(firstPhi));
@@ -289,18 +281,14 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
                                direction.x * sliceRotation.y + direction.y * sliceRotation.x);
         float3 tangent = float3(direction.x * inverseProjection.x, -direction.y * inverseProjection.y, 0.0);
         tangent = normalize(tangent - view * dot(tangent, view));
-        // tangent and view are orthonormal, so their cross product is already unit length.
         float3 axis = cross(tangent, view);
         float3 projectedNormal = normal - axis * dot(normal, axis);
         float projectedLength = length(projectedNormal);
         if (projectedLength < 1e-5) continue;
         projectedNormal /= projectedLength;
-        // projectedNormal lies in the orthonormal (view, tangent) plane: these are cos(n) and sin(n).
         const float cosN = clamp(dot(projectedNormal, view), -1.0, 1.0);
         const float sinN = clamp(dot(projectedNormal, tangent), -1.0, 1.0);
         const float n = sinN >= 0.0 ? AoFastAcos(cosN) : -AoFastAcos(cosN);
-        // Negative and positive slice sides have opposite hemisphere limits:
-        // sin(clamp(n, -pi/2, pi/2)) without a transcendental.
         float hemisphere = cosN >= 0.0 ? sinN : (sinN >= 0.0 ? 1.0 : -1.0);
         float2 lowHorizon = float2(hemisphere, -hemisphere);
         float2 horizon = -1.0;
@@ -337,7 +325,6 @@ float AoHorizonVisibility(AoGuide g, uint2 pixel, out float3 bentWorld)
         }
         float h0 = clamp(-AoFastAcos(horizon.x), n - AoPi * 0.5, n + AoPi * 0.5);
         float h1 = clamp( AoFastAcos(horizon.y), n - AoPi * 0.5, n + AoPi * 0.5);
-        // AoArcIntegral(h0, n) + AoArcIntegral(h1, n), sharing one sincos per horizon.
         float sin0, cos0, sin1, cos1;
         sincos(2.0 * h0 - n, sin0, cos0);
         sincos(2.0 * h1 - n, sin1, cos1);
@@ -445,7 +432,6 @@ void GTAOTemporalCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_Group
             [unroll] for (int y = -1; y <= 1; ++y)
             [unroll] for (int x = -1; x <= 1; ++x)
             {
-                // The centre is current itself, which already seeds lo/hi.
                 if (x == 0 && y == 0) continue;
                 const uint nIdx = uint(int(thread.y) + 1 + y) * 10u + uint(int(thread.x) + 1 + x);
                 const float nZ = AoTempZ[nIdx];

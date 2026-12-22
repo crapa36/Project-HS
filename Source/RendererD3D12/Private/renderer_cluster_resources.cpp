@@ -36,8 +36,6 @@ std::uint32_t WorstCut(const ClusterGpuTables &tables, std::uint32_t group_base,
     });
     std::vector<std::uint64_t> counts(tables.groups.size());
     std::uint64_t total{};
-    // Rebased IDs can be arbitrary; depth order, rather than record order,
-    // ensures every complete child cut is known before its parent.
     for (const auto i : order)
     {
         const auto &group = tables.groups[i];
@@ -154,8 +152,6 @@ Result D3D12Renderer::Impl::PrepareClusterPageUpload(std::uint32_t logical_slot,
     page->remap_offset = page->triangle_offset + static_cast<std::uint32_t>(chunks[4].size());
     page->vertex_view = {page->storage.resource->GetGPUVirtualAddress() + offsets[0], static_cast<UINT>(sizes[0]), sizeof(Vertex)};
     page->index_view = {page->storage.resource->GetGPUVirtualAddress() + offsets[1], static_cast<UINT>(sizes[1]), DXGI_FORMAT_R32_UINT};
-    // Hierarchy pages have no authored whole-LOD metadata. Their payload and
-    // cluster intervals were validated against the actual hierarchy directory.
     stream.page = std::move(page);
     stream.upload = std::move(upload);
     stream.upload_residency = upload_ticket;
@@ -562,8 +558,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
                 return ClusterFailure("Cluster history persistent instance slot exceeds32-bit capacity.");
             history_capacities[ordinal] = std::max(history_capacities[ordinal], candidate.instance_index + 1u);
         }
-        // Sparse persistent slot IDs determine membership size, independently
-        // of the compact candidate count or the complete-cut output capacity.
         history_capacities[ordinal] = std::max(history_capacities[ordinal], 1u);
     }
     const auto record_base = frame.geometry_draw_records_cpu.size();
@@ -584,8 +578,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
         if (heap == D3D12_HEAP_TYPE_READBACK) target.graph_queue = QueueHint::Copy;
         return Result::Success();
     };
-    // Only variable output storage exposes placement slack. Fixed ABI buffers,
-    // constants, candidate/history inputs and readback keep their exact widths.
     constexpr auto output_bytes = [](std::uint64_t bytes) {
         constexpr auto maximum_aligned = UINT64(UINT32_MAX) & ~UINT64(65535u);
         return bytes <= maximum_aligned ? (bytes + 65535u) & ~UINT64(65535u) : bytes;
@@ -606,8 +598,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
     if (geometry_bytes > frame.geometry_draw_records.resource->GetDesc().Width)
     {
         AllocationResource records;
-        // Expose already-paid 64-KiB placement capacity instead of replacing a
-        // multi-megabyte record buffer when the next frame adds one 64-byte record.
         const auto capacity = std::min<UINT64>((geometry_bytes + 65535u) & ~UINT64(65535u),
             (UINT64(UINT32_MAX) / sizeof(GpuGeometryDrawRecord)) * sizeof(GpuGeometryDrawRecord));
         if (auto result = create(records, capacity, D3D12_HEAP_TYPE_DEFAULT, true); !result) return result;
@@ -655,8 +645,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
             next.geometry_frontend_flags = frontend;
             next.candidate_capacity = std::max(cut.candidate_capacity, candidate_capacity);
             next.output_capacity = std::max(cut.allocated_output_capacity, output_capacity);
-            // Both structured uint2 and raw-clear descriptors cover the entire allocation.
-            // Check the larger raw R32 element count before allocating or casting NumElements.
             const std::uint64_t count_cache_elements = 2ull * next.candidate_capacity + next.output_capacity;
             const std::uint64_t count_cache_bytes = count_cache_elements * 8u;
             constexpr std::uint64_t maximum_buffer_elements = 1ull << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP;
@@ -674,8 +662,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
             if (auto result = make(next.constants, 3u * kClusterConstantStride, D3D12_HEAP_TYPE_UPLOAD); !result) return result;
             if (auto result = make(next.occlusion_constants, kClusterOcclusionPhases * kClusterOcclusionConstantStride,
                 D3D12_HEAP_TYPE_UPLOAD); !result) return result;
-            // Counts, cut directories, then immutable selected (group, mask) entries.
-            // One UAV preserves the existing Count/Prefix/Emit dependency chain.
             if (auto result = make(next.counts, output_bytes(count_cache_bytes)); !result) return result;
             if (auto result = make(next.offsets, static_cast<std::uint64_t>(next.candidate_capacity) * 8u); !result) return result;
             for (auto *buffer : {&next.block_sums, &next.block_offsets})
@@ -693,8 +679,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
             if (auto result = make(next.history_bits, history_bytes); !result) return result;
             if (auto result = make(next.history_generations, static_cast<std::uint64_t>(next.history_instance_capacity) * 4u); !result) return result;
             if (auto result = make(next.readback, runtime.cpu.pages.size() * 4u + sizeof(GpuClusterCutStatus), D3D12_HEAP_TYPE_READBACK); !result) return result;
-            // Every output consumer must fit; never promote physical slack into
-            // command counts, per-view offsets, or complete-cut logical limits.
             next.allocated_output_capacity = static_cast<std::uint32_t>(std::min({
                 next.counts.resource->GetDesc().Width / 8u - 2ull * next.candidate_capacity,
                 commands.resource->GetDesc().Width / (stride * 4u),
@@ -771,8 +755,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
         constants.catalog_cluster_base = runtime.catalogs[ordinal].cluster_base;
         constants.catalog_cluster_count = cluster_count;
         constants.representation_page_count = static_cast<std::uint32_t>(runtime.cpu.representation_pages.size());
-        // Caller provides each catalog's nonoverlapping raster base after its
-        // authored ranges, and reserves that complete interval before binding.
         if (constants.raster_record_base != UINT32_MAX && (!constants.raster_record_base ||
             constants.raster_record_base > UINT32_MAX - output_capacity ||
             !visibility_frames[frame_slot].raster_records.resource ||
@@ -794,9 +776,6 @@ Result D3D12Renderer::Impl::PrepareClusterFrame(OwnedView &owner, std::uint32_t 
         for (std::uint32_t phase = 0; phase < kClusterOcclusionPhases; ++phase)
         {
             GpuClusterOcclusionConstants occlusion;
-            // These are the actual jittered, origin-bearing raster matrices.
-            // Previous HZB is invalidated on session/camera/extent changes by
-            // the same frame history contract as authored geometry.
             std::memcpy(occlusion.current_view_projection.data(), &frame_constants.view_projection, 64u);
             std::memcpy(occlusion.previous_view_projection.data(), &frame_constants.previous_view_projection, 64u);
             const auto near_depth = phase == 0u && previous_hzb_valid ? previous_frame->history_extent_depth[2]
@@ -847,7 +826,6 @@ void D3D12Renderer::Impl::WriteClusterCutDescriptors(OwnedView &owner, std::uint
         constexpr std::array<std::uint32_t, kClusterCutSrvCount> srv_strides{96, 4, 32, 32, 48, 4, 4, 32, 0, 4, 4};
         for (std::size_t i = 0; i < srvs.size(); ++i)
         {
-            // Tables/pages live with the view bank; candidates live with this cut.
             if (!cut.descriptors_initialized || i >= 5u)
             {
                 D3D12_SHADER_RESOURCE_VIEW_DESC view{};
@@ -870,7 +848,6 @@ void D3D12Renderer::Impl::WriteClusterCutDescriptors(OwnedView &owner, std::uint
         constexpr std::array<std::uint32_t, kClusterCutUavCount> strides{8, 8, 8, 8, 4, 0, 0, 16, 0, 0, 0, 0, 4, 4, 16, 4, 0, 0};
         for (std::size_t i = 0; i < uavs.size(); ++i)
         {
-            // Shared geometry/refs/raster scratch may grow without replacing this cut.
             if (!cut.descriptors_initialized || i == 6u || i == 7u || i == 11u)
             {
                 const auto bytes = uavs[i]->resource ? uavs[i]->resource->GetDesc().Width : 4u;
@@ -918,7 +895,6 @@ bool D3D12Renderer::Impl::ClusterHierarchyReady(std::uint32_t ordinal) const noe
 
 void D3D12Renderer::Impl::ResetClusterViewResources(ClusterViewRuntime &bank) noexcept
 {
-    // Caller has completed every submission that used this view bank.
     for (auto &frame : bank.frames)
     {
         for (const auto ticket : {frame.pages_residency, frame.page_upload_residency, frame.refs_residency})
@@ -932,7 +908,6 @@ void D3D12Renderer::Impl::ResetClusterViewResources(ClusterViewRuntime &bank) no
 
 void D3D12Renderer::Impl::ResetClusterResources() noexcept
 {
-    // Caller drains all GPU queues first; cancel outstanding streaming requests.
     if (!cluster_runtime) return;
     auto &runtime = *cluster_runtime;
     for (auto &stream : runtime.streams)
@@ -949,4 +924,4 @@ void D3D12Renderer::Impl::ResetClusterResources() noexcept
     ResetClusterViewResources(runtime);
     cluster_runtime.reset();
 }
-} // namespace hs
+}

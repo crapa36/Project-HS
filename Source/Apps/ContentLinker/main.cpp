@@ -76,8 +76,8 @@ std::string Header(std::string_view build_id, std::uint64_t file_bytes)
         for (unsigned byte = 0; byte < width; ++byte)
             header[offset + byte] = static_cast<char>((value >> (byte * 8)) & 255);
     };
-    put(8, 3, 4);  // Explicit binary tables, independent of C++ object layout.
-    put(12, 8, 4); // PCM, font, two VFX products and four immutable table sections.
+    put(8, 3, 4);
+    put(12, 8, 4);
     for (std::size_t index = 0; index < 32; ++index)
     {
         unsigned value{};
@@ -86,8 +86,8 @@ std::string Header(std::string_view build_id, std::uint64_t file_bytes)
         Require(error == std::errc{} && end == begin + 2, "non-hex shipping build ID");
         header[16 + index] = static_cast<char>(value);
     }
-    put(48, file_bytes, 8); // Entire pack extent including headerless PCM and font bytes.
-    put(56, 64, 4); // Semantic identity keeps the original fixed-header marker.
+    put(48, file_bytes, 8);
+    put(56, 64, 4);
     return header;
 }
 
@@ -201,8 +201,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
         {&identity, &identity_dependency}, {&audio, &audio_identity_dependency},
         {&particles, &particles_dependency}, {&program, &program_dependency}}};
     std::vector<char> copy_scratch(1024 * 1024);
-    // Authenticate provenance with the existing bounded streaming reader, but
-    // retain no source payload in the shipping image or in memory.
     struct DiscardBuffer final : std::streambuf
     {
         std::streamsize xsputn(const char *,std::streamsize count) override { return count; }
@@ -242,7 +240,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
                     "duplicate renderer bulk or AssetId collision");
         }
     Require(!bulks.empty(), "renderer result list contains no bulk products");
-    // Retain authenticated metadata until its identical bytes are written below.
     struct MetadataBytes { std::string bytes; ap::UpstreamProduct dependency; };
     std::map<std::uint64_t,MetadataBytes> metadata_bytes;
     hs::apps::RendererGeometryCatalog geometry_catalog(closure_ids);
@@ -302,7 +299,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
            rd::IsTerrainSurfaceSectionProduct(bulk.id))
         {
             const auto bytes=bulk.snapshot->ReadProductBytes(bulk.id,dependency);
-            // ReadProductBytes authenticated the entire cooked texture, including its mip digests.
             const auto package = Bytes(bytes);
             const auto directory = rd::ReadPackageDirectory(package, package.size(), hs::AssetId{asset});
             Require(!directory.chunks.empty(), "shipping texture has no metadata");
@@ -412,7 +408,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     }
     const auto font_offset = 64 + pcm_bytes;
     hs::CanonicalBytes semantic("project-hs-shipping-image", 2);
-    // Wire header fields are explicit LE bytes; omit its self-referential identity.
     semantic.Blob(Bytes(Header(std::string(64, '0'), extent)));
     semantic.String(HS_SHIPPING_PACK_RELATIVE_PATH);
     semantic.Fields(content_hash, font_offset, font_bytes, std::uint64_t{64}, pcm_bytes);
@@ -437,8 +432,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     const auto source = ImageSource(header, content_hash, font_offset, font_bytes, font_digest, vfx_ranges, tables);
     const auto source_path = build_root / HS_SHIPPING_SOURCE_RELATIVE_PATH;
     ap::MakeDirectory(source_path.parent_path());
-    // Atomic replacement preserves previously opened handles. The pair is not a
-    // transaction: an interrupted publish is rejected by exact header matching.
     ap::AtomicPublishFile(temporary, pack_path);
     ap::AtomicWriteIfDifferent(source_path, source);
     std::cout << "shipping-image published " << build_id << '\n';

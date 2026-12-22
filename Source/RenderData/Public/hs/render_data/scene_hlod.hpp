@@ -78,7 +78,6 @@ struct SceneHlod
 [[nodiscard]] std::vector<std::byte> EncodeSceneHlodPage(const SceneHlod &scene,
     std::uint32_t page_index, const GeometryData &page);
 
-// Owns decoded, validated metadata shared by offline admission and native views.
 class AdmittedSceneHlod
 {
 public:
@@ -90,4 +89,4 @@ private:
     SceneHlod scene_;
     std::vector<std::vector<std::uint32_t>> page_proxies_;
 };
-} // namespace hs::render_data
+}

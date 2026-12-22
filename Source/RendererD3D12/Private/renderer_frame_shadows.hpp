@@ -50,14 +50,10 @@ struct StaticShadowCasterBatch
     bool settled{}, mesh_shader{};
 };
 
-// Light-space windows of every view's cascades, or none when a view's cascade
-// facts cannot be prepared.
 void CollectCsmLodWindows(std::span<const RenderViewSample> views,
     DirectX::XMFLOAT3 sun_direction, float distance, std::uint32_t resolution,
     std::vector<MonsterLodShadowWindow> &windows);
 
-// Clipmap windows of every view that owns virtual shadow storage, or none when
-// a view's clipmap facts cannot be prepared.
 template<class VirtualShadowsForView>
 void CollectVsmLodWindows(std::span<const RenderViewSample> views,
     DirectX::XMFLOAT3 sun_direction, float shadow_distance, VirtualShadowsForView virtual_shadows_for,
@@ -101,7 +97,6 @@ using GeometryPasses = std::array<std::array<std::uint32_t, 4>, kGpuVisibilityBu
 
 using EnvironmentSurfaceBounds = std::array<std::array<float, 6>, kEnvironmentMaterialNames.size()>;
 
-// Union of the three LOD boxes of each environment family.
 [[nodiscard]] EnvironmentSurfaceBounds MergeEnvironmentSurfaceBounds(std::span<const EnvironmentMeshGpu> meshes);
 
 struct ShadowSurfaceInputs
@@ -126,12 +121,9 @@ struct StaticShadowSurfaceInputs
     std::span<const RenderInstance> instances;
     std::span<const GpuStaticDrawRef> leaf_refs;
     std::span<const RenderInstance> hlod_instances;
-    // Present with HLOD instances; indexed like them.
     const std::vector<render_data::SceneHlodProxy> *hlod_proxies{};
 };
 
-// Retains all static draw bounds once in the immutable batch, including
-// shadow-off surfaces and HLOD proxies.
 [[nodiscard]] Result CollectStaticShadowSurfaces(const StaticShadowSurfaceInputs &inputs,
     StaticShadowCasterBatch &batch);
 
@@ -162,7 +154,6 @@ struct ShadowGroupTemplate
 struct ShadowCasterGeometryInputs
 {
     std::span<const GeometryPageGpu *const, kGpuVisibilityBucketCount> pages;
-    // One per visibility bucket, then the procedural page.
     std::span<const ShadowGroupTemplate, kGpuVisibilityBucketCount + 1> group_templates;
     const GeometryPasses &static_passes;
     const GeometryPasses &dynamic_passes;
@@ -175,7 +166,6 @@ struct ShadowGroupTable
 {
     std::vector<VirtualShadowDrawGroup> &groups;
     std::vector<ShadowBinding> &bindings;
-    // Dynamic, then immutable group per binding selector.
     std::array<std::array<UINT, kGpuVisibilityBucketCount + 2>, 2> indices;
 };
 
@@ -185,13 +175,10 @@ struct StaticShadowCasterInputs
     std::span<const RenderInstance> instances;
     std::span<const GpuStaticDrawRef> leaf_refs;
     std::span<const ShadowCasterKey> keys;
-    // Null for a new session.
     const StaticShadowCasterBatch *previous{};
     float wind_radius{};
 };
 
-// Builds the immutable caster membership. Previous members without a current
-// key come back as absent casters in key order.
 [[nodiscard]] Result CollectStaticShadowCasters(const StaticShadowCasterInputs &inputs,
     std::span<StaticDrawData::ShadowBase> bases, ShadowGroupTable &groups, StaticShadowCasterBatch &batch,
     std::vector<VirtualShadowCaster> &removed);
@@ -205,7 +192,6 @@ struct StaticShadowRebindInputs
     float wind_radius{};
 };
 
-// Rebinds the retained membership to current geometry and pipelines.
 [[nodiscard]] Result RebindStaticShadowCasters(const StaticShadowRebindInputs &inputs,
     std::span<StaticDrawData::ShadowBase> bases, ShadowGroupTable &groups, StaticShadowCasterBatch &batch);
 
@@ -231,7 +217,6 @@ struct DynamicShadowCasterOutputs
     std::bitset<kAuthoredMaterialNames.size()> &opacity_materials;
 };
 
-// Previous casters without a current key come back as absent casters in key order.
 [[nodiscard]] Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, ShadowGroupTable &groups,
     const DynamicShadowCasterOutputs &outputs);
-} // namespace hs
+}

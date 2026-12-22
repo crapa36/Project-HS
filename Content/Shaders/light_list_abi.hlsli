@@ -9,7 +9,6 @@
 #define HS_LIGHT_LIST_DEPTH_SLICES 24u
 #define HS_LIGHT_LIST_MAX_LIGHTS 128u
 
-// Kind, native name, shader name, byte offset.
 #define HS_LIGHT_LIST_RECORD_FIELDS(X) \
  X(Float4,position_range,position_range,0u) \
  X(Float4,direction_cos_outer,direction_cos_outer,16u) \

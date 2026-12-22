@@ -18,14 +18,12 @@ struct GrassBenderSelection
     std::uint32_t count{};
 };
 
-// Packed as one float4 followed by sixteen uint4s in FrameConstants.
 struct GrassBenderGrid
 {
-    Float4 world_to_cell{}; // origin xz, inverse cell size, enabled.
+    Float4 world_to_cell{};
     std::array<std::array<std::uint32_t, 4>, 16> masks{};
 };
 
-// Each history frame builds its grid in the same coordinates as its benders.
 template<class Bender, std::size_t Extent>
 [[nodiscard]] inline GrassBenderGrid BuildGrassBenderGrid(std::span<Bender, Extent> benders)
 {
@@ -55,7 +53,6 @@ template<class Bender, std::size_t Extent>
     {
         const auto &bender = benders[index];
         const auto radius = static_cast<double>(std::max(bender.w, 0.1f));
-        // An extra cell covers CPU/GPU rounding at cell boundaries.
         const auto x0 = cell(bender.x - radius, result.world_to_cell.x, -1.0);
         const auto x1 = cell(bender.x + radius, result.world_to_cell.x, 1.0);
         const auto z0 = cell(bender.z - radius, result.world_to_cell.y, -1.0);
@@ -99,7 +96,7 @@ template<class Bender, std::size_t Extent>
 
 struct RippleSet
 {
-    std::array<Float4, kWaterRippleCapacity> ripples{}; // Position in xz, age in seconds, strength.
+    std::array<Float4, kWaterRippleCapacity> ripples{};
     std::uint32_t count{};
     GrassBenderGrid grid;
 };
@@ -119,4 +116,4 @@ struct RippleSet
     result.grid = BuildGrassBenderGrid(std::span{reaches}.first(result.count));
     return result;
 }
-} // namespace hs
+}

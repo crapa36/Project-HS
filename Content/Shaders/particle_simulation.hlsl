@@ -61,7 +61,6 @@ void IntegrateFlatBallisticStep(inout ParticleData particle, float dt)
         const float remaining = dt - hit_time;
         next_velocity = BallisticVelocity(velocity, drag, gravity, remaining);
         next_position = position + (velocity + next_velocity) * (0.5 * remaining);
-        // Contact normal constraint handles resting contact and a sub-step return to the plane.
         if (next_position.y < floor_y)
         {
             next_position.y = floor_y;
@@ -72,7 +71,6 @@ void IntegrateFlatBallisticStep(inout ParticleData particle, float dt)
     particle.CurrentVelocityDrag.xyz = next_velocity;
 }
 
-// Section transforms and particles share scene-relative coordinates.
 bool ParticleSectionHeight(ParticleData particle, HsTerrainPageSection section, float2 position, out float height)
 {
     height=0.0;
@@ -98,7 +96,6 @@ float ParticleCollisionFloor(ParticleData particle, float2 position)
     }
     return floor_y+particle.CollisionMaterial.z;
 }
-// Same per-tap result as ParticleCollisionFloor; the four normal taps share each section fetch.
 float3 ParticleTerrainNormal(ParticleData particle, float2 position)
 {
     const float e = 0.002;
@@ -153,7 +150,6 @@ void IntegrateBallisticStep(inout ParticleData particle, float dt)
     }
     if (position.y < upper_floor) position.y = max(position.y, ParticleCollisionFloor(particle, position.xz));
     next_position = position + (velocity + next_velocity) * (0.5 * dt);
-    // shortcut: 64 samples cap the 2 cm target and resolve one impact; use CCD for faster/grazing or multiple impacts per tick.
     const uint steps = uint(clamp(ceil(max(length(velocity), length(next_velocity)) * dt / 0.02), 1.0, 64.0));
     float lower = 0.0, upper = dt;
     float hit_floor = 0.0;
@@ -228,7 +224,6 @@ uint ParticleDrawBin(uint metadata)
     return primitive == 11u ? 8u : primitive == 7u ? 1u : primitive == 10u ? 7u : 2u;
 }
 
-// Group-local ranks reserve each global list once; dead-slot admission is unchanged.
 groupshared uint ParticleGroupCounts[10];
 groupshared uint ParticleGroupBases[10];
 groupshared uint ParticleGroupAliveBase;

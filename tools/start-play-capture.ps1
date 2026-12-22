@@ -1,4 +1,3 @@
-# Record visible play until the user or computer-use controller closes this game normally.
 [CmdletBinding()]
 param([string]$BuildDirectory='Build/msvc-debug',[string]$OutputDirectory,[string]$PythonExecutable)
 $ErrorActionPreference='Stop'
@@ -90,6 +89,5 @@ try{
     if(!$session.complete){exit 1}
 }catch{
     $session.error=$_.Exception.Message;$session.state='failed';$session['failed_utc']=[DateTime]::UtcNow.ToString('o');Publish-Session $session $sessionPath
-    # A running user's game and its PID-bound sampler are never terminated here.
     throw
 }

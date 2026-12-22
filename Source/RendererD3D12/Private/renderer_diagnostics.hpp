@@ -21,7 +21,6 @@ struct CompletedRenderCadence
     double fps{};
 };
 
-// Storage is fixed at construction; snapshots aggregate directly from the ring.
 class RendererDiagnosticsRecorder
 {
   public:
@@ -50,4 +49,4 @@ class RendererDiagnosticsRecorder
     std::optional<std::uint64_t> transition_peak_local_usage_bytes_;
 };
 
-} // namespace hs
+}

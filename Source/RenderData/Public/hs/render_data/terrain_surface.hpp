@@ -50,4 +50,4 @@ struct TerrainSurfacePackageView
 // Section records and logical product IDs are decoded into owned storage.
 [[nodiscard]] TerrainSurfacePackageView ReadTerrainSurfacePackage(
     std::span<const std::byte> package_bytes, AssetId expected_asset_id);
-} // namespace hs::render_data
+}

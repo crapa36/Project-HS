@@ -66,7 +66,6 @@ try {
     }
     $ctest = (Get-Command (Join-Path (Split-Path $cmake -Parent) 'ctest.exe') -ErrorAction Stop).Source
     Start-VerificationPhase 'configure'
-    # CMake owns cache/preset reconciliation and buildsystem regeneration.
     $ErrorActionPreference = 'Continue'
     & $cmake --preset $preset 2>&1 | Write-VerificationOutput
     Assert-NativeSuccess 'CMake configuration failed.'
@@ -80,7 +79,6 @@ try {
     foreach ($labelName in $Label) {
         $selectionArguments += @('--label-regex', ('^' + [regex]::Escape($labelName) + '$'))
     }
-    # Query the same selection CTest executes, including automatic fixture setup/cleanup.
     $ErrorActionPreference = 'Continue'
     $metadataJson = & $ctest --preset $preset @selectionArguments --show-only=json-v1 2>&1 |
         ForEach-Object {

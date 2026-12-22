@@ -41,7 +41,7 @@ void StructuredSrv(LocalShadowStorage &s,ID3D12Resource *resource,UINT stride,D3
     D3D12_SHADER_RESOURCE_VIEW_DESC d{};d.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;d.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     d.Buffer.NumElements=UINT(resource->GetDesc().Width/stride);d.Buffer.StructureByteStride=stride;s.device->CreateShaderResourceView(resource,&d,h);
 }
-} // namespace
+}
 
 LocalShadowSystem::LocalShadowSystem():impl_(std::make_unique<Impl>()){}
 LocalShadowSystem::~LocalShadowSystem()=default;
@@ -59,8 +59,6 @@ Result LocalShadowSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloc
         !std::isfinite(profile.normal_bias_m)||profile.normal_bias_m<0||!std::isfinite(profile.depth_bias)||profile.depth_bias<0)
         return Failure(ErrorCode::InvalidArgument,"Invalid local shadow capacities/budget/bias.");
     auto s=std::make_shared<LocalShadowStorage>();s->device=device;s->allocator=allocator;s->profile=profile;
-    // Raw HLSL loads use UINT byte addresses. Include the last Load4 range in
-    // the proof instead of relying on the native structured-stride limit.
     const UINT64 record_bytes=UINT64(profile.maximum_lights)*sizeof(GpuLocalShadowRecord);
     if(record_bytes>UINT_MAX||record_bytes%4!=0)
         return Failure(ErrorCode::InvalidArgument,"Local shadow raw record addresses exceed the shader ABI.");
@@ -127,4 +125,4 @@ Result LocalShadowSystem::ResetAfterCompletion(const CompletionSet &completed)
         return Failure(ErrorCode::InvalidState,"Local shadow reset requires every Direct/Compute/Copy reader completed.");
     impl_->storage.reset();impl_->stable={};impl_->status={};return Result::Success();
 }
-} // namespace hs
+}

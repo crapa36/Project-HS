@@ -31,7 +31,7 @@ VfxGradientRows CookVfxGradientDefaults(const nlohmann::json &spec,
         const auto decoded = render_data::DecodeDdsTexture(std::as_bytes(std::span(bytes.data(), bytes.size())));
         render_data::ValidateDdsTextureRole(decoded, render_data::DdsTextureRole::VfxTexture,
             {256, static_cast<std::uint32_t>(row_map.size()), 1, 1, render_data::kTextureFormatRgba16Float});
-    } // Drop the borrowed source view before extending this buffer with cooked rows.
+    }
     VfxGradientRows rows;
     for (std::size_t i = 0; i < row_map.size(); ++i)
     {

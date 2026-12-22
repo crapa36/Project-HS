@@ -61,7 +61,7 @@ struct Source
     Vec3 bottom, top;
     double scale{}, yaw{};
     std::uint32_t edge{}, samples{};
-    std::string hdr_path; // Empty only for the existing authored hemisphere.
+    std::string hdr_path;
     hs::lighting_probe::HdrPrimariesPolicy primaries_policy{hs::lighting_probe::HdrPrimariesPolicy::RequireDeclaredRec709};
 };
 std::string HdrSourcePath(const ap::Json &value)
@@ -173,8 +173,6 @@ hs::Float4 Texel(Vec3 c)
 }
 Vec3 SamplePanorama(const hs::lighting_probe::RadianceHdrPanorama &panorama,Vec3 direction)
 {
-    // Local +X at u=.5, +Z at u=.75, -X longitude seam; +Y at v=0.
-    // The existing probe metadata owns yaw, so no rotation is baked twice.
     const double u=0.5+std::atan2(direction.z,direction.x)/(2*kPi),v=std::acos(std::clamp(direction.y,-1.0,1.0))/kPi;
     const double px=u*panorama.header.width-0.5,py=v*panorama.header.height-0.5;
     const int x=int(std::floor(px)),y=int(std::floor(py)),width=int(panorama.header.width),height=int(panorama.header.height);
@@ -244,8 +242,6 @@ BakeKernelTables PrepareBakeKernelTables(const Source& source)
     }
     return tables;
 }
-// Integrates each cubemap texel's exact solid angle, rather than treating corner
-    // texels like center texels. Cosine convolution multipliers: pi,2pi/3,pi/4.
 rd::LightingProbeIrradiance ProjectIrradiance(const std::vector<hs::Float4> &cube,std::uint32_t edge,const BakeKernelTables& tables)
 {
     std::array<Vec3,9> coefficients{}; double total=0;
@@ -273,9 +269,6 @@ std::vector<hs::Float4> Prefilter(const std::vector<hs::Float4> &raw,const Sourc
 {
     const auto mips=std::bit_width(source.edge);
     std::vector<hs::Float4> result;
-    // Karis, Real Shading in UE4 (2013): split-sum environment convolution,
-    // alpha=roughness^2, N=V=R, GGX NDF samples weighted/normalized by NdotL.
-    // Actual baked raw cube samples are used, with cross-face bilinear taps.
     for(std::uint32_t face=0;face<6;++face) for(std::uint32_t mip=0;mip<mips;++mip)
     {
         const auto edge=std::max(1u,source.edge>>mip);
@@ -325,8 +318,6 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot)
     spec.action_id="render.lighting.default_probe"; spec.recipe_id="project-hs.render.lighting-probe";
     spec.recipe_version=3; spec.namespace_path=kNamespace;
     const auto sourcePath=sourceRoot/"ContentSource/Lighting/default_probe.json";
-    // Hash and bake the same source snapshot, even if an editor subsequently
-    // replaces the authored JSON while this action is preparing its output.
     const auto sourceBytes=ap::ReadBytes(sourcePath);
     spec.inputs.push_back({"ContentSource/Lighting/default_probe.json",sourcePath,
         ap::Sha256Bytes(std::as_bytes(std::span(sourceBytes.data(),sourceBytes.size())))});
@@ -335,8 +326,6 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot)
     if(!source.hdr_path.empty())
     {
         const auto hdrPath=ResolveHdrSource(sourceRoot,source.hdr_path);
-        // The exact same byte snapshot is both a semantic Action input and
-        // decoded source. Absolute host paths never enter product identity.
         hdrBytes=ap::ReadBytes(hdrPath);
         spec.inputs.push_back({source.hdr_path,hdrPath,
             ap::Sha256Bytes(std::as_bytes(std::span(hdrBytes.data(),hdrBytes.size())))});
@@ -374,7 +363,7 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot)
     catch(...) { ap::RemoveStageAfterFailure(stage); throw; }
     ap::RemoveStage(stage); std::cout<<spec.action_id<<" published\n";
 }
-} // namespace
+}
 #ifdef _WIN32
 int wmain(int argc,wchar_t **argv)
 #else

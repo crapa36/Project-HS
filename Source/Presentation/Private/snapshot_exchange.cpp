@@ -1,6 +1,7 @@
 #include <hs/presentation/snapshot_exchange.hpp>
 #include <hs/presentation/projector.hpp>
 
+#include <cassert>
 #include <limits>
 #include <utility>
 
@@ -157,6 +158,12 @@ std::optional<std::size_t> RenderSnapshotExchange::AcquireNewestReady() noexcept
     }
 }
 
+Sequence RenderSnapshotExchange::ClaimedPublishSequence(std::size_t index) const noexcept
+{
+    assert(slots_[index].state.load(std::memory_order_relaxed) == SlotState::Reading);
+    return slots_[index].publish_sequence.load(std::memory_order_relaxed);
+}
+
 void RenderSnapshotExchange::ReleaseRead(std::optional<std::size_t> &index) noexcept
 {
     if (index)
@@ -180,11 +187,8 @@ RenderSnapshotExchange::ReadPair RenderSnapshotExchange::Consumer::AcquireLatest
 {
     if (auto newest = exchange_->AcquireNewestReady())
     {
-        // Inspect the sequence only after claiming Reading: a Ready slot can
-        // be overwritten by the producer, while both retained slots are owned.
         if (current_ &&
-            exchange_->slots_[*newest].publish_sequence.load(std::memory_order_relaxed) <=
-                exchange_->slots_[*current_].publish_sequence.load(std::memory_order_relaxed))
+            exchange_->ClaimedPublishSequence(*newest) <= exchange_->ClaimedPublishSequence(*current_))
             exchange_->ReleaseRead(newest);
         else
         {
@@ -208,4 +212,4 @@ RenderSnapshotExchange::ReadPair RenderSnapshotExchange::Consumer::AcquireLatest
     return pair;
 }
 
-} // namespace hs
+}

@@ -58,18 +58,8 @@ HsSurfaceClosure SssLoadProfile(uint material)
     return profile;
 }
 
-// Separable screen-space approximation, not an exact radial BSSRDF. Each
-// normalized 1D kernel uses the two diffusion lengths d and 3d of the
-// Christensen/Burley profile. Taking their product loses radial symmetry;
-// finite support (9d) and a quality-selected maximum half-kernel sample count
-// are explicit limits. The authored radius, thickness and kernel normalization
-// remain independent of that quality budget.
-// RGB d, blend weight and slab thickness are authored metre-valued parameters.
 float SssKernel(float distance_m,float inverse_long_radius_m)
 {
-    // The profile's common 1/radius factor cancels during normalization. Omit
-    // it so an authored sub-pixel radius cannot overflow the center weight.
-    // exp(-x/d) = exp(-x/(3d))^3: one transcendental instead of two.
     const float long_term=exp(-distance_m*inverse_long_radius_m);
     return long_term*long_term*long_term+long_term;
 }
@@ -86,7 +76,6 @@ float3 SssDiffuse(int2 pixel,SssGuide center,float4 center_ray,float3 center_dif
     const float pixel_m=length(SssPosition(center_ray+ray_step,center.depth)-center.position);
     const uint max_half_samples=clamp(SssQualityOptions.x,2u,8u);
     const int extent=vertical ? int(SssRenderSize.y) : int(SssRenderSize.x);
-    // Channel-independent: per-pixel jitter hash and slab falloff reciprocal.
     const float pixel_jitter=HsInterleavedGradientNoise(float2(pixel))-0.5;
     const float inverse_thickness=1.0/profile.thickness_m;
     float3 result=center_diffuse;

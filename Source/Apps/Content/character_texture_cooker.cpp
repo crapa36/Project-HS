@@ -73,7 +73,7 @@ bool AtomicWriteCharacterFile(const std::filesystem::path &path,
     }
     return true;
 }
-} // namespace
+}
 namespace
 {
 struct CharacterBc7Encoder
@@ -212,7 +212,7 @@ bool WriteDds(IWICImagingFactory &factory, CharacterTextureSources &sources, con
             for (std::size_t index = 0; index < base.pixels.size(); ++index)
                 for (std::size_t channel = 0; channel < 4; ++channel)
                     base.pixels[index][channel] = pixels[index * 4 + channel] / 255.0f;
-            sources.Consumed(source); // Release decode-only bytes after their last actual semantic consumer.
+            sources.Consumed(source);
         }
         auto mips = BuildCharacterMipChain(std::move(base), semantic, alpha);
         if (semantic == CharacterTextureSemantic::NormalRoughness)
@@ -245,8 +245,6 @@ bool WriteDds(IWICImagingFactory &factory, CharacterTextureSources &sources, con
             checked(DirectX::Compress(input.GetImages(), input.GetImageCount(), input.GetMetadata(), format,
                 static_cast<DirectX::TEX_COMPRESS_FLAGS>(DirectX::TEX_COMPRESS_PARALLEL | DirectX::TEX_COMPRESS_BC7_USE_3SUBSETS),
                 0.5f, compressed), "CPU compress character BC7");
-        // Keep decoded QA for every mip, including the minimum-one-block tail.
-        // These observations do not declare visual/target-hardware qualification.
         for (std::size_t mip = 0; mip < mips.size(); ++mip)
         {
             const auto *block = compressed.GetImage(mip, 0, 0);
@@ -273,8 +271,6 @@ bool WriteDds(IWICImagingFactory &factory, CharacterTextureSources &sources, con
             std::size_t repaired_blocks{};
             if (alpha.cutoff > 0)
             {
-                // Preserve the semantic float mip's per-texel decision, including
-                // decisions changed by the intermediate R8 wire quantization.
                 const auto block_columns = (mips[mip].width + 3) / 4;
                 std::vector<std::uint8_t> repair(std::size_t(block_columns) * rows);
                 for (std::uint32_t y = 0; y < mips[mip].height; ++y)
@@ -308,8 +304,6 @@ bool WriteDds(IWICImagingFactory &factory, CharacterTextureSources &sources, con
                     }
                 if (repaired_blocks)
                 {
-                    // The library decoder, not the helper's packing model, is
-                    // the final truth for every repaired block and partial tail.
                     decoded.Release();
                     checked(DirectX::Decompress(*block, DXGI_FORMAT_R32G32B32A32_FLOAT, decoded), "decode repaired character BC7 QA");
                     image = decoded.GetImage(0, 0, 0);
@@ -403,7 +397,7 @@ bool WriteDds(IWICImagingFactory &factory, CharacterTextureSources &sources, con
         return false;
     }
 }
-} // namespace
+}
 const std::string &CharacterTextureCookRecipeIdentity() { return CharacterEncoder().identity; }
 
 
@@ -470,4 +464,4 @@ bool CookMonsterMaterialTextures(const std::filesystem::path &output,
 }
 
 
-} // namespace hs::content
+}

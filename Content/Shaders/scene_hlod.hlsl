@@ -1,5 +1,3 @@
-// Scene-object SHL1 selection. Geometry storage and native records belong to
-// the existing renderer page stream; this service owns only cut metadata.
 #include "render_binding_contract.hlsli"
 #include "gpu_scene_abi.hlsli"
 #include "scene_hlod_abi.hlsli"
@@ -152,11 +150,9 @@ float PixelError(HlodGroup group, uint view)
     const HlodView v = Views[view];
     if (v.ErrorPolicy.w == 1.0) return group.Error.x * v.ErrorPolicy.x;
     const float closest = dot(group.Sphere.xyz - v.OriginNear.xyz, v.Forward.xyz) - group.Sphere.w;
-    // Near-plane intersections must refine to exact original leaves.
     if (!isfinite(closest) || closest <= v.OriginNear.w) return 3.402823466e+38f;
     return group.Error.x * v.ErrorPolicy.x / closest;
 }
-// The caller has validated the group; every SelectCS step validates it once.
 uint Eligible(uint id, HlodGroup group)
 {
     if (group.ChildCount == 0u || group.ProxyCount == 0u) return 0u;
@@ -179,8 +175,6 @@ uint Eligible(uint id, HlodGroup group)
         if (error <= threshold)
         {
             if (complete) mask |= bit;
-            // Complete groups refresh IO admission too. Residency and native
-            // record completeness still control the all-or-nothing draw cut.
             for (uint p = group.FirstProxy; p < group.FirstProxy + group.ProxyCount; ++p)
             {
                 uint ignored;
@@ -226,8 +220,6 @@ void SelectCS(uint3 dispatch : SV_DispatchThreadID)
 {
     const uint id = Thread(dispatch);
     if (Limits.w == 0u || id >= Counts.x || !Dimensions()) return;
-    // Fault bits and page demand are atomic OR/max, so validating each group
-    // once before its eligibility test publishes the same results.
     HlodGroup group; if (!GroupValid(id, group)) return;
     uint selected = Eligible(id, group), covered = 0u;
     uint ancestor = group.Parent;

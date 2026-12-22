@@ -114,8 +114,6 @@ void Initialization()
 void Dependencies()
 {
     Graph g;
-    // Registered backwards; IDs deliberately prefer the disjoint writer before
-    // the old reader, and the overlapping overwrite before the old reader.
     g.Add(1, {Write(2, BufferRange{0, 16})});
     g.Add(30, {Read(1, BufferRange{0, 16})});
     g.Add(0, {Write(1, BufferRange{32, 16})});
@@ -272,7 +270,7 @@ void TransientAliasPlanner()
 {
     const auto make_resource = [](std::uint64_t size) {
         ResourceInfo info{ResourceKind::Buffer, false, 64};
-        info.allocation_size = size * 1024; // Allocation sizes must respect the 64 KiB alignment.
+        info.allocation_size = size * 1024;
         info.allocation_alignment = 64 * 1024;
         info.heap_class = 1;
         return info;
@@ -397,7 +395,7 @@ void TransientAliasPlanner()
     }
 }
 
-} // namespace
+}
 
 int main()
 {

@@ -16,7 +16,6 @@ using VfxEffectHandle = std::uint32_t;
 inline constexpr VfxEffectHandle kInvalidVfxEffectHandle = 0xffffffffu;
 enum class VfxQuality : std::uint8_t { Low, Medium, High };
 enum class VfxGapAngleFormula : std::uint8_t { EventSpacing, OwnerNormalized };
-// Event and owner inputs retain their original float order and wrapping.
 struct VfxUniformRingGaps
 {
     float offset_degrees{};
@@ -134,14 +133,12 @@ struct VfxEventInput
     std::uint8_t importance_override{}; // zero: use cooked importance
     Sequence sequence{};
     std::uint64_t status_episode_generation{};
-    // Scheduled warning owner metadata; authored event mode remains unchanged.
     std::uint64_t geometry_owner_id{};
-    std::uint64_t geometry_effect_id{}; // Stable warning recipe identity survives handle reloads.
+    std::uint64_t geometry_effect_id{};
     Tick geometry_start_tick{}, geometry_end_tick{};
     std::uint32_t geometry_sector_index{};
 };
 enum class VfxImpactShape : std::uint32_t { SoftDisc, CrossSlash, NoiseDisc, StatusStamp, RadialSlash, Pulse, StarRing, LeafMote, SmallMote, DiamondMote, Flame, Smoke6Way, RadialEnergy, ThreeProngBite, BossCrestContact, NeedleStar, Spark };
-// Catalog-owned display values shared by all births of an admitted output.
 struct VfxFlashAppearance
 {
     Float4 color{};
@@ -191,7 +188,7 @@ struct VfxPersistentInput
     std::uint64_t stable_id{};
     std::uint64_t status_episode_generation{};
     VfxEffectHandle effect_handle{kInvalidVfxEffectHandle};
-    std::uint8_t source_visual_kind{0xff}; // Transitional legacy visual replacement key.
+    std::uint8_t source_visual_kind{0xff};
     VfxTransform current_transform{kVfxIdentityTransform}, previous_transform{kVfxIdentityTransform};
     VfxPayload payload;
     // Authoritative wall-independent age in seconds from the gameplay tick.

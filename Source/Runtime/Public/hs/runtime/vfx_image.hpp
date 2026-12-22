@@ -17,7 +17,6 @@
 
 namespace hs
 {
-// Prepared Light outputs retain authored order and exact evaluation constants.
 struct VfxLightRecipe
 {
     std::uint64_t seed_xor{};
@@ -292,8 +291,6 @@ struct VfxEntitySurfaceRouteHandles
 {
     std::uint32_t phase_effect{}, death_effect{}, trap_point_rate_effect{};
 };
-// Accepted paired ground wake output. Authored route, source envelope,
-// parameter and detail texture contracts are resolved at image admission.
 struct VfxRibbonWakeRecipe
 {
     std::uint32_t effect_handle{}, importance{}, min_quality{}, detail_min_quality{}, gradient_row{};

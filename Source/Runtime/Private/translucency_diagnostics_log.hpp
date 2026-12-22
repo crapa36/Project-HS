@@ -12,7 +12,6 @@
 
 namespace hs::runtime_detail
 {
-// Isolated developer capture. It never feeds normal frame policy or asset identity.
 class TranslucencyDiagnosticsLog
 {
   public:

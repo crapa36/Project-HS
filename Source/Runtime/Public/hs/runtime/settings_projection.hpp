@@ -12,8 +12,6 @@
 namespace hs
 {
 
-// SettingsData remains the legacy simulation/UI/audio projection. Full graphics
-// intent is passed separately to the renderer, without changing this gameplay ABI.
 [[nodiscard]] inline SettingsData ProjectSettingsDocument(const SettingsDocument &document,
                                                          const GraphicsSettings &graphics)
 {
@@ -94,8 +92,6 @@ inline void ApplyGraphicsPreset(GraphicsSettings &graphics)
     if (preset == GraphicsPreset::Low) graphics.volumetric_quality = GraphicsOptionalQuality::Off;
 }
 
-// Runtime transactions store only setting-id/token edits. Legacy UI commands
-// remain boundary adapters until all callers publish the canonical form.
 [[nodiscard]] inline std::optional<UiCommand> CanonicalGraphicsEdit(const UiCommand &command)
 {
     UiCommand edit{UiCommandKind::SetGraphicsSetting};
@@ -224,4 +220,4 @@ inline bool ApplySettingsEdit(SettingsDocument &document, const UiCommand &comma
     return true;
 }
 
-} // namespace hs
+}

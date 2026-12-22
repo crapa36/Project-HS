@@ -12,7 +12,6 @@ namespace hs::runtime_detail
 {
 struct VfxPreparedBallisticBurst
 {
-    // Borrowed from VfxImage; the immutable image must outlive Prepare through Emit.
     const VfxBallisticRecipe *recipe{};
     std::size_t event_index{};
     std::size_t count{}, admitted_count{};
@@ -30,8 +29,6 @@ void AppendVfxPreparedBallisticBursts(std::span<const VfxPreparedBallisticBurst>
     std::vector<ParticleSpawnCommand> &output,
     std::vector<std::size_t> &replaced_event_indices);
 
-// Call only for newly activated attachment owners. Each owner creates its five
-// immutable status_shards initial conditions at current_tick.
 void AppendVfxSelectedPersistentStatusShardCommands(const VfxImage &image,
     std::span<const VfxPersistentInput> owners, std::span<const std::size_t> indices,
     Tick current_tick, std::vector<ParticleSpawnCommand> &output);

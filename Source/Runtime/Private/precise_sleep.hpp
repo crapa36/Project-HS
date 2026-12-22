@@ -57,4 +57,4 @@ class PreciseSleeper
     HANDLE timer_{};
 };
 
-} // namespace hs::runtime_detail
+}

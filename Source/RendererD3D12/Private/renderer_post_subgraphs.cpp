@@ -112,8 +112,6 @@ Result BuildPostSubgraphs(RenderGraphBuilder &graph,
                 return Result::Failure(ErrorCode::InvalidState, "hs_renderer_features",
                                        "Temporal guide output disagrees with its plan.");
         }
-        // Graph owns the callback. No callback captures this helper's local plan,
-        // feature registrations, input span or PassBuilder.
         builder.SetExecute(std::move(callbacks[pass.id - 9]));
     }
     outputs = plan.outputs;
@@ -167,4 +165,4 @@ Result BindRetainedPostSubgraphs(RenderGraphBuilder &graph,
     outputs = layout.outputs;
     return Result::Success();
 }
-} // namespace hs
+}

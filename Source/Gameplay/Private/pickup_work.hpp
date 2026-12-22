@@ -26,13 +26,10 @@ struct PickupActor
     bool attracted_by_magnet_stat{};
     bool globally_attracted{};
     bool dead{};
-    // Actual pickup motion clock, presentation-only and excluded from checksum.
     Tick visual_motion_started{}, visual_motion_updated{};
     float visual_motion_initial_distance{};
 };
 
-// Derived work membership only; PickupActor remains the sole payload owner.
-// Logical IDs survive stable compaction. No actor pointer or row index is retained.
 class PickupWorkOwner
 {
   public:
@@ -88,7 +85,6 @@ class PickupWorkOwner
         {
             if (pickup.globally_attracted || moving)
             {
-                // Each live XP pickup belongs to exactly one of stationary or active.
                 Upsert(pickup.id.value, kActiveBucket);
             }
             else
@@ -112,7 +108,6 @@ class PickupWorkOwner
         int low_x{}, low_y{}, high_x = kGridDimension - 1, high_y = kGridDimension - 1;
         if (std::isfinite(player.x) && std::isfinite(player.y) && std::isfinite(radius))
         {
-            // One extra cell is conservative at float-rounded radius/cell boundaries.
             low_x = std::max(0, Coordinate(player.x - radius) - 1);
             low_y = std::max(0, Coordinate(player.y - radius) - 1);
             high_x = std::min(kGridDimension - 1, Coordinate(player.x + radius) + 1);
@@ -136,8 +131,6 @@ class PickupWorkOwner
     }
     void ApplyMagnet(std::span<PickupActor> pickups, Id cursor)
     {
-        // Magnet is the exceptional all-XP operation. Earlier IDs become active
-        // for the next tick; only later IDs may enter this tick's remaining work.
         const auto previous_size = queued_ids_.size();
         indexed_ = false;
         for (auto &pickup : pickups)
@@ -176,7 +169,6 @@ class PickupWorkOwner
         auto &bucket = buckets_[location.bucket];
         const auto moved = bucket.back();
         bucket[location.offset] = moved;
-        // Bucket order is private broad-phase scratch; only the merged work is canonical.
         if (moved != id) locations_.find(moved)->second.offset = location.offset;
         bucket.pop_back();
     }
@@ -229,4 +221,4 @@ class PickupWorkOwner
     }
 };
 
-} // namespace hs::gameplay_detail
+}

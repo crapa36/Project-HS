@@ -25,4 +25,4 @@ namespace hs
     }
     return digest;
 }
-} // namespace hs
+}

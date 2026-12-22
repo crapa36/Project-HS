@@ -26,9 +26,6 @@ struct ClusterGraphCut
     ClusterGraphBuffer previous_bits, previous_generations, previous_pages, previous_status;
     std::uint32_t previous_frame_slot{UINT32_MAX};
 };
-// Frame-local graph state. Retained AllocationResource objects belong to Impl's
-// immutable catalogs/page streams/frame slot. Recording joins before this state
-// leaves scope; GPU lifetime is carried by CommitClusterFrameGraph completions.
 struct ClusterFrameGraph
 {
     std::uint32_t frame_slot{};
@@ -45,8 +42,6 @@ struct ClusterGraphPageRecord
     bool resident{}, upload{};
     bool operator==(const ClusterGraphPageRecord &) const noexcept = default;
 };
-// Prepared once before graph restore. All fields affect the declaration
-// topology or the native range/capacity contract of a cluster pass.
 struct ClusterFrameRecordData
 {
     static_assert(kClusterRuntimeCatalogs <= 64);
@@ -68,15 +63,4 @@ struct ClusterGraphLayout
         previous_occlusion_pass{UINT32_MAX}, retest_pass{UINT32_MAX};
     std::array<std::uint32_t,3> prefix_pass{UINT32_MAX,UINT32_MAX,UINT32_MAX};
 };
-// IDs39..44: cluster upload, count, prefix0/1/2, emit. ID50: demand/status readback.
-// Add after the existing authored visibility pass and before Shadow. Pass reads
-// of geometry_records/raster_records use the returned latest versions. Draw
-// callers first bind the normal graphics root signature, texture/sampler/frame
-// descriptors and render targets. ReadClusterFrame(...,false) is for visibility
-// resolve: refs and every resident page are read without consuming arguments.
-// Commit after successful Execute, before another frame can pump/retire pages.
-// ID52 suppresses only camera commands using previous HZB; ID53 retests those
-// rejects with current HZB after the first depth pyramid and before retest raster.
-// ReadClusterFrame(...,true,true) and DrawClusterGeometry(...,0,true) consume
-// the independent retest arrays. Both phases leave the complete cut intact.
-} // namespace hs
+}

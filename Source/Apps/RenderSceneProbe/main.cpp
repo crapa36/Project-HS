@@ -112,9 +112,6 @@ Source ParseSource(std::string_view text)
         p.visibility_bias=float(Number(entry.at("visibility_bias"),0,100000)); p.visibility_fade=float(Number(entry.at("visibility_fade"),0,100000));
         p.capture_distance=float(Number(entry.at("capture_distance"),0.1,100000)); result.probes.push_back(p);
     }
-    // The public encoder validates power-of-two bake bounds, strict positive
-    // weights/fades, box containment and capture distance after real revisions
-    // and dependency references have been derived below.
     return result;
 }
 using Identities=std::map<std::string,std::string>;
@@ -125,18 +122,11 @@ std::uint64_t Revision(rd::SceneProbeRevisionDomain domain,const Identities &ide
     {
         Require(digest.starts_with("sha256:") && digest.size() == 71, "revision SHA256 is invalid for " + id +
             ": length=" + std::to_string(digest.size()));
-        // Action digests include their algorithm; the revision codec consumes
-        // the validated lowercase hexadecimal payload and hashes its bytes.
         inputs.push_back({id,std::string_view(digest).substr(7)});
     }
     return rd::DeriveSceneProbeRevision(domain,inputs);
 }
 
-// The native DAG supplies the eligible Action results, including transitive
-// texture roles, static geometry pages and shader groups. Retired/unrelated
-// results elsewhere under Actions are not inputs to this producer.
-// Selected upstream products are independently verified by their Action snapshot;
-// this index never supplies trusted digests or paths by itself.
 class Products
 {
   public:
@@ -249,8 +239,6 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot,const fs::path
     }
     read(std::string(kArenaLayout),kArenaLayout,layout);
     products.Read(kArenaLayout,kArenaLayout,lights);
-    // This package contains layout only; native capture hashes the actual
-    // runtime instances, LightViews, material state and shader products.
     layout["ContentSource/Lighting/local_probes.json"]=sourceDigest;
     source.description.revisions={Revision(rd::SceneProbeRevisionDomain::Environment,environment),
         Revision(rd::SceneProbeRevisionDomain::Material,materials),Revision(rd::SceneProbeRevisionDomain::Light,lights),
@@ -291,7 +279,7 @@ void Produce(const fs::path &sourceRoot,const fs::path &buildRoot,const fs::path
     catch(...) { ap::RemoveStageAfterFailure(stage); throw; }
     ap::RemoveStage(stage); std::cout<<spec.action_id<<" published\n";
 }
-} // namespace
+}
 #ifdef _WIN32
 int wmain(int argc,wchar_t **argv)
 #else

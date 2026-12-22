@@ -9,7 +9,6 @@
 
 namespace hs::render_data
 {
-// Bark array slices: rough barks first, then the smooth zelkova bark, then plank wood.
 inline constexpr std::uint32_t kBarkSliceSmooth = 2;
 inline constexpr std::uint32_t kBarkSlicePlank = 3;
 inline constexpr std::uint32_t kBarkSliceCount = kBarkSlicePlank + 1;
@@ -39,7 +38,7 @@ inline constexpr TextureDescription kWater{2048, 2048, 1, 12};
     shape.format = format;
     return shape;
 }
-} // namespace environment_texture_detail
+}
 
 // The first kEnvironmentResidentTextureCount entries are resident in this order,
 // which is the space2 t0.. register order of the environment shaders.
@@ -86,4 +85,4 @@ inline constexpr std::uint32_t kEnvironmentResidentTextureCount = 21;
         if (texture.group == group && texture.role == role) return &texture;
     return nullptr;
 }
-} // namespace hs::render_data
+}

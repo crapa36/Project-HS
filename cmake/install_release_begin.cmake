@@ -1,4 +1,3 @@
-# Keep every existing Runtime install rule inside one unpublished sibling tree.
 set(_hs_release_final_prefix "${CMAKE_INSTALL_PREFIX}")
 set(_hs_release_final_destdir "$ENV{DESTDIR}")
 file(TO_CMAKE_PATH "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}" _hs_release_target)

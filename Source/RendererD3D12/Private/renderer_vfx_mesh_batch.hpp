@@ -18,7 +18,6 @@ struct VfxOwnedMeshDrawRun
     std::uint32_t vertex_count{};
 };
 
-// Mesh indices are admitted as 1-based indices into vertex_counts before batching.
 inline VfxOwnedMeshDrawRun NextVfxOwnedMeshDrawRun(
     std::span<const VfxOwnedMeshInput> commands,
     const PreparedVfxMeshRecipeView &recipes,
@@ -44,4 +43,4 @@ inline VfxOwnedMeshDrawRun NextVfxOwnedMeshDrawRun(
     return {first, end - first, vertex_count};
 }
 
-} // namespace hs::renderer_detail
+}

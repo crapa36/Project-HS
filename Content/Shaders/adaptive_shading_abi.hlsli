@@ -5,15 +5,11 @@
 #define HS_AD_JOIN_INNER(a,b) a##b
 #define HS_AD_JOIN(a,b) HS_AD_JOIN_INNER(a,b)
 
-// The native and shader names share one field order.
 #define HS_AD_FIELDS(X) \
- X(Uint4,extent,AdExtent) /* Active width/height, compute tile8, actual native VRS tile size. */ \
- X(Float4,depth_parameters,AdDepthParameters) /* Actual P33,P34,P43,P44, reversed hardware depth. */ \
- X(Uint4,policy,AdPolicy) /* Actual material count, raster enabled, compute enabled, force full rate. */
+ X(Uint4,extent,AdExtent) \
+ X(Float4,depth_parameters,AdDepthParameters) \
+ X(Uint4,policy,AdPolicy)
 
-// Per-frame guides imported from the view. The fifth argument names the
-// AdaptiveShadingInputs member; the descriptor writer, layout and graph reads
-// all iterate this one list.
 #define HS_AD_GUIDE_SRVS(X) \
  X(Depth,0,float,AdDepth,depth,DXGI_FORMAT_R32_FLOAT) \
  X(Normal,1,float2,AdNormal,normal,DXGI_FORMAT_R16G16_SNORM) \
@@ -21,13 +17,11 @@
  X(Material,3,float4,AdMaterial,material,DXGI_FORMAT_R8G8B8A8_UNORM) \
  X(Metadata,4,uint,AdMetadata,metadata,DXGI_FORMAT_R32_UINT) \
  X(Motion,5,float2,AdMotion,motion,DXGI_FORMAT_R16G16_FLOAT)
-// Owned per-frame storage, written once when the frame slot is prepared.
 #define HS_AD_DENSITY_SRV 6
 #define HS_AD_POLICY_SRV 7
 #define HS_AD_UAVS(X) \
  X(DensityOutput,0,uint,AdDensityOutput) \
  X(RateOutput,1,uint,AdRateOutput)
-// The material policy array follows the constants in the same upload buffer.
 #define HS_AD_POLICY_OFFSET 256
 
 #ifdef HS_AD_NATIVE

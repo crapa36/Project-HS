@@ -22,7 +22,7 @@ class ScreenOverlayCandidate
 };
 struct ScreenOverlayInputs
 {
-    VfxScreenInputs commands; // Scalar payloads are admitted once by PrepareFramePayload.
+    VfxScreenInputs commands;
     ResourceVersion gradient;
     ID3D12Resource *gradient_resource{};
     ViewExtent render_active, output_active;
@@ -48,8 +48,6 @@ struct ScreenOverlayLayout
     BufferHandle upload;
     std::uint32_t pass{};
 };
-// The analytic alpha guide is generated before reconstruction. Color is drawn
-// after scene postprocessing and before UI, outside every temporal history.
 class ScreenOverlaySystem
 {
   public:
