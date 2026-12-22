@@ -110,7 +110,6 @@ void CheckAsyncAssetPreparation()
     residency.UpdateBudget({true, 0, 0, 0, 0, true, 1024});
     hs::StreamingManager streaming;
     hs::RendererAssetIo io;
-    Check(static_cast<bool>(io.Initialize(false, 0, residency)), "async asset IO initialization failed");
     const auto caller = std::this_thread::get_id();
     const auto enqueue = [&](std::string id, std::function<void(std::span<const std::byte>)> prepare) {
         const auto request = streaming.Request(id, id, "generation", 1);
@@ -273,7 +272,7 @@ void CheckAsyncAssetPreparation()
         residency.ReleaseNow(deferred_output.storage), "retried CPU task did not complete cleanly");
 }
 
-void CheckPackAssetReads(bool native)
+void CheckPackAssetReads()
 {
     const auto path = std::filesystem::temp_directory_path() /
         ("hs_stream_pack_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".bin");
@@ -324,152 +323,10 @@ void CheckPackAssetReads(bool native)
         "dense material program did not read base shader");
 
     hs::ResidencyManager residency;
-    constexpr std::uint32_t staging = 32u * 1024u * 1024u;
-    residency.UpdateBudget({true, 0, 0, 0, 0, true, staging + 1024u});
+    residency.UpdateBudget({true, 0, 0, 0, 0, true, 1024u});
     hs::StreamingManager streaming;
     hs::RendererAssetIo io;
-    const auto initialized = io.Initialize(native, native ? staging : 0, residency);
-    if (native && !initialized)
-    {
-        std::cout << "SKIP native pack IO: " << initialized.Message() << '\n';
-        return;
-    }
-    Check(bool(initialized), "pack IO initialization failed");
     io.SetWaitForReads(true);
-    if (native)
-    {
-        // Loose immutable products retain FILE->MEMORY transport for compact
-        // authenticated ranges; texture Pump defers these requests so one
-        // queue submission covers every texture admitted in that pump.
-        auto loose = hs::RendererAssetSource::Loose(path);
-        const std::array ranges{hs::ImmutableAssetRange{64, static_cast<std::uint32_t>(payload.size()), hs::Sha256(payload)}};
-        const auto range_request = streaming.Request("native-range", "native-range", "generation", 1);
-        const auto range_storage = residency.ReserveHost(payload.size() * 2);
-        Check(range_request && range_storage, "native range reservation failed");
-        bool range_submitted{};
-        Check(bool(io.Enqueue({range_request, "generation", "native-range", loose, payload.size(), owner, {},
-                               std::vector<hs::ImmutableAssetRange>(ranges.begin(), ranges.end())}, streaming, residency, range_storage,
-                             range_submitted, true)) && range_submitted && io.HasPendingReads(),
-              "native range was not retained for deferred batch submission");
-        io.SubmitQueuedReads();
-        hs::AssetReadCompletion range_output;
-        Check(bool(io.Poll(range_request, streaming, residency, range_output)) && range_output.ready &&
-              !range_output.cancelled && std::ranges::equal(range_output.bytes.Bytes(), payload),
-              "native loose range returned incorrect compact bytes");
-        Check(streaming.CompleteRead(range_request, "generation") && residency.ReleaseNow(range_output.storage),
-              "native range completion did not reclaim its reservation");
-
-        const auto cancelled_range = streaming.Request("native-range-cancel", "native-range-cancel", "generation", 1);
-        const auto cancelled_range_storage = residency.ReserveHost(payload.size() * 2);
-        Check(cancelled_range && cancelled_range_storage, "native cancellation range reservation failed");
-        bool cancel_submitted{};
-        Check(bool(io.Enqueue({cancelled_range, "generation", "native-range-cancel", loose, payload.size(), owner, {},
-                               std::vector<hs::ImmutableAssetRange>(ranges.begin(), ranges.end())}, streaming, residency, cancelled_range_storage,
-                             cancel_submitted, true)) && cancel_submitted,
-              "native cancellation range was not queued");
-        io.Cancel(cancelled_range, streaming); // Must submit and retain queued storage through its terminal marker.
-        hs::AssetReadCompletion cancelled_range_output;
-        const auto cancelled_range_result = io.Poll(cancelled_range, streaming, residency, cancelled_range_output);
-        Check(bool(cancelled_range_result), std::string(cancelled_range_result.Message()).c_str());
-        Check(cancelled_range_output.ready && cancelled_range_output.cancelled &&
-              cancelled_range_output.bytes.empty() && !residency.Contains(cancelled_range_storage),
-              "queued native cancellation published bytes or released storage before terminal status");
-
-        io.SetWaitForReads(false);
-        for (const int mode : {0, 1, 3})
-        {
-            struct ReleasePrepareGate
-            {
-                std::shared_ptr<std::promise<void>> promise;
-                bool released{};
-                void ReleaseOnce()
-                {
-                    if (!released) { promise->set_value(); released = true; }
-                }
-                ~ReleasePrepareGate() { ReleaseOnce(); }
-            };
-            const auto id = "native-prepare-" + std::to_string(mode);
-            const auto generation = mode == 3 ? "generation-old" : "generation";
-            const auto request = streaming.Request(id, id, generation, 1);
-            const auto storage = residency.ReserveHost(payload.size() * 2);
-            auto started = std::make_shared<std::promise<void>>();
-            const auto started_future = started->get_future();
-            auto release = std::make_shared<std::promise<void>>();
-            const auto release_future = release->get_future().share();
-            ReleasePrepareGate release_gate{release};
-            const auto prepare_done = std::make_shared<std::atomic_bool>(false);
-            auto generation_lease = std::make_shared<int>(mode);
-            std::weak_ptr<int> generation_weak = generation_lease;
-            bool submitted{};
-            Check(request && storage && bool(io.Enqueue({request, generation, id, loose, payload.size(),
-                generation_lease, [started, release_future, prepare_done](std::span<const std::byte>) {
-                    started->set_value();
-                    release_future.wait();
-                    prepare_done->store(true, std::memory_order_release);
-                }, std::vector<hs::ImmutableAssetRange>(ranges.begin(), ranges.end())},
-                streaming, residency, storage, submitted, true)) && submitted,
-                "native gated preparation was not queued");
-            generation_lease.reset();
-            io.SubmitQueuedReads();
-
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            bool prepare_started{};
-            hs::AssetReadCompletion pending_output;
-            while (std::chrono::steady_clock::now() < deadline)
-            {
-                Check(bool(io.Poll(request, streaming, residency, pending_output)) &&
-                    !pending_output.ready, "native gated preparation completed before release");
-                if (started_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
-                { prepare_started = true; break; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            Check(prepare_started, "native gated preparation callback did not start");
-            hs::StreamingRequestId replacement{};
-            if (mode == 1) io.Cancel(request, streaming);
-            if (mode == 3)
-            {
-                streaming.Reset();
-                replacement = streaming.Request(id, id, "generation-new", 1);
-                Check(replacement && replacement.value != request.value,
-                    "native reset reused a pending request identity");
-            }
-            Check(bool(io.Poll(request, streaming, residency, pending_output)) &&
-                !pending_output.ready && residency.Contains(storage) && !generation_weak.expired(),
-                "native pending prepare released its host or generation owner before terminal completion");
-            release_gate.ReleaseOnce();
-
-            bool terminal{};
-            bool poll_succeeded{};
-            hs::AssetReadCompletion prepare_output;
-            deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-            while (std::chrono::steady_clock::now() < deadline)
-            {
-                const auto result = io.Poll(request, streaming, residency, prepare_output);
-                if (!result) { terminal = true; break; }
-                if (prepare_output.ready) { terminal = true; poll_succeeded = true; break; }
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            Check(terminal && prepare_done->load(std::memory_order_acquire) &&
-                !io.HasPendingReads() && generation_weak.expired(),
-                "native prepare terminal path retained work, storage or its generation owner");
-            if (mode == 0)
-                Check(poll_succeeded && prepare_output.ready && !prepare_output.cancelled &&
-                    std::ranges::equal(prepare_output.bytes.Bytes(), payload) &&
-                    residency.Contains(storage) && streaming.CompleteRead(request, generation) &&
-                    residency.ReleaseNow(prepare_output.storage) && !residency.Contains(storage),
-                    "native successful preparation did not publish and reclaim its bytes");
-            else
-                Check(poll_succeeded && prepare_output.ready && prepare_output.cancelled && prepare_output.bytes.empty() &&
-                    !residency.Contains(storage),
-                    "native cancelled or superseded preparation published bytes");
-            if (mode == 3)
-                Check(streaming.Find(replacement) &&
-                    streaming.Find(replacement)->state == hs::StreamingPageState::Requested &&
-                    streaming.Cancel(replacement) && streaming.Collect({}) == 1,
-                    "native replacement request was not retained for retry or cleaned up");
-        }
-        io.SetWaitForReads(true);
-    }
     unsigned sequence{};
     const auto enqueue = [&](const hs::RendererAssetSource &input, std::function<void(std::span<const std::byte>)> prepare = {}) {
         const auto id = "pack-" + std::to_string(++sequence);
@@ -489,7 +346,7 @@ void CheckPackAssetReads(bool native)
         Check(streaming.CompleteRead(request, "generation") && residency.ReleaseNow(completion.storage) &&
             !residency.Contains(storage), "pack IO did not reclaim its completed reservation");
     };
-    read(source); // Establish the native binding before replacing its pathname.
+    read(source);
     {
         const std::array ranges{
             hs::ImmutableAssetRange{0, 1, hs::Sha256(std::span(payload).first(1))},
@@ -513,7 +370,7 @@ void CheckPackAssetReads(bool native)
     Check(owner->Identity() == identity && bool(source.Read(output)) && output == previous,
         "retained CPU pack changed after pathname replacement");
     read(source);
-    read(unbound); // A new native binding must fall back to this retained CPU file.
+    read(unbound);
 
     const auto [cancelled, cancelled_storage] = enqueue(source);
     io.Cancel(cancelled, streaming);
@@ -525,8 +382,7 @@ void CheckPackAssetReads(bool native)
     Check(bool(io.DrainSubmitted(streaming, residency)) && !io.HasPendingReads() &&
         !residency.Contains(drained_storage) && streaming.Find(drained)->state == hs::StreamingPageState::Cancelled,
         "pack drain did not cancel and reclaim its pending read");
-    std::cout << (native ? "Core pack with optional DirectStorage transport" : "CPU pack")
-              << " range, replacement, digest and cancellation checks passed\n";
+    std::cout << "CPU pack range, replacement, digest and cancellation checks passed\n";
 }
 }
 
@@ -820,8 +676,7 @@ int main()
         Check(after_reset.value > cancelled.value && !streaming.BeginRead(geometry),
             "reset aliased an old asynchronous request identity");
         CheckAsyncAssetPreparation();
-        CheckPackAssetReads(false);
-        CheckPackAssetReads(true);
+        CheckPackAssetReads();
         std::cout << "residency budget, generation-aware streaming, async preparation and CompletionSet retirement passed\n";
         return EXIT_SUCCESS;
     }

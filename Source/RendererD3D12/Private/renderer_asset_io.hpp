@@ -60,7 +60,7 @@ struct AssetReadCompletion
     ResidencyTicket storage;
 };
 
-// One owner for the existing async reads and optional native file->memory IO.
+// One owner for the async file reads.
 // No decoded package or GPU resource is published by this service.
 class RendererAssetIo
 {
@@ -69,12 +69,8 @@ class RendererAssetIo
     ~RendererAssetIo();
     RendererAssetIo(const RendererAssetIo &) = delete;
     RendererAssetIo &operator=(const RendererAssetIo &) = delete;
-    [[nodiscard]] Result Initialize(bool native_enabled, std::uint32_t staging_bytes,
-                                    ResidencyManager &);
     [[nodiscard]] Result Enqueue(ImmutableAssetRead, StreamingManager &, ResidencyManager &,
-                                 ResidencyTicket existing_storage_reservation, bool &submitted,
-                                 bool defer_native_submit = false);
-    void SubmitQueuedReads() noexcept;
+                                 ResidencyTicket existing_storage_reservation, bool &submitted);
     [[nodiscard]] Result Poll(StreamingRequestId, StreamingManager &, ResidencyManager &,
                               AssetReadCompletion &);
     void Cancel(StreamingRequestId, StreamingManager &) noexcept;

@@ -2,10 +2,8 @@
 
 #include "renderer_fsr.hpp"
 #include "renderer_streamline.hpp"
-#include "renderer_directsr.hpp"
 
 #include <wrl/client.h>
-#include <memory>
 #include <string>
 
 namespace hs
@@ -24,13 +22,6 @@ class ReconstructionProvider
     [[nodiscard]] Result ConfigureAfterCompletion(ViewExtent render_capacity);
     [[nodiscard]] Result ResetAfterCompletion();
     [[nodiscard]] Result Execute(ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame);
-    [[nodiscard]] bool UsesExternalQueue() const noexcept { return kind_ == Kind::DirectSr; }
-    [[nodiscard]] Result RegisterExternal(PassBuilder &, const SdkReconstructionFrame &, std::uint32_t frame_slot,
-        std::span<const ExternalResourceAccess>, std::vector<std::shared_ptr<const void>> owners);
-    [[nodiscard]] Result BindExternal(PassBuilder &, const SdkReconstructionFrame &, std::uint32_t frame_slot,
-        std::span<const ExternalResourceAccess>, std::vector<std::shared_ptr<const void>> owners);
-    [[nodiscard]] Result NativeJitter(ViewExtent active, std::uint64_t successful_frame,
-                                     std::optional<DirectX::XMFLOAT2> &);
     [[nodiscard]] bool Initialized() const noexcept { return configured_; }
     [[nodiscard]] bool NeedsCompositionGuide() const noexcept { return composition_guide_; }
     [[nodiscard]] ReconstructionAvailability Availability() const noexcept;
@@ -39,12 +30,11 @@ class ReconstructionProvider
     [[nodiscard]] std::string_view ProviderId() const noexcept;
     [[nodiscard]] ViewExtent RenderCapacity() const noexcept { return capacity_; }
   private:
-    enum class Kind { None, Dlss, Fsr, DirectSr };
+    enum class Kind { None, Dlss, Fsr };
     Kind kind_{Kind::None};
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     StreamlineSession *streamline_{};
     FsrSession *fsr_{};
-    std::unique_ptr<DirectSrReconstruction> directsr_;
     GraphicsModeId quality_;
     ViewExtent output_, capacity_;
     StreamlineInputExtent input_;

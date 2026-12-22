@@ -1247,11 +1247,6 @@ Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture
 Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &completed,
     RendererAssetIo &io, StreamingManager &streaming, ResidencyManager &residency)
 {
-    struct SubmitReadsOnExit
-    {
-        RendererAssetIo &io;
-        ~SubmitReadsOnExit() { io.SubmitQueuedReads(); }
-    } submit_reads{io};
     // A completed optional working set needs no per-owner planning until a
     // real budget threshold, host-fit, registration, quality or demand change.
     if (impl_->settled_preferred)
@@ -1896,7 +1891,7 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
             bool submitted{};
             auto result = io.Enqueue({texture.request, texture.registration.generation, texture.registration.logical_id,
                 texture.registration.source, size, texture.registration.generation_lease, {}, texture.request_ranges}, streaming, residency,
-                texture.read_ticket, submitted, true);
+                texture.read_ticket, submitted);
             if (submitted)
             {
                 remaining_read_bytes -= std::min(remaining_read_bytes, size);

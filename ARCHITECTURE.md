@@ -378,7 +378,8 @@ DXC, ImGui and a loose font binary are not required for this runtime-only build;
 native renderer dependencies and the font license remain required.
 Optional SDK headers and build flags belong to their consuming renderer sources.
 The SDK lock supplies the DLLs and notices for both local deployment and installation.
-DirectSR preview files are local to the build. DirectStorage DLLs are ordinary
+Streamline and FSR are on by default and both packages must be bootstrapped with
+`tools/bootstrap_render_sdks.ps1` before the first configure. Their DLLs are ordinary
 file dependencies so a missing runtime can be restored without relinking the renderer.
 The linker atomically replaces Content/content.hsp before updating its generated
 compile input. These two files are not a transaction: Runtime rejects an interrupted

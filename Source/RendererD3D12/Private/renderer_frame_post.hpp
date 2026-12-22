@@ -13,19 +13,10 @@
 
 namespace hs
 {
-struct ViewJitterInputs
-{
-    // Null unless SR reconstruction is active for this view.
-    ReconstructionProvider *provider{};
-    ViewExtent render_active{};
-    std::uint64_t frame_number{};
-    std::uint32_t width{}, render_width{}, render_height{};
-    bool temporal{};
-};
-
 // Clip-space jitter. The phase advances only after a successful render of the
 // view, and history resets keep the same phase convention.
-[[nodiscard]] Result SelectViewJitter(const ViewJitterInputs &inputs, DirectX::XMFLOAT2 &jitter);
+[[nodiscard]] DirectX::XMFLOAT2 ViewJitter(std::uint64_t frame_number, std::uint32_t render_width,
+    std::uint32_t render_height, bool temporal) noexcept;
 
 struct SdkCameraInputs
 {

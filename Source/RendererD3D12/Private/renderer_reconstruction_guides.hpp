@@ -61,7 +61,7 @@ struct ReconstructionGuidesLayout
     std::array<ResourceVersion,15> inputs{};
     std::uint32_t first_pass{};
     std::string provider_name;
-    bool external{}, transparent_guides{}, screen_overlay{}, composition{};
+    bool transparent_guides{}, screen_overlay{}, composition{};
 };
 struct ReconstructionGuidesTargets;
 class ReconstructionGuidesCandidate
@@ -77,8 +77,6 @@ class ReconstructionGuidesSystem
   public:
     using ShaderReader = std::function<Result(std::string_view, std::vector<std::byte> &)>;
     using ExecuteReconstruction = std::function<Result(ID3D12GraphicsCommandList *, const SdkReconstructionFrame &)>;
-    using RegisterExternalReconstruction = std::function<Result(PassBuilder &, const SdkReconstructionFrame &,
-        std::uint32_t, std::span<const ExternalResourceAccess>, std::vector<std::shared_ptr<const void>>)>;
     ReconstructionGuidesSystem();
     ~ReconstructionGuidesSystem();
     ReconstructionGuidesSystem(const ReconstructionGuidesSystem &) = delete;
@@ -92,16 +90,13 @@ class ReconstructionGuidesSystem
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const ReconstructionGuidesInputs &inputs,
         ReconstructionGuidesConstants constants, SdkReconstructionFrame frame,
         ExecuteReconstruction execute, std::string_view provider_name,
-        ReconstructionGuidesOutputs &outputs, RegisterExternalReconstruction external = {},
-        ReconstructionGuidesLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesShape(const ReconstructionGuidesLayout &, bool external,
-        std::string_view provider_name, bool transparent_guides, bool screen_overlay) const noexcept;
-    // external_bind must call the provider's BindExternal, which supplies the
-    // current queue lease and callback without declaring graph boundaries.
+        ReconstructionGuidesOutputs &outputs, ReconstructionGuidesLayout *layout=nullptr);
+    [[nodiscard]] bool MatchesShape(const ReconstructionGuidesLayout &, std::string_view provider_name,
+        bool transparent_guides, bool screen_overlay) const noexcept;
     [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const ReconstructionGuidesInputs &,
         ReconstructionGuidesConstants,SdkReconstructionFrame,ExecuteReconstruction,
         std::string_view provider_name,ReconstructionGuidesOutputs &,
-        const ReconstructionGuidesLayout &,RegisterExternalReconstruction external_bind={});
+        const ReconstructionGuidesLayout &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
@@ -109,7 +104,7 @@ class ReconstructionGuidesSystem
   private:
     [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const ReconstructionGuidesInputs &,
         ReconstructionGuidesConstants,SdkReconstructionFrame,ExecuteReconstruction,
-        std::string_view,ReconstructionGuidesOutputs &,RegisterExternalReconstruction,
+        std::string_view,ReconstructionGuidesOutputs &,
         ReconstructionGuidesLayout *,const ReconstructionGuidesLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;

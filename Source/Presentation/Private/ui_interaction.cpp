@@ -119,7 +119,7 @@ std::string GraphicsSettingDisplayValue(SettingId id, std::string_view token)
         {"internal_taau", "기본 TAA 업스케일링"}, {"dlss", "NVIDIA DLSS"}, {"dlss_sr", "NVIDIA DLSS"},
         {"fsr", "AMD FSR"},
         {"fsr_sr", "AMD FSR"},
-        {"directsr", "DirectSR"}, {"fixed", "고정 배수"},
+        {"fixed", "고정 배수"},
         {"dynamic", "동적 배수"}, {"raster", "기본 그림자"},
         {"gtao", "화면 기반 음영 (GTAO)"},
         {"probe", "미리 계산한 조명"},

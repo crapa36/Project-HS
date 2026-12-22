@@ -176,8 +176,6 @@ Result D3D12Renderer::Impl::PrepareHardwareTextureStreaming()
         return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
             "Hardware asset streaming requires the actual resident Generation lease.");
     UpdateResidencyBudget();
-    if (auto result = asset_io.Initialize(HS_WITH_DIRECTSTORAGE != 0 && !config.packed_content, 32u * 1024u * 1024u, residency); !result)
-        return result;
     if (auto result = texture_streaming.Initialize(device.Get(), allocator, config.texture_quality,
         QualityProfileFor(config.texture_quality).texture_finest_mip, config.texture_budget_mib, texture_streaming_capabilities, kFrameCount); !result) return result;
     if (auto result = texture_feedback.Initialize(device.Get(), allocator, kFrameCount); !result) return result;

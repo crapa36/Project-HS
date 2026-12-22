@@ -67,7 +67,7 @@ Result D3D12Renderer::Impl::PrepareReconstructionProvider(
     if (!request || !plan.temporal_enabled) return Result::Success();
     const auto &id = request->provider.value;
     if (id != "auto" && id != "dlss" && id != "dlss_sr" &&
-        id != "fsr" && id != "fsr_sr" && id != "directsr") return Result::Success();
+        id != "fsr" && id != "fsr_sr") return Result::Success();
     D3D12_FEATURE_DATA_FORMAT_SUPPORT format{DXGI_FORMAT_R16G16B16A16_FLOAT};
     if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format))) ||
         !(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
@@ -77,13 +77,13 @@ Result D3D12Renderer::Impl::PrepareReconstructionProvider(
         plan.fallback_reason = "Native reconstruction requires typed RGBA16F UAV stores.";
         return Result::Success();
     }
-    std::array<std::string_view, 3> attempts{id, {}, {}};
+    std::array<std::string_view, 2> attempts{id, {}};
     if (id == "auto")
     {
         DXGI_ADAPTER_DESC3 description{};
         if (adapter) adapter->GetDesc3(&description);
-        attempts = description.VendorId == 0x1002 ? std::array<std::string_view, 3>{"fsr", "dlss", "directsr"} :
-            std::array<std::string_view, 3>{"dlss", "fsr", "directsr"};
+        attempts = description.VendorId == 0x1002 ? std::array<std::string_view, 2>{"fsr", "dlss"} :
+            std::array<std::string_view, 2>{"dlss", "fsr"};
     }
     std::string failures;
     auto automatic_availability = ReconstructionAvailability::CompiledOut;

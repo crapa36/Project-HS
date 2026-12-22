@@ -2772,17 +2772,6 @@ void PassBuilder::SetExternalExecute(ExternalQueueBinding binding,
     graph.passes[pass_].execution.emplace<4>(std::move(operation));
 }
 
-void PassBuilder::BindExternalExecute(ExternalQueueBinding binding,
-    std::move_only_function<Result(RenderExternalPassContext &, ExternalQueueCompletion &)> execute)
-{
-    auto &graph = *static_cast<RenderGraphBuilder::Impl *>(graph_);
-    graph.state = Preparation::Building;
-    auto *operation = graph.passes[pass_].External();
-    if (!operation) return;
-    operation->binding = std::move(binding);
-    operation->execute = std::move(execute);
-}
-
 RenderGraphBuilder::RenderGraphBuilder() : impl_(std::make_unique<Impl>())
 {
     impl_->resources.reserve(32);

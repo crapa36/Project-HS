@@ -514,7 +514,7 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
         // admissions as values so policy edits never create SDK objects.
         NativeGraphicsCapabilitySnapshot discovered;
         discovered.output = output;
-        std::array<CapabilityAdmission, qualities.size()> dlss_quality{}, fsr_quality{}, dsr_quality{};
+        std::array<CapabilityAdmission, qualities.size()> dlss_quality{}, fsr_quality{};
         auto &sl = impl_->streamline_session;
         const auto sl_admission = [&](StreamlineFeature feature) {
             return sl ? Admission(sl->Availability(feature), sl->FailureReason(feature)) :
@@ -562,17 +562,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
             fsr_quality.fill(fsr_sr);
         }
 
-        CapabilityAdmission directsr;
-        for (std::size_t index = 0; index < qualities.size(); ++index)
-        {
-            // Initialize enumerates IDSRDevice variants/source settings only.
-            // Configure creates the engine/upscaler/queue and is never called.
-            DirectSrReconstruction dsr;
-            const auto result = dsr.Initialize(impl_->device.Get(), output, GraphicsModeId{std::string(qualities[index])});
-            dsr_quality[index] = QueryAdmission(result, dsr.Availability(), dsr.FailureReason());
-            if (qualities[index] == "quality") directsr = dsr_quality[index];
-        }
-
         StreamlineReflexState reflex_state;
         auto reflex = sl_admission(StreamlineFeature::Reflex);
         if (reflex.available)
@@ -593,10 +582,8 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
 
         discovered.dlss_quality = dlss_quality;
         discovered.fsr_quality = fsr_quality;
-        discovered.dsr_quality = dsr_quality;
         discovered.dlss_sr = dlss_sr;
         discovered.fsr_sr = fsr_sr;
-        discovered.directsr = directsr;
         discovered.fsr_fg = fsr_fg;
         discovered.dlss_fg = dlss_fg;
         discovered.reflex = reflex;
@@ -610,7 +597,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
 
     const auto &dlss_quality = native.dlss_quality;
     const auto &fsr_quality = native.fsr_quality;
-    const auto &dsr_quality = native.dsr_quality;
     // Streamline can invalidate a feature after discovery when a native call
     // fails. Read its current CPU-side status without repeating SDK queries.
     const auto current_sl_admission = [&](StreamlineFeature feature) {
@@ -621,7 +607,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     const auto current_dlss_sr = current_sl_admission(StreamlineFeature::SuperResolution);
     const auto dlss_sr = Both(current_dlss_sr, native.dlss_sr);
     const auto fsr_sr = native.fsr_sr;
-    const auto directsr = native.directsr;
     const auto fsr_fg = native.fsr_fg;
     const auto reflex = Both(current_sl_admission(StreamlineFeature::Reflex), native.reflex);
     auto dlss_fg = Both(current_sl_admission(StreamlineFeature::FrameGeneration), native.dlss_fg);
@@ -639,7 +624,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
     for (const auto token : {"auto", "off", "native_taa", "internal_taau"}) provider("sr_provider", token, available);
     for (const auto token : {"dlss", "dlss_sr"}) provider("sr_provider", token, dlss_sr);
     for (const auto token : {"fsr", "fsr_sr"}) provider("sr_provider", token, fsr_sr);
-    provider("sr_provider", "directsr", directsr);
     provider("fg_provider", "off", available);
     provider("fg_provider", "auto", available);
     provider("fg_provider", "dlss", dlss_fg);
@@ -654,7 +638,6 @@ GraphicsCapabilitiesView D3D12Renderer::GetGraphicsCapabilities() const
         CapabilityAdmission admission = unsupported;
         if (sr_selected == "dlss" || sr_selected == "dlss_sr") admission = Both(current_dlss_sr, dlss_quality[index]);
         else if (sr_selected == "fsr" || sr_selected == "fsr_sr") admission = fsr_quality[index];
-        else if (sr_selected == "directsr") admission = dsr_quality[index];
         else if (sr_selected == "off" || sr_selected == "native_taa") admission = qualities[index] == "native" ? available : incompatible;
         else if (sr_selected == "internal_taau") admission = qualities[index] == "native" || qualities[index] == "quality" ||
             qualities[index] == "balanced" || qualities[index] == "performance" ? available : unsupported;

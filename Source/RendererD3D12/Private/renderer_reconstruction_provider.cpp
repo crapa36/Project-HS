@@ -18,7 +18,6 @@ std::string_view ReconstructionProvider::ProviderId() const noexcept
     {
     case Kind::Dlss: return "dlss";
     case Kind::Fsr: return "fsr";
-    case Kind::DirectSr: return "directsr";
     default: return {};
     }
 }
@@ -29,7 +28,6 @@ ReconstructionAvailability ReconstructionProvider::Availability() const noexcept
     if (!configured_) return availability_;
     if (kind_ == Kind::Dlss) return streamline_->Availability(StreamlineFeature::SuperResolution);
     if (kind_ == Kind::Fsr) return fsr_->Availability(FsrEffect::SuperResolution);
-    if (kind_ == Kind::DirectSr) return directsr_->Availability();
     return availability_;
 }
 
@@ -38,7 +36,6 @@ std::string_view ReconstructionProvider::FailureReason() const noexcept
     if (!failure_.empty()) return failure_;
     if (kind_ == Kind::Dlss && streamline_) return streamline_->FailureReason(StreamlineFeature::SuperResolution);
     if (kind_ == Kind::Fsr && fsr_) return fsr_->FailureReason(FsrEffect::SuperResolution);
-    if (kind_ == Kind::DirectSr && directsr_) return directsr_->FailureReason();
     return failure_;
 }
 
@@ -92,13 +89,6 @@ Result ReconstructionProvider::Prepare(std::string_view provider, ID3D12Device *
         availability_ = fsr->Availability(FsrEffect::SuperResolution);
         failure_ = fsr->FailureReason(FsrEffect::SuperResolution);
     }
-    else if (provider == "directsr")
-    {
-        kind_ = Kind::DirectSr; directsr_ = std::make_unique<DirectSrReconstruction>();
-        result = directsr_->Initialize(device, output, quality);
-        const auto &range = directsr_->InputRange(); input_ = {range.optimal, range.minimum, range.maximum};
-        availability_ = directsr_->Availability(); failure_ = directsr_->FailureReason();
-    }
     else return ProviderFailure(ErrorCode::InvalidArgument, "Unknown concrete reconstruction provider.");
     if (!result)
     {
@@ -121,15 +111,13 @@ Result ReconstructionProvider::ConfigureAfterCompletion(ViewExtent capacity)
         configuration_attempted_ = true;
         if (kind_ == Kind::Dlss) result = streamline_->ConfigureReconstruction(quality_, output_);
         else if (kind_ == Kind::Fsr) result = fsr_->ConfigureUpscaling(capacity, output_);
-        else if (kind_ == Kind::DirectSr) result = directsr_->ConfigureAfterCompletion(capacity);
         else return ProviderFailure(ErrorCode::InvalidState, "Reconstruction candidate was not prepared.");
     }
     if (!result)
     {
         failure_ = result.Message();
         availability_ = kind_ == Kind::Dlss ? streamline_->Availability(StreamlineFeature::SuperResolution) :
-            kind_ == Kind::Fsr ? fsr_->Availability(FsrEffect::SuperResolution) :
-            directsr_->Availability();
+            fsr_->Availability(FsrEffect::SuperResolution);
         if (availability_ == ReconstructionAvailability::Available) availability_ = ReconstructionAvailability::Unavailable;
         return result;
     }
@@ -143,7 +131,6 @@ Result ReconstructionProvider::ResetAfterCompletion()
     Result result = Result::Success();
     if (kind_ == Kind::Dlss) result = streamline_->ReleaseReconstructionAfterCompletion();
     else if (kind_ == Kind::Fsr) result = fsr_->ReleaseReconstructionAfterCompletion(true);
-    else if (kind_ == Kind::DirectSr) result = directsr_->ResetAfterCompletion();
     if (result) { configured_ = false; configuration_attempted_ = false; }
     return result;
 }
@@ -151,7 +138,6 @@ Result ReconstructionProvider::ResetAfterCompletion()
 Result ReconstructionProvider::Execute(ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame)
 {
     if (!configured_) return ProviderFailure(ErrorCode::InvalidState, "Reconstruction provider is not configured.");
-    if (kind_ == Kind::DirectSr) return ProviderFailure(ErrorCode::InvalidState, "DirectSR must execute as an external queue graph operation.");
     if (kind_ == Kind::Dlss) return streamline_->ExecuteSuperResolution(commands, frame);
     if (kind_ == Kind::Fsr)
     {
@@ -163,29 +149,5 @@ Result ReconstructionProvider::Execute(ID3D12GraphicsCommandList *commands, cons
         return fsr_->ExecuteSuperResolution(commands, packet);
     }
     return ProviderFailure(ErrorCode::InvalidState, "Reconstruction provider does not support direct execution.");
-}
-
-Result ReconstructionProvider::RegisterExternal(PassBuilder &pass, const SdkReconstructionFrame &frame,
-    std::uint32_t frame_slot, std::span<const ExternalResourceAccess> accesses,
-    std::vector<std::shared_ptr<const void>> owners)
-{
-    if (!configured_ || kind_ != Kind::DirectSr)
-        return ProviderFailure(ErrorCode::InvalidState, "External reconstruction requires the selected configured DirectSR provider.");
-    return directsr_->RegisterExternal(pass, frame, frame_slot, accesses, std::move(owners));
-}
-Result ReconstructionProvider::BindExternal(PassBuilder &pass,const SdkReconstructionFrame &frame,
-    std::uint32_t frame_slot,std::span<const ExternalResourceAccess> accesses,
-    std::vector<std::shared_ptr<const void>> owners)
-{
-    if(!configured_||kind_!=Kind::DirectSr)
-        return ProviderFailure(ErrorCode::InvalidState,"Retained external reconstruction requires the selected configured DirectSR provider.");
-    return directsr_->BindExternal(pass,frame,frame_slot,accesses,std::move(owners));
-}
-
-Result ReconstructionProvider::NativeJitter(ViewExtent active, std::uint64_t frame,
-    std::optional<DirectX::XMFLOAT2> &sample)
-{
-    sample.reset();
-    return kind_ == Kind::DirectSr ? directsr_->Jitter(active, frame, sample) : Result::Success();
 }
 } // namespace hs

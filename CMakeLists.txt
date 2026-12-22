@@ -42,7 +42,6 @@ else()
 endif()
 option(HS_BUILD_RUNTIME "Build the D3D12 runtime and applications" ON)
 option(HS_BUILD_CONTENT_TOOLS "Build FBX content cooker and content-dependent tests" ON)
-option(HS_WITH_DIRECTSTORAGE "Build the pinned native DirectStorage 1.3.0 asset IO path" OFF)
 
 if(CMAKE_CONFIGURATION_TYPES)
     message(FATAL_ERROR "Project HS supports single-config generators only (use the Ninja presets in CMakePresets.json).")

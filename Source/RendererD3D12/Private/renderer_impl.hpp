@@ -1004,8 +1004,8 @@ struct NativeGraphicsCapabilitySnapshot
 
     bool valid{};
     ViewExtent output{};
-    std::array<Admission, 7> dlss_quality{}, fsr_quality{}, dsr_quality{};
-    Admission dlss_sr{}, fsr_sr{}, directsr{};
+    std::array<Admission, 7> dlss_quality{}, fsr_quality{};
+    Admission dlss_sr{}, fsr_sr{};
     Admission fsr_fg{}, dlss_fg{}, reflex{};
     std::uint32_t dlss_fg_maximum_multiplier{};
     std::uint32_t dlss_fg_minimum_dimension{};

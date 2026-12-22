@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('streamline', 'fsr', 'directsr', 'directstorage')][string]$Sdk = 'streamline',
+    [ValidateSet('streamline', 'fsr')][string]$Sdk = 'streamline',
     [switch]$Offline,
     [switch]$PrintPath
 )
@@ -11,17 +11,9 @@ $lockPath = Join-Path $repoRoot 'RenderSDKs.lock.json'
 $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
 if ($lock.schema_version -ne 1) { throw 'Unsupported renderer SDK lock schema.' }
 $entry = $lock.sdks.$Sdk
-$directSrPin = $entry.distribution_kind -eq 'nuget_archive' -and
-    $entry.package_id -ceq 'Microsoft.Direct3D.D3D12' -and $entry.release -cmatch '^1\.715\.1-preview$' -and
-    $entry.archive_uri -ceq 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.715.1-preview/microsoft.direct3d.d3d12.1.715.1-preview.nupkg'
-$directStoragePin = $entry.distribution_kind -eq 'nuget_archive' -and
-    $entry.package_id -ceq 'Microsoft.Direct3D.DirectStorage' -and $entry.release -ceq '1.3.0' -and
-    $entry.archive_uri -ceq 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.3.0/microsoft.direct3d.directstorage.1.3.0.nupkg' -and
-    $entry.archive_sha256 -ceq '8ab6c1082537565388b79050d94fdd7f5f437cd0f1d909e7b19f786042b97177'
-$nugetPin = $directSrPin -or $directStoragePin
-if (!$entry -or (!$nugetPin -and $entry.commit -notmatch '^[0-9a-f]{40}$') -or
+if (!$entry -or ($entry.commit -notmatch '^[0-9a-f]{40}$') -or
     ($entry.distribution_kind -ne 'git_components' -and $entry.archive_sha256 -notmatch '^[0-9a-f]{64}$')) {
-    throw "Renderer SDK $Sdk is not pinned by an exact source commit or NuGet package version and SHA-256."
+    throw "Renderer SDK $Sdk is not pinned by an exact source commit and SHA-256."
 }
 $sdkRoot = Join-Path $repoRoot 'Build/tooling/render-sdks'
 $sdkRootPrefix = [IO.Path]::GetFullPath($sdkRoot) + [IO.Path]::DirectorySeparatorChar
@@ -253,12 +245,6 @@ try {
     catch [System.Threading.AbandonedMutexException] { $mutexHeld = $true }
     if (!$mutexHeld) { throw 'Timed out waiting for renderer SDK bootstrap.' }
     $resolved = Invoke-SdkBootstrap
-    if ($nugetPin) {
-        [xml]$metadata = Get-Content -LiteralPath (Join-Path $resolved ($entry.package_id + '.nuspec')) -Raw
-        if ($metadata.package.metadata.id -cne $entry.package_id -or $metadata.package.metadata.version -cne $entry.release) {
-            throw 'Pinned renderer NuGet package identity differs from its metadata.'
-        }
-    }
     if ($PrintPath) { Write-Output $resolved }
     else { Write-Host "Pinned $Sdk SDK bytes verified at $resolved; SDK code has not been executed." }
 }

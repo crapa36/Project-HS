@@ -1551,13 +1551,8 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
         vertical_fov_radians,
         static_cast<float>(owned_view.render_width) / static_cast<float>(owned_view.render_height), far_plane,
         near_plane);
-    DirectX::XMFLOAT2 jitter{};
-    if (auto selected = SelectViewJitter({
-            .provider = use_sr_reconstruction ? owned_view.reconstruction_provider.get() : nullptr,
-            .render_active = owned_view.state.render_active, .frame_number = owned_view.frame_number,
-            .width = owned_view.width, .render_width = owned_view.render_width,
-            .render_height = owned_view.render_height, .temporal = temporal_enabled}, jitter); !selected)
-        return selected;
+    const auto jitter = ViewJitter(owned_view.frame_number, owned_view.render_width,
+        owned_view.render_height, temporal_enabled);
     const auto jitter_translation = DirectX::XMMatrixTranslation(jitter.x, jitter.y, 0.0f);
     const auto clip_matrix = view * projection * jitter_translation;
     const auto camera_relative_view = DirectX::XMMatrixTranslationFromVector(eye) * view;
@@ -2974,7 +2969,6 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
             const bool screen_overlay_active = screen_intensity != 0 && std::ranges::any_of(typed_screen,
                 [](const auto &command) { return command.alpha != 0; });
             if (!owned_view.reconstruction_guides.MatchesShape(saved.reconstruction_guides,
-                    owned_view.reconstruction_provider->UsesExternalQueue(),
                     owned_view.reconstruction_plan.effective_provider.value,
                     transparent_guide_state, screen_overlay_active)) return false;
         }
@@ -5924,29 +5918,14 @@ Result D3D12Renderer::RenderView(const CanonicalFrame &canonical_frame,
                 ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame) {
             return provider->Execute(commands, frame);
         };
-        const bool external_reconstruction = owned_view.reconstruction_provider->UsesExternalQueue();
-        const auto external_callback = [provider = owned_view.reconstruction_provider.get(), restored_graph](
-                PassBuilder &pass, const SdkReconstructionFrame &packet, std::uint32_t slot,
-                std::span<const ExternalResourceAccess> boundaries,
-                std::vector<std::shared_ptr<const void>> owners) {
-            return restored_graph
-                ? provider->BindExternal(pass, packet, slot, boundaries, std::move(owners))
-                : provider->RegisterExternal(pass, packet, slot, boundaries, std::move(owners));
-        };
         const auto registered_reconstruction = restored_graph
             ? owned_view.reconstruction_guides.BindRetained(impl_->graph, guides_inputs,
                 guides_constants, sdk_frame, execute_reconstruction,
                 owned_view.reconstruction_plan.effective_provider.value, reconstruction_outputs,
-                pending_graph_layout.reconstruction_guides,
-                external_reconstruction
-                    ? ReconstructionGuidesSystem::RegisterExternalReconstruction{external_callback}
-                    : ReconstructionGuidesSystem::RegisterExternalReconstruction{})
+                pending_graph_layout.reconstruction_guides)
             : owned_view.reconstruction_guides.Register(impl_->graph, guides_inputs,
                 guides_constants, sdk_frame, execute_reconstruction,
                 owned_view.reconstruction_plan.effective_provider.value, reconstruction_outputs,
-                external_reconstruction
-                    ? ReconstructionGuidesSystem::RegisterExternalReconstruction{external_callback}
-                    : ReconstructionGuidesSystem::RegisterExternalReconstruction{},
                 &pending_graph_layout.reconstruction_guides);
         if (!registered_reconstruction) return registered_reconstruction;
         pending_effects.reconstruction = true;

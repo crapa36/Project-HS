@@ -1,68 +1,8 @@
 {
   "schema_version": 1,
   "sdks": {
-    "directstorage": {
-      "release": "1.3.0",
-      "package_id": "Microsoft.Direct3D.DirectStorage",
-      "repository": "https://www.nuget.org/packages/Microsoft.Direct3D.DirectStorage/1.3.0",
-      "distribution_kind": "nuget_archive",
-      "archive_uri": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.directstorage/1.3.0/microsoft.direct3d.directstorage.1.3.0.nupkg",
-      "archive_filename": "directstorage-1.3.0.zip",
-      "archive_sha256": "8ab6c1082537565388b79050d94fdd7f5f437cd0f1d909e7b19f786042b97177",
-      "archive_sha256_verification": "downloaded exact stable official NuGet archive; installed required bytes are compared with the authenticated archive entries",
-      "platform": "windows-x64",
-      "headers": [
-        "native/include/dstorage.h",
-        "native/include/dstorageerr.h"
-      ],
-      "libraries": [
-        "native/lib/x64/dstorage.lib"
-      ],
-      "runtime": [
-        "native/bin/x64/dstorage.dll",
-        "native/bin/x64/dstoragecore.dll"
-      ],
-      "notices": [
-        "LICENSE.txt",
-        "LICENSE-CODE.txt",
-        "NOTICES.txt"
-      ],
-      "documents": [
-        "Microsoft.Direct3D.DirectStorage.nuspec"
-      ],
-      "redistribution": "Deploy the selected x64 runtime DLLs together with all pinned license and notice files; the SDK archive remains a development prerequisite."
-    },
-    "directsr": {
-      "release": "1.715.1-preview",
-      "package_id": "Microsoft.Direct3D.D3D12",
-      "repository": "https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.715.1-preview",
-      "distribution_kind": "nuget_archive",
-      "distribution_scope": "development_only",
-      "archive_uri": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.715.1-preview/microsoft.direct3d.d3d12.1.715.1-preview.nupkg",
-      "archive_filename": "directsr-agility-1.715.1-preview.zip",
-      "archive_sha256": "7c0fd2eba933a3f57426eb8510225ddcb2f41ef929eaaf1fec6e2894c6c22bde",
-      "archive_sha256_verification": "cached official exact-version NuGet archive; package metadata declares no source commit",
-      "abi_document": "https://devblogs.microsoft.com/directx/directsr-preview/",
-      "platform": "windows-x64",
-      "sdk_version": 715,
-      "headers": [
-        "build/native/include/directsr.h"
-      ],
-      "libraries": [],
-      "runtime": [
-        "build/native/bin/x64/DirectSR.dll",
-        "build/native/bin/x64/D3D12Core.dll",
-        "build/native/bin/x64/d3d12SDKLayers.dll"
-      ],
-      "notices": [
-        "LICENSE.txt",
-        "LICENSE-CODE.txt"
-      ],
-      "documents": [
-        "Microsoft.Direct3D.D3D12.nuspec"
-      ],
-      "redistribution": "Prerelease Microsoft DirectX license has distribution and time-sensitive restrictions; this optional package supports local Windows development only, and is not established redistributable."
-    },
+
+
     "streamline": {
       "release": "2.14.1",
       "commit": "2122257e0fce486f91b385aa63b9a09b0a34b363",

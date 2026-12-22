@@ -358,9 +358,6 @@ class PassBuilder
     void SetExternalExecute(ExternalQueueBinding binding,
         std::span<const ExternalResourceAccess> accesses,
         std::move_only_function<Result(RenderExternalPassContext &, ExternalQueueCompletion &)> execute);
-    // A restored plan already owns its logical whole-resource boundaries.
-    void BindExternalExecute(ExternalQueueBinding binding,
-        std::move_only_function<Result(RenderExternalPassContext &, ExternalQueueCompletion &)> execute);
 
   private:
     PassBuilder(void *graph, std::uint32_t pass) noexcept;

@@ -11,12 +11,13 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
-#include <optional>
 
 namespace hs
 {
-Result SelectViewJitter(const ViewJitterInputs &inputs, DirectX::XMFLOAT2 &jitter)
+DirectX::XMFLOAT2 ViewJitter(std::uint64_t frame_number, std::uint32_t render_width,
+    std::uint32_t render_height, bool temporal) noexcept
 {
+    if (!temporal) return {};
     const auto halton = [](std::uint64_t index, std::uint32_t base) noexcept {
         float value = 0.0f;
         float scale = 1.0f / static_cast<float>(base);
@@ -28,17 +29,9 @@ Result SelectViewJitter(const ViewJitterInputs &inputs, DirectX::XMFLOAT2 &jitte
         }
         return value;
     };
-    std::uint64_t sequence_length = kNativeJitterPhaseCount;
-    const auto index = 1u + inputs.frame_number % sequence_length;
-    jitter = {inputs.temporal ? (halton(index, 2) - 0.5f) * 2.0f / static_cast<float>(inputs.render_width) : 0.0f,
-              inputs.temporal ? (0.5f - halton(index, 3)) * 2.0f / static_cast<float>(inputs.render_height) : 0.0f};
-    if (!inputs.provider) return Result::Success();
-    std::optional<DirectX::XMFLOAT2> native_jitter;
-    if (auto queried = inputs.provider->NativeJitter(inputs.render_active, inputs.frame_number, native_jitter);
-        !queried) return queried;
-    if (native_jitter)
-        jitter = {native_jitter->x * 2.0f / inputs.render_width, -native_jitter->y * 2.0f / inputs.render_height};
-    return Result::Success();
+    const auto index = 1u + frame_number % kNativeJitterPhaseCount;
+    return {(halton(index, 2) - 0.5f) * 2.0f / static_cast<float>(render_width),
+            (0.5f - halton(index, 3)) * 2.0f / static_cast<float>(render_height)};
 }
 
 SdkCamera MakeSdkCamera(const SdkCameraInputs &inputs)

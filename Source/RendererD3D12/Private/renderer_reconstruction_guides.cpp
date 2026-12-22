@@ -238,12 +238,12 @@ Result ReconstructionGuidesSystem::Commit(ReconstructionGuidesCandidate &&candid
     return Result::Success();
 }
 
-bool ReconstructionGuidesSystem::MatchesShape(const ReconstructionGuidesLayout &layout,bool external,
+bool ReconstructionGuidesSystem::MatchesShape(const ReconstructionGuidesLayout &layout,
     std::string_view provider,bool transparent_guides,bool screen_overlay) const noexcept
 {
     const auto storage=impl_->targets;
     if(!storage||!storage->usable||layout.target_generation!=storage->generation||
-        layout.external!=external||layout.provider_name!=provider||
+        layout.provider_name!=provider||
         layout.transparent_guides!=transparent_guides||
         layout.screen_overlay!=screen_overlay||
         layout.composition!=bool(storage->composition.resource))return false;
@@ -252,20 +252,19 @@ bool ReconstructionGuidesSystem::MatchesShape(const ReconstructionGuidesLayout &
 Result ReconstructionGuidesSystem::Register(RenderGraphBuilder &graph, const ReconstructionGuidesInputs &inputs,
     ReconstructionGuidesConstants constants, SdkReconstructionFrame frame,
     ExecuteReconstruction executeReconstruction, std::string_view providerName, ReconstructionGuidesOutputs &outputs,
-    RegisterExternalReconstruction external,ReconstructionGuidesLayout *layout)
+    ReconstructionGuidesLayout *layout)
 {return RegisterImpl(graph,inputs,constants,std::move(frame),std::move(executeReconstruction),
-    providerName,outputs,std::move(external),layout,nullptr);}
+    providerName,outputs,layout,nullptr);}
 Result ReconstructionGuidesSystem::BindRetained(RenderGraphBuilder &graph,const ReconstructionGuidesInputs &inputs,
     ReconstructionGuidesConstants constants,SdkReconstructionFrame frame,
     ExecuteReconstruction executeReconstruction,std::string_view providerName,
-    ReconstructionGuidesOutputs &outputs,const ReconstructionGuidesLayout &layout,
-    RegisterExternalReconstruction externalBind)
+    ReconstructionGuidesOutputs &outputs,const ReconstructionGuidesLayout &layout)
 {return RegisterImpl(graph,inputs,constants,std::move(frame),std::move(executeReconstruction),
-    providerName,outputs,std::move(externalBind),nullptr,&layout);}
+    providerName,outputs,nullptr,&layout);}
 Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const ReconstructionGuidesInputs &inputs,
     ReconstructionGuidesConstants constants,SdkReconstructionFrame frame,
     ExecuteReconstruction executeReconstruction,std::string_view providerName,
-    ReconstructionGuidesOutputs &outputs,RegisterExternalReconstruction external,
+    ReconstructionGuidesOutputs &outputs,
     ReconstructionGuidesLayout *layout,const ReconstructionGuidesLayout *retained)
 {
     outputs = {};
@@ -276,17 +275,17 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         inputs.transparent_history.version, inputs.transparent_classification.version, inputs.transparent_metadata.version,
         inputs.transparent_transport.version};
     auto storage = impl_->targets;
-    if (!storage || !storage->usable || impl_->pending.graph || (!executeReconstruction && !external))
+    if (!storage || !storage->usable || impl_->pending.graph || !executeReconstruction)
         return GuideFailure(ErrorCode::InvalidState, "Reconstruction guides require reusable targets and a configured native execution callback.");
     if(layout){*layout={};layout->target_generation=storage->generation;
-        layout->external=bool(external);layout->provider_name=providerName;
+        layout->provider_name=providerName;
         layout->transparent_guides=inputs.transparent_guides_enabled;
         layout->screen_overlay=bool(inputs.screen_overlay_alpha.version.resource);
         layout->composition=bool(storage->composition.resource);
         layout->inputs=activeInputs;}
     if(retained)
     {
-        if(!MatchesShape(*retained,bool(external),providerName,inputs.transparent_guides_enabled,
+        if(!MatchesShape(*retained,providerName,inputs.transparent_guides_enabled,
                 bool(inputs.screen_overlay_alpha.version.resource)) || retained->inputs!=activeInputs)
             return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction topology changed.");
         for(UINT i=0;i<retained->imports.size();++i)
@@ -398,7 +397,7 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         return Result::Success();
     });
     auto reconstruction_pass = retained ? graph.BindPass(retained->first_pass + 1, 9) :
-        graph.AddPass(9, std::string(providerName) + " Reconstruction", external ? QueueHint::Compute : QueueHint::Direct);
+        graph.AddPass(9, std::string(providerName) + " Reconstruction", QueueHint::Direct);
     if (!reconstruction_pass) return GuideFailure(ErrorCode::InvalidState, "Retained reconstruction pass changed.");
     auto &reconstruct = *reconstruction_pass;
     if(!retained)for (const auto version : {inputs.composite_hdr.version, depth, motion, responsive, exposure})
@@ -420,36 +419,24 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         frame.input_pre_exposure = 1.0f; frame.exposure_scale = 1.0f;
         return frame;
     };
-    if (external)
-    {
-        std::vector<ExternalResourceAccess> boundaries;
-        for (const auto version : {inputs.composite_hdr.version, depth, motion, responsive, exposure, raw})
-            boundaries.push_back({version.resource, Access::Common, Access::Common});
-        if (composition.resource) boundaries.push_back({composition.resource, Access::Common, Access::Common});
-        if (auto registered = external(reconstruct, fillFrame(frame), inputs.frame_slot, boundaries, {storage}); !registered)
-            return registered;
-    }
-    else
-    {
-        std::vector<ExternalResourceAccess> packet_accesses{
-            {inputs.composite_hdr.version.resource, Access::ComputeRead, Access::ComputeRead},
-            {depth.resource, Access::ComputeRead, Access::ComputeRead},
-            {motion.resource, Access::ComputeRead, Access::ComputeRead},
-            {responsive.resource, Access::ComputeRead, Access::ComputeRead},
-            {exposure.resource, Access::ComputeRead, Access::ComputeRead},
-        };
-        if (composition.resource)
-            packet_accesses.push_back({composition.resource, Access::ComputeRead, Access::ComputeRead});
-        packet_accesses.push_back({raw.resource, Access::UnorderedWrite, Access::UnorderedWrite});
-        reconstruct.SetExecuteOnOwner([executeReconstruction = std::move(executeReconstruction), fillFrame, frame,
-                                       packet_accesses = std::move(packet_accesses)](RenderPassContext &context) -> Result {
-            return context.RecordLegacyResourceCommands(packet_accesses,
-                [executeReconstruction, commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()),
-                 packet = fillFrame(frame)]() mutable -> Result {
-                    return executeReconstruction(commands, packet);
-                });
-        });
-    }
+    std::vector<ExternalResourceAccess> packet_accesses{
+        {inputs.composite_hdr.version.resource, Access::ComputeRead, Access::ComputeRead},
+        {depth.resource, Access::ComputeRead, Access::ComputeRead},
+        {motion.resource, Access::ComputeRead, Access::ComputeRead},
+        {responsive.resource, Access::ComputeRead, Access::ComputeRead},
+        {exposure.resource, Access::ComputeRead, Access::ComputeRead},
+    };
+    if (composition.resource)
+        packet_accesses.push_back({composition.resource, Access::ComputeRead, Access::ComputeRead});
+    packet_accesses.push_back({raw.resource, Access::UnorderedWrite, Access::UnorderedWrite});
+    reconstruct.SetExecuteOnOwner([executeReconstruction = std::move(executeReconstruction), fillFrame, frame,
+                                   packet_accesses = std::move(packet_accesses)](RenderPassContext &context) -> Result {
+        return context.RecordLegacyResourceCommands(packet_accesses,
+            [executeReconstruction, commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()),
+             packet = fillFrame(frame)]() mutable -> Result {
+                return executeReconstruction(commands, packet);
+            });
+    });
     outputs = {raw, depth, motion, storage->raw_output.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart(), storage->depth.resource.Get(),
                storage->motion.resource.Get(), storage};

@@ -18,8 +18,7 @@ Result InvalidRequest(const char *message)
 bool IsExternalProvider(std::string_view provider)
 {
     return provider == "dlss" || provider == "dlss_sr" ||
-           provider == "fsr" || provider == "fsr_sr" ||
-           provider == "directsr";
+           provider == "fsr" || provider == "fsr_sr";
 }
 
 bool InternalQualityScale(std::string_view quality, double &scale)
