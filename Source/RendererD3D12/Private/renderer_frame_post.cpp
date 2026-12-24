@@ -1,6 +1,5 @@
 #include "renderer_frame_post.hpp"
 
-#include "vfx_ribbon_gpu.hpp"
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 #include <imgui.h>
@@ -74,7 +73,6 @@ DevToolsDebugCommand DrawDevToolsPanel(const DevToolsPanelInputs &inputs, Previe
     ImGui::Text("Checksum: %llu", static_cast<unsigned long long>(inputs.checksum));
     ImGui::Text("Instances: %zu", inputs.instance_count);
     ImGui::Text("UI models: %zu", inputs.ui_model_count);
-    ImGui::Text("GPU particles: %u / %u", inputs.particle_count, inputs.particle_capacity);
     D3D12MA::Budget local_budget{};
     inputs.allocator.GetBudget(&local_budget, nullptr);
     ImGui::Text("Video memory: %.1f / %.1f MiB",
@@ -259,20 +257,6 @@ TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInput
     coverage.has_water = water_candidate_count != 0 && (!water_all_outside || inputs.keep_outside_contributors);
     coverage.has_slime = slime_candidate_count != 0 && (!slime_all_outside || inputs.keep_outside_contributors);
     return coverage;
-}
-
-void DrawRibbons(ID3D12GraphicsCommandList *list, const RibbonDrawPass &pass, bool oit)
-{
-    list->SetPipelineState(oit ? pass.oit_pipeline : pass.additive_pipeline);
-    list->SetGraphicsRootShaderResourceView(18, pass.outputs);
-    list->SetGraphicsRootDescriptorTable(19, pass.skin_table);
-    list->SetGraphicsRootShaderResourceView(20, pass.previous);
-    const auto first = oit ? pass.additive_count : 0u;
-    const auto count = oit ? pass.total_count - first : pass.additive_count;
-    if (count != 0)
-        list->ExecuteIndirect(pass.signature, count, pass.arguments,
-            static_cast<UINT64>(first) * kRibbonArgumentStride, nullptr, 0);
-    list->SetGraphicsRoot32BitConstant(6, 0, 0);
 }
 
 void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindings,

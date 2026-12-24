@@ -3,7 +3,6 @@
 #include <hs/core/result.hpp>
 #include <hs/render_data/character_descriptor.hpp>
 #include <hs/render_data/render_revision.hpp>
-#include <hs/render_data/vfx_mesh_descriptor.hpp>
 #include <deque>
 #include <cstdint>
 #include <memory>
@@ -12,7 +11,7 @@
 
 namespace hs::render_data
 {
-inline constexpr std::uint32_t kRendererCatalogVersion = 5;
+inline constexpr std::uint32_t kRendererCatalogVersion = 6;
 
 struct RendererCatalogView
 {
@@ -22,7 +21,6 @@ struct RendererCatalogView
     std::span<const MaterialDescriptor> materials;
     std::span<const CharacterDescriptor> characters;
     std::span<const AnimationDescriptor> animations;
-    const VfxMeshAtlasDescriptor *atlas{};
     std::span<const RendererSourceRevision> source_revisions;
     std::span<const RendererRevisionBulk> revision_bulks;
 };
@@ -35,7 +33,7 @@ public:
     RendererCatalogData &operator=(const RendererCatalogData &) = delete;
     [[nodiscard]] RendererCatalogView View() const noexcept
     { return {bulks, textures, geometry, materials, characters, animations,
-              has_atlas ? &atlas : nullptr, source_revisions, revision_bulks}; }
+              source_revisions, revision_bulks}; }
     [[nodiscard]] std::uint64_t PackSize() const noexcept { return pack_size_; }
 private:
     RendererCatalogData() = default;
@@ -53,8 +51,6 @@ private:
     std::vector<MaterialDescriptor> materials;
     std::vector<CharacterDescriptor> characters;
     std::vector<AnimationDescriptor> animations;
-    VfxMeshAtlasDescriptor atlas{};
-    bool has_atlas{};
     std::deque<std::string> revision_strings;
     std::vector<RendererSourceRevision> source_revisions;
     std::vector<RendererRevisionBulk> revision_bulks;

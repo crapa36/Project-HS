@@ -69,28 +69,19 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         kCharacterDescriptorCount + kMonsterPbrDescriptorCount;
     D3D12_DESCRIPTOR_RANGE1 gradient_range{};
     gradient_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    gradient_range.NumDescriptors = kVfxGradientDescriptorCount;
+    gradient_range.NumDescriptors = 1;
     gradient_range.BaseShaderRegister = 1;
     gradient_range.RegisterSpace = 3;
     gradient_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
     gradient_range.OffsetInDescriptorsFromTableStart =
         kCharacterDescriptorCount + kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount;
-    D3D12_DESCRIPTOR_RANGE1 ribbon_detail_range{};
-    ribbon_detail_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ribbon_detail_range.NumDescriptors = 1;
-    ribbon_detail_range.BaseShaderRegister = 6;
-    ribbon_detail_range.RegisterSpace = 3;
-    ribbon_detail_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC;
-    ribbon_detail_range.OffsetInDescriptorsFromTableStart =
-        gradient_range.OffsetInDescriptorsFromTableStart + kVfxGradientDescriptorCount;
-    D3D12_DESCRIPTOR_RANGE1 impact_range = ribbon_detail_range;
-    impact_range.NumDescriptors = 2;
-    impact_range.BaseShaderRegister = 7;
-    impact_range.OffsetInDescriptorsFromTableStart = ribbon_detail_range.OffsetInDescriptorsFromTableStart + 1;
-    D3D12_DESCRIPTOR_RANGE1 smoke_range = impact_range;
-    smoke_range.NumDescriptors = 3;
-    smoke_range.BaseShaderRegister = 12;
-    smoke_range.OffsetInDescriptorsFromTableStart = impact_range.OffsetInDescriptorsFromTableStart + 3;
+    D3D12_DESCRIPTOR_RANGE1 noise_basis_range = gradient_range;
+    noise_basis_range.BaseShaderRegister = 8;
+    noise_basis_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC;
+    noise_basis_range.OffsetInDescriptorsFromTableStart = gradient_range.OffsetInDescriptorsFromTableStart + 1;
+    D3D12_DESCRIPTOR_RANGE1 stbn_range = noise_basis_range;
+    stbn_range.BaseShaderRegister = 17;
+    stbn_range.OffsetInDescriptorsFromTableStart = noise_basis_range.OffsetInDescriptorsFromTableStart + 1;
     D3D12_DESCRIPTOR_RANGE1 material_texture_range = environment_range;
     material_texture_range.NumDescriptors = kMaterialTextureDescriptorCount;
     material_texture_range.RegisterSpace = 4;
@@ -118,32 +109,20 @@ Result D3D12Renderer::Impl::CreateRootSignature()
                                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
     terrain_request_range.OffsetInDescriptorsFromTableStart = terrain_page_range.OffsetInDescriptorsFromTableStart + HS_TERRAIN_REQUEST_DESCRIPTOR;
     const std::array ranges{character_range, monster_pbr_range, environment_range,
-                            gradient_range, ribbon_detail_range, impact_range, smoke_range,
+                            gradient_range, noise_basis_range, stbn_range,
                             material_texture_range, terrain_page_range, terrain_request_range};
 
-    D3D12_DESCRIPTOR_RANGE1 curve_range = impact_range;
-    curve_range.NumDescriptors = 1;
-    curve_range.BaseShaderRegister = 9;
-    curve_range.OffsetInDescriptorsFromTableStart = 0;
-    D3D12_DESCRIPTOR_RANGE1 distortion_range = curve_range;
-    distortion_range.BaseShaderRegister = 15;
-    distortion_range.NumDescriptors = 3;
-    distortion_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-    D3D12_DESCRIPTOR_RANGE1 decal_range = distortion_range;
-    decal_range.NumDescriptors = 2;
-    decal_range.BaseShaderRegister = 20;
-    decal_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
-    D3D12_DESCRIPTOR_RANGE1 bloom_range = distortion_range;
-    bloom_range.BaseShaderRegister = 22;
+    D3D12_DESCRIPTOR_RANGE1 bloom_range{};
+    bloom_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     bloom_range.NumDescriptors = 3;
+    bloom_range.BaseShaderRegister = 22;
+    bloom_range.RegisterSpace = 3;
+    bloom_range.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
     D3D12_DESCRIPTOR_RANGE1 temporal_input_range = bloom_range;
     temporal_input_range.BaseShaderRegister = 26;
     temporal_input_range.NumDescriptors = 1;
     D3D12_DESCRIPTOR_RANGE1 temporal_output_range = temporal_input_range;
     temporal_output_range.BaseShaderRegister = 27;
-    // Reuse the fixed frame-relative history table for geometry without adding
-    // a 65th root DWORD. Mutable records and pass-transitioned page data use
-    // volatile declarations.
     D3D12_DESCRIPTOR_RANGE1 surface_range = geometry_range;
     surface_range.NumDescriptors = kSurfaceDescriptorCount;
     surface_range.BaseShaderRegister = 0;
@@ -207,15 +186,12 @@ Result D3D12Renderer::Impl::CreateRootSignature()
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_CBV, 1, HS_VM_CONSTANT_REGISTER, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
             kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvHeroes - VmSrvDepth, VmSrvDepth, HS_VM_SPACE,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvCount, VmSrvDepth, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmSrvDescriptorDepth},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, VmUavCount, VmUavMedium, HS_VM_SPACE,
+        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, VmUavCount, VmUavRaw, HS_VM_SPACE,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmUavDescriptorMedium},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, VmSrvCount - VmSrvHeroes, VmSrvHeroes, HS_VM_SPACE,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmSrvDescriptorHeroes},
+            kVolumetricDescriptorOffset - kTemporalTextureDescriptorOffset + VmUavDescriptorRaw},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kHlodExportDescriptorCount, 0, kHlodRegisterSpace,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
             kHlodDescriptorOffset - kTemporalTextureDescriptorOffset},
@@ -233,16 +209,7 @@ Result D3D12Renderer::Impl::CreateRootSignature()
             kVfxScreenReadDescriptorOffset - kTemporalTextureDescriptorOffset},
         D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 35,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kEntitySurfaceNoiseDescriptorOffset - kTemporalTextureDescriptorOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kDecalSurfaceSrvCount, DecalSurfaceSrvDepth, HS_DECAL_SPACE,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kDecalSurfaceDescriptorOffset - kTemporalTextureDescriptorOffset + kDecalSurfaceSrvOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kDecalSurfaceUavCount, DecalSurfaceUavBase, HS_DECAL_SPACE,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kDecalSurfaceDescriptorOffset - kTemporalTextureDescriptorOffset + kDecalSurfaceUavOffset},
-        D3D12_DESCRIPTOR_RANGE1{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kDecalSurfaceExportCount, HS_DECAL_EXPORT_REGISTER_BASE, HS_DECAL_SPACE,
-            D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
-            kDecalSurfaceDescriptorOffset - kTemporalTextureDescriptorOffset + kDecalSurfaceExportOffset}};
+            kEntitySurfaceNoiseDescriptorOffset - kTemporalTextureDescriptorOffset}};
     D3D12_DESCRIPTOR_RANGE1 sampler_range{};
     sampler_range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
     sampler_range.NumDescriptors = 2;
@@ -263,17 +230,16 @@ Result D3D12Renderer::Impl::CreateRootSignature()
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 1},
         {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 31, 3,
             D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE, 2}};
-    // Table 19 shares the previous-scene, view-skin and contact-map bindings within the 64-DWORD limit.
-    std::array<D3D12_ROOT_PARAMETER1, 37> parameters{};
+    std::array<D3D12_ROOT_PARAMETER1, 24> parameters{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[0].DescriptorTable = {1, &sampler_range};
     parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[1].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[1].DescriptorTable = {3, hero_transparency_ranges};
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[2].Descriptor = {1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[2].DescriptorTable = {1, &bloom_range};
+    parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     parameters[3].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     parameters[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -286,27 +252,32 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     parameters[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[6].Constants = {1, 0, 3};
     parameters[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    for (std::uint32_t index = 0; index < 4; ++index)
+    for (std::uint32_t index = 0; index < 2; ++index)
     {
         auto &parameter = parameters[7 + index];
         parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
         parameter.Descriptor = {2 + index, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
         parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     }
+    parameters[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[9].DescriptorTable = {static_cast<UINT>(history_geometry_ranges.size()),
+                                     history_geometry_ranges.data()};
+    parameters[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    parameters[10].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[10].DescriptorTable = {1, &temporal_output_range};
+    parameters[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[11].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[11].Descriptor = {12, 0,
                                  D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
     parameters[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[12].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[12].Descriptor = {13, 0,
-                                 D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
+    parameters[12].Descriptor = {28, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     parameters[12].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[13].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[13].DescriptorTable = {static_cast<UINT>(ranges.size()), ranges.data()};
     parameters[13].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[14].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[14].Descriptor = {17, 0,
-                                 D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
+    parameters[14].Descriptor = {29, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     parameters[14].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[15].Descriptor = {0, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
@@ -335,49 +306,6 @@ Result D3D12Renderer::Impl::CreateRootSignature()
     parameters[23].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     parameters[23].Descriptor = {3, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
     parameters[23].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[24].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[24].DescriptorTable = {1, &curve_range};
-    parameters[24].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-    parameters[25].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[25].Descriptor = {11, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    parameters[25].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    parameters[26].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[26].DescriptorTable = {1, &distortion_range};
-    parameters[26].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[27].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[27].Descriptor = {18, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    parameters[27].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-
-    parameters[28].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[28].Descriptor = {19, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    parameters[28].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    parameters[29].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[29].DescriptorTable = {1, &decal_range};
-    parameters[29].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    parameters[30].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[30].DescriptorTable = {1, &bloom_range};
-    parameters[30].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    parameters[31].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[31].Descriptor = {25, 3,
-        D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE};
-    parameters[31].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[32].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[32].DescriptorTable = {static_cast<UINT>(history_geometry_ranges.size()),
-                                     history_geometry_ranges.data()};
-    parameters[32].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[33].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[33].DescriptorTable = {1, &temporal_output_range};
-    parameters[33].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    parameters[34].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[34].Descriptor = {28, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-    parameters[34].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[35].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    parameters[35].Descriptor = {29, 3, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE};
-    parameters[35].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    parameters[36].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    parameters[36].DescriptorTable = {3, hero_transparency_ranges};
-    parameters[36].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     std::array<D3D12_STATIC_SAMPLER_DESC, 3> samplers{};
     samplers[0].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -519,20 +447,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     std::vector<std::byte> shadow_vertex;
     std::vector<std::byte> shadow_pixel;
     std::vector<std::byte> environment_opaque_shadow_pixel;
-    std::vector<std::byte> particle_vertex;
-    std::vector<std::byte> ground_ring_vertex;
-    std::vector<std::byte> ground_add_pixel;
-    std::vector<std::byte> owner_mesh_vertex;
-    std::vector<std::byte> owner_mesh_pixel;
-    std::vector<std::byte> vfx_distortion_vertex, vfx_distortion_pixel;
-    std::vector<std::byte> vfx_flash_vertex;
-    std::vector<std::byte> vfx_flash_pixel;
-    std::vector<std::byte> vfx_sprite_oit_pixel;
-    std::vector<std::byte> particle_pixel, particle_mesh_pixel, particle_ground_pixel;
+    std::vector<std::byte> vfx_emitter_vertex, vfx_emitter_pixel;
     std::vector<std::byte> slime_pixel;
-    std::vector<std::byte> fresnel_shell_vertex;
-    std::vector<std::byte> fresnel_shell_pixel;
-    std::vector<std::byte> particle_compute;
     std::vector<std::byte> static_visibility_compute;
     std::vector<std::byte> static_visibility_write_compute;
     std::vector<std::byte> visibility_retest_compute;
@@ -556,11 +472,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     std::vector<std::byte> tone_map_pixel;
     std::vector<std::byte> fxaa_pixel;
     std::vector<std::byte> ui_pixel, ui_draw_vs, ui_draw_ps;
-    std::vector<std::byte> ribbon_update;
-    std::vector<std::byte> ribbon_args;
-    std::vector<std::byte> ribbon_vs;
-    std::vector<std::byte> ribbon_add_ps;
-    std::vector<std::byte> ribbon_oit_ps;
     for (auto [name, bytes] : {
              std::pair{"scene_vs.dxil", &scene_vertex},
              std::pair{config.surface_frontend == SurfaceFrontend::VisibilityBuffer
@@ -569,23 +480,9 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
              std::pair{"shadow_vs.dxil", &shadow_vertex},
              std::pair{"shadow_ps.dxil", &shadow_pixel},
              std::pair{"environment_opaque_shadow_ps.dxil", &environment_opaque_shadow_pixel},
-             std::pair{"particle_vs.dxil", &particle_vertex},
-              std::pair{"ground_ring_vs.dxil", &ground_ring_vertex},
-              std::pair{"ground_add_ps.dxil", &ground_add_pixel},
-              std::pair{"owner_mesh_vs.dxil", &owner_mesh_vertex},
-              std::pair{"owner_mesh_ps.dxil", &owner_mesh_pixel},
-             std::pair{"vfx_distortion_vs.dxil", &vfx_distortion_vertex},
-             std::pair{"vfx_distortion_ps.dxil", &vfx_distortion_pixel},
-             std::pair{"vfx_flash_vs.dxil", &vfx_flash_vertex},
-             std::pair{"vfx_flash_ps.dxil", &vfx_flash_pixel},
-             std::pair{"vfx_sprite_oit_ps.dxil", &vfx_sprite_oit_pixel},
-             std::pair{"particle_billboard_ps.dxil", &particle_pixel},
-             std::pair{"particle_mesh_ps.dxil", &particle_mesh_pixel},
-             std::pair{"particle_ground_ps.dxil", &particle_ground_pixel},
+             std::pair{"vfx_emitter_vs.dxil", &vfx_emitter_vertex},
+             std::pair{"vfx_emitter_ps.dxil", &vfx_emitter_pixel},
              std::pair{"slime_ps.dxil", &slime_pixel},
-             std::pair{"fresnel_shell_vs.dxil", &fresnel_shell_vertex},
-             std::pair{"fresnel_shell_ps.dxil", &fresnel_shell_pixel},
-             std::pair{"particle_cs.dxil", &particle_compute},
              std::pair{"static_visibility_count_cs.dxil", &static_visibility_compute},
              std::pair{"static_visibility_write_cs.dxil", &static_visibility_write_compute},
              std::pair{"visibility_retest_sparse_v2_cs.dxil", &visibility_retest_compute},
@@ -608,11 +505,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
              std::pair{"ui_ps.dxil", &ui_pixel},
              std::pair{"ui_draw_vs.dxil", &ui_draw_vs},
              std::pair{"ui_draw_ps.dxil", &ui_draw_ps},
-             std::pair{"ribbon_update_cs.dxil", &ribbon_update},
-             std::pair{"ribbon_args_cs.dxil", &ribbon_args},
-             std::pair{"ribbon_vs.dxil", &ribbon_vs},
-             std::pair{"ribbon_add_ps.dxil", &ribbon_add_ps},
-             std::pair{"ribbon_oit_ps.dxil", &ribbon_oit_ps},
          })
     {
         if (auto read = read_shader(name, *bytes); !read)
@@ -1066,94 +958,55 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
         }
     }
 
-    auto particle = scene;
-    particle.VS = {particle_vertex.data(), particle_vertex.size()};
-    particle.PS = {particle_pixel.data(), particle_pixel.size()};
-    particle.InputLayout = {};
-    particle.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    particle.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    particle.BlendState.RenderTarget[0].BlendEnable = TRUE;
-    particle.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    particle.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    particle.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
-    particle.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-    particle.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-    particle.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    particle.BlendState.IndependentBlendEnable = TRUE;
-    particle.BlendState.RenderTarget[1].BlendEnable = TRUE;
-    particle.BlendState.RenderTarget[1].SrcBlend = D3D12_BLEND_ZERO;
-    particle.BlendState.RenderTarget[1].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
-    particle.BlendState.RenderTarget[1].BlendOp = D3D12_BLEND_OP_ADD;
-    particle.BlendState.RenderTarget[1].SrcBlendAlpha = D3D12_BLEND_ZERO;
-    particle.BlendState.RenderTarget[1].DestBlendAlpha = D3D12_BLEND_ONE;
-    particle.BlendState.RenderTarget[1].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    particle.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
-    particle.NumRenderTargets = 2;
-    particle.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    particle.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
-    std::fill(std::begin(particle.RTVFormats) + 2, std::end(particle.RTVFormats),
-              DXGI_FORMAT_UNKNOWN);
-    enqueue_graphics(pso_jobs, particle, particle_pipeline, "Create particle PSO");
+    auto vfx_emitter = scene;
+    vfx_emitter.VS = {vfx_emitter_vertex.data(), vfx_emitter_vertex.size()};
+    vfx_emitter.PS = {vfx_emitter_pixel.data(), vfx_emitter_pixel.size()};
+    vfx_emitter.InputLayout = {};
+    vfx_emitter.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    vfx_emitter.DepthStencilState.DepthEnable = FALSE;
+    vfx_emitter.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    vfx_emitter.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    auto &emitter_blend = vfx_emitter.BlendState.RenderTarget[0];
+    emitter_blend.BlendEnable = TRUE;
+    emitter_blend.SrcBlend = D3D12_BLEND_ONE;
+    emitter_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    emitter_blend.BlendOp = D3D12_BLEND_OP_ADD;
+    emitter_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    emitter_blend.DestBlendAlpha = D3D12_BLEND_ONE;
+    emitter_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    emitter_blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED |
+        D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    vfx_emitter.NumRenderTargets = 1;
+    std::fill(std::begin(vfx_emitter.RTVFormats), std::end(vfx_emitter.RTVFormats), DXGI_FORMAT_UNKNOWN);
+    vfx_emitter.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    enqueue_graphics(pso_jobs, vfx_emitter, vfx_emitter_pipeline, "Create VFX emitter PSO");
 
-    auto particle_mesh = particle;
-    particle_mesh.PS = {particle_mesh_pixel.data(), particle_mesh_pixel.size()};
-    enqueue_graphics(pso_jobs, particle_mesh, particle_mesh_pipeline, "Create particle mesh PSO");
-
-    auto ground_ring = particle;
-    ground_ring.VS = {ground_ring_vertex.data(), ground_ring_vertex.size()};
-    ground_ring.PS = {particle_ground_pixel.data(), particle_ground_pixel.size()};
-    enqueue_graphics(pso_jobs, ground_ring, ground_ring_pipeline, "Create ground ring PSO");
-
-    auto owner_mesh = particle;
-    owner_mesh.VS = {owner_mesh_vertex.data(), owner_mesh_vertex.size()};
-    owner_mesh.PS = {owner_mesh_pixel.data(), owner_mesh_pixel.size()};
-    enqueue_graphics(pso_jobs, owner_mesh, owner_mesh_pipeline, "Create owner mesh PSO");
-
-    auto vfx_sprite_oit = particle;
-    vfx_sprite_oit.VS = {vfx_flash_vertex.data(), vfx_flash_vertex.size()};
-    vfx_sprite_oit.PS = {vfx_sprite_oit_pixel.data(), vfx_sprite_oit_pixel.size()};
-    vfx_sprite_oit.DepthStencilState.DepthEnable = FALSE;
-    vfx_sprite_oit.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    enqueue_graphics(pso_jobs, vfx_sprite_oit, vfx_sprite_oit_pipeline, "Create VFX sprite OIT PSO");
-
-    auto vfx_flash = scene;
-    vfx_flash.VS = {vfx_flash_vertex.data(), vfx_flash_vertex.size()};
-    vfx_flash.PS = {vfx_flash_pixel.data(), vfx_flash_pixel.size()};
-    vfx_flash.InputLayout = {};
-    vfx_flash.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    vfx_flash.DepthStencilState.DepthEnable = FALSE;
-    vfx_flash.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    vfx_flash.DSVFormat = DXGI_FORMAT_UNKNOWN;
-    vfx_flash.BlendState.RenderTarget[0].BlendEnable = TRUE;
-    vfx_flash.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    vfx_flash.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    vfx_flash.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
-    vfx_flash.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-    vfx_flash.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-    vfx_flash.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    vfx_flash.NumRenderTargets = 1;
-    std::fill(std::begin(vfx_flash.RTVFormats), std::end(vfx_flash.RTVFormats),
-              DXGI_FORMAT_UNKNOWN);
-    vfx_flash.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    enqueue_graphics(pso_jobs, vfx_flash, vfx_flash_pipeline, "Create VFX flash PSO");
-
-    auto ground_add = vfx_flash;
-    ground_add.VS = {ground_ring_vertex.data(), ground_ring_vertex.size()};
-    ground_add.PS = {ground_add_pixel.data(), ground_add_pixel.size()};
-    ground_add.DepthStencilState.DepthEnable = TRUE;
-    ground_add.DSVFormat = kDepthFormat;
-    enqueue_graphics(pso_jobs, ground_add, ground_add_pipeline, "Create additive ground PSO");
-
-    auto distortion = vfx_flash;
-    distortion.VS = {vfx_distortion_vertex.data(), vfx_distortion_vertex.size()};
-    distortion.PS = {vfx_distortion_pixel.data(), vfx_distortion_pixel.size()};
-    enqueue_graphics(pso_jobs, distortion, vfx_distortion_pipeline, "Create VFX distortion PSO");
-
-    auto slime = particle;
-    slime.VS = scene.VS;
+    auto slime = scene;
     slime.PS = {slime_pixel.data(), slime_pixel.size()};
-    slime.InputLayout = scene.InputLayout;
     slime.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    slime.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    slime.BlendState.IndependentBlendEnable = TRUE;
+    auto &accumulation_blend = slime.BlendState.RenderTarget[0];
+    accumulation_blend.BlendEnable = TRUE;
+    accumulation_blend.SrcBlend = D3D12_BLEND_ONE;
+    accumulation_blend.DestBlend = D3D12_BLEND_ONE;
+    accumulation_blend.BlendOp = D3D12_BLEND_OP_ADD;
+    accumulation_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    accumulation_blend.DestBlendAlpha = D3D12_BLEND_ONE;
+    accumulation_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    auto &revealage_blend = slime.BlendState.RenderTarget[1];
+    revealage_blend.BlendEnable = TRUE;
+    revealage_blend.SrcBlend = D3D12_BLEND_ZERO;
+    revealage_blend.DestBlend = D3D12_BLEND_INV_SRC_COLOR;
+    revealage_blend.BlendOp = D3D12_BLEND_OP_ADD;
+    revealage_blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+    revealage_blend.DestBlendAlpha = D3D12_BLEND_ONE;
+    revealage_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    revealage_blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
+    slime.NumRenderTargets = 2;
+    std::fill(std::begin(slime.RTVFormats), std::end(slime.RTVFormats), DXGI_FORMAT_UNKNOWN);
+    slime.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    slime.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
     enqueue_graphics(pso_jobs, slime, slime_pipeline, "Create slime PSO");
     enqueue_mesh_pair(slime, slime_pipeline, scene_mesh);
     slime.PS = {hero_translucent_pixel.data(), hero_translucent_pixel.size()};
@@ -1161,15 +1014,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     enqueue_graphics(pso_jobs, slime, hero_translucent_pipeline, "Create hero OIT PSO");
     enqueue_mesh_pair(slime, hero_translucent_pipeline, scene_mesh);
 
-    auto fresnel_shell = slime;
-    fresnel_shell.VS = {fresnel_shell_vertex.data(), fresnel_shell_vertex.size()};
-    fresnel_shell.PS = {fresnel_shell_pixel.data(), fresnel_shell_pixel.size()};
-    enqueue_graphics(pso_jobs, fresnel_shell, fresnel_shell_pipeline, "Create Fresnel shell PSO");
-
     D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
     compute.pRootSignature = root_signature.Get();
-    compute.CS = {particle_compute.data(), particle_compute.size()};
-    enqueue_compute(pso_jobs, compute, particle_compute_pipeline, "Create particle compute PSO");
     compute.CS = {static_visibility_compute.data(), static_visibility_compute.size()};
     enqueue_compute(pso_jobs, compute, static_visibility_pipeline, "Create static visibility PSO");
     compute.CS = {static_visibility_write_compute.data(), static_visibility_write_compute.size()};
@@ -1252,37 +1098,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
         enqueue_visibility_compute(pso_jobs, visibility_scatter_compute,
             visibility_scatter_pipeline, "visibility scatter");
     }
-    compute.CS = {ribbon_update.data(), ribbon_update.size()};
-    enqueue_compute(pso_jobs, compute, ribbon_update_pipeline, "Create ribbon update PSO");
-    compute.CS = {ribbon_args.data(), ribbon_args.size()};
-    enqueue_compute(pso_jobs, compute, ribbon_args_pipeline, "Create ribbon args PSO");
-
-    auto ribbon_add = particle;
-    ribbon_add.VS = {ribbon_vs.data(), ribbon_vs.size()};
-    ribbon_add.PS = {ribbon_add_ps.data(), ribbon_add_ps.size()};
-    ribbon_add.InputLayout = {};
-    ribbon_add.BlendState.IndependentBlendEnable = FALSE;
-    ribbon_add.NumRenderTargets = 1;
-    ribbon_add.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    std::fill(std::begin(ribbon_add.RTVFormats) + 1, std::end(ribbon_add.RTVFormats),
-              DXGI_FORMAT_UNKNOWN);
-    ribbon_add.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-    ribbon_add.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-    enqueue_graphics(pso_jobs, ribbon_add, ribbon_add_pipeline, "Create ribbon add PSO");
-    auto ribbon_oit = ribbon_add;
-    ribbon_oit.PS = {ribbon_oit_ps.data(), ribbon_oit_ps.size()};
-    ribbon_oit.BlendState.IndependentBlendEnable = TRUE;
-    ribbon_oit.NumRenderTargets = 2;
-    ribbon_oit.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
-    ribbon_oit.RTVFormats[1] = DXGI_FORMAT_R16G16_FLOAT;
-    ribbon_oit.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED;
-    ribbon_oit.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-    ribbon_oit.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_ONE;
-    ribbon_oit.BlendState.RenderTarget[1].SrcBlend = D3D12_BLEND_ZERO;
-    ribbon_oit.BlendState.RenderTarget[1].DestBlend = D3D12_BLEND_INV_SRC_COLOR;
-    enqueue_graphics(pso_jobs, ribbon_oit, ribbon_oit_pipeline, "Create ribbon OIT PSO");
 
     for (const UINT mask : {0u, 1u, 2u, 3u})
     {
@@ -1492,17 +1307,6 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
             &dispatch_signature_description, nullptr, IID_PPV_ARGS(&dispatch_signature));
         if (FAILED(result)) return HResultFailure("Create visibility dispatch signature", result);
     }
-    std::array<D3D12_INDIRECT_ARGUMENT_DESC, 2> ribbon_arguments{};
-    ribbon_arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    ribbon_arguments[0].Constant.RootParameterIndex = 6;
-    ribbon_arguments[0].Constant.DestOffsetIn32BitValues = 0;
-    ribbon_arguments[0].Constant.Num32BitValuesToSet = 1;
-    ribbon_arguments[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
-    signature.ByteStride = kRibbonArgumentStride;
-    signature.NumArgumentDescs = static_cast<UINT>(ribbon_arguments.size());
-    signature.pArgumentDescs = ribbon_arguments.data();
-    result = device->CreateCommandSignature(&signature, root_signature.Get(), IID_PPV_ARGS(&ribbon_draw_signature));
-    if (FAILED(result)) return HResultFailure("CreateCommandSignature", result);
     return CreateClusterPipelines(pipeline_config);
 }
 

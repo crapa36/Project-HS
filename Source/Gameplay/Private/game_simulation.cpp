@@ -646,7 +646,7 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
             const auto &p = w.actors.pickups[row]; if (p.dead) return false;
             v = {p.id, p.kind, p.position, false, p.spawned_tick, p.visual_motion_started,
                 p.visual_motion_updated == w.tick && p.visual_motion_started != 0,
-                p.visual_motion_initial_distance}; return true;
+                p.visual_motion_initial_distance, p.position}; return true;
         });
     TickRows<BossActionView> boss_actions(this, combat_state.boss_actions.size(), combat_state.boss_actions.size(),
         [](const void *owner, std::size_t row, BossActionView &v) {

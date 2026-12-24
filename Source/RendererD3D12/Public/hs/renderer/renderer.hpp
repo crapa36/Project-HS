@@ -6,12 +6,6 @@
 #include <hs/renderer/capture_request.hpp>
 #include <hs/renderer/translucency_diagnostics.hpp>
 #include <hs/render_data/vfx_light_input.hpp>
-#include <hs/render_data/vfx_distortion_input.hpp>
-#include <hs/render_data/vfx_decal_input.hpp>
-#include <hs/render_data/vfx_owned_mesh.hpp>
-#include <hs/render_data/vfx_fresnel_input.hpp>
-#include <hs/render_data/vfx_ribbon_input.hpp>
-#include <hs/render_data/vfx_spawn_command.hpp>
 
 #include <hs/core/graphics_settings.hpp>
 #include <hs/core/result.hpp>
@@ -24,9 +18,7 @@
 #include <hs/render_data/material_descriptor.hpp>
 #include <hs/render_data/character_descriptor.hpp>
 #include <hs/render_data/render_revision.hpp>
-#include <hs/render_data/vfx_mesh_descriptor.hpp>
 #include <hs/render_data/vfx_frame_input.hpp>
-#include <hs/render_data/vfx_volume_input.hpp>
 #include <hs/render_data/vfx_screen_input.hpp>
 #include <hs/render_data/vfx_entity_surface_input.hpp>
 
@@ -136,6 +128,11 @@ struct RendererLocalShadowStatus
     std::uint32_t requested_lights{}, selected_lights{}, unsupported_lights{}, budget_lights{}, overflow_lights{};
     std::uint64_t allocated_bytes{};
     std::string reason;
+};
+struct RendererBowPose
+{
+    Float3 grip{};
+    Float3 direction{0, 0, 1};
 };
 struct RendererCharacterAnimationClip
 {
@@ -292,9 +289,6 @@ struct RendererConfig
     float dynamic_min_percent{50.0f};
     float dynamic_max_percent{100.0f};
     std::uint32_t shadow_resolution{1024};
-    std::uint32_t particle_percentage{100};
-    std::uint32_t ribbon_history_points{65536};
-    float distortion_coverage{1.0f}; // Projected screen-area budget, 0..1; medium uses half.
     float screen_overlay_intensity{1.0f};
     std::uint32_t vfx_light_count{8}; // Runtime budget, 0..32; medium uses half and low uses none.
     VfxQuality vfx_quality{VfxQuality::High};
@@ -334,15 +328,6 @@ struct RendererConfig
     // Optional canonical startup request. When present, Initialize projects
     // this full snapshot before native device and pipeline preparation.
     std::optional<GraphicsSettings> requested_graphics;
-    // Immutable catalog backing outlives the renderer and its joined callbacks.
-    PreparedVfxMeshRecipeView vfx_mesh_recipes;
-    PreparedVfxFresnelRecipeView vfx_fresnel_recipes;
-    ParticleSpriteBinding bleed_status_sprite{};
-    ParticleSpriteBinding burn_status_sprite{};
-    ParticleSpriteBinding slow_status_sprite{};
-    ParticleSpriteBinding mark_status_sprite{};
-    ParticleSpriteBinding trap_sprite{};
-    ParticleSpriteBinding fire_area_sprite{};
     BarrierMode barrier_mode{BarrierMode::Automatic};
     GeometryFrontend geometry_frontend{GeometryFrontend::Automatic};
     SurfaceFrontend surface_frontend{SurfaceFrontend::VisibilityBuffer};
@@ -363,7 +348,6 @@ struct RendererConfig
     std::span<const render_data::MaterialDescriptor> packed_materials;
     std::span<const render_data::CharacterDescriptor> packed_characters;
     std::span<const render_data::AnimationDescriptor> packed_animations;
-    const render_data::VfxMeshAtlasDescriptor *packed_vfx_mesh_atlas{};
     std::span<const render_data::RendererSourceRevision> packed_source_revisions;
     std::span<const render_data::RendererRevisionBulk> packed_revision_bulks;
     // The task system must outlive the renderer; null records synchronously.
@@ -424,16 +408,11 @@ struct RendererCpuTimings
     std::uint64_t graph_resource_scene_hlod_us{};
     std::uint64_t graph_resource_layout_remainder_us{};
     // Capture-only nested wall intervals; do not add to the outer stage totals.
-    // The first three belong to scene_prepare_us; the rest to prepare_render_data_us.
-    std::uint64_t retained_vfx_us{}, ribbon_prepare_us{}, particle_spawn_prepare_us{};
-    std::uint64_t typed_vfx_upload_prepare_us{}, particle_upload_prepare_us{}, local_vfx_prepare_us{};
+    // The first belongs to scene_prepare_us; the rest to prepare_render_data_us.
+    std::uint64_t retained_vfx_us{}, local_vfx_prepare_us{};
     std::uint64_t palette_prepare_us{}, skin_prepare_us{}, scene_reconcile_us{}, scene_gpu_prepare_us{};
     std::uint64_t scene_skin_prepare_us{}, scene_shadow_prepare_us{}, scene_cluster_prepare_us{};
     std::uint64_t scene_geometry_demand_us{}, scene_texture_prepare_us{}, scene_upload_plan_us{};
-    // Capture-only ribbon children; thread CPU is kernel+user, not scheduler-ready time.
-    std::uint64_t ribbon_state_us{}, ribbon_wait_us{}, ribbon_allocation_us{};
-    std::uint64_t ribbon_replacement_count{}, ribbon_allocation_bytes{}, ribbon_prepare_thread_cpu_us{};
-    bool ribbon_prepare_thread_cpu_valid{};
 };
 
 struct RendererFrameResult
@@ -447,11 +426,6 @@ struct RendererFrameResult
     std::uint32_t debug_secondary{};
     FrameIdentity identity;
     RenderViewInput rendered_view;
-    // World mutation accepted by GPU queues, including a later Present failure.
-    bool vfx_world_step_submitted{};
-    Tick vfx_world_tick{};
-    std::uint64_t vfx_world_session_id{};
-    std::uint64_t vfx_world_batch_sequence{};
     // Main Present accepted this UI packet; this is not a display scanout timestamp.
     std::uint64_t presented_ui_packet_generation{};
     // At least one view accepted its graph/service submissions, even if Present failed.
@@ -461,16 +435,6 @@ struct RendererFrameResult
 
 struct RendererFrameCapture
 {
-    std::uint32_t typed_vfx_ground_count{};
-    std::uint32_t typed_vfx_flash_count{};
-    std::uint32_t typed_vfx_mesh_count{};
-    std::uint32_t typed_vfx_fresnel_count{};
-    std::uint32_t typed_vfx_ribbon_count{};
-    std::uint32_t typed_vfx_ribbon_dropped{};
-    std::uint32_t typed_vfx_light_count{};
-    std::uint32_t typed_vfx_distortion_count{};
-    std::uint32_t typed_vfx_decal_count{};
-    std::uint32_t typed_vfx_volume_count{};
     RendererCpuTimings cpu_timings;
     RendererStreamlinePresentCount streamline_present;
 };
@@ -638,8 +602,6 @@ class D3D12Renderer
     [[nodiscard]] bool UsesEnhancedBarriers() const noexcept;
     [[nodiscard]] std::uint64_t ValidationErrorCount() const noexcept;
     [[nodiscard]] RendererValidationStatus ValidationStatus() const noexcept;
-    [[nodiscard]] std::uint32_t LastParticleCount() const noexcept;
-    [[nodiscard]] float DecorativeParticleFraction() const noexcept;
     // Latest collected sample; ordinary rendering without capture/DRS may have none.
     // Owner thread only; cached data remains valid until the next renderer mutation.
     // No query readback, clock calibration, allocation or copy occurs here.
@@ -668,6 +630,9 @@ class D3D12Renderer
     [[nodiscard]] std::uint32_t OutputFramesPerRender() const noexcept;
     [[nodiscard]] RendererLightingStatus GetLightingStatus() const;
     [[nodiscard]] std::vector<RendererCharacterAnimationClip> GetCharacterAnimationClips() const;
+    // World pose of the bow in the archer's animated hand. A null pose uses the clip named by the instance.
+    [[nodiscard]] std::optional<RendererBowPose> SampleBowPose(const RenderInstance &archer,
+        const AnimationPoseRef *pose) const;
 #if defined(HS_DEVELOPMENT_TOOLS)
     [[nodiscard]] std::vector<RendererLegacyCharacterAnimationClip> GetLegacyCharacterAnimationClips() const;
 #endif
@@ -683,7 +648,7 @@ class D3D12Renderer
     enum class WorldTransportBakeKind { Terrain, SceneProbe };
     [[nodiscard]] Result InitializeWorldTransportBake(RendererConfig &&native_config, WorldTransportBakeKind kind);
 #endif
-    [[nodiscard]] Result CaptureOutputAndParticles(const std::filesystem::path &path);
+    [[nodiscard]] Result CaptureOutputColor(const std::filesystem::path &path);
     [[nodiscard]] Result CaptureSurfaceDiagnostics(const std::filesystem::path &path);
     [[nodiscard]] Result CaptureGeometryDiagnostics(const std::filesystem::path &path);
     [[nodiscard]] Result CaptureVisibilityDiagnostics(const std::filesystem::path &path);

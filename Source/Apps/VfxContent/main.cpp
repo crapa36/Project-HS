@@ -1,22 +1,12 @@
 #include "../AssetPipeline/action.hpp"
-#include "../Content/particle_effect_cooker.hpp"
-#include "../Content/vfx_gradient_cooker.hpp"
-#include "../Content/vfx_mesh_cooker.hpp"
-#include "../Content/vfx_program_cooker.hpp"
-#include "../Content/vfx_spec_validation.hpp"
-#include "../Content/vfx_texture_validation.hpp"
-
-#include <hs/core/cooked_particle_effects.hpp>
-
-#include <windows.h>
-#include <objbase.h>
+#include "../AssetPipeline/vfx_texture_specs.hpp"
+#include "../Content/vfx_cooker.hpp"
+#include <hs/render_data/dds_texture.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdint>
 #include <filesystem>
-#include <limits>
-#include <map>
+#include <fstream>
 #include <ranges>
 #include <set>
 #include <span>
@@ -30,6 +20,7 @@ namespace
 namespace fs = std::filesystem;
 namespace ap = hs::asset_pipeline;
 using Json = nlohmann::json;
+constexpr const char *kActionId = "vfx.vfx-runtime";
 
 [[noreturn]] void Fail(const std::string &message)
 {
@@ -42,34 +33,9 @@ void Require(bool condition, const std::string &message)
         Fail(message);
 }
 
-class ComScope
-{
-  public:
-    ComScope()
-    {
-        const auto result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        Require(SUCCEEDED(result), "cannot initialize COM for VFX mask decoding: " +
-                                     std::to_string(static_cast<unsigned long>(result)));
-    }
-    ComScope(const ComScope &) = delete;
-    ComScope &operator=(const ComScope &) = delete;
-    ~ComScope() { CoUninitialize(); }
-};
-
 std::span<const std::byte> Bytes(std::string_view text)
 {
     return std::as_bytes(std::span(text.data(), text.size()));
-}
-
-bool SafeFilename(std::string_view filename, std::string_view extension)
-{
-    if (filename.empty() || filename.front() == '.' || !filename.ends_with(extension) ||
-        filename.find("..") != std::string_view::npos)
-        return false;
-    for (const unsigned char ch : filename)
-        if (!std::isalnum(ch) && ch != '_' && ch != '-' && ch != '.')
-            return false;
-    return true;
 }
 
 Json ReadJson(const fs::path &path)
@@ -87,10 +53,22 @@ std::string TextureProductId(std::string_view filename)
     return "vfx/Content/Textures/VFX/" + std::string(filename);
 }
 
-void AddProduct(std::vector<ap::Product> &products, const fs::path &stage,
-                std::string logical_id, std::string filename)
+void WriteProduct(std::vector<ap::Product> &products, const fs::path &stage,
+                  std::string logical_id, const std::string &filename, std::span<const std::byte> bytes)
 {
+    std::ofstream output(stage / filename, std::ios::binary | std::ios::trunc);
+    output.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    output.close();
+    Require(static_cast<bool>(output), "cannot write " + filename);
     products.push_back(ap::HashProduct(std::move(logical_id), filename, stage / filename));
+}
+
+void ValidateTexture(const ap::VfxTextureSpec &spec, const fs::path &path)
+{
+    const auto text = ap::ReadBytes(path);
+    const auto dds = hs::render_data::DecodeDdsTexture(Bytes(text));
+    hs::render_data::ValidateDdsTextureRole(dds, spec.volume ? hs::render_data::DdsTextureRole::VfxVolume
+        : hs::render_data::DdsTextureRole::VfxTexture, spec.description);
 }
 
 bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
@@ -133,86 +111,30 @@ bool Current(const fs::path &build_root, const ap::ActionSpec &spec,
     return found == std::set<std::string>(expected.begin(), expected.end());
 }
 
-void Produce(std::string_view mode, const fs::path &source_root,
-             const fs::path &build_root)
+void Produce(const fs::path &source_root, const fs::path &build_root)
 {
     Require(source_root.is_absolute() && build_root.is_absolute(),
             "source and build roots must be absolute");
     ap::RequireDirectory(source_root);
     ap::MakeDirectory(build_root);
     ap::ActionSpec action;
-    action.action_id = "vfx." + std::string(mode);
-    action.recipe_id = "project-hs.vfx-" + std::string(mode);
-    action.recipe_version = mode == "particle-definitions" || mode == "vfx-runtime" ? 2 : 1;
-    action.namespace_path = "vfx/" + std::string(mode);
-    const auto particles = source_root / "ContentSource/GameData/particles.json";
+    action.action_id = kActionId;
+    action.recipe_id = "project-hs.vfx-vfx-runtime";
+    action.recipe_version = 4;
+    action.namespace_path = "vfx/vfx-runtime";
     const auto texture_root = source_root / "ContentSource/Textures/VFX";
-    const auto spec_path = source_root / "ContentSource/VFX/production_spec.v4.json";
-    const auto mesh_path = source_root / "ContentSource/VFX/Meshes/vfx_mesh_atlas.json";
-    std::vector<std::string> expected;
-    std::vector<std::string> mask_filenames;
-    std::map<std::string, std::string> mask_inputs;
-    std::map<std::string, const Json *> textures;
-    Json document;
-    std::string mesh_bytes;
-    if (mode == "particle-definitions")
+    constexpr const char *source_name = "ContentSource/VFX/effects.json";
+    constexpr std::string_view gradient_lut = "vfx_gradient_lut";
+    const auto source_text = ap::ReadBytes(source_root / source_name);
+    action.inputs.push_back({source_name, source_root / source_name, ap::Sha256Bytes(Bytes(source_text))});
+    std::vector<std::string> expected{ProductId("vfx_effects.hsbin")};
+    for (const auto &texture : ap::kVfxTextureSpecs)
     {
-        const auto bytes = ap::ReadBytes(particles);
-        action.inputs.push_back({"ContentSource/GameData/particles.json", particles, ap::Sha256Bytes(Bytes(bytes))});
-        document = Json::parse(bytes);
-        expected.push_back(ProductId("particle_effects.hsbin"));
+        const auto filename = std::string(texture.name) + ".dds";
+        expected.push_back(TextureProductId(filename));
+        if (texture.name != gradient_lut)
+            action.inputs.push_back(ap::HashInput("ContentSource/Textures/VFX/" + filename, texture_root / filename));
     }
-    else if (mode == "masks")
-    {
-        document = ReadJson(particles);
-        const auto &sprites = document.at("sprites");
-        Require(sprites.is_array() && !sprites.empty() &&
-                    sprites.size() <= std::numeric_limits<hs::ParticleSprite>::max(),
-                "invalid mask slice count");
-        for (const auto &sprite : sprites)
-        {
-            const auto filename = sprite.at("file").get<std::string>();
-            Require(SafeFilename(filename, ".png"), "invalid mask filename");
-            mask_filenames.push_back(filename);
-            auto [input, inserted] = mask_inputs.try_emplace(filename);
-            if (!inserted) continue;
-            const auto path = texture_root / filename;
-            input->second = ap::ReadBytes(path);
-            action.inputs.push_back({"ContentSource/Textures/VFX/" + filename, path,
-                                     ap::Sha256Bytes(Bytes(input->second))});
-        }
-        action.inputs.push_back({"ContentSource/GameData/particles.json#mask_slices", particles,
-                                 ap::Sha256Bytes(Bytes(Json(mask_filenames).dump()))});
-        expected.push_back(ProductId("vfx_masks.dds"));
-    }
-    else if (mode == "vfx-runtime")
-    {
-        const auto bytes = ap::ReadBytes(spec_path);
-        action.inputs.push_back({"ContentSource/VFX/production_spec.v4.json", spec_path, ap::Sha256Bytes(Bytes(bytes))});
-        document = Json::parse(bytes);
-        constexpr std::string_view prefix = "Content/Textures/VFX/";
-        for (const auto &texture : document.at("libraries").at("texture_catalog"))
-        {
-            const auto &asset = texture.at("runtime_asset").get_ref<const std::string &>();
-            Require(asset.starts_with(prefix), "invalid VFX catalog runtime asset path");
-            const auto filename = asset.substr(prefix.size());
-            Require(SafeFilename(filename, ".dds") && textures.emplace(filename, &texture).second,
-                    "invalid or duplicate VFX catalog DDS filename");
-            action.inputs.push_back(ap::HashInput("ContentSource/Textures/VFX/" + filename,
-                                                  texture_root / filename));
-            expected.push_back(TextureProductId(filename));
-        }
-        Require(textures.contains("vfx_gradient_lut.dds"), "gradient LUT is missing from VFX catalog");
-        expected.push_back(ProductId("vfx_program.hsbin"));
-    }
-    else if (mode == "mesh-atlas")
-    {
-        mesh_bytes = ap::ReadBytes(mesh_path);
-        action.inputs.push_back({"ContentSource/VFX/Meshes/vfx_mesh_atlas.json", mesh_path, ap::Sha256Bytes(Bytes(mesh_bytes))});
-        expected.push_back(ProductId("vfx_mesh_atlas.hsbin"));
-    }
-    else
-        Fail("unknown VFX action mode");
     std::ranges::sort(action.inputs, {}, &ap::Input::logical_id);
     if (Current(build_root, action, expected))
     {
@@ -223,50 +145,25 @@ void Produce(std::string_view mode, const fs::path &source_root,
     try
     {
         std::vector<ap::Product> products;
-        std::string error;
-        if (mode == "particle-definitions")
+        const auto source = Json::parse(source_text);
+        for (const auto &texture : ap::kVfxTextureSpecs)
         {
-            hs::content::WriteCookedParticleEffects(stage / "particle_effects.hsbin", document);
-            AddProduct(products, stage, ProductId("particle_effects.hsbin"),
-                       "particle_effects.hsbin");
-        }
-        else if (mode == "masks")
-        {
-            ComScope com;
-            const bool written = hs::content::WriteVfxMaskArray(
-                stage / "vfx_masks.dds", mask_filenames, mask_inputs, error);
-            Require(written, "VFX masks: " + error);
-            AddProduct(products, stage, ProductId("vfx_masks.dds"), "vfx_masks.dds");
-        }
-        else if (mode == "vfx-runtime")
-        {
-            hs::content::ValidateVfxSpecification(document);
-            constexpr std::string_view gradient = "vfx_gradient_lut.dds";
-            for (const auto &[filename, description] : textures)
+            const auto filename = std::string(texture.name) + ".dds";
+            const auto staged = stage / filename;
+            if (texture.name == gradient_lut)
+                WriteProduct(products, stage, TextureProductId(filename), filename, hs::content::CookVfxGradientLut(source));
+            else
             {
-                const auto staged = stage / filename;
-                const auto copied = ap::CopyAndHashInput(
-                    "ContentSource/Textures/VFX/" + filename, texture_root / filename, staged);
-                const auto original = std::ranges::find(action.inputs, copied.logical_id,
-                                                        &ap::Input::logical_id);
+                const auto copied = ap::CopyAndHashInput("ContentSource/Textures/VFX/" + filename, texture_root / filename, staged);
+                const auto original = std::ranges::find(action.inputs, copied.logical_id, &ap::Input::logical_id);
                 Require(original != action.inputs.end() && copied.digest == original->digest,
                         "VFX source DDS changed during cooking");
-                hs::content::ValidateVfxTexture(*description, staged);
-                if (filename != gradient)
-                    products.push_back({TextureProductId(filename), filename,
-                                        copied.digest, fs::file_size(staged), {}});
+                products.push_back({TextureProductId(filename), filename, copied.digest, fs::file_size(staged), {}});
             }
-            const auto rows = hs::content::CookVfxGradientDefaults(document, stage / gradient);
-            hs::content::CookVfxProgram(document, rows, stage / "vfx_program.hsbin");
-            AddProduct(products, stage, TextureProductId(gradient), std::string(gradient));
-            AddProduct(products, stage, ProductId("vfx_program.hsbin"), "vfx_program.hsbin");
+            ValidateTexture(texture, staged);
         }
-        else
-        {
-            hs::content::CookVfxMeshAtlas(mesh_bytes, stage / "vfx_mesh_atlas.hsbin");
-            AddProduct(products, stage, ProductId("vfx_mesh_atlas.hsbin"),
-                       "vfx_mesh_atlas.hsbin");
-        }
+        WriteProduct(products, stage, ProductId("vfx_effects.hsbin"), "vfx_effects.hsbin",
+                     hs::EncodeVfxImage(hs::content::CookVfxImage(source)));
         ap::Publish(build_root, action, stage, std::move(products));
     }
     catch (...)
@@ -280,8 +177,6 @@ void Produce(std::string_view mode, const fs::path &source_root,
 
 int wmain(int argc, wchar_t **argv)
 {
-    std::string mode;
-    ap::Json action_id = nullptr;
     fs::path source_root;
     fs::path build_root;
     try
@@ -289,26 +184,22 @@ int wmain(int argc, wchar_t **argv)
         for (int i = 1; i < argc; ++i)
         {
             const std::wstring_view argument = argv[i];
-            if ((argument == L"--particle-definitions" || argument == L"--masks" ||
-                 argument == L"--vfx-runtime" || argument == L"--mesh-atlas") && mode.empty())
-                mode.assign(argument.begin() + 2, argument.end());
-            else if (argument == L"--source-root" && source_root.empty() && ++i < argc)
+            if (argument == L"--source-root" && source_root.empty() && ++i < argc)
                 source_root = fs::path(argv[i]);
             else if (argument == L"--build-root" && build_root.empty() && ++i < argc)
                 build_root = fs::path(argv[i]);
             else
-                Fail("usage: hs_vfx_content --particle-definitions|--masks|--vfx-runtime|--mesh-atlas --source-root <absolute> --build-root <absolute>");
+                Fail("usage: hs_vfx_content --source-root <absolute> --build-root <absolute>");
         }
-        Require(!mode.empty() && !source_root.empty() && !build_root.empty(),
-                "usage: hs_vfx_content --particle-definitions|--masks|--vfx-runtime|--mesh-atlas --source-root <absolute> --build-root <absolute>");
-        action_id = "vfx." + mode;
-        Produce(mode, source_root.lexically_normal(), build_root.lexically_normal());
+        Require(!source_root.empty() && !build_root.empty(),
+                "usage: hs_vfx_content --source-root <absolute> --build-root <absolute>");
+        Produce(source_root.lexically_normal(), build_root.lexically_normal());
         return 0;
     }
     catch (const std::exception &error)
     {
         ap::ReportFailure("hs_vfx_content", error.what(),
-                          {{"action_id", action_id}, {"mode", mode},
+                          {{"action_id", kActionId},
                            {"source_root", ap::DiagnosticPath(source_root)},
                            {"build_root", ap::DiagnosticPath(build_root)}});
         return 1;

@@ -132,8 +132,7 @@ void ValidateRoot(const Json &document, std::string_view name)
     {
         ThrowValidationError(name, "$/\u0024schema", "unexpected schema reference");
     }
-    const auto expected_version = name == "particles" ? 3 : 1;
-    if (RequireInteger(document, name, "$", "schema_version") != expected_version)
+    if (RequireInteger(document, name, "$", "schema_version") != 1)
     {
         ThrowValidationError(name, "$/schema_version", "unsupported schema version");
     }
@@ -271,51 +270,6 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
         const auto &entries = RequireArray(document, name, "$", "entries");
         RequireCount(entries, name, "$/entries", 11);
         static_cast<void>(CollectIds(entries, name));
-        return;
-    }
-
-    if (name == "particles")
-    {
-        RequireExactKeys(document, name,
-                         {"$schema", "schema_version", "category", "gpu_capacity", "sprites",
-                          "effects", "rules"});
-        const auto &effects = RequireArray(document, name, "$", "effects");
-        const auto effect_ids = CollectIds(effects, name);
-        if (RequireInteger(document, name, "$", "gpu_capacity") != 10'000)
-            ThrowValidationError(name, "$/gpu_capacity", "particle capacity does not match runtime contracts");
-        constexpr std::array required_particle_ids{
-            "particle.basic_attack", "particle.boss.area.activate", "particle.boss.dash.impact",
-            "particle.boss.dash.start", "particle.boss.phase_change", "particle.boss.shockwave.release",
-            "particle.boss.spawn", "particle.boss.death", "particle.enemy.spawn_warning", "particle.boss.volley.release",
-            "particle.common.enemy_death", "particle.common.explosion_large", "particle.common.explosion_small",
-            "particle.common.heal", "particle.common.heavy_hit", "particle.common.hit", "particle.common.mark_apply",
-            "particle.common.mark_trigger", "particle.common.player_death", "particle.common.player_hit",
-            "particle.common.pull", "particle.common.push", "particle.enemy.melee.hit",
-            "particle.enemy.melee.windup", "particle.enemy.ranged.release",
-            "particle.enemy.suicide.charge", "particle.enemy.suicide.explosion",
-            "particle.line.burn_transfer", "particle.line.relic_chain", "particle.line.ricochet",
-            "particle.pickup.heal_collect", "particle.pickup.magnet_collect", "particle.pickup.relic_collect",
-            "particle.pickup.xp_spawn", "particle.pickup.xp_collect", "particle.relic.cooldown_surge",
-            "particle.relic.cooldown_refund", "particle.relic.tracking_arrow", "particle.relic.afterimage_arrow",
-            "particle.relic.revive", "particle.relic.bleed_burn_explosion", "particle.relic.combat_chain",
-            "particle.relic.damage_push", "particle.relic.radial_arrows", "particle.relic.projectile_cadence_reward",
-            "particle.relic.pre_damage_guard", "particle.relic.slow_synergy", "particle.relic.area_resonance",
-            "particle.relic.boss_pressure", "particle.relic.hit_streak_reward", "particle.relic.pickup_reward",
-            "particle.relic.low_health_survival", "particle.skill.arrow_rain", "particle.skill.arrow_rain.area_pulse",
-            "particle.skill.arrow_rain.impact", "particle.skill.charged_shot", "particle.skill.charged_shot.pulse",
-            "particle.skill.charged_shot.ready", "particle.skill.explosive_arrow",
-            "particle.skill.explosive_arrow.main", "particle.skill.explosive_arrow.secondary",
-            "particle.skill.damage_area.pulse", "particle.skill.fire_area.pulse", "particle.skill.multishot",
-            "particle.skill.piercing_shot", "particle.skill.piercing_shot.trail_pulse",
-            "particle.skill.retreat_shot", "particle.skill.retreat_shot.land", "particle.skill.retreat_shot.move",
-            "particle.skill.ricochet_arrow", "particle.skill.trap.idle", "particle.skill.ricochet_arrow.hit",
-            "particle.skill.trap", "particle.skill.trap.arm", "particle.skill.trap.trigger",
-            "particle.status.bleed_apply", "particle.status.bleed_tick", "particle.status.burn_apply",
-            "particle.status.burn_tick", "particle.status.slow_apply", "particle.status.slow_area"};
-        for (const auto id : required_particle_ids)
-            if (!effect_ids.contains(id))
-                ThrowValidationError(name, "$/effects",
-                                     std::string("required particle effect is missing: ") + id);
         return;
     }
 
@@ -572,7 +526,6 @@ void ValidateDocuments(const ContentSources &sources)
     const auto &enemies = sources.documents.at("enemies");
     const auto &level = sources.documents.at("level");
     const auto &materials = sources.documents.at("materials");
-    const auto &particles = sources.documents.at("particles");
     const auto &relics = sources.documents.at("relics");
     const auto &skills = sources.documents.at("skills");
     const auto &spawn = sources.documents.at("spawn_schedule");
@@ -587,7 +540,6 @@ void ValidateDocuments(const ContentSources &sources)
     const auto &level_entries = RequireArray(level, "level", "$", "entries");
     const auto &stat_entries = RequireArray(stats, "stats", "$", "entries");
     const auto &material_entries = RequireArray(materials, "materials", "$", "entries");
-    const auto &particle_entries = RequireArray(particles, "particles", "$", "effects");
     const auto &relic_entries = RequireArray(relics, "relics", "$", "entries");
     const auto &upgrade_groups = RequireArray(upgrades, "upgrades", "$", "groups");
 
@@ -597,7 +549,6 @@ void ValidateDocuments(const ContentSources &sources)
     const auto boss_ids = CollectIds(boss_entries, "bosses");
     const auto stat_ids = CollectIds(stat_entries, "stats");
     const auto material_ids = CollectIds(material_entries, "materials");
-    const auto particle_ids = CollectIds(particle_entries, "particles");
     const auto relic_ids = CollectIds(relic_entries, "relics");
     static_cast<void>(character_ids);
     static_cast<void>(relic_ids);
@@ -608,10 +559,6 @@ void ValidateDocuments(const ContentSources &sources)
                          RequireString(skill_entries[index], "skills",
                                        "$/entries/" + std::to_string(index), "material_id"),
                          "skills", "$/entries/" + std::to_string(index) + "/material_id");
-        RequireReference(particle_ids,
-                         RequireString(skill_entries[index], "skills",
-                                       "$/entries/" + std::to_string(index), "particle_id"),
-                         "skills", "$/entries/" + std::to_string(index) + "/particle_id");
     }
     for (std::size_t index = 0; index < enemy_entries.size(); ++index)
     {

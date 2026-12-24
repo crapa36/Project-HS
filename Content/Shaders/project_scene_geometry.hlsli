@@ -181,21 +181,9 @@ float3 ShapePlaceholder(float3 position, uint mesh)
     {
         position.xz *= lerp(1.0, 0.28, saturate(position.y + 0.5));
     }
-    else if (mesh == HS_MESH_PLAYER_PROJECTILE)
-    {
-        position.x *= lerp(0.25, 1.0, saturate(0.5 - position.z));
-        position.y *= 0.55;
-    }
     else if (mesh == HS_MESH_AREA)
     {
         position.y *= 0.1;
-    }
-    else if (mesh == HS_MESH_PICKUP)
-    {
-        const float sine = 0.70710678;
-        const float cosine = 0.70710678;
-        position.xy = float2(position.x * cosine - position.y * sine,
-                             position.x * sine + position.y * cosine);
     }
     else if (mesh == HS_MESH_GROUND)
     {
@@ -235,7 +223,7 @@ bool HsTrySampleMeadowGroundHeight(float2 world_xz, out float terrain_y)
 #ifdef HS_LOCAL_PROBE_CAPTURE
     return false;
 #else
-    const uint section_count = asuint(ParticleTerrain.w);
+    const uint section_count = MeadowTerrain.x;
     if (section_count == 0u) return false;
     for (uint index = 0u; index < section_count; ++index)
     {
@@ -424,21 +412,9 @@ HsSceneVertexContext HsSceneRefVertexContext(uint visible_ref)
 }
 
 SceneOutput EvaluateSceneVertex(SceneInput input, uint instance_id, uint vertex_id,
-                                bool gpu_scene_refs, bool evaluate_history, uint shadow_pass)
+                                bool evaluate_history, uint shadow_pass)
 {
-    HsSceneVertexContext context;
-    if (gpu_scene_refs)
-    {
-        context = HsSceneRefVertexContext(instance_id);
-    }
-    else
-    {
-        context = (HsSceneVertexContext)0;
-        context.skinSlot = 0xffffffffu;
-        context.rasterRecordId = 0xffffffffu;
-        context.instanceKey = uint2(instance_id + 1u, 0u);
-        context.instance = Instances[instance_id];
-    }
+    HsSceneVertexContext context = HsSceneRefVertexContext(instance_id);
     if (HsShadowIsDraw(PassValue))
     {
         const HsShadowDrawRecord shadow = HsShadowLoadDraw(shadow_pass);
@@ -467,13 +443,13 @@ SceneOutput EvaluateSceneVertex(SceneInput input, uint instance_id, uint vertex_
 SceneOutput SceneVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
     return EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
-                               (SceneDrawMaterial & 1u) != 0, true, GeometryShadowPass(instance_id));
+                               true, GeometryShadowPass(instance_id));
 }
 
 SceneOutput SceneCurrentVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
     return EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
-                               (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
+                               false, GeometryShadowPass(instance_id));
 }
 
 uint ShadowCascadeIndex()
@@ -496,7 +472,7 @@ float3 HsShadowWorldPosition(SceneOutput output)
 SceneOutput ShadowVS(SceneInput input, uint instance_id : SV_InstanceID, uint vertex_id : SV_VertexID)
 {
     SceneOutput output = EvaluateSceneVertex(input, GeometryVisibleInstance(instance_id), vertex_id,
-        (SceneDrawMaterial & 1u) != 0, false, GeometryShadowPass(instance_id));
+        false, GeometryShadowPass(instance_id));
     const float3 shadow_world = HsShadowWorldPosition(output);
     if (HsShadowIsDraw(PassValue))
         output.Position = HsShadowProject(shadow_world, output.RasterDrawRecordId, output.ShadowClipDistance);

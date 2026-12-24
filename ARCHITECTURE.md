@@ -110,7 +110,7 @@ The shipping reader verifies the table digest, and the decoder checks wire lengt
 and bulk ranges against the opened pack. The loose development-catalogue factory
 and raw tool inputs use the same RenderData validator as the linker. Native
 initialization checks the bound views and pack size against their immutable owner.
-Both VFX input ranges are verified against the executable's digests in a pack or
+The VFX input range is verified against the executable's digests in a pack or
 the selected products' digests in a development run.
 Actual reads retain extent, output bounds and exact-I/O checks before decode/upload.
 Fixed shipping-pack renderer payloads use build-time digests and the pinned image
@@ -192,9 +192,7 @@ Presentation prepares a compact MeadowGroundQuery from the admitted terrain tran
 once per scene owner. Camera, character/projectile projection, signals and footsteps
 borrow that same immutable query. Development rooms publish their actual prepared
 query to simulation; a changed owner refreshes the current sample without rotating
-history at a frozen tick. Renderer particle collision uses the existing per-slot
-terrain section buffer with exact row count and matching transformed-height rules.
-The generated height bound is shared; neither path assumes a terrain at the origin.
+history at a frozen tick. The path does not assume a terrain at the origin.
 The exchange issues a move-only write lease with a private slot index. Publishing
 or abandoning acts on its originating exchange; an unfinished lease abandons on
 destruction. Callers cannot forge a slot or submit it to a different exchange.
@@ -403,14 +401,14 @@ producer executables are excluded. HSCONT01 format2,
 Regenerate the pair together when adopting the new content ID algorithm; existing
 runtime-only prebuilt configurations still require their exact matched pair.
 The 64-byte shipping header keeps its semantic content ID at bytes 16..47; bytes
-56..63 bind the two packed VFX offsets, sizes and SHA256 digests via the first
+56..63 bind the packed VFX offset, size and SHA256 digest via the first
 eight bytes of a domain-separated canonical SHA256. The semantic ID retains
 its original fixed-header marker, independently of that physical storage tag.
-Startup still verifies each full VFX range digest.
+Startup still verifies the full VFX range digest.
 Renderer accepts font bytes and DirectWrite owns its copy after initialization.
 Release reads the generated, verified font range from the pack; developer hosts
 load their explicit font input. Release Runtime supplies the renderer with the
-compiled bulk, texture, geometry, material, character, animation and VFX-atlas
+compiled bulk, texture, geometry, material, character and animation
 descriptors plus the retained shipping-image owner. Renderer asset resolution
 reads the descriptors' bounded ranges from that same pack, including shader
 products. Developer Runtime instead resolves renderer products through its
@@ -424,139 +422,49 @@ only successful verified reads publish ready PCM. Only
 transition tracks use asynchronous preparation and completion-safe eviction.
 Developer JSON/WAV loading is isolated in hs_runtime_audio_io and excluded from
 Release Runtime. Both development and shipping startup retain decoded VFX tables
-in PreparedContent. VfxCatalog borrows those tables through VfxImage spans.
-hs_vfx_image_io prepares the shared data using the CPU-only hs_vfx_program_io
-format reader.
+in PreparedContent, and consumers borrow them as a VfxImage of spans. hs_vfx_image_io
+owns the file format for both the cooker and Runtime.
 
-### VFX events, births and frame outputs
+### VFX events and frame outputs
 
-Runtime retains each adapted VFX event payload once in a stable-order
-ActiveEffectStore; profile lists and entity-surface captures hold private row
-references. Profile consumers borrow indexed views; attached ground/light/decal/
-distortion outputs share one sparse current-owner binding without overwriting
-birth/capture inputs. Membership masks avoid duplicate scans; a count of rows
-without profile references skips compaction when only live rows were added.
-Activation plans unique keys and membership order before materializing new payloads
-or index nodes. New-row staging reserves by unique keys; first-request indices
-preserve canonical first-input semantics without retaining caller pointers.
-Capture-only rows remain eligible for retirement, and expiry remaps the existing
-episode index incrementally.
-Row-local expiry shares owner-binding compaction in Runtime's Ground/Light/
-Distortion/Decal paths; the cached canonical owner is still refreshed once per frame.
-Gameplay's uniform ring gaps travel as count/offset plus the original event/owner
-angle formula through Runtime profiles and typed ground/distortion values. Only
-the native upload expands them into the existing flat angle buffer; shaders and
-cooked formats retain their ABI. Raw irregular vectors remain checked inputs.
-Runtime's rebuilt ground and distortion frames copy irregular angles once per input
-into caller-owned pools; command offsets share each slice across recipe outputs. Render
-borrows the pool until its call returns and validates each range before use. The
-owning Build/Append helpers remain available for callers without a frame pool.
-Raw events retain the simulation producer's session/tick FIFO order; CPU activation
-retires that ingress independently from pending native emission submission.
-The raw ring grows with occupancy under the existing combined 4096-entry bound.
-Ready-prefix staging leaves pending ownership unchanged until allocation completes.
-Persistent birth tombstones are sorted keys; reusable key staging/union and command
-reservation finish before publishing either keys or commands.
-CommitPreparedActivation checks the staged profile batch before birth reservation,
-including retained EntitySurface capture capacity, then publishes CPU births/profiles
-and acknowledges raw ingress on the render thread.
-AcceptRendererReceipts consumes actual native submission and UI Present facts before
-overall Render error handling; neither receipt is inferred from the other's success.
-Performance capture samples simultaneous retained, raw, prepared, frozen-native and
-frame-scratch logical capacities at selected preparation boundaries. Those samples
-are neither process RSS nor a whole-VFX admission limit. Cosmetic growth limits
-do not certify mandatory warning capacity, profile cardinality or GPU residency.
-Flash and Mote image recipes own immutable display appearance. Retained and visible
-births borrow that appearance and carry their own scheduling, geometry, age, seed
-and motion state. Runtime pins the image through all retained births and Render;
-tools keep their supplied appearance owner alive through the same consumption.
-Native upload packs the existing particle ABI from both parts. No per-birth shared
-owner or duplicate material registry is used.
+An effect passes through four owners, each in its own files under Source/Runtime/Private:
 
-Runtime prepares cosmetic event-profile masks once per VFX image generation from
-source/output ownership and authority. Ground, EntitySurface, PointRate, replacement
-contexts and unidentified contributors stay required. Retained profile admission
-unions required memberships before choosing cosmetic memberships by importance and
-original order; payload copies and index nodes follow the choice. The shared logical
-growth allowance covers this boundary, not a physical or whole-pipeline memory cap.
-The image plan holds Ground/Light/Distortion/Decal/Volume/Screen/Ribbon/EntitySurface fanout maxima across
-quality levels, including Ribbon source and output counts. Existing memberships and persistent base output reserve first;
-new memberships project frame-vector growth before selection and reserve before
-CPU publication. Ground and Distortion each charge one irregular-angle slice per
-membership, independent of recipe count; uniform descriptors need no pool rows.
-Ribbon separately charges its pooled outputs. Frame facts are borrowed only during
-preparation. Remaining nested geometry, capture
-and GPU lifetimes remain separate domains, not implicit zero-cost outputs.
-Upgrade movement inputs append before this plan, so captured Line/Context ribbons
-participate in the same reservation. Mesh/Fresnel persistent maxima are prepared
-with the image. EntitySurface captures reserve both retained and frame-input
-storage before CPU publication; only new unique memberships add prospective rows.
-Their separate existing capacities are credited independently.
-Ground emitters append directly to the final render input; owning typed helpers
-share the emitter and retain their observation fields. Runtime has no intermediate
-Ground command vector or final full-row conversion pass. Ribbon frame scratch uses
-one reusable output pool and source ranges; native state copies the selected spans
-into its existing retained GPU-facing slots. Owning helper results materialize
-vectors only at their return boundary. Frame spans stay borrowed through Render.
-Raw flash, ballistic, mote and compatibility plans expose fanout before sampling.
-A shared 64 MiB soft allowance counts logical canonical rows, profile references,
-retained/frozen births and current frame outputs/payload. It does not estimate STL
-nodes/buckets, free vector capacity, preparation scratch or future split copies;
-process RAM and allocator reservations are separate observations. Required warning,
-geometry and status outputs bypass the cosmetic cap and reserve their actual ranges.
-Optional selection uses importance and stable input-order ties. Emission preserves
-source/ordinal seeds, and intentional cosmetic drops do not revive equivalent legacy
-output. Failed conversion retains its actual fallback.
+| Question | Owner |
+| --- | --- |
+| Which effects exist, their input shape and length | `ContentSource/VFX/effects.json`, cooked to VfxImage |
+| Which gameplay fact shows which effect | tables in `vfx_effect_sources.cpp` |
+| What the effect is told (place, size, direction, age) | `vfx_payloads.cpp`, `vfx_typed_frame_adapter.cpp` |
+| How it looks | `CueTable()` in `vfx_cue_table.cpp` and the cue functions in `vfx_combat_*.cpp` |
 
-Retained flashes expire before birth admission; display preparation evaluates only
-newly appended births. Live spark admission counts retained and visible rows without
-predicting a staging vector's allocation. Persistent spark cursors update in place
-and births append to their final retained output; allocation failure exits the render
-thread instead of retrying a copied cursor/output transaction. Fire/stamps reserve their essential suffix
-before decorative rows. Frame scratch is cleared after the prior Render's CPU work
-has joined, so a previous frame's spare capacity is never an admission input.
+A cue is a function that draws on a VfxStage, which collects RenderData VfxEmitterInput
+rows, lights and a presentation-only camera kick. VfxCombatDirector only tracks the cues
+that outlive one frame. The renderer copies the rows to the frame upload arena and draws
+one instanced call per row in the composite pass.
 
-Ground event routing uses the existing prepared effect profile word for charged
-pulse and wave contracts. Wave evaluation retains live context/age checks; effect
-identity, fixed timing and two-source shape are resolved when recipes are prepared.
-Ground admission checks the program's unique lookup directly rather than retaining
-the same lookup count in every recipe row.
+`Content/Shaders/vfx_emitter_abi.hlsli` is the single list of emitter fields, shapes,
+motions, materials and symbols; C++ and HLSL both include it. `vfx_emitters.hlsli` places
+a sprite with `vfx_motion.hlsli` and shades it with the material functions in
+`vfx_materials_{air,ground}.hlsli` and `vfx_symbols.hlsli`.
 
-Empty retained queues may take prepared backing by swap. Native freezing keeps the
-larger partition and copies the smaller due/future partition, reusing an empty
-allocation when possible. A frozen batch retains its buffers and identity until its
-matching submission receipt; GPU completion and UI Present remain separate. No new
-handle registry is introduced. Per-view decal selection retains the existing 64 GPU
-outputs in fixed local candidate storage, while distortion sees all eligible inputs.
-Actual upload, pool index bounds and native completion are preserved.
-Runtime supplies actual VFX quality during adaptation and updates retained profiles
-only when that quality changes, preserving episode identity and clocks.
-PreparedPairFacts indexes only the retained snapshot pair by its
-semantic publication revisions and row counts. It stores row ordinals, never
-borrowed data addresses; frame adapters still recompute live age and geometry.
-The admitted VfxImage also exposes a separately sorted effect-ID lookup without
-changing authored program handles. Frame adaptation borrows that index and reuses
-render-thread output storage; retained movement appends directly to the same owner.
-Light output recipes and their effect ranges are prepared by that same CPU IO
-phase and emitted as immutable tables. Ballistic mesh recipes likewise prepare
-immutable source/output shape, parameter and LUT contracts at admission; Runtime
-binds live event or persistent-owner values without reinterpreting that program.
-Distortion and decal preparation likewise owns static knots, shapes, parameters,
-texture/slice and quality contracts; per-frame evaluation only binds live values.
-Output-profile presence is prepared with the image and generated for shipping;
-activation does not rescan source/output tables or retain non-ribbon events in
-the ribbon profile.
-Ribbon and EntitySurface share prepared image tables; Fresnel and direct-owner
-Mesh iterate accepted ordered recipes without authored parameter/path decoding.
-Their fixed recipe records live in RenderData values. Catalog admission creates
-checked borrowed recipe views. Renderer startup retains those views in its immutable
-content configuration and checks their bounds against the actual resident atlas once.
-Frame commands carry recipe indices and live owner geometry/time only. The catalog
-backing outlives the renderer and its joined recording jobs; dynamic command indices
-and native upload ranges are still checked for each submitted package.
-Successful Ballistic activation suppresses only the corresponding legacy Mesh
-before emitter construction; ShockShell and unrelated layers retain their original
-meaning. Native pending uses the same owner and stable legacy-before-typed order.
+Boss phase and death inputs are also handed on as SurfaceEvents and SurfaceStates, since
+the entity renderer draws those. Effects held by the archer follow the drawn bow: the
+renderer samples the cooked `bow` socket on the CPU (SampleBowPose) and the render thread
+passes it to the director.
+
+Pickups and the player's arrow are built-in meshes the renderer generates at startup,
+one geometry page and one instance bucket per ItemShape. Gameplay chooses where a
+pickup lands and records where it was dropped; Presentation derives the throw from both.
+
+Raw events retain the simulation producer's session/tick FIFO order in a ring that
+grows under a 4096-entry bound; an event is acknowledged once its frame has been
+prepared. Two outputs are data instead of code and read their recipes from the same
+`effects.json`: the screen overlays (player hit, low health) and the boss EntitySurface
+changes. Runtime keeps only the hits and surface captures that outlive the frame they
+arrived in.
+
+The cooker rejects a malformed catalog. Runtime does not validate the tables again.
+PreparedPairFacts indexes only the retained snapshot pair by its semantic publication
+revisions and row counts. It stores row ordinals, never borrowed data addresses.
 
 ### Game renderer and offline bakers
 
@@ -566,7 +474,7 @@ Runtime frame
 composition is excluded from the offline baker. Feature pass registration,
 post-processing subgraphs, cluster frame registration, visibility, LOD,
 layered translucency pass recording, local-shadow frame submission and material sampler feedback belong to the game renderer. Local-shadow resource ownership and teardown are shared.
-The game renderer admits frame payloads, prepares Hero volume records and selects the active camera. Both adapters share view target preparation and teardown.
+The game renderer admits frame payloads and selects the active camera. Both adapters share view target preparation and teardown.
 The development game renderer also owns Dear ImGui and its Win32 and D3D12 backends. The bakers
 share device bootstrap, capture, resource and teardown code, including
 translucency target storage and canonical descriptor initialization.
@@ -592,10 +500,7 @@ identity; full `SourceOutputReady` capture keeps its calibrated metric semantics
 
 ### Surface metadata and shadow groups
 
-Surface diagnostics use the successfully submitted view's current Surface packet:
-decal-owned base/normal/material exports when active, original GBuffer otherwise.
-The feature owns those resources and publishes their actual graph access/completion;
-capture retains its expected format/state checks and waits for GPU completion.
+Surface diagnostics read the submitted view's GBuffer; capture retains its expected format/state checks and waits for GPU completion.
 Opaque GBuffer and AO metadata use one R32_UINT that preserves
 the current producers' 24-bit material payload, namespace nibble and six flag
 tuples. Hero identities and mixed temporal keys remain RG32_UINT. Pipeline
@@ -666,8 +571,6 @@ The diagnostic shading modes measure sensitivity and do not select production
 quality. These products are excluded from the shipping Generation closure.
 The nearest Hero composite writes HDR and its six reconstruction guides in one
 draw, sharing the selected surface. Farther layers retain one color target.
-Ribbon indirect arguments are frame-slot scratch; shared history alone needs
-all-reader completion when its layout changes.
 
 ### Frame graph
 
@@ -749,9 +652,7 @@ UI targets/bitmap state are per view; upload buffers grow and reuse capacity in
 the waited submission slot. Pending cached bitmaps recopy into that shared scratch.
 Instance identity, retained surfaces, union-consumer monster LOD and stable draw
 order are prepared once per package. View skin offsets/strides live in each waited
-submission slot's upload table, outside the common scene table. Two immutable
-descriptor-table variants select scene history or ribbon history while retaining
-the same view skin table, without adding a root parameter.
+submission slot's upload table, outside the common scene table.
 The submitted canonical skin owner/range directory defines current deformation;
 the view holds previous leases/ranges and history validity.
 Current instance tables use pooled GPU owners; the view leases its submitted
@@ -775,27 +676,16 @@ call; retained scratch capacity does not extend the caller's input lifetime.
 Runtime supplies a package sample timestamp captured before effect preparation;
 direct renderer callers may omit it to sample at entry. Explicit timestamps are not
 retimed by individual view history; backward samples invalidate motion history.
-Event light, distortion,
-decal and volume lifetimes use fractional display ticks from that timestamp.
-Native VFX input owns a frozen session/target/sequence batch until actual producer
-submission, independently of CPU activation or UI Present. Collision particles
-hold at the integer display target; native analytic slots age at display time.
-Runtime projects status and persistent snapshot particle births before freezing
-that batch. They follow the decoded birth prefix in the same retained vector;
-family preview selects the snapshot suffix without changing its acknowledgement.
-Renderer consumes explicit births and does not regenerate them from snapshots.
+Event lights use fractional display ticks from that timestamp.
 The native-free instance lookup/content identity helper belongs to RenderData;
 Runtime evaluates only status-bearing owners while Renderer prepares its shared
 scene/pose sample. Both retain the same identity, content and motion-epoch rules.
-An explicit zero sequence supplies the held clock without a batch; legacy callers
-that omit the clock retain snapshot-tick stepping. Gameplay/rendered snapshot tick
-and the common analytic camera clock are not replaced by the frozen target.
 
 Each rendered package evaluates one display sample from the producer's actual
 adjacent tick pair. Transforms, poses and endpoint lifetime transitions share that
 sample across views. Endpoint samples reuse the caller's current snapshot for the
-synchronous Render call; only interpolation owns new instance/pose arrays. Common
-ribbon membership and lazily prepared camera/sun cull bases belong to the existing
+synchronous Render call; only interpolation owns new instance/pose arrays. Lazily
+prepared camera/sun cull bases belong to the existing
 prepared package. Package-owned Archer palettes feed bounds and canonical skin
 compute. All actual character draw consumers use that cache; the unused 128-matrix
 compatibility cbuffer and legacy vertex deformation are removed. Qualified bounds
@@ -938,9 +828,7 @@ products of its selected Action results and their upstream dependencies.
 Material and runtime DXC compilation consume hashed private source/include
 snapshots; generated includes are owned by that producer stage. Runtime shader
 families discover includes once per source and target profile. Saved input
-closures permit cache hits without dependency-scanner processes. Particle
-simulation owns its compute entry point and collision code. Particle drawing
-shares the frame constants and particle bindings with it.
+closures permit cache hits without dependency-scanner processes.
 Environment producers derive consumed paths from frozen metadata and hash the
 captured bytes they cook. Shader process waits share bounded termination handling;
 uncertain process exit preserves its stage instead of racing cleanup.

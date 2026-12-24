@@ -126,15 +126,10 @@ Result AppendShadowSurface(const ShadowSurfaceInputs &inputs, const RenderInstan
     }
     else
     {
-        merge_local(source.mesh==RenderMesh::EnemyProjectile?inputs.projectile_bounds:inputs.procedural_bounds);
+        merge_local(source.mesh==RenderMesh::EnemyProjectile?inputs.projectile_bounds:
+            IsItemMesh(source.mesh)?inputs.items[ItemShapeOrdinal(source)].metadata.bounds:inputs.procedural_bounds);
         if(source.mesh==RenderMesh::Area||source.mesh==RenderMesh::Ground) { lo[1]*=.1;hi[1]*=.1; }
         else if(source.mesh==RenderMesh::DirtPatch) { lo[1]*=.035;hi[1]*=.035; }
-        else if(source.mesh==RenderMesh::PlayerProjectile) { lo[1]*=.55;hi[1]*=.55; }
-        else if(source.mesh==RenderMesh::Pickup)
-        {
-            const double extent=std::max(std::abs(lo[0]),std::abs(hi[0]))+std::max(std::abs(lo[1]),std::abs(hi[1]));
-            lo[0]=lo[1]=-extent;hi[0]=hi[1]=extent;
-        }
     }
     const double wind=render_data::HasEnvironmentWind(source.mesh,source.environment_variant)?inputs.wind_radius:0;
     const auto receiver=TransformShadowSurfaceBounds(lo,hi,{scale.x,scale.y,scale.z},
@@ -155,6 +150,7 @@ struct ShadowCasterGeometry
     UINT ordinal{};
     UINT material{};
     bool environment{}, terrain{};
+    std::optional<std::size_t> item;
 };
 
 ShadowCasterGeometry ResolveShadowCasterGeometry(const ShadowCasterGeometryInputs &inputs,
@@ -174,6 +170,12 @@ ShadowCasterGeometry ResolveShadowCasterGeometry(const ShadowCasterGeometryInput
     geometry.pass = geometry.bucket != UINT32_MAX
         ? (immutable ? inputs.static_passes[geometry.bucket][1] : inputs.dynamic_passes[geometry.bucket][1])
         : immutable ? inputs.ground_pass : geometry.terrain ? inputs.dynamic_terrain_pass : inputs.procedural_pass;
+    if (IsItemMesh(source.mesh))
+    {
+        geometry.item = ItemShapeOrdinal(source);
+        geometry.page = &inputs.items[*geometry.item];
+        geometry.pass = inputs.item_passes[*geometry.item][1];
+    }
     geometry.ordinal = geometry.environment ? render_data::EnvironmentGeometryMaterialOrdinal(EnvironmentBucketOrdinal(geometry.bucket))
         : geometry.terrain ? kTerrainMaterialOrdinal : UINT32_MAX;
     geometry.material = geometry.ordinal < kAuthoredMaterialNames.size()
@@ -186,7 +188,8 @@ std::uint32_t ResolveShadowGroup(ShadowGroupTable &table, const ShadowCasterGeom
 {
     const auto binding_key = (std::uint64_t(geometry.material) << 32) | (immutable ? 0x80000000u : 0u) |
         geometry.page->page_slot;
-    const auto binding_slot = ShadowCasterGroupSelector(geometry.bucket, kGpuVisibilityBucketCount, geometry.terrain);
+    const auto binding_slot = geometry.item ? kGpuVisibilityBucketCount + 2 + *geometry.item
+        : ShadowCasterGroupSelector(geometry.bucket, kGpuVisibilityBucketCount, geometry.terrain);
     return ResolveShadowCasterGroup(table.indices[immutable ? 1u : 0u][binding_slot], table.groups, binding_key, [&] {
         const auto &group = inputs.group_templates[geometry.bucket != UINT32_MAX ? geometry.bucket : kGpuVisibilityBucketCount];
         table.groups.push_back({binding_key, group.frontend, geometry.page->index_count, 0, 0,

@@ -33,7 +33,6 @@ struct ViewDescriptorInputs
     ViewRawBuffer previous_scene;
     ViewRawBuffer view_skins;
     ViewRawBuffer contact_map;
-    ViewRawBuffer ribbon_history;
     ID3D12Resource *temporal_read{};
     ID3D12Resource *temporal_write{};
 };
@@ -44,15 +43,11 @@ struct ViewDescriptorTables
     D3D12_GPU_DESCRIPTOR_HANDLE sampler{};
     D3D12_GPU_DESCRIPTOR_HANDLE texture{};
     D3D12_GPU_DESCRIPTOR_HANDLE scene_skin{};
-    D3D12_GPU_DESCRIPTOR_HANDLE ribbon_skin{};
-    D3D12_GPU_DESCRIPTOR_HANDLE distortion{};
-    D3D12_GPU_DESCRIPTOR_HANDLE decal{};
     D3D12_GPU_DESCRIPTOR_HANDLE bloom{};
     D3D12_GPU_DESCRIPTOR_HANDLE history_read{};
     D3D12_GPU_DESCRIPTOR_HANDLE history_write{};
     D3D12_GPU_DESCRIPTOR_HANDLE hero{};
     D3D12_GPU_DESCRIPTOR_HANDLE character{};
-    D3D12_GPU_DESCRIPTOR_HANDLE curve{};
 };
 
 [[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE FrameCpuDescriptor(const ViewDescriptorHeaps &heaps, std::uint32_t offset);
@@ -81,8 +76,6 @@ struct ViewRootBindings
     ID3D12RootSignature *root_signature{};
     ViewDescriptorTables tables;
     D3D12_GPU_VIRTUAL_ADDRESS frame_constants{};
-    D3D12_GPU_VIRTUAL_ADDRESS ground_gaps{};
-    D3D12_GPU_VIRTUAL_ADDRESS decals{};
     D3D12_GPU_VIRTUAL_ADDRESS rest_vertices{};
     D3D12_GPU_VIRTUAL_ADDRESS previous_skin_vertices{};
     D3D12_GPU_VIRTUAL_ADDRESS skin_vertices{};

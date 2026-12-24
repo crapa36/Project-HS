@@ -676,16 +676,10 @@ int main(int argc, char **argv)
             const hs::RenderPackage render_input{
                 .camera = pair.current.camera,
                 .snapshots = pair,
-                .vfx = {.world_batch = {pair.current.header.session_id, pair.current.header.tick, frame}},
                 .devtools = {.delta_seconds = persistent_scene_probe
                     ? std::optional<float>{0.0f} : std::nullopt, .wait_for_streaming = false},
                 .display_sample = hs::RenderDisplaySample{std::chrono::steady_clock::now(), 1.0f}};
             Require(renderer.Render(render_input, frame_result));
-            if (!frame_result.vfx_world_step_submitted ||
-                frame_result.vfx_world_tick != pair.current.header.tick ||
-                frame_result.vfx_world_session_id != pair.current.header.session_id)
-                throw std::runtime_error("Submitted world-step receipt does not match the rendered session/tick");
-
             const auto queue_stats = renderer.LastQueueStats();
             queue_totals.direct_batches += queue_stats.direct_batches;
             queue_totals.compute_batches += queue_stats.compute_batches;

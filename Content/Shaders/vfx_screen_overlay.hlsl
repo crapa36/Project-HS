@@ -16,15 +16,25 @@ Texture2D<float4> OverlayGradient : register(t1, space34);
 RWTexture2D<unorm float> OverlayReactiveOutput : register(u0, space34);
 SamplerState OverlayLinearClamp : register(s0, space34);
 
+float OverlayNoise(float2 p)
+{
+    const float2 cell=floor(p),f=p-cell,s=f*f*(3.0-2.0*f);
+    const float4 h=frac(sin(float4(dot(cell,float2(127.1,311.7)),dot(cell+float2(1,0),float2(127.1,311.7)),
+        dot(cell+float2(0,1),float2(127.1,311.7)),dot(cell+1.0,float2(127.1,311.7))))*43758.5453);
+    return lerp(lerp(h.x,h.y,s.x),lerp(h.z,h.w,s.x),s.y);
+}
 float4 EvaluateOverlay(ScreenCommand command,float2 uv)
 {
     const float2 p=uv*2.0-1.0;
-    const float edge=pow(saturate((length(p)-command.coverage.x)/(1.0-command.coverage.x)),command.coverage.y);
-    float shape=edge;
+    // Torn inward like soaked cloth instead of a clean oval.
+    const float torn=OverlayNoise(p*3.1+7.0)*0.6+OverlayNoise(p*8.3)*0.28+OverlayNoise(p*21.0)*0.12;
+    const float reach=length(p*float2(0.92,1.0))-command.coverage.x+(torn-0.5)*0.3;
+    const float edge=pow(saturate(reach/(1.35-command.coverage.x)),command.coverage.y);
+    float shape=edge*(0.55+0.45*torn);
     if(command.identity.x==1u)
     {
         const float d=length(command.coverage.zw);
-        shape*=d>0.0&&length(p)>0.0?pow(saturate(dot(normalize(p),command.coverage.zw/d)),32.0):0.0;
+        shape*=d>0.0&&length(p)>0.0?pow(saturate(dot(normalize(p),command.coverage.zw/d)),3.0)*2.0:0.0;
     }
     const float4 gradient=OverlayGradient.SampleLevel(OverlayLinearClamp,
         float2(saturate(command.appearance.z),(command.identity.y+0.5)/OverlayInfo.z),0);

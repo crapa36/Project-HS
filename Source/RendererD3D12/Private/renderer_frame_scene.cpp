@@ -7,8 +7,6 @@
 #include "renderer_quality.hpp"
 #include "renderer_scene_sample.hpp"
 #include "renderer_skin_ranges.hpp"
-#include "renderer_vfx_upload.hpp"
-#include "vfx_ribbon_gpu.hpp"
 #include "visibility_encoding.hpp"
 
 #include <algorithm>
@@ -690,60 +688,11 @@ Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layou
             "Dynamic split GPU scene staging size overflow.");
     layout.dynamic_scene_staging_capacity =
         sizeof(GpuSceneTableHeader) + kGpuSceneSlotPayloadBytes * inputs.instance_count + inputs.entity_surface_bytes;
-    layout.particle_spawn_data_offset = AlignUpload(kInstanceDataOffset + layout.dynamic_scene_staging_capacity);
-    layout.particle_owner_data_offset = AlignUpload(layout.particle_spawn_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.particle_spawn_count, 1));
-    layout.ground_ring_data_offset =
-        AlignUpload(layout.particle_owner_data_offset + sizeof(std::uint32_t) * kParticleCount);
-    layout.flash_data_offset = AlignUpload(layout.ground_ring_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.ground_spawns.size(), 1));
-    if (inputs.ground_spawns.size() > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(inputs.ground_spawns.size(), 1) >
-            (kSizeMax - layout.ground_ring_data_offset) / sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many authored ground rings for frame upload.");
-    if (inputs.flash_spawn_count > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(inputs.flash_spawn_count, 1) >
-            (kSizeMax - layout.flash_data_offset) / sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many authored flashes for frame upload.");
-    layout.owner_mesh_data_offset = AlignUpload(layout.flash_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.flash_spawn_count, 1));
-    if (inputs.owner_mesh_count > std::numeric_limits<UINT>::max() ||
-        std::max<std::size_t>(inputs.owner_mesh_count, 1) >
-            (kSizeMax - layout.owner_mesh_data_offset) / sizeof(GpuParticleSpawnCommand))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Too many owner mesh commands.");
-    layout.ribbon_update_offset = AlignUpload(layout.owner_mesh_data_offset +
-        sizeof(GpuParticleSpawnCommand) * std::max<std::size_t>(inputs.owner_mesh_count, 1));
-    layout.ribbon_output_offset = AlignUpload(layout.ribbon_update_offset +
-        sizeof(GpuRibbonSourceUpdate) * std::max<std::size_t>(inputs.ribbon_update_count, 1));
-    layout.ground_gap_offset = AlignUpload(layout.ribbon_output_offset +
-        sizeof(GpuRibbonOutput) * std::max<std::size_t>(inputs.ribbon_output_count, 1));
-    auto &gap_count = layout.ground_gap_count;
-    for (const auto &spawn : inputs.ground_spawns)
-    {
-        if (spawn.geometry.GapCount() > std::numeric_limits<UINT>::max() - gap_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap index overflow.");
-        gap_count += spawn.geometry.GapCount();
-    }
-    for (const auto &distortion : inputs.distortions)
-    {
-        if (distortion.shape != VfxDistortionShape::GappedAnnulus) continue;
-        if (distortion.GapCount() > std::numeric_limits<UINT>::max() - gap_count)
-            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Distortion gap index overflow.");
-        gap_count += distortion.GapCount();
-    }
-    if (std::max<std::size_t>(gap_count, 1) > (kSizeMax - layout.ground_gap_offset) / sizeof(float))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Ground gap upload overflow.");
-    layout.distortion_data_offset =
-        AlignUpload(layout.ground_gap_offset + sizeof(float) * std::max<std::size_t>(gap_count, 1));
-    layout.decal_data_offset = AlignUpload(layout.distortion_data_offset + sizeof(GpuDistortion) * kMaxDistortions);
-    if (inputs.fresnel_count > kMaxFresnelShells)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-                               "Too many Fresnel shell commands.");
-    layout.fresnel_data_offset = AlignUpload(layout.decal_data_offset + sizeof(GpuDecal) * kMaxDecals);
-    layout.dynamic_ref_data_offset =
-        AlignUpload(layout.fresnel_data_offset + sizeof(GpuFresnelShell) * kMaxFresnelShells);
+    layout.emitter_data_offset = AlignUpload(kInstanceDataOffset + layout.dynamic_scene_staging_capacity);
+    if (inputs.emitter_count > (kSizeMax - layout.emitter_data_offset) / sizeof(VfxEmitterInput))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Too many VFX emitters.");
+    layout.dynamic_ref_data_offset = AlignUpload(layout.emitter_data_offset +
+        sizeof(VfxEmitterInput) * std::max<std::size_t>(inputs.emitter_count, 1));
     if (inputs.instance_count > std::numeric_limits<UINT>::max() ||
         inputs.instance_count > (kSizeMax - layout.dynamic_ref_data_offset) / sizeof(GpuStaticDrawRef))
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",

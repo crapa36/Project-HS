@@ -123,7 +123,6 @@ struct FrameContext
     AllocationResource static_retest_args;
     AllocationResource dynamic_visible_refs;
     AllocationResource dynamic_draw_args;
-    AllocationResource ribbon_arguments;
     AllocationResource geometry_draw_records;
     AllocationResource geometry_draw_records_upload;
     std::vector<renderer_detail::GpuGeometryDrawRecord> geometry_draw_records_cpu;

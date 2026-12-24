@@ -338,13 +338,9 @@ float HsBsdfCharlieLambda(float cosine, float alpha)
         : exp(2.0 * HsBsdfCharlieLambdaFit(0.5, alpha) - HsBsdfCharlieLambdaFit(1.0 - cosine, alpha));
 }
 
-float HsBsdfCharlieEvaluate(HsSurfaceClosure surface, float3 wo, float3 wi)
+float HsBsdfCharlieEvaluate(HsSurfaceClosure surface, float3 normal, float3 view, float3 light,
+    float no_v, float no_l)
 {
-    float3 normal = normalize(surface.normal);
-    float3 view = normalize(wo);
-    float3 light = normalize(wi);
-    float no_v = dot(normal, view);
-    float no_l = dot(normal, light);
     float3 half_sum = view + light;
     float half_length_squared = dot(half_sum, half_sum);
     if (no_v <= 0.0 || no_l <= 0.0 || half_length_squared <= 0.0)
@@ -412,7 +408,7 @@ void HsBsdfEvaluateLayeredComponentsView(HsSurfaceClosure surface, float3 view, 
     specular = substrate_specular;
     if (no_l > 0.0 && surface.sheen_weight > 0.0 && any(surface.sheen_color > 0.0))
     {
-        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluate(surface, view, light);
+        specular += HsBsdfSheenColor(surface) * HsBsdfCharlieEvaluate(surface, normal, view, light, no_v, no_l);
     }
     float coat_weight = saturate(surface.coat_weight);
     float coat_transmission = prepared.coat_entry

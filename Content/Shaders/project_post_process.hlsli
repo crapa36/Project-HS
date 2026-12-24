@@ -14,32 +14,7 @@ float4 CompositePS(FullScreenOutput input) : SV_Target0
     HdrColor.GetDimensions(hdr_width, hdr_height);
     OitAccumulation.GetDimensions(accumulation_width, accumulation_height);
     OitRevealage.GetDimensions(revealage_width, revealage_height);
-    float2 warped_uv = input.Uv;
-    [branch] if ((LodClock.w & HS_FRAME_VFX_DISTORTION) != 0u)
-    {
-        uint distortion_width, distortion_height;
-        VfxDistortionVectors.GetDimensions(distortion_width, distortion_height);
-        const float4 vectors = VfxDistortionVectors.SampleLevel(LinearClamp,
-            HsActiveRenderTextureUv(input.Uv, uint2(distortion_width, distortion_height)), 0);
-        float2 offset = clamp(vectors.xy/max(vectors.w,1.0),-0.04,0.04);
-        const float2 border = min(input.Uv,1.0-input.Uv);
-        offset *= smoothstep(0.0,0.04,min(border.x,border.y));
-        warped_uv = saturate(input.Uv + offset);
-        float visibility = 1.0;
-        [branch] if (vectors.w > 0.0)
-        {
-            const HsSurfaceSample warped_surface = HsLoadSurface(warped_uv);
-            if (HsSurfaceValid(warped_surface))
-            {
-                const float3 warped_world = HsSurfaceWorldPosition(warped_surface);
-                const float warped_depth = dot(warped_world-CameraTime.xyz,CameraForwardSoftness.xyz);
-                const float source_depth = vectors.z/vectors.w;
-                visibility = saturate((warped_depth-source_depth)/0.35);
-            }
-        }
-        warped_uv = saturate(input.Uv + offset*visibility);
-    }
-    const float2 scene_uv = HsActiveRenderTextureUv(warped_uv, uint2(hdr_width, hdr_height));
+    const float2 scene_uv = HsActiveRenderTextureUv(input.Uv, uint2(hdr_width, hdr_height));
     const float3 opaque = ((LodClock.w & HS_FRAME_WATER_BACKGROUND) != 0u)
         ? LayeredTranslucencyBackground.SampleLevel(LinearClamp, scene_uv, 0).rgb
         : HdrColor.SampleLevel(LinearClamp, scene_uv, 0).rgb;

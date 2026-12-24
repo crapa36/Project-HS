@@ -69,26 +69,8 @@ constexpr std::array kProjectPrograms{
     ProgramOutput{"shadow_vs.dxil", L"ShadowVS", L"vs_6_0"},
     ProgramOutput{"shadow_ps.dxil", L"ShadowPS", L"ps_6_0"},
     ProgramOutput{"environment_opaque_shadow_ps.dxil", L"EnvironmentOpaqueShadowPS", L"ps_6_0"},
-    ProgramOutput{"particle_vs.dxil", L"ParticleVS", L"vs_6_0"},
-    ProgramOutput{"ground_ring_vs.dxil", L"GroundRingVS", L"vs_6_0"},
-    ProgramOutput{"ground_add_ps.dxil", L"GroundAddPS", L"ps_6_0"},
-    ProgramOutput{"owner_mesh_vs.dxil", L"OwnerMeshVS", L"vs_6_0"},
-    ProgramOutput{"owner_mesh_ps.dxil", L"OwnerMeshPS", L"ps_6_0"},
-    ProgramOutput{"fresnel_shell_vs.dxil", L"FresnelShellVS", L"vs_6_0"},
-    ProgramOutput{"fresnel_shell_ps.dxil", L"FresnelShellPS", L"ps_6_0"},
-    ProgramOutput{"vfx_distortion_vs.dxil", L"VfxDistortionVS", L"vs_6_0"},
-    ProgramOutput{"vfx_distortion_ps.dxil", L"VfxDistortionPS", L"ps_6_0"},
-    ProgramOutput{"vfx_flash_vs.dxil", L"VfxFlashVS", L"vs_6_0"},
-    ProgramOutput{"vfx_flash_ps.dxil", L"VfxFlashPS", L"ps_6_0"},
-    ProgramOutput{"vfx_sprite_oit_ps.dxil", L"VfxSpriteOitPS", L"ps_6_0"},
-    ProgramOutput{"particle_billboard_ps.dxil", L"ParticleBillboardPS", L"ps_6_0"},
-    ProgramOutput{"particle_mesh_ps.dxil", L"ParticleMeshPS", L"ps_6_0"},
-    ProgramOutput{"particle_ground_ps.dxil", L"ParticleGroundPS", L"ps_6_0"},
-    ProgramOutput{"ribbon_update_cs.dxil", L"RibbonUpdateCS", L"cs_6_0"},
-    ProgramOutput{"ribbon_args_cs.dxil", L"RibbonArgsCS", L"cs_6_0"},
-    ProgramOutput{"ribbon_vs.dxil", L"RibbonVS", L"vs_6_0"},
-    ProgramOutput{"ribbon_add_ps.dxil", L"RibbonAddPS", L"ps_6_0"},
-    ProgramOutput{"ribbon_oit_ps.dxil", L"RibbonOitPS", L"ps_6_0"},
+    ProgramOutput{"vfx_emitter_vs.dxil", L"VfxEmitterVS", L"vs_6_0"},
+    ProgramOutput{"vfx_emitter_ps.dxil", L"VfxEmitterPS", L"ps_6_0"},
     ProgramOutput{"temporal_ps.dxil", L"TemporalPS", L"ps_6_0"},
     ProgramOutput{"composite_ps.dxil", L"CompositePS", L"ps_6_0"},
     ProgramOutput{"bloom_extract_ps.dxil", L"BloomExtractPS", L"ps_6_0"},
@@ -138,10 +120,6 @@ constexpr std::array kStaticVisibilityPrograms{
 
 constexpr std::array kDepthPyramidPrograms{
     ProgramOutput{"depth_pyramid_reduce_cs.dxil", L"DepthPyramidReduceCS", L"cs_6_0"},
-};
-
-constexpr std::array kParticleSimulationPrograms{
-    ProgramOutput{"particle_cs.dxil", L"ParticleCS", L"cs_6_0"},
 };
 
 constexpr std::array kSkinCachePrograms{
@@ -203,8 +181,7 @@ std::span<const ShaderFamily> ShaderFamilies()
         ProgramOutput{"virtual_shadow_clear_ps.dxil", L"ClearPS", L"ps_6_0"},
         ProgramOutput{"virtual_shadow_dynamic_seed_ps.dxil", L"DynamicSeedPS", L"ps_6_0"}};
     static constexpr std::array volumetric_programs{
-        ProgramOutput{"volumetric_density_cs.dxil", L"VolumetricDensityCS", L"cs_6_0"},
-        ProgramOutput{"volumetric_hero_density_cs.dxil", L"VolumetricHeroDensityCS", L"cs_6_0"},
+        ProgramOutput{"volumetric_column_depth_cs.dxil", L"VolumetricColumnDepthCS", L"cs_6_0"},
         ProgramOutput{"volumetric_lighting_cs.dxil", L"VolumetricLightingCS", L"cs_6_0"},
         ProgramOutput{"volumetric_temporal_cs.dxil", L"VolumetricTemporalCS", L"cs_6_0"},
         ProgramOutput{"volumetric_spatial_cs.dxil", L"VolumetricSpatialCS", L"cs_6_0"},
@@ -232,7 +209,6 @@ std::span<const ShaderFamily> ShaderFamilies()
         ShaderFamily{"ui-draw", "Content/Shaders/ui_draw.hlsl", ui_draw_programs},
         ShaderFamily{"fullscreen", "Content/Shaders/project_hs.hlsl", fullscreen_programs},
         ShaderFamily{"project", "Content/Shaders/project_hs.hlsl", kProjectPrograms},
-        ShaderFamily{"particle-simulation", "Content/Shaders/particle_simulation.hlsl", kParticleSimulationPrograms},
         ShaderFamily{"geometry", "Content/Shaders/geometry.hlsl", kGeometryPrograms},
         ShaderFamily{"visibility", "Content/Shaders/visibility_buffer.hlsl", kVisibilityPrograms},
         ShaderFamily{"visibility-classification", "Content/Shaders/visibility_classification.hlsl", kVisibilityClassificationPrograms},

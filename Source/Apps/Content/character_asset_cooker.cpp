@@ -5,6 +5,7 @@
 #include "character_fbx.hpp"
 
 #include <hs/render_data/material_schema.hpp>
+#include <DirectXMath.h>
 #include <meshoptimizer.h>
 
 #include <algorithm>
@@ -817,6 +818,58 @@ throw std::runtime_error(std::format(
 
 
 
+// Grip of the bow mesh in the space of the bone that carries it; +Z points where the bow shoots.
+hs::render_data::CharacterAnimationSocket BowSocket(const CharacterIR &character)
+{
+    using namespace DirectX;
+    std::vector<XMVECTOR> points;
+    std::map<std::uint16_t, float> bone_weights;
+    for (const auto &vertex : character.vertices)
+    {
+        if (character.materials[vertex.material_index].name != "Bow_MAT") continue;
+        points.push_back(XMVectorSet(vertex.position[0], vertex.position[1], vertex.position[2], 1.0f));
+        for (std::size_t lane = 0; lane < vertex.bone_weights.size(); ++lane)
+            bone_weights[static_cast<std::uint16_t>(vertex.bone_indices[lane])] += vertex.bone_weights[lane];
+    }
+    if (points.empty()) throw std::runtime_error("Archer model has no bow mesh");
+    const auto farthest = [&](FXMVECTOR from) {
+        return *std::ranges::max_element(points, {}, [&](const XMVECTOR &point) {
+            return XMVectorGetX(XMVector3LengthSq(point - from)); });
+    };
+    const auto first_tip = farthest(points.front()), second_tip = farthest(first_tip);
+    const auto limbs = XMVector3Normalize(second_tip - first_tip);
+    const auto middle = (first_tip + second_tip) * 0.5f;
+    const auto forward_offset = [&](FXMVECTOR point) {
+        const auto offset = point - middle;
+        return offset - limbs * XMVectorGetX(XMVector3Dot(offset, limbs));
+    };
+    const float slab = XMVectorGetX(XMVector3Length(second_tip - first_tip)) * 0.08f;
+    auto grip_offset = XMVectorZero();
+    for (const auto &point : points)
+    {
+        if (std::abs(XMVectorGetX(XMVector3Dot(point - middle, limbs))) > slab) continue;
+        const auto offset = forward_offset(point);
+        if (XMVectorGetX(XMVector3LengthSq(offset)) > XMVectorGetX(XMVector3LengthSq(grip_offset))) grip_offset = offset;
+    }
+    const auto carrier = std::ranges::max_element(bone_weights, {}, [](const auto &entry) { return entry.second; })->first;
+    XMFLOAT4X4 stored;
+    std::memcpy(&stored, character.inverse_bind_matrices[carrier].data(), sizeof(stored));
+    const auto inverse_bind = XMMatrixTranspose(XMLoadFloat4x4(&stored));
+    const auto forward = XMVector3Normalize(XMVector3TransformNormal(grip_offset, inverse_bind));
+    const auto up = XMVector3Normalize(XMVector3TransformNormal(limbs, inverse_bind));
+    const auto right = XMVector3Normalize(XMVector3Cross(up, forward));
+    XMFLOAT3 position;
+    XMFLOAT4 rotation;
+    XMStoreFloat3(&position, XMVector3TransformCoord(middle + grip_offset, inverse_bind));
+    XMStoreFloat4(&rotation, XMQuaternionNormalize(XMQuaternionRotationMatrix(
+        XMMATRIX(right, XMVector3Cross(forward, right), forward, XMVectorSet(0, 0, 0, 1)))));
+    hs::render_data::CharacterAnimationSocket socket{.name = std::string(hs::render_data::kBowSocketName), .bone_index = carrier};
+    socket.local_transform.translation = {position.x, position.y, position.z};
+    socket.local_transform.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
+    socket.local_transform.scale = {1.0f, 1.0f, 1.0f};
+    return socket;
+}
+
 bool ImportCharacterAsset(CharacterIR &character, std::string &error_message,
                           const CharacterAssetSource &source)
 {
@@ -868,6 +921,7 @@ bool ImportCharacterAsset(CharacterIR &character, std::string &error_message,
             named.bone_names = character.bone_names;
             named.parents = character.parents;
             named.inverse_bind_matrices = character.inverse_bind_matrices;
+            named.sockets.push_back(BowSocket(character));
         }
         character.upper_body_weights.resize(bones.size());
         for (std::size_t bone_index = 0; bone_index < bones.size(); ++bone_index)

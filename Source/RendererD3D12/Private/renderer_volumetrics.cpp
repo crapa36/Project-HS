@@ -22,7 +22,7 @@ using Microsoft::WRL::ComPtr;
 constexpr UINT kConstantStride=768;
 constexpr DXGI_FORMAT kSignal=DXGI_FORMAT_R16G16B16A16_FLOAT,kScalar=DXGI_FORMAT_R32_FLOAT,kHdr=DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr std::string_view kProducts[]{
-    "render/shader/volumetric_density_cs.dxil","render/shader/volumetric_lighting_cs.dxil",
+    "render/shader/volumetric_column_depth_cs.dxil","render/shader/volumetric_lighting_cs.dxil",
     "render/shader/volumetric_temporal_cs.dxil","render/shader/volumetric_spatial_cs.dxil",
     "render/shader/volumetric_integrate_cs.dxil","render/shader/volumetric_resolve_cs.dxil"};
 Result Fail(ErrorCode code,std::string message)
@@ -33,16 +33,14 @@ Result CreateVolumetricRootSignature(ID3D12Device *device,RendererPipelineCache 
     ComPtr<ID3D12RootSignature> &root)
 {
 #define HS_VM_COUNT_RANGE(name,index,count,base,space,offset) + 1
-    D3D12_DESCRIPTOR_RANGE1 ranges[4 HS_VM_EXTERNAL_RANGES(HS_VM_COUNT_RANGE)]{};
+    D3D12_DESCRIPTOR_RANGE1 ranges[3 HS_VM_EXTERNAL_RANGES(HS_VM_COUNT_RANGE)]{};
 #undef HS_VM_COUNT_RANGE
     ranges[0]={D3D12_DESCRIPTOR_RANGE_TYPE_CBV,1,HS_VM_CONSTANT_REGISTER,HS_VM_SPACE,
         D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,0};
-    ranges[1]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,VmSrvHeroes-VmSrvDepth,VmSrvDepth,HS_VM_SPACE,
+    ranges[1]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,VmSrvCount,VmSrvDepth,HS_VM_SPACE,
         D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE|D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,VmSrvDescriptorDepth};
-    ranges[2]={D3D12_DESCRIPTOR_RANGE_TYPE_UAV,VmUavCount,VmUavMedium,HS_VM_SPACE,
-        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE|D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,VmUavDescriptorMedium};
-    ranges[3]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,VmSrvCount-VmSrvHeroes,VmSrvHeroes,HS_VM_SPACE,
-        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE|D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,VmSrvDescriptorHeroes};
+    ranges[2]={D3D12_DESCRIPTOR_RANGE_TYPE_UAV,VmUavCount,VmUavRaw,HS_VM_SPACE,
+        D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE|D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,VmUavDescriptorRaw};
 #define HS_VM_RANGE(name,index,count,base,space,offset) \
     ranges[index]={D3D12_DESCRIPTOR_RANGE_TYPE_SRV,count,base,space, \
         D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE|D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,VmExternal##name};
@@ -52,23 +50,18 @@ Result CreateVolumetricRootSignature(ID3D12Device *device,RendererPipelineCache 
     parameter.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameter.DescriptorTable={static_cast<UINT>(std::size(ranges)),ranges};
     parameter.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
-    D3D12_STATIC_SAMPLER_DESC samplers[2]{};
-    samplers[0].Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    samplers[0].AddressU=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressV=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER;
-    samplers[0].MaxLOD=D3D12_FLOAT32_MAX;
-    samplers[0].ShaderRegister=0;
-    samplers[0].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
-    samplers[1]=samplers[0];
-    samplers[1].AddressU=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[1].AddressV=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[1].AddressW=D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-    samplers[1].ShaderRegister=2;
+    D3D12_STATIC_SAMPLER_DESC sampler{};
+    sampler.Filter=D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.AddressV=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.AddressW=D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.ComparisonFunc=D3D12_COMPARISON_FUNC_NEVER;
+    sampler.MaxLOD=D3D12_FLOAT32_MAX;
+    sampler.ShaderRegister=0;
+    sampler.ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
     D3D12_VERSIONED_ROOT_SIGNATURE_DESC description{};
     description.Version=D3D_ROOT_SIGNATURE_VERSION_1_1;
-    description.Desc_1_1={1,&parameter,static_cast<UINT>(std::size(samplers)),samplers,D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    description.Desc_1_1={1,&parameter,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> serialized,errors;
     auto result=D3D12SerializeVersionedRootSignature(&description,&serialized,&errors);
     if(FAILED(result))return Native("Serialize volumetric root signature",result);
@@ -122,28 +115,6 @@ bool SameCamera(const VolumetricCamera &a,const VolumetricCamera &b)
 }
 bool ResourceRead(const RenderGraphBuilder &graph,ResourceVersion version,ID3D12Resource *resource)
 {return resource&&version.resource&&graph.Resolve(version.resource)==resource;}
-bool BlueNoiseRead(const RenderGraphBuilder &graph,const VolumetricGuide &input)
-{
-    if(!ResourceRead(graph,input.version,input.resource)||input.version.resource.kind!=ResourceKind::Texture)return false;
-    const auto d=input.resource->GetDesc();
-    return d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&d.Format==DXGI_FORMAT_R8_UNORM&&
-        d.Width==64&&d.Height==64&&d.DepthOrArraySize==64&&d.MipLevels==1&&d.SampleDesc.Count==1;
-}
-bool HeroNoiseVolumeRead(const RenderGraphBuilder &graph,const VolumetricGuide &input)
-{
-    if(!ResourceRead(graph,input.version,input.resource)||input.version.resource.kind!=ResourceKind::Texture)return false;
-    const auto d=input.resource->GetDesc();
-    return d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE3D&&d.Format==DXGI_FORMAT_R8G8B8A8_UNORM&&
-        d.Width==64&&d.Height==64&&d.DepthOrArraySize==64&&d.MipLevels==1&&d.SampleDesc.Count==1;
-}
-bool GradientRead(const RenderGraphBuilder &graph,const VolumetricGuide &input)
-{
-    if(!ResourceRead(graph,input.version,input.resource)||input.version.resource.kind!=ResourceKind::Texture)return false;
-    const auto d=input.resource->GetDesc();
-    return d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&d.Format==kHdr&&d.Width==256&&d.Height>0&&
-        d.DepthOrArraySize==1&&d.MipLevels==1&&d.SampleDesc.Count==1;
-}
-using HeroState = VolumetricHeroState;
 Result Texture(D3D12MA::Allocator *allocator,ViewExtent capacity,UINT depth,DXGI_FORMAT format,AllocationResource &resource)
 {
     D3D12MA::ALLOCATION_DESC allocation{};allocation.HeapType=D3D12_HEAP_TYPE_DEFAULT;
@@ -181,32 +152,27 @@ struct VolumetricStorage
     ComPtr<D3D12MA::Allocator> allocator;
     ComPtr<ID3D12RootSignature> root;
     std::array<ComPtr<ID3D12PipelineState>,6> pipelines;
-    ComPtr<ID3D12PipelineState> hero_pipeline;
     ComPtr<ID3D12DescriptorHeap> descriptors,exports;
-    AllocationResource constants,volumes,medium,phase,raw,filtered,cumulative_transport,resolved;
-    AllocationResource heroes;
+    AllocationResource constants,volumes,raw,filtered,cumulative_transport,resolved;
     std::array<AllocationResource,2> history,depth_history;
     std::vector<Slot> slots;
     CompletionSet completion;
     ViewExtent render_capacity,froxel_capacity,previous_active,previous_froxel;
     VolumetricCamera previous_camera;
     VolumetricRevisions previous_revisions;
-    std::vector<HeroState> previous_heroes;
-    ComPtr<ID3D12Resource> previous_hero_gradient,previous_hero_blue_noise,previous_hero_noise_volume;
     Budget budget;
-    std::byte *constant_map{},*volume_map{},*hero_map{};
+    std::byte *constant_map{},*volume_map{};
     std::uint64_t previous_frame{},reset_epoch{};
     std::uint64_t generation{};
     UINT max_volumes{},descriptor_stride{},read_index{};
-    bool enabled{},hero_enabled{},history_valid{},previous_probe_ready{},usable{true};
+    bool enabled{},history_valid{},previous_probe_ready{},usable{true};
     ~VolumetricStorage()
     {
         if(constant_map&&constants.resource)constants.resource->Unmap(0,nullptr);
         if(volume_map&&volumes.resource)volumes.resource->Unmap(0,nullptr);
-        if(hero_map&&heroes.resource)heroes.resource->Unmap(0,nullptr);
     }
-    std::array<AllocationResource *,13> Resources()
-    {return {&constants,&volumes,&medium,&phase,&raw,&filtered,&cumulative_transport,&resolved,&history[0],&history[1],&depth_history[0],&depth_history[1],&heroes};}
+    std::array<AllocationResource *,10> Resources()
+    {return {&constants,&volumes,&raw,&filtered,&cumulative_transport,&resolved,&history[0],&history[1],&depth_history[0],&depth_history[1]};}
     std::uint64_t Bytes()
     {std::uint64_t bytes{};for(auto *r:Resources())if(r->allocation)bytes+=r->allocation->GetSize();return bytes;}
     D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT slot,UINT offset)const
@@ -229,7 +195,7 @@ struct VolumetricStorage
 };
 namespace
 {
-std::array<ResourceVersion,17> InputVersions(const VolumetricInputs &in)
+std::array<ResourceVersion,14> InputVersions(const VolumetricInputs &in)
 {
     return {in.depth.version,in.hdr.version,
         in.lights.lights,in.lights.grid,
@@ -237,7 +203,6 @@ std::array<ResourceVersion,17> InputVersions(const VolumetricInputs &in)
         in.local_shadows.metadata,in.local_shadows.records,
         in.local_shadows.static_bank,in.local_shadows.dynamic_bank,
         in.compact_shadow.atlas.version,
-        in.hero_blue_noise.version,in.hero_gradient.version,in.hero_noise_volume.version,
         in.probe_sh.version,in.probe_records.version};
 }
 bool HistoryEligible(const VolumetricStorage &s,const VolumetricShapeInput &in,
@@ -245,10 +210,6 @@ bool HistoryEligible(const VolumetricStorage &s,const VolumetricShapeInput &in,
 {
     return s.history_valid&&!in.reset_history&&in.frame_index==s.previous_frame+1&&
         in.revisions==s.previous_revisions&&probe_ready==s.previous_probe_ready&&
-        std::ranges::equal(in.hero_volumes,s.previous_heroes)&&
-        s.previous_hero_gradient.Get()==in.hero_gradient&&
-        s.previous_hero_blue_noise.Get()==in.hero_blue_noise&&
-        s.previous_hero_noise_volume.Get()==in.hero_noise_volume&&
         in.previous_camera&&SameCamera(*in.previous_camera,s.previous_camera);
 }
 }
@@ -261,11 +222,9 @@ struct VolumetricSystem::Impl
     {
         const RenderGraphBuilder *graph{};
         std::vector<Import> imports;
-        ResourceVersion constants,volumes,heroes,medium,phase,raw,previous,previous_depth,current,current_depth,filtered,cumulative_transport,resolved;
+        ResourceVersion constants,volumes,raw,previous,previous_depth,current,current_depth,filtered,cumulative_transport,resolved;
         VolumetricCamera camera;
         VolumetricRevisions revisions;
-        std::vector<HeroState> heroes_state;
-        ComPtr<ID3D12Resource> hero_gradient,hero_blue_noise,hero_noise_volume;
         ViewExtent active,froxel;
         std::uint64_t frame{},reset_epoch{};
         UINT slot{},write{};
@@ -297,26 +256,25 @@ std::uint64_t VolumetricSystem::AllocatedBytes()const noexcept
 {return impl_->storage?impl_->storage->Bytes():0;}
 Result VolumetricSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *allocator,
     GraphicsOptionalQuality quality,const render_data::QualityProfile &profile,ViewExtent capacity,UINT frames,UINT maxVolumes,const VolumetricShaderReader &reader,
-    VolumetricCandidate &candidate,RendererPipelineCache *cache,bool heroEnabled)const
+    VolumetricCandidate &candidate,RendererPipelineCache *cache)const
 {
     const bool enabled=quality!=GraphicsOptionalQuality::Off;const Budget budget=enabled?Budget{profile.froxel_stride,profile.froxel_slices}:Budget{};
     if(!Extent(capacity)||!frames||frames>UINT_MAX/kVolumetricDescriptorCount||
        (enabled&&UINT64(maxVolumes)>UINT64(SIZE_MAX)/(UINT64(frames)*sizeof(VolumetricVolume)))||
-       (enabled&&heroEnabled&&UINT64(maxVolumes)>UINT64(SIZE_MAX)/(UINT64(frames)*sizeof(VolumetricHeroVolume)))||
        (enabled&&(!budget.stride||!device||!allocator||!reader||!maxVolumes)))
         return Fail(ErrorCode::InvalidArgument,"Invalid volumetric quality, capacity, completed frame-slot count, volume capacity or native preparation inputs.");
     auto s=std::make_shared<VolumetricStorage>();s->enabled=enabled;s->render_capacity=capacity;s->slots.resize(frames);
-    s->budget=budget;s->max_volumes=maxVolumes;s->hero_enabled=enabled&&heroEnabled;
+    s->budget=budget;s->max_volumes=maxVolumes;
     if(!enabled){candidate.storage_=std::move(s);return Result::Success();}
     s->device=device;s->allocator=allocator;s->froxel_capacity=FroxelExtent(capacity,budget.stride);
     if(auto root_result=CreateVolumetricRootSignature(device,cache,s->root);!root_result)return root_result;
     if(s->froxel_capacity.width>D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION||s->froxel_capacity.height>D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION)
         return Fail(ErrorCode::InvalidArgument,"Volumetric froxel capacity exceeds native Texture3D dimensions.");
-    struct FormatCheck { DXGI_FORMAT format; D3D12_FORMAT_SUPPORT1 dimension; bool require_uav_load; };
+    struct FormatCheck { DXGI_FORMAT format; D3D12_FORMAT_SUPPORT1 dimension; };
     const FormatCheck format_checks[]{
-        {kSignal, D3D12_FORMAT_SUPPORT1_TEXTURE3D, s->hero_enabled},
-        {kScalar, D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURE3D, s->hero_enabled},
-        {kHdr, D3D12_FORMAT_SUPPORT1_TEXTURE2D, false},
+        {kSignal, D3D12_FORMAT_SUPPORT1_TEXTURE3D},
+        {kScalar, D3D12_FORMAT_SUPPORT1_TEXTURE2D},
+        {kHdr, D3D12_FORMAT_SUPPORT1_TEXTURE2D},
     };
     for(const auto &check : format_checks)
     {
@@ -324,19 +282,14 @@ Result VolumetricSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloca
         if(FAILED(hr))return Native("Check volumetric format support",hr);
         if((support.Support1&check.dimension)!=check.dimension||!(support.Support1&D3D12_FORMAT_SUPPORT1_SHADER_LOAD)||!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE))
             return Fail(ErrorCode::TaskFailed,"Volumetric format lacks native texture, shader-load or typed UAV-store support.");
-        if(check.require_uav_load&&!(support.Support2&D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
-            return Fail(ErrorCode::TaskFailed,"Hero medium/emission accumulation requires actual typed UAV-load support.");
     }
-    for(auto *r:{&s->medium,&s->raw,&s->filtered,&s->history[0],&s->history[1]})
+    for(auto *r:{&s->raw,&s->filtered,&s->history[0],&s->history[1]})
         if(auto result=Texture(allocator,s->froxel_capacity,budget.slices,kSignal,*r);!result)return result;
-    if(auto result=Texture(allocator,s->froxel_capacity,budget.slices,kScalar,s->phase);!result)return result;
     if(auto result=Texture(allocator,s->froxel_capacity,budget.slices+1,kSignal,s->cumulative_transport);!result)return result;
     for(auto &r:s->depth_history)if(auto result=Texture(allocator,s->froxel_capacity,0,kScalar,r);!result)return result;
     if(auto result=Texture(allocator,capacity,0,kHdr,s->resolved);!result)return result;
     if(auto result=Upload(allocator,UINT64(frames)*kConstantStride,s->constants,s->constant_map);!result)return result;
     if(auto result=Upload(allocator,UINT64(frames)*maxVolumes*sizeof(VolumetricVolume),s->volumes,s->volume_map);!result)return result;
-    if(s->hero_enabled)
-        if(auto result=Upload(allocator,UINT64(frames)*maxVolumes*sizeof(VolumetricHeroVolume),s->heroes,s->hero_map);!result)return result;
     D3D12_DESCRIPTOR_HEAP_DESC heap{};heap.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;heap.NumDescriptors=frames*kVolumetricDescriptorCount;
     auto hr=device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&s->descriptors));if(FAILED(hr))return Native("Create volumetric CPU descriptors",hr);
     s->descriptor_stride=device->GetDescriptorHandleIncrementSize(heap.Type);
@@ -352,15 +305,6 @@ Result VolumetricSystem::Prepare(ID3D12Device *device,D3D12MA::Allocator *alloca
         D3D12_COMPUTE_PIPELINE_STATE_DESC p{};p.pRootSignature=s->root.Get();p.CS={code.data(),code.size()};
         hr=cache?cache->CreateCompute(&p,IID_PPV_ARGS(&s->pipelines[i])):device->CreateComputePipelineState(&p,IID_PPV_ARGS(&s->pipelines[i]));
         if(FAILED(hr))return Native("Create volumetric PSO "+std::string(kProducts[i]),hr);
-    }
-    if(s->hero_enabled)
-    {
-        std::vector<std::byte> code;if(auto result=reader("render/shader/volumetric_hero_density_cs.dxil",code);!result)return result;
-        if(code.empty())return Fail(ErrorCode::InvalidArgument,"Volumetric hero density shader product is empty.");
-        D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};pso.pRootSignature=s->root.Get();pso.CS={code.data(),code.size()};
-        const auto heroHr=cache?cache->CreateCompute(&pso,IID_PPV_ARGS(&s->hero_pipeline)):
-            device->CreateComputePipelineState(&pso,IID_PPV_ARGS(&s->hero_pipeline));
-        if(FAILED(heroHr))return Native("Create native volumetric hero density PSO",heroHr);
     }
     candidate.storage_=std::move(s);return Result::Success();
 }
@@ -381,8 +325,6 @@ bool VolumetricSystem::MatchesShape(const VolumetricShapeInput &in,
     if(!s||!s->enabled||!s->usable||!layout.storage_generation||
         layout.storage_generation!=s->generation||in.frame_slot>=s->slots.size()||
         in.volume_count>s->max_volumes||
-        in.hero_volumes.size()>s->max_volumes-in.volume_count||
-        layout.hero!=!in.hero_volumes.empty()||
         layout.shadows!=in.shadows||
         layout.local_shadows!=in.local_shadows||
         layout.compact_shadow!=in.compact_shadow||
@@ -405,21 +347,16 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     if(!s)return Fail(ErrorCode::InvalidState,"Volumetric service has not been committed.");
     if(!s->enabled)return Result::Success();
     if(!s->usable||impl_->pending.graph)return Fail(ErrorCode::InvalidState,"Volumetric storage faulted or its previous submission remains pending.");
-    const VolumetricShapeInput shape{in.frame_slot,in.volumes.size(),in.hero_volumes,
+    const VolumetricShapeInput shape{in.frame_slot,in.volumes.size(),
         in.reset_history,in.frame_index,in.revisions,&in.previous_camera,
-        in.hero_blue_noise.resource,in.hero_gradient.resource,in.hero_noise_volume.resource,
         in.shadows.resources[0]!=nullptr,in.local_shadows.resources[0]!=nullptr,
         bool(in.compact_shadow.identity.w)};
     assert(!retained||(MatchesShape(shape,*retained,in.probe_ready)&&InputVersions(in)==retained->input_versions));
     if(!Extent(in.render_active)||in.render_active.width>s->render_capacity.width||in.render_active.height>s->render_capacity.height||
        in.frame_slot>=s->slots.size()||!s->slots[in.frame_slot].completion.IsSatisfiedBy(in.completed)||!in.bind_shaders||
        !in.depth.resource||!in.hdr.resource||
-       !Camera(in.camera)||in.volumes.size()>s->max_volumes||in.hero_volumes.size()>s->max_volumes-in.volumes.size())
+       !Camera(in.camera)||in.volumes.size()>s->max_volumes)
         return Fail(ErrorCode::InvalidArgument,"Invalid volumetric depth/HDR, camera, active extent, volume capacity or completed frame slot.");
-    if(!in.hero_volumes.empty()&&(!s->hero_enabled||!s->hero_pipeline||!s->heroes.resource||
-        !BlueNoiseRead(graph,in.hero_blue_noise)||!GradientRead(graph,in.hero_gradient)||
-        !HeroNoiseVolumeRead(graph,in.hero_noise_volume)))
-        return Fail(ErrorCode::InvalidArgument,"Active hero volumes require High VFX admission, prepared native metadata/PSO, actual resident 64x64x64 R8 STBN, authored RGBA16F gradient LUT and RGBA8 noise volume.");
     const ResourceVersion lightVersions[]{in.lights.lights,in.lights.grid};
     for(UINT i=0;i<std::size(lightVersions);++i)if(!ResourceRead(graph,lightVersions[i],in.lights.resources[i]))
         return Fail(ErrorCode::InvalidArgument,"Volumetric world-light query requires both authoritative LightList resources.");
@@ -456,17 +393,13 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     Impl::Pending next;next.graph=&graph;next.slot=in.frame_slot;next.frame=in.frame_index;next.camera=in.camera;
     next.probe_ready=in.probe_ready;
     next.revisions=in.revisions;next.active=in.render_active;next.froxel=FroxelExtent(next.active,s->budget.stride);
-    if(!in.hero_volumes.empty())
-    {next.hero_gradient=in.hero_gradient.resource;next.hero_blue_noise=in.hero_blue_noise.resource;
-     next.hero_noise_volume=in.hero_noise_volume.resource;}
     next.write=1-s->read_index;next.reset_epoch=s->reset_epoch;
     next.history=retained?retained->history:HistoryEligible(*s,shape,in.probe_ready);
-    if (!next.history) next.heroes_state.assign(in.hero_volumes.begin(),in.hero_volumes.end());
     if(layout)
     {
         *layout={};layout->storage_generation=s->generation;
         layout->input_versions=InputVersions(in);
-        layout->history=next.history;layout->hero=!in.hero_volumes.empty();
+        layout->history=next.history;
         layout->shadows=shadows;layout->local_shadows=localShadows;
         layout->compact_shadow=bool(in.compact_shadow.identity.w);
         layout->probe_ready=in.probe_ready;
@@ -476,15 +409,13 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     std::optional<std::uint32_t> next_pass;
     if (retained) next_pass = retained->first_pass;
     else if (layout) layout->first_pass = graph.PassCount();
-    auto density_pass = graph.AddOrBindNextPass(next_pass, 170, "VolumetricDensity");
-    auto hero_pass = in.hero_volumes.empty() ? std::nullopt :
-        graph.AddOrBindNextPass(next_pass, 176, "VolumetricHeroDensity");
+    auto column_depth_pass = graph.AddOrBindNextPass(next_pass, 170, "VolumetricColumnDepth");
     auto lighting_pass = graph.AddOrBindNextPass(next_pass, 171, "VolumetricLighting");
     auto temporal_pass = graph.AddOrBindNextPass(next_pass, 172, "VolumetricTemporal");
     auto spatial_pass = graph.AddOrBindNextPass(next_pass, 173, "VolumetricSpatial");
     auto integrate_pass = graph.AddOrBindNextPass(next_pass, 174, "VolumetricIntegrate");
     auto resolve_pass = graph.AddOrBindNextPass(next_pass, 175, "VolumetricResolve");
-    if (!density_pass || (!in.hero_volumes.empty() && !hero_pass) || !lighting_pass ||
+    if (!column_depth_pass || !lighting_pass ||
         !temporal_pass || !spatial_pass || !integrate_pass || !resolve_pass)
         return Fail(ErrorCode::InvalidState, "Volumetric retained pass changed.");
     auto &lease=s->slots[next.slot];lease.reads.clear();impl_->pending=std::move(next);auto &p=impl_->pending;
@@ -498,9 +429,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     };
     p.constants=import(s->constants,"Volumetric.Constants",kVolumetricImportConstants);
     p.volumes=import(s->volumes,"Volumetric.VolumeRecords",kVolumetricImportVolumes);
-    if(!in.hero_volumes.empty())p.heroes=import(s->heroes,"Volumetric.HeroVolumeMetadata",kVolumetricImportHeroes);
-    p.medium=import(s->medium,"Volumetric.Medium",kVolumetricImportMedium);
-    p.phase=import(s->phase,"Volumetric.Anisotropy",kVolumetricImportPhase);
     p.raw=import(s->raw,"Volumetric.RawScattering",kVolumetricImportRaw);
     p.current=import(s->history[p.write],"Volumetric.CurrentScattering",kVolumetricImportCurrent);
     p.current_depth=import(s->depth_history[p.write],"Volumetric.CurrentColumnDepth",kVolumetricImportCurrentDepth);
@@ -522,9 +450,8 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     c.origin_near={in.camera.origin.x,in.camera.origin.y,in.camera.origin.z,in.camera.near_plane};
     c.previous_origin_near={previous.origin.x,previous.origin.y,previous.origin.z,previous.near_plane};
     c.depth_range={in.camera.far_plane,std::log2(in.camera.far_plane/in.camera.near_plane),previous.far_plane,std::log2(previous.far_plane/previous.near_plane)};
-    c.shadow_identity=in.compact_shadow.identity;c.frame_info={UINT(p.frame),UINT(p.frame>>32),p.history?1u:0u,0u};
+    c.shadow_identity=in.compact_shadow.identity;c.frame_info={UINT(p.frame),UINT(p.frame>>32),p.history?1u:0u,localShadows?1u:0u};
     c.counts={UINT(in.volumes.size()),s->budget.slices,shadows?1u:0u,in.probe_ready?1u:0u};
-    c.hero_info={UINT(in.hero_volumes.size()),s->hero_enabled?1u:0u,localShadows?1u:0u,0u};
     c.sky_ambient={in.sky_ambient.x,in.sky_ambient.y,in.sky_ambient.z,0.0014f};
     c.aerial_sun={in.primary_sun_toward.x,in.primary_sun_toward.y,in.primary_sun_toward.z,0.78f};
     c.aerial_params={0.045f,0.0f,in.aerial_start_m,in.has_primary_sun?1.0f:0.4f};
@@ -535,8 +462,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     }
     std::memcpy(s->constant_map+UINT64(p.slot)*kConstantStride,&c,sizeof(c));
     if(!in.volumes.empty())std::memcpy(s->volume_map+UINT64(p.slot)*s->max_volumes*sizeof(VolumetricVolume),in.volumes.data(),in.volumes.size_bytes());
-    for(UINT i=0;i<in.hero_volumes.size();++i)
-        std::memcpy(s->hero_map+(UINT64(p.slot)*s->max_volumes+i)*sizeof(VolumetricHeroVolume),&in.hero_volumes[i].gpu,sizeof(VolumetricHeroVolume));
     D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{s->constants.resource->GetGPUVirtualAddress()+UINT64(p.slot)*kConstantStride,kConstantStride};
     s->device->CreateConstantBufferView(&cbv,s->Cpu(p.slot,0));
     std::array<const ResourceVersion *,VmSrvCount> srv_versions{};
@@ -550,8 +475,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
 #define HS_VM_SRV_Texture2D(offset,resource,format) s->Srv(p.slot,offset,resource,format,false);
 #define HS_VM_SRV_Texture3D(offset,resource,format) s->Srv(p.slot,offset,resource,format,true);
 #define HS_VM_SRV_Buffer(offset,resource,format)
-#define HS_VM_SRV_Texture2DArray(offset,resource,format)
-#define HS_VM_SRV_Texture3DSpecial(offset,resource,format)
 #define HS_VM_SRV(kind,name,slot,offset,type,shader,version,resource,format) HS_VM_SRV_##kind(offset,resource,format)
     HS_VM_SRVS(HS_VM_SRV)
 #undef HS_VM_SRV
@@ -563,19 +486,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     D3D12_SHADER_RESOURCE_VIEW_DESC buffer{};buffer.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;buffer.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     buffer.Buffer.FirstElement=UINT64(p.slot)*s->max_volumes;buffer.Buffer.NumElements=std::max(UINT(in.volumes.size()),1u);buffer.Buffer.StructureByteStride=sizeof(VolumetricVolume);
     s->device->CreateShaderResourceView(s->volumes.resource.Get(),&buffer,s->Cpu(p.slot,VmSrvDescriptorVolumes));
-    buffer.Buffer.FirstElement=s->heroes.resource?UINT64(p.slot)*s->max_volumes:0;
-    buffer.Buffer.NumElements=std::max(UINT(in.hero_volumes.size()),1u);buffer.Buffer.StructureByteStride=sizeof(VolumetricHeroVolume);
-    s->device->CreateShaderResourceView(s->heroes.resource.Get(),&buffer,s->Cpu(p.slot,VmSrvDescriptorHeroes));
-    D3D12_SHADER_RESOURCE_VIEW_DESC blueNoise{};blueNoise.Format=DXGI_FORMAT_R8_UNORM;
-    blueNoise.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2DARRAY;blueNoise.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    blueNoise.Texture2DArray.MipLevels=1;blueNoise.Texture2DArray.ArraySize=64;
-    s->device->CreateShaderResourceView(in.hero_volumes.empty()?nullptr:in.hero_blue_noise.resource,&blueNoise,s->Cpu(p.slot,VmSrvDescriptorBlueNoise));
-    D3D12_SHADER_RESOURCE_VIEW_DESC noiseVolume{};noiseVolume.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
-    noiseVolume.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE3D;
-    noiseVolume.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    noiseVolume.Texture3D.MipLevels=1;
-    s->device->CreateShaderResourceView(in.hero_volumes.empty()?nullptr:in.hero_noise_volume.resource,
-                                        &noiseVolume,s->Cpu(p.slot,VmSrvDescriptorNoiseVolume));
     for(UINT i=0;i<2;++i)
     {
         auto *resource=i==0?in.probe_sh.resource:in.probe_records.resource;
@@ -594,16 +504,14 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     for(const auto &read:shadowReads)retain(read.resource);
     for(auto *resource:std::span(in.local_shadows.resources).first<std::size(localShadowVersions)>())retain(resource);
     retain(in.probe_sh.resource);retain(in.probe_records.resource);
-    if(!in.hero_volumes.empty()){retain(in.hero_blue_noise.resource);retain(in.hero_gradient.resource);
-        retain(in.hero_noise_volume.resource);}
-    auto execute=[s,binder,froxel=p.froxel,active=p.active,heroes=!in.hero_volumes.empty()](UINT stage)
+    auto execute=[s,binder,froxel=p.froxel,active=p.active](UINT stage)
     {
-        return [s,binder,froxel,active,stage,heroes](RenderPassContext &ctx)->Result
+        return [s,binder,froxel,active,stage](RenderPassContext &ctx)->Result
         {
             auto *cmd=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             cmd->SetComputeRootSignature(s->root.Get());cmd->SetPipelineState(s->pipelines[stage].Get());
             if(auto result=binder(cmd);!result)return result;
-            if(stage==0&&!heroes)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,1);
+            if(stage==0)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,1);
             else if(stage<4)cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,(s->budget.slices+3)/4);
             else if(stage==4)cmd->Dispatch((froxel.width+7)/8,(froxel.height+7)/8,1);
             else cmd->Dispatch((active.width+7)/8,(active.height+7)/8,1);
@@ -611,53 +519,19 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         };
     };
     auto constants=[&](PassBuilder &pass){pass.Read(p.constants,Access::ComputeRead);};
-    auto &density = *density_pass;
+    auto &column_depth = *column_depth_pass;
     if(!retained)
     {
-        constants(density);
-#define HS_VM_READ(name) density.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-#define HS_VM_WRITE(name) *uav_versions[VmUav##name]=density.Write(*uav_versions[VmUav##name],Access::UnorderedWrite);
-        HS_VM_DENSITY_READS(HS_VM_READ) HS_VM_DENSITY_WRITES(HS_VM_WRITE)
-#undef HS_VM_READ
-#undef HS_VM_WRITE
+        constants(column_depth);
+        column_depth.Read(*srv_versions[VmSrvDepth],Access::ComputeRead);
+        *uav_versions[VmUavColumnDepth]=column_depth.Write(*uav_versions[VmUavColumnDepth],Access::UnorderedWrite);
     }
-    density.SetExecuteChecked(execute(0));
-    if(!in.hero_volumes.empty())
-    {
-        if(!retained)*uav_versions[VmUavRaw]=density.Write(*uav_versions[VmUavRaw],Access::UnorderedWrite);
-        auto &hero = *hero_pass;
-        if(!retained)
-        {
-            constants(hero);
-#define HS_VM_READ(name) hero.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-#define HS_VM_WRITE(name) *uav_versions[VmUav##name]=hero.ReadWrite(*uav_versions[VmUav##name],Access::UnorderedWrite);
-            HS_VM_HERO_READS(HS_VM_READ)
-#define HS_VM_EXTERNAL_Gradient hero.Read(in.hero_gradient.version,Access::ComputeRead);
-#define HS_VM_EXTERNAL(name) HS_VM_EXTERNAL_##name
-            HS_VM_EXTERNAL_HERO_READS(HS_VM_EXTERNAL)
-#undef HS_VM_EXTERNAL
-#undef HS_VM_EXTERNAL_Gradient
-            HS_VM_READ(NoiseVolume)
-            HS_VM_HERO_WRITES(HS_VM_WRITE)
-#undef HS_VM_READ
-#undef HS_VM_WRITE
-        }
-        hero.SetExecuteChecked([s,binder,froxel=p.froxel](RenderPassContext &ctx)->Result
-        {
-            auto *cmd=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
-            cmd->SetComputeRootSignature(s->root.Get());cmd->SetPipelineState(s->hero_pipeline.Get());
-            if(auto result=binder(cmd);!result)return result;
-            cmd->Dispatch((froxel.width+3)/4,(froxel.height+3)/4,(s->budget.slices+3)/4);
-            return Result::Success();
-        });
-    }
+    column_depth.SetExecuteChecked(execute(0));
     auto &lighting = *lighting_pass;
     if(!retained)
     {
         constants(lighting);
-#define HS_VM_READ(name) lighting.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-        HS_VM_LIGHTING_READS(HS_VM_READ)
-#undef HS_VM_READ
+        lighting.Read(*srv_versions[VmSrvVolumes],Access::ComputeRead);
 #define HS_VM_EXTERNAL_Lights for(auto version:lightVersions)lighting.Read(version,Access::ComputeRead);
 #define HS_VM_EXTERNAL_Probes if(in.probe_ready){lighting.Read(in.probe_sh.version,Access::ComputeRead);lighting.Read(in.probe_records.version,Access::ComputeRead);}
 #define HS_VM_EXTERNAL_Shadows if(shadows)for(const auto &read:shadowReads)if(read.resource)lighting.Read(read.version,read.access);
@@ -671,8 +545,7 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
 #undef HS_VM_EXTERNAL_Shadows
 #undef HS_VM_EXTERNAL_LocalShadows
 #undef HS_VM_EXTERNAL_CompactShadow
-        *uav_versions[VmUavRaw]=in.hero_volumes.empty()?lighting.Write(*uav_versions[VmUavRaw],Access::UnorderedWrite):
-            lighting.ReadWrite(*uav_versions[VmUavRaw],Access::UnorderedWrite);
+        *uav_versions[VmUavRaw]=lighting.Write(*uav_versions[VmUavRaw],Access::UnorderedWrite);
     }
     lighting.SetExecuteChecked(execute(1));
     auto &temporal = *temporal_pass;
@@ -758,9 +631,6 @@ Result VolumetricSystem::CompleteSubmission(const RenderGraphBuilder &graph,cons
         s->read_index=p.write;s->previous_frame=p.frame;s->previous_camera=p.camera;s->previous_revisions=p.revisions;
         s->previous_probe_ready=p.probe_ready;
         s->previous_active=p.active;s->previous_froxel=p.froxel;s->history_valid=s->reset_epoch==p.reset_epoch;
-        if (!p.history) s->previous_heroes=std::move(p.heroes_state);
-        s->previous_hero_gradient=std::move(p.hero_gradient);s->previous_hero_blue_noise=std::move(p.hero_blue_noise);
-        s->previous_hero_noise_volume=std::move(p.hero_noise_volume);
     }
     else {s->history_valid=false;if(!success)s->usable=false;}
     p={};return Result::Success();

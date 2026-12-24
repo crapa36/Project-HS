@@ -20,8 +20,7 @@ std::string_view Name(std::string_view product) noexcept
     {
         const auto name = product.substr(16, product.size() - 16 - 14);
         if (std::ranges::find(kAuthoredMaterialNames, name) != kAuthoredMaterialNames.end() ||
-            std::ranges::find(kCharacterMaterialNames, name) != kCharacterMaterialNames.end() ||
-            std::ranges::find(kDecalMaterialNames, name) != kDecalMaterialNames.end()) return name;
+            std::ranges::find(kCharacterMaterialNames, name) != kCharacterMaterialNames.end()) return name;
     }
     if (product == "render/material/terrain.rpkg") return "terrain";
     if (product == "render/material/ground_detail.rpkg") return "ground_detail";
@@ -58,8 +57,7 @@ bool IsMaterialDescriptorProduct(std::string_view product_id) noexcept { return 
 std::string MaterialProduct(std::string_view name)
 {
     Require(std::ranges::find(kAuthoredMaterialNames, name) != kAuthoredMaterialNames.end() ||
-            std::ranges::find(kCharacterMaterialNames, name) != kCharacterMaterialNames.end() ||
-            std::ranges::find(kDecalMaterialNames, name) != kDecalMaterialNames.end(),
+            std::ranges::find(kCharacterMaterialNames, name) != kCharacterMaterialNames.end(),
             "unknown material name");
     if (name == "terrain" || name == "ground_detail") return "render/material/" + std::string(name) + ".rpkg";
     return "render/material/" + std::string(name) + "/material.rpkg";
@@ -93,12 +91,12 @@ MaterialDescriptorStorage CompileMaterialDescriptor(std::string_view product_id,
         result.programs.push_back({source.kind, BulkIndex(MakeAssetId(id), bulk_assets), MakeAssetId(id), keep(id)});
     };
     const auto texture = [&](std::uint16_t slot, std::string_view id, MaterialTextureSemantic semantic,
-                             std::uint32_t required_layer, std::uint32_t abi = kMaterialShaderBindingAbi) {
+                             std::uint32_t required_layer) {
         const auto handle = TextureIndex(id, textures);
         const auto &source = textures[handle.value];
         Require(source.dimension == TextureDimension::Texture2DArray, "material texture must be a 2D array");
         ValidateMaterialTexturePackage({"texture", std::string(id), MaterialTextureDimension::Texture2DArray, semantic}, source.description, required_layer);
-        result.textures.push_back({slot, handle, MaterialTextureDimension::Texture2DArray, semantic, abi, keep(id)});
+        result.textures.push_back({slot, handle, MaterialTextureDimension::Texture2DArray, semantic, kMaterialShaderBindingAbi, keep(id)});
     };
     const auto required_float = [&](std::string_view id, float maximum) {
         const auto found = std::ranges::find(parameters, id, &MaterialParameterDefinition::id);
@@ -123,20 +121,6 @@ MaterialDescriptorStorage CompileMaterialDescriptor(std::string_view product_id,
                         source.description.format == (std::string_view(suffix) == "monster_ram" ? kTextureFormatBc7 : kTextureFormatBc7Srgb),
                         "Hero adapter texture shape or format mismatch");
             }
-    }
-    else if (std::ranges::find(kDecalMaterialNames, name) != kDecalMaterialNames.end())
-    {
-        result.value.kind = MaterialKind::Decal;
-        const auto decal = ReadDecalMaterialPackage(package, name);
-        result.value.receivers = decal.receivers;
-        required_float("target_roughness", 1); required_float("roughness_blend", 1);
-        program(decal.program);
-        const bool fracture = name == "decal_fracture";
-        const auto &id = package.dependencies[decal.texture_dependency_index];
-        Require(id == (fracture ? "render/texture/vfx_fracture_decal_array.rpkg" : "render/texture/vfx_organic_decal_array.rpkg"),
-                "decal texture disagrees with its adapter");
-        texture(0, id, fracture ? MaterialTextureSemantic::DecalStructure : MaterialTextureSemantic::DecalMask, 0, kDecalShaderBindingAbi);
-        for (const auto &dependency : package.dependencies) static_cast<void>(BulkIndex(MakeAssetId(dependency), bulk_assets));
     }
     else
     {
@@ -178,18 +162,17 @@ void ValidateMaterialDescriptor(const MaterialDescriptor &value, std::span<const
     std::span<const TextureDescriptor> textures)
 {
     Require(value.asset_id.value && value.bulk_index < bulk_assets.size() && bulk_assets[value.bulk_index].value == value.asset_id.value &&
-            value.defaults.size() <= 64 && value.kind <= MaterialKind::Decal && !(value.flags & ~3u) &&
+            value.defaults.size() <= 64 && value.kind <= MaterialKind::Hero && !(value.flags & ~3u) &&
             (value.opacity_texture_mask >> kMaterialTextureSlots) == 0 &&
             value.domain <= CharacterMaterialDomain::Translucent, "invalid material identity, defaults or flags");
     Require(std::isfinite(value.metallic) && value.metallic >= 0 && value.metallic <= 1 &&
             std::isfinite(value.roughness_scale) && value.roughness_scale >= 0 && value.roughness_scale <= 2, "invalid material uniforms");
-    if (value.kind != MaterialKind::Decal) Surface(value.surface);
-    else { Require(value.surface == MaterialSurfaceLayout{}, "decal has a surface closure"); ValidateDecalReceiverPolicy(value.receivers); }
+    Surface(value.surface);
     std::uint32_t program_mask{};
     for (const auto &program : value.programs)
     {
         const auto kind = static_cast<unsigned>(program.kind);
-        Require(kind >= 1 && kind <= 9 && !(program_mask & (1u<<kind)) && program.bulk_index < bulk_assets.size() &&
+        Require(kind >= 1 && kind <= 8 && !(program_mask & (1u<<kind)) && program.bulk_index < bulk_assets.size() &&
                 bulk_assets[program.bulk_index].value == program.asset_id.value && MakeAssetId(program.product_id).value == program.asset_id.value &&
                 program.product_id.starts_with("render/shader/") && program.product_id.ends_with(".dxil"), "invalid material program reference");
         program_mask |= 1u<<kind;
@@ -197,21 +180,19 @@ void ValidateMaterialDescriptor(const MaterialDescriptor &value, std::span<const
     if (value.kind == MaterialKind::Environment)
         Require(value.domain == CharacterMaterialDomain::Opaque && value.defaults.size() >= 2 &&
                 program_mask == (value.flags ? ((1u<<2)|(1u<<3)) : (1u<<1)), "environment program domain mismatch");
-    else if (value.kind == MaterialKind::Hero)
+    else
     {
         Require(!value.flags && value.textures.empty() && program_mask == (value.domain == CharacterMaterialDomain::Translucent ? (1u<<8) : 240u) &&
                 (!(value.surface.capability_mask & 256u) || value.domain == CharacterMaterialDomain::Translucent) &&
                 (value.domain != CharacterMaterialDomain::Translucent || !(value.surface.capability_mask & 128u)), "Hero domain or adapter bindings mismatch");
     }
-    else Require(!value.flags && value.domain == CharacterMaterialDomain::Opaque && value.defaults.size() >= 2 &&
-                 program_mask == (1u<<9) && value.textures.size() == 1, "decal descriptor shape mismatch");
     std::uint32_t texture_mask{};
     std::vector<MaterialTextureDefinition> definitions;
     for (const auto &binding : value.textures)
     {
         Require(binding.slot < kMaterialTextureSlots && !(texture_mask & (1u<<binding.slot)) && binding.texture.value < textures.size() &&
                 binding.dimension == MaterialTextureDimension::Texture2DArray &&
-                binding.shader_binding_abi == (value.kind == MaterialKind::Decal ? kDecalShaderBindingAbi : kMaterialShaderBindingAbi),
+                binding.shader_binding_abi == kMaterialShaderBindingAbi,
                 "invalid material texture slot or ABI");
         texture_mask |= 1u<<binding.slot;
         const auto &texture = textures[binding.texture.value];
@@ -219,7 +200,6 @@ void ValidateMaterialDescriptor(const MaterialDescriptor &value, std::span<const
                 "invalid material texture handle");
         MaterialTextureDefinition definition{"slot_" + std::to_string(binding.slot), std::string(binding.product_id), binding.dimension, binding.semantic};
         ValidateMaterialTexturePackage(definition, texture.description, 0);
-        if (value.kind == MaterialKind::Decal) { Require(binding.slot == 0, "invalid decal texture slot"); ValidateDecalMaterialTextureDefinition(definition); }
         definitions.push_back(std::move(definition));
     }
     if (value.kind == MaterialKind::Environment)

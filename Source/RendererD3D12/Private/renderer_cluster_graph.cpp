@@ -584,8 +584,8 @@ Result D3D12Renderer::Impl::DrawClusterGeometry(ID3D12GraphicsCommandList *list,
     if (!active) return Result::Success();
     if (!static_gpu_scene || !native.refs.resource)
         return GraphFailure("Cluster drawing has no persistent static scene/shared refs.");
-    list->SetGraphicsRootShaderResourceView(34, static_gpu_scene->instances.resource->GetGPUVirtualAddress());
-    list->SetGraphicsRootShaderResourceView(35, native.refs.resource->GetGPUVirtualAddress());
+    list->SetGraphicsRootShaderResourceView(12, static_gpu_scene->instances.resource->GetGPUVirtualAddress());
+    list->SetGraphicsRootShaderResourceView(14, native.refs.resource->GetGPUVirtualAddress());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const bool visibility = config.surface_frontend == SurfaceFrontend::VisibilityBuffer;
     for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)

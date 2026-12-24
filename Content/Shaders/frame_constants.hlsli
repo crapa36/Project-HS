@@ -12,7 +12,7 @@ cbuffer FrameConstants : register(b0)
     uint4 GrassBenderMasks[16];
     float4 PreviousGrassBenderGrid;
     uint4 PreviousGrassBenderMasks[16];
-    float4 ParticleTerrain;
+    uint4 MeadowTerrain;
     row_major float4x4 PreviousInstanceUnjitteredViewProjection;
     float4 RippleGrid;
     uint4 RippleMasks[16];

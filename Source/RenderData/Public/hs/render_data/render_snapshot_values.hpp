@@ -33,10 +33,6 @@ enum class PersistentVfxKind : std::uint8_t
     ArrowRainArea,
     DamageTrail,
     ChargeGuide,
-    RangeIndicator,
-    ProjectileTrail,
-    ProjectileTrailOuter,
-    RicochetProjectileTrail,
     BossAreaActive,
     ProjectileHead,
     BossDashWarning,
@@ -44,8 +40,6 @@ enum class PersistentVfxKind : std::uint8_t
     RangedEnemyWarning,
     BossShockwaveWavefront,
     BossShockwaveWarning,
-    RicochetLink,
-    RicochetReturnLink,
     BurnTransferLink,
     RelicChainLink,
     MiniBombWarning,
@@ -67,9 +61,6 @@ enum class PersistentVfxKind : std::uint8_t
     PickupHealIdle,
     PickupMagnetIdle,
     PickupRelicIdle,
-    MultishotRetarget,
-    BasicArrowReturn,
-    RicochetBleedExtend,
     ChargedOverchargeLoop,
     ScheduledAreaDelivery,
     SuicideCountdownLoop,
@@ -87,7 +78,7 @@ struct PersistentVfxVisual
     std::uint64_t stable_id{};
     std::uint64_t status_episode_generation{};
     Tick active_tick{};
-    Tick expires{};
+    Tick expires{}; // Zero while nothing is known about the end.
     // Draw progression target; it does not end a live owner when expires is 0.
     Tick source_horizon_tick{};
     std::uint64_t cast_id{};
@@ -102,20 +93,9 @@ struct PersistentVfxVisual
     float cone_half_angle_degrees{};
     float charge_ratio{};
     AssetId effect_asset{};
-    Float3 projectile_current_position{};
-    Float3 projectile_previous_position{};
-    Float3 projectile_velocity{};
-    float projectile_hitbox_radius{};
-    Tick projectile_spawned_tick{};
-    std::uint64_t projectile_owner_id{};
-    std::uint32_t projectile_state_flags{};
-    // Captured link source uses position; target and full world width remain
-    // fixed until expires. active_tick is the emission tick.
-    Float3 link_target_position{};
-    float link_width{};
-    Float3 return_start_position{};
+    Float3 velocity{}; // Of a projectile.
+    Float3 link_target_position{}; // A link starts at position.
     float entity_health_fraction{1.0f};
-    std::uint32_t entity_state_flags{};
     std::uint64_t entity_render_id{};
 };
 
@@ -188,6 +168,17 @@ struct RenderInstance
     Sequence motion_epoch{};
     Float2 surface_slope{};
 };
+
+// Shapes of the built-in item meshes. A pickup names its shape in environment_variant.
+enum class ItemShape : std::uint8_t
+{
+    Crystal,
+    Flask,
+    Magnet,
+    Chest,
+    Arrow,
+};
+inline constexpr std::size_t kItemShapeCount = 5;
 
 struct AnimationPoseRef
 {

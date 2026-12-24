@@ -4,17 +4,13 @@
 #define HS_VM_CONSTANT_REGISTER 0
 #define HS_VM_JOIN_INNER(a,b) a##b
 #define HS_VM_JOIN(a,b) HS_VM_JOIN_INNER(a,b)
-#define HS_VM_GRADIENT_REGISTER 1
-#define HS_VM_GRADIENT_SPACE 3
 #define HS_VM_EXTERNAL_RANGES(X) \
- X(ProbeSh,8,1,2,23,25) \
- X(ProbeRecords,9,1,4,23,26) \
- X(Gradient,4,1,HS_VM_GRADIENT_REGISTER,HS_VM_GRADIENT_SPACE,27) \
- X(Light,5,2,0,19,28) \
- X(Shadow,6,4,0,21,30) \
- X(LocalShadow,7,4,0,27,34)
+ X(Light,3,2,0,19,20) \
+ X(Shadow,4,4,0,21,22) \
+ X(LocalShadow,5,4,0,27,26) \
+ X(ProbeSh,6,1,2,23,18) \
+ X(ProbeRecords,7,1,4,23,19)
 #define HS_VM_EXTERNAL_LIGHTING_READS(X) X(Lights) X(Probes) X(Shadows) X(LocalShadows) X(CompactShadow)
-#define HS_VM_EXTERNAL_HERO_READS(X) X(Gradient)
 
 #define HS_VM_FIELDS(X) \
  X(Matrix,inverse_view_projection,VmInverseViewProjection,Zero) \
@@ -29,7 +25,7 @@
  X(Float4,previous_origin_near,VmPreviousOriginNear,Zero) X(Float4,depth_range,VmDepthRange,Zero) \
  X(Float4,filter_parameters,VmFilterParameters,Filter) X(Float4,shadow_parameters,VmShadowParameters,Zero) \
  X(Uint4,shadow_identity,VmShadowIdentity,Zero) X(Uint4,frame_info,VmFrameInfo,Zero) \
- X(Uint4,counts,VmCounts,Zero) X(Uint4,hero_info,VmHeroInfo,Zero) \
+ X(Uint4,counts,VmCounts,Zero) \
  X(Float4,sky_ambient,VmSkyAmbient,Zero) X(Float4,aerial_sun,VmAerialSun,Zero) \
  X(Float4,aerial_params,VmAerialParams,Zero)
 
@@ -37,36 +33,24 @@
  X(Texture2D,Depth,0,1,float,VmDepth,in.depth.version,in.depth.resource,kScalar) \
  X(Texture2D,Hdr,1,2,float4,VmHdr,in.hdr.version,in.hdr.resource,kHdr) \
  X(Buffer,Volumes,2,3,VmVolume,VmVolumes,p.volumes,s->volumes.resource.Get(),DXGI_FORMAT_UNKNOWN) \
- X(Texture3D,Medium,3,4,float4,VmMedium,p.medium,s->medium.resource.Get(),kSignal) \
- X(Texture3D,Phase,4,5,float,VmPhase,p.phase,s->phase.resource.Get(),kScalar) \
- X(Texture3D,Raw,5,6,float4,VmRawScattering,p.raw,s->raw.resource.Get(),kSignal) \
- X(Texture3D,Previous,6,7,float4,VmPreviousScattering,p.previous,p.history?s->history[s->read_index].resource.Get():nullptr,kSignal) \
- X(Texture2D,PreviousDepth,7,8,float,VmPreviousDepth,p.previous_depth,p.history?s->depth_history[s->read_index].resource.Get():nullptr,kScalar) \
- X(Texture3D,Current,8,9,float4,VmTemporalScattering,p.current,s->history[p.write].resource.Get(),kSignal) \
- X(Texture2D,CompactShadow,11,12,float,VmCompactShadow,in.compact_shadow.atlas.version,in.compact_shadow.identity.w?in.compact_shadow.atlas.resource:nullptr,kScalar) \
- X(Buffer,Heroes,13,22,VmHeroVolume,VmHeroes,p.heroes,s->heroes.resource.Get(),DXGI_FORMAT_UNKNOWN) \
- X(Texture2DArray,BlueNoise,14,23,float,VmHeroBlueNoise,in.hero_blue_noise.version,p.heroes_state.empty()?nullptr:in.hero_blue_noise.resource,DXGI_FORMAT_R8_UNORM) \
- X(Texture3DSpecial,NoiseVolume,15,24,float4,VmHeroNoiseVolume,in.hero_noise_volume.version,p.heroes_state.empty()?nullptr:in.hero_noise_volume.resource,DXGI_FORMAT_R8G8B8A8_UNORM)
+ X(Texture3D,Raw,3,4,float4,VmRawScattering,p.raw,s->raw.resource.Get(),kSignal) \
+ X(Texture3D,Previous,4,5,float4,VmPreviousScattering,p.previous,p.history?s->history[s->read_index].resource.Get():nullptr,kSignal) \
+ X(Texture2D,PreviousDepth,5,6,float,VmPreviousDepth,p.previous_depth,p.history?s->depth_history[s->read_index].resource.Get():nullptr,kScalar) \
+ X(Texture3D,Current,6,7,float4,VmTemporalScattering,p.current,s->history[p.write].resource.Get(),kSignal) \
+ X(Texture2D,CompactShadow,7,8,float,VmCompactShadow,in.compact_shadow.atlas.version,in.compact_shadow.identity.w?in.compact_shadow.atlas.resource:nullptr,kScalar)
 #define HS_VM_SAMPLING_SRVS(X) \
- X(Texture3D,Filtered,9,10,float4,VmFilteredScattering,p.filtered,s->filtered.resource.Get(),kSignal) \
- X(Texture3D,CumulativeTransport,10,11,float4,VmCumulativeTransport,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
- X(Texture2D,ColumnDepth,12,13,float,VmColumnDepth,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar)
+ X(Texture3D,Filtered,8,9,float4,VmFilteredScattering,p.filtered,s->filtered.resource.Get(),kSignal) \
+ X(Texture3D,CumulativeTransport,9,10,float4,VmCumulativeTransport,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
+ X(Texture2D,ColumnDepth,10,11,float,VmColumnDepth,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar)
 #define HS_VM_SRVS(X) HS_VM_LOCAL_SRVS(X) HS_VM_SAMPLING_SRVS(X)
 #define HS_VM_UAVS(X) \
- X(Texture3D,Medium,0,14,float4,VmMediumOutput,p.medium,s->medium.resource.Get(),kSignal) \
- X(Texture3D,Phase,1,15,float,VmPhaseOutput,p.phase,s->phase.resource.Get(),kScalar) \
- X(Texture3D,Raw,2,16,float4,VmRawOutput,p.raw,s->raw.resource.Get(),kSignal) \
- X(Texture3D,Current,3,17,float4,VmTemporalOutput,p.current,s->history[p.write].resource.Get(),kSignal) \
- X(Texture2D,ColumnDepth,4,18,float,VmDepthOutput,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar) \
- X(Texture3D,Filtered,5,19,float4,VmFilteredOutput,p.filtered,s->filtered.resource.Get(),kSignal) \
- X(Texture3D,CumulativeTransport,6,20,float4,VmCumulativeTransportOutput,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
- X(Texture2D,Resolved,7,21,float4,VmResolvedOutput,p.resolved,s->resolved.resource.Get(),kHdr)
+ X(Texture3D,Raw,0,12,float4,VmRawOutput,p.raw,s->raw.resource.Get(),kSignal) \
+ X(Texture3D,Current,1,13,float4,VmTemporalOutput,p.current,s->history[p.write].resource.Get(),kSignal) \
+ X(Texture2D,ColumnDepth,2,14,float,VmDepthOutput,p.current_depth,s->depth_history[p.write].resource.Get(),kScalar) \
+ X(Texture3D,Filtered,3,15,float4,VmFilteredOutput,p.filtered,s->filtered.resource.Get(),kSignal) \
+ X(Texture3D,CumulativeTransport,4,16,float4,VmCumulativeTransportOutput,p.cumulative_transport,s->cumulative_transport.resource.Get(),kSignal) \
+ X(Texture2D,Resolved,5,17,float4,VmResolvedOutput,p.resolved,s->resolved.resource.Get(),kHdr)
 
-#define HS_VM_DENSITY_READS(R) R(Depth) R(Volumes)
-#define HS_VM_DENSITY_WRITES(W) W(Medium) W(Phase) W(ColumnDepth)
-#define HS_VM_HERO_READS(R) R(Heroes) R(ColumnDepth) R(BlueNoise)
-#define HS_VM_HERO_WRITES(W) W(Medium) W(Phase) W(Raw)
-#define HS_VM_LIGHTING_READS(R) R(Medium) R(Phase) R(Volumes)
 #define HS_VM_TEMPORAL_READS(R) R(Raw) R(ColumnDepth)
 #define HS_VM_HISTORY_READS(R) R(Previous) R(PreviousDepth)
 #define HS_VM_SPATIAL_READS(R) R(Current) R(ColumnDepth)
@@ -91,13 +75,13 @@ enum VolumetricSrvSlot : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmSrv##n=s,
  HS_VM_SRVS(HS_VM_SLOT)
 #undef HS_VM_SLOT
- VmSrvCount=16
+ VmSrvCount=11
 };
 enum VolumetricUavSlot : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmUav##n=s,
  HS_VM_UAVS(HS_VM_SLOT)
 #undef HS_VM_SLOT
- VmUavCount=8
+ VmUavCount=6
 };
 enum VolumetricDescriptorOffset : unsigned {
 #define HS_VM_SLOT(k,n,s,o,t,h,v,r,f) VmSrvDescriptor##n=o,
@@ -112,7 +96,7 @@ enum VolumetricExternalOffset : unsigned {
  HS_VM_EXTERNAL_RANGES(HS_VM_RANGE)
 #undef HS_VM_RANGE
 };
-static_assert(sizeof(VolumetricConstants)==768);
+static_assert(sizeof(VolumetricConstants)==752);
 static_assert(offsetof(VolumetricConstants,render_size)==496);
 #else
 #define HS_VM_HLSL_Matrix(n) row_major float4x4 n;
@@ -127,8 +111,6 @@ cbuffer VolumetricConstants : register(HS_VM_JOIN(b,HS_VM_CONSTANT_REGISTER),HS_
 };
 #define HS_VM_HLSL_SRV_Texture2D(type,h,s) Texture2D<type> h : register(t##s,HS_VM_JOIN(space,HS_VM_SPACE));
 #define HS_VM_HLSL_SRV_Texture3D(type,h,s) Texture3D<type> h : register(t##s,HS_VM_JOIN(space,HS_VM_SPACE));
-#define HS_VM_HLSL_SRV_Texture3DSpecial(type,h,s) Texture3D<type> h : register(t##s,HS_VM_JOIN(space,HS_VM_SPACE));
-#define HS_VM_HLSL_SRV_Texture2DArray(type,h,s) Texture2DArray<type> h : register(t##s,HS_VM_JOIN(space,HS_VM_SPACE));
 #define HS_VM_HLSL_SRV_Buffer(type,h,s) StructuredBuffer<type> h : register(t##s,HS_VM_JOIN(space,HS_VM_SPACE));
 #define HS_VM_HLSL_SRV(k,n,s,o,t,h,v,r,f) HS_VM_HLSL_SRV_##k(t,h,s)
 HS_VM_SAMPLING_SRVS(HS_VM_HLSL_SRV)

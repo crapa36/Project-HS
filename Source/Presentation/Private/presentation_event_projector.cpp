@@ -10,8 +10,9 @@ namespace hs
 {
 namespace
 {
+// Empty where the live projectile, link or area is the whole picture.
 constexpr std::array<std::string_view, 64> kVfxAssets{
-    "particle.basic_attack", "particle.boss.area.activate", "particle.boss.dash.impact", "particle.boss.dash.start", "particle.boss.phase_change", "particle.boss.shockwave.release", "particle.boss.spawn", "particle.boss.volley.release", "particle.common.enemy_death", "particle.common.explosion_large", "particle.common.explosion_small", "particle.common.heal", "particle.common.heavy_hit", "particle.common.hit", "particle.common.mark_apply", "particle.common.mark_trigger", "particle.common.player_death", "particle.common.player_hit", "particle.common.pull", "particle.common.push", "particle.enemy.melee.hit", "particle.enemy.melee.windup", "particle.enemy.ranged.release", "particle.enemy.suicide.charge", "particle.enemy.suicide.explosion", "particle.line.burn_transfer", "particle.line.relic_chain", "particle.line.ricochet", "particle.pickup.heal_collect", "particle.pickup.magnet_collect", "particle.pickup.relic_collect", "particle.pickup.xp_spawn", "particle.relic.bleed_burn_explosion", "particle.relic.combat_chain", "particle.relic.damage_push", "particle.relic.radial_arrows", "particle.skill.arrow_rain", "particle.skill.arrow_rain.area_pulse", "particle.skill.arrow_rain.impact", "particle.skill.charged_shot", "particle.skill.charged_shot.pulse", "particle.skill.charged_shot.ready", "particle.skill.damage_area.pulse", "particle.skill.explosive_arrow", "particle.skill.explosive_arrow.main", "particle.skill.explosive_arrow.secondary", "particle.skill.fire_area.pulse", "particle.skill.multishot", "particle.skill.piercing_shot", "particle.skill.piercing_shot.trail_pulse", "particle.skill.retreat_shot", "particle.skill.retreat_shot.land", "particle.skill.retreat_shot.move", "particle.skill.ricochet_arrow", "particle.skill.ricochet_arrow.hit", "particle.skill.trap", "particle.skill.trap.arm", "particle.skill.trap.trigger", "particle.status.bleed_apply", "particle.status.bleed_tick", "particle.status.burn_apply", "particle.status.burn_tick", "particle.status.slow_apply", "particle.status.slow_area"};
+    "particle.common.hit", "particle.boss.area.activate", "particle.boss.dash.impact", "particle.boss.dash.start", "particle.boss.phase_change", "particle.boss.shockwave.release", "particle.boss.spawn", "particle.boss.volley.release", "particle.common.enemy_death", "particle.common.explosion_large", "particle.common.explosion_small", "particle.common.heal", "", "particle.common.hit", "particle.common.mark_apply", "particle.common.mark_trigger", "particle.common.player_death", "particle.common.player_hit", "particle.common.pull", "particle.common.push", "particle.enemy.melee.hit", "particle.enemy.melee.windup", "particle.enemy.ranged.release", "particle.enemy.suicide.charge", "particle.enemy.suicide.explosion", "", "", "", "particle.pickup.heal_collect", "particle.pickup.magnet_collect", "particle.pickup.relic_collect", "particle.pickup.xp_spawn", "particle.relic.bleed_burn_explosion", "particle.relic.combat_chain", "particle.relic.damage_push", "particle.relic.radial_arrows", "particle.skill.arrow_rain", "particle.skill.arrow_rain.area_pulse", "particle.skill.arrow_rain.impact", "", "particle.skill.charged_shot.pulse", "particle.skill.charged_shot.ready", "particle.skill.damage_area.pulse", "", "particle.skill.explosive_arrow.main", "particle.skill.explosive_arrow.secondary", "particle.skill.fire_area.pulse", "particle.skill.multishot", "", "", "particle.skill.retreat_shot", "particle.skill.retreat_shot.land", "particle.skill.retreat_shot.move", "", "particle.skill.ricochet_arrow.hit", "particle.skill.trap", "particle.skill.trap.arm", "particle.skill.trap.trigger", "particle.status.bleed_apply", "particle.status.bleed_tick", "particle.status.burn_apply", "particle.status.burn_tick", "particle.status.slow_apply", ""};
 static_assert(static_cast<std::size_t>(DomainSignalKind::BossSpawnWarning) == kVfxAssets.size());
 
 [[nodiscard]] AssetId Cue(std::string_view id) noexcept { return MakeAssetId(id); }
@@ -121,7 +122,7 @@ std::size_t ProjectDomainSignal(const DomainSignal &source, std::span<Presentati
         return n;
     }
     const auto index = static_cast<std::size_t>(s.kind);
-    if (index < kVfxAssets.size())
+    if (index < kVfxAssets.size() && !kVfxAssets[index].empty())
         AddVfx(s, out, n, kVfxAssets[index]);
     switch (s.kind)
     {
@@ -210,7 +211,6 @@ std::size_t ProjectDomainSignal(const DomainSignal &source, std::span<Presentati
     case DomainSignalKind::MarkTriggered: AddAudio(s,out,n,"audio.status.mark_trigger"); break;
     case DomainSignalKind::AbilityUsed: break;
     case DomainSignalKind::ArrowReleased:
-        AddVfx(s, out, n, "particle.player.arrow_release");
         AddAudio(s,out,n,Release(s.context));
         AddAudio(s,out,n,(s.context == 1 || s.context == 3 || s.context == 4)
                               ? "audio.player.arrow_release_heavy"

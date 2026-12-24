@@ -89,7 +89,6 @@ bool ValidOp(MaterialOp op)
     case MaterialOp::SheenClosure: case MaterialOp::ThinTransmissionClosure:
     case MaterialOp::EmissionClosure: case MaterialOp::UnlitClosure:
     case MaterialOp::SubsurfaceClosure: case MaterialOp::SolidTransmissionClosure:
-    case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic:
         return true;
     default: return false;
     }
@@ -115,9 +114,6 @@ MaterialType ContextType(MaterialContextInput input)
     case MaterialContextInput::Mesh: case MaterialContextInput::Seed: return MaterialType::Uint;
     case MaterialContextInput::ViewDirection: return MaterialType::Float3;
     case MaterialContextInput::Metallic: return MaterialType::Float;
-    case MaterialContextInput::DecalTintHdr: case MaterialContextInput::DecalProjector:
-        return MaterialType::Float4;
-    case MaterialContextInput::DecalShape: return MaterialType::Float3;
     default: Require(false, "invalid context input"); return {};
     }
 }
@@ -294,9 +290,6 @@ void ValidateNode(const MaterialGraph &graph, std::size_t index,
             node.type == MaterialType::SurfaceClosure,
             "unsupported node type");
     Require(ValidOp(node.op), "invalid operation");
-    Require(graph.kind != MaterialGraphKind::Decal ||
-            (node.op != MaterialOp::SampledAlpha && node.op != MaterialOp::RoughnessScale),
-            "legacy sampled alpha/roughness scale is unavailable in the decal adapter");
     const auto count = MaterialInputCount(node.op, node.type);
     for (std::size_t slot = 0; slot < count; ++slot)
         Require(node.inputs[slot] < index, "input is missing, cyclic or not in topological order");
@@ -333,38 +326,7 @@ void ValidateNode(const MaterialGraph &graph, std::size_t index,
     }
     case MaterialOp::Context:
         Require(node.type == ContextType(node.context_input), "context input type mismatch");
-        Require(graph.kind == MaterialGraphKind::Decal ||
-                node.context_input < MaterialContextInput::DecalTintHdr,
-                "decal context is only valid in the decal domain");
-        if (graph.kind == MaterialGraphKind::Decal)
-            Require(node.context_input == MaterialContextInput::Uv ||
-                    node.context_input == MaterialContextInput::DUvDx || node.context_input == MaterialContextInput::DUvDy ||
-                    node.context_input == MaterialContextInput::Layer || node.context_input == MaterialContextInput::Seed ||
-                    node.context_input == MaterialContextInput::SampledBaseColor ||
-                    node.context_input == MaterialContextInput::SampledRoughness || node.context_input == MaterialContextInput::Normal ||
-                    node.context_input >= MaterialContextInput::DecalTintHdr,
-                    "context input is unavailable in the projected decal adapter");
         break;
-    case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic:
-    {
-        Require(graph.kind == MaterialGraphKind::Decal && node.type == MaterialType::SurfaceClosure,
-                "projected decal evaluation requires the decal domain");
-        constexpr std::array expected{MaterialType::TextureRef, MaterialType::SamplerRef,
-            MaterialType::Float2, MaterialType::Uint, MaterialType::Float2, MaterialType::Float2,
-            MaterialType::Float3, MaterialType::Float3, MaterialType::Float, MaterialType::Float4,
-            MaterialType::Float4, MaterialType::Float3, MaterialType::Uint, MaterialType::Float,
-            MaterialType::Float};
-        for (std::size_t slot = 0; slot < expected.size(); ++slot)
-            Require(type(slot) == expected[slot], "decal operand type mismatch");
-        Require(graph.nodes[node.inputs[0]].op == MaterialOp::TextureRef &&
-                graph.nodes[node.inputs[1]].op == MaterialOp::SamplerRef &&
-                graph.samplers[graph.nodes[node.inputs[1]].declaration_index].profile == MaterialSamplerProfile::LinearClamp,
-                "decal sampling requires a declared texture and LinearClamp sampler");
-        const auto semantic = graph.textures[graph.nodes[node.inputs[0]].declaration_index].semantic;
-        Require(semantic == (node.op == MaterialOp::DecalFracture ? MaterialTextureSemantic::DecalStructure :
-            MaterialTextureSemantic::DecalMask), "decal function disagrees with its declared texture channel semantic");
-        break;
-    }
     case MaterialOp::SampleGrad: case MaterialOp::SampleLevel:
         Require(node.type == MaterialType::Float4 && type(0) == MaterialType::TextureRef &&
                 type(1) == MaterialType::SamplerRef && type(2) == MaterialType::Float2 &&
@@ -824,12 +786,7 @@ std::vector<std::optional<Value>> ValidateMaterialGraph(const MaterialGraph &gra
 {
     Require(!graph.nodes.empty() && graph.nodes.size() <= kMaxMaterialGraphNodes, "invalid graph shape");
     ValidateMaterialParameters(graph.parameters);
-    if (graph.kind == MaterialGraphKind::Decal)
-    {
-        Require(graph.textures.size() == 1, "decal requires one texture declaration");
-        ValidateDecalMaterialTextureDefinition(graph.textures.front());
-    }
-    else if (!graph.textures.empty()) ValidateMaterialTextureDefinitions(graph.textures);
+    if (!graph.textures.empty()) ValidateMaterialTextureDefinitions(graph.textures);
     std::unordered_set<std::string> declarations;
     Require(graph.samplers.size() <= 4, "too many sampler declarations");
     for (const auto &texture : graph.textures)
@@ -862,31 +819,18 @@ std::vector<std::optional<Value>> ValidateMaterialGraph(const MaterialGraph &gra
                 graph.nodes[graph.terrain_output].type == MaterialType::TerrainResult,
                 "terrain aggregate output type mismatch");
         break;
-    case MaterialGraphKind::Decal:
-        Require(graph.normal_space == MaterialNormalSpace::World,
-                "decal result normal must be world space");
-        Require(graph.textures.size() == 1 && graph.samplers.size() == 1,
-                "decal profile requires one declared texture and sampler");
-        Require(graph.nodes[graph.closure_output].op == MaterialOp::DecalFracture ||
-                graph.nodes[graph.closure_output].op == MaterialOp::DecalOrganic,
-                "decal output must be a typed projected decal function");
-        ValidateDecalReceiverPolicy(graph.decal_receivers);
-        break;
     default: Require(false, "unknown graph kind");
     }
-    if (graph.kind != MaterialGraphKind::Decal)
+    const auto chain = ClosureChain(graph.nodes, graph.closure_output);
+    const auto uniform = UniformNodes(graph.nodes, &values);
+    for (const auto index : chain)
     {
-        const auto chain = ClosureChain(graph.nodes, graph.closure_output);
-        const auto uniform = UniformNodes(graph.nodes, &values);
-        for (const auto index : chain)
-        {
-            const auto &node = graph.nodes[index];
-            if (node.op != MaterialOp::SubsurfaceClosure && node.op != MaterialOp::SolidTransmissionClosure)
-                continue;
-            for (std::size_t slot = 1; slot < MaterialInputCount(node.op, node.type); ++slot)
-                Require(uniform[node.inputs[slot]], "optical profile node " + node.id +
-                    " has unsupported varying input from node " + graph.nodes[node.inputs[slot]].id);
-        }
+        const auto &node = graph.nodes[index];
+        if (node.op != MaterialOp::SubsurfaceClosure && node.op != MaterialOp::SolidTransmissionClosure)
+            continue;
+        for (std::size_t slot = 1; slot < MaterialInputCount(node.op, node.type); ++slot)
+            Require(uniform[node.inputs[slot]], "optical profile node " + node.id +
+                " has unsupported varying input from node " + graph.nodes[node.inputs[slot]].id);
     }
     return values;
 }
@@ -1063,10 +1007,7 @@ std::string ContextDemandConstants()
         std::pair{"ViewDirection", MaterialContextInput::ViewDirection},
         std::pair{"Metallic", MaterialContextInput::Metallic},
         std::pair{"SampledEmission", MaterialContextInput::SampledEmission},
-        std::pair{"SampledMetallic", MaterialContextInput::SampledMetallic},
-        std::pair{"DecalTintHdr", MaterialContextInput::DecalTintHdr},
-        std::pair{"DecalProjector", MaterialContextInput::DecalProjector},
-        std::pair{"DecalShape", MaterialContextInput::DecalShape}};
+        std::pair{"SampledMetallic", MaterialContextInput::SampledMetallic}};
     std::string result = "#ifndef HS_MATERIAL_CONTEXT_DEMAND_HLSLI\n#define HS_MATERIAL_CONTEXT_DEMAND_HLSLI\n";
     for (const auto &[name, input] : inputs)
         result += "static const uint HsContext" + std::string(name) + " = " +
@@ -1080,8 +1021,7 @@ std::string ContextField(MaterialContextInput input)
         "d_actual_world_dx", "d_actual_world_dy", "stable_world_position", "d_stable_world_dx",
         "d_stable_world_dy", "normal", "tangent", "eye_distance", "sampled_base_color",
         "sampled_roughness", "sampled_alpha", "roughness_scale", "sampled_ao", "shading_normal",
-        "mesh", "seed", "view_direction", "metallic", "sampled_emission", "sampled_metallic",
-        "decal_tint_hdr", "decal_projector", "decal_shape"};
+        "mesh", "seed", "view_direction", "metallic", "sampled_emission", "sampled_metallic"};
     const auto index = static_cast<std::size_t>(input);
     Require(index < names.size(), "invalid context input");
     return "ctx." + std::string(names[index]);
@@ -1161,13 +1101,6 @@ std::string ContextExpression(const OptimizedGraph &graph, const MaterialGraph &
     {
         constexpr std::array fields{"base_color", "normal", "detail", "roughness", "ao", "water"};
         return input(0) + "." + std::string(fields[static_cast<std::size_t>(node.terrain_field)]);
-    }
-    case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic:
-    {
-        std::string result = node.op == MaterialOp::DecalFracture ? "HsDecalFracture(" : "HsDecalOrganic(";
-        result += "HsMaterialTexture" + std::to_string(graph.nodes[node.inputs[0]].declaration_index) + ", LinearClamp";
-        for (std::size_t slot = 2; slot < 15; ++slot) result += ", " + input(slot);
-        return result + ")";
     }
     default: return Expression(node, graph.values[index], "context");
     }
@@ -1318,9 +1251,6 @@ PreparedMaterial PrepareMaterial(MaterialGraph graph, MaterialPreparationDomain 
         ValidateEnvironmentDomain(graph);
         break;
     case MaterialPreparationDomain::Hero: ValidateHeroDomain(graph); break;
-    case MaterialPreparationDomain::Decal:
-        Require(graph.kind == MaterialGraphKind::Decal, "unexpected graph kind");
-        break;
     default: Require(false, "invalid material preparation domain");
     }
     auto values = ValidateMaterialGraph(graph);
@@ -1329,28 +1259,17 @@ PreparedMaterial PrepareMaterial(MaterialGraph graph, MaterialPreparationDomain 
     impl->optimized = Optimize(impl->graph, std::move(values));
     impl->uniform = UniformNodes(impl->optimized);
     impl->surface_live.resize(impl->optimized.nodes.size());
-    if (impl->graph.kind == MaterialGraphKind::Decal)
+    impl->closure_chain = ClosureChain(impl->optimized,
+        impl->optimized.representative[impl->graph.closure_output]);
+    impl->reflection = ReflectClosure(impl->optimized, impl->closure_chain, impl->uniform,
+                                      impl->graph.normal_space);
+    if (!impl->closure_chain.empty())
     {
-        impl->reflection = {static_cast<std::uint32_t>(MaterialClosureCapability::Basic) |
-                            static_cast<std::uint32_t>(MaterialClosureCapability::Emission),
-                            static_cast<std::uint32_t>(MaterialClosureVarying::Emission)};
-        MarkReachable(impl->optimized.nodes,
-            impl->optimized.representative[impl->graph.closure_output], impl->surface_live);
-    }
-    else
-    {
-        impl->closure_chain = ClosureChain(impl->optimized,
-            impl->optimized.representative[impl->graph.closure_output]);
-        impl->reflection = ReflectClosure(impl->optimized, impl->closure_chain, impl->uniform,
-                                          impl->graph.normal_space);
-        if (!impl->closure_chain.empty())
-        {
-            const auto closure = impl->optimized.representative[impl->graph.closure_output];
-            MarkReachable(impl->optimized.nodes, closure, impl->surface_live);
-            impl->closure_opacity = ClosureOpacity(impl->optimized.nodes, closure);
-            impl->opacity_live.resize(impl->optimized.nodes.size());
-            MarkReachable(impl->optimized.nodes, impl->closure_opacity, impl->opacity_live);
-        }
+        const auto closure = impl->optimized.representative[impl->graph.closure_output];
+        MarkReachable(impl->optimized.nodes, closure, impl->surface_live);
+        impl->closure_opacity = ClosureOpacity(impl->optimized.nodes, closure);
+        impl->opacity_live.resize(impl->optimized.nodes.size());
+        MarkReachable(impl->optimized.nodes, impl->closure_opacity, impl->opacity_live);
     }
     const auto demand = [&](const std::vector<bool> &live) {
         std::uint32_t mask{};
@@ -1450,8 +1369,6 @@ std::uint32_t AnalyzeOpacityTextureMask(const PreparedMaterial &material)
 std::string EmitUniformClosureHlsl(const PreparedMaterial &material, std::string_view function_name)
 {
     const auto &graph = material.impl_->graph;
-    Require(graph.kind != MaterialGraphKind::Decal,
-            "decal domain must be evaluated in the common Surface pass before lighting");
     Require(!function_name.empty() && function_name.size() <= 128, "invalid uniform closure function name");
     for (std::size_t i = 0; i < function_name.size(); ++i)
     {
@@ -1691,8 +1608,7 @@ void ValidateMaterialSampleLayers(const PreparedMaterial &material,
             return *uint_cache[index];
         };
         for (const auto &node : graph.nodes)
-            if (node.op == MaterialOp::SampleGrad || node.op == MaterialOp::SampleLevel ||
-                node.op == MaterialOp::DecalFracture || node.op == MaterialOp::DecalOrganic)
+            if (node.op == MaterialOp::SampleGrad || node.op == MaterialOp::SampleLevel)
             {
                 const auto texture = graph.nodes[node.inputs[0]].declaration_index;
                 for (const auto range : uint_domain(node.inputs[3]))
@@ -1795,28 +1711,5 @@ std::string EmitCharacterMaterialContextHlsl(const PreparedMaterial &material,
     result += "    return result;\n}\nfloat " + std::string(opacity_function) + "(HsMaterialContext ctx)\n{\n";
     result += EmitContextNodes(optimized, graph, material.impl_->opacity_live);
     return result + "    return n" + std::to_string(opacity) + ";\n}\n";
-}
-
-std::string EmitDecalMaterialContextHlsl(const PreparedMaterial &material,
-    std::string_view function_name, std::uint32_t texture_register)
-{
-    const auto &graph = material.impl_->graph;
-    Require(!function_name.empty() && function_name.size() <= 128, "invalid decal function name");
-    for (std::size_t i = 0; i < function_name.size(); ++i)
-    {
-        const char c = function_name[i];
-        Require((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
-                (i != 0 && c >= '0' && c <= '9'), "invalid decal function name");
-    }
-    Require(graph.kind == MaterialGraphKind::Decal, "unexpected graph kind");
-    const auto &optimized = material.impl_->optimized;
-    const auto closure = optimized.representative[graph.closure_output];
-    std::string result = "Texture2DArray<float4> HsMaterialTexture0 : register(t" +
-        std::to_string(texture_register) + ", HS_DECAL_JOIN(space,HS_DECAL_SPACE));\n";
-    result += EmitLibraryHelpers(optimized, material.impl_->surface_live) + EmitNormalHelpers();
-    result += "HsSurfaceClosure " + std::string(function_name) + "(HsDecalContext ctx)\n{\n";
-    result += EmitContextNodes(optimized, graph, material.impl_->surface_live);
-    result += "    HsSurfaceClosure result = n" + std::to_string(closure) + ";\n";
-    return result + "    result.normal_is_world = true;\n    return result;\n}\n";
 }
 }

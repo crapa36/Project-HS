@@ -397,7 +397,7 @@ public:
             const auto asset = MakeAssetId(id);
             if (!result->closure_ids_.insert(asset.value).second)
                 throw std::runtime_error("Developer Generation AssetId collision");
-            if (id.starts_with("render/") || id == "vfx/vfx_mesh_atlas.hsbin")
+            if (id.starts_with("render/"))
                 products.emplace_back(asset, id);
             else
             {
@@ -424,7 +424,6 @@ public:
             if (id.ends_with(".pages")) return F::StaticShadowPages;
             if (id.ends_with(".dds")) return F::DdsTexture;
             if (id.ends_with(".spkg")) return F::SceneProbe;
-            if (id == "vfx/vfx_mesh_atlas.hsbin") return F::VfxMeshAtlas;
             if (id.ends_with(".dxil")) return F::ShaderDxil;
             if (id == render_data::SurfaceLayout::abi_product) return F::SurfaceLayoutAbi;
             throw std::runtime_error("Unsupported developer renderer product format: " + std::string(id));

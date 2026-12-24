@@ -52,24 +52,7 @@ ByteAddressBuffer SkinPreviousVertices : register(t3, space3);
 ByteAddressBuffer HsPreviousSceneTables : register(t4, space3);
 ByteAddressBuffer SkinCurrentVertices : register(t5, space3);
 
-struct FresnelShellGpu
-{
-    float4 CurrentTransform[4];
-    float4 PreviousTransform[4];
-    float4 Color;
-    float4 Geometry;
-    float4 Motion;
-    float4 Signature;
-    uint4 Metadata;
-    uint4 Identity;
-};
-StructuredBuffer<FresnelShellGpu> FresnelShellCommands : register(t25, space3);
-
-StructuredBuffer<InstanceData> Instances : register(t0);
 StructuredBuffer<StaticDrawRef> StaticSceneDraws : register(t29, space3);
-#include "particle_bindings.hlsli"
-StructuredBuffer<float> GroundGapAngles : register(t11, space3);
-StructuredBuffer<uint> DrawAliveIndices : register(t13);
 RWByteAddressBuffer IndirectArguments : register(u1);
 #ifdef HS_CAPTURE_TRANSLUCENCY_DIAGNOSTICS
 void HsTranslucencyDiagnosticsAdd(uint counter,uint amount=1u)
@@ -133,10 +116,8 @@ Texture2D<float> VfxScreenReactive : register(t1, space32);
 Texture2D<float4> UiTexture : register(t11);
 Texture2DArray<float4> ArcherDiffuse : register(t14);
 Texture2DArray<float4> ArcherNormal : register(t15);
-Texture2DArray<float> VfxMasks : register(t16);
 Texture2D<float4> VfxGradientLut : register(t1, space3);
 Texture2DArray<float> VfxStbnScalar : register(t17, space3);
-Texture2DArray<float> VfxAuthoredMask : register(t7, space3);
 Texture2D<float4> MonsterBasecolor : register(t0, space1);
 Texture2D<float4> MonsterEmissive : register(t1, space1);
 Texture2D<float4> MonsterRam : register(t2, space1);
@@ -214,6 +195,6 @@ Texture2D<float2> TranslucencyGuideTransport : HS_TRANSLUCENCY_SRV_REGISTER(HS_T
 #include "project_scene_geometry.hlsli"
 #include "project_scene_surface.hlsli"
 #include "project_deferred_lighting.hlsli"
-#include "project_vfx_ground.hlsli"
-#include "project_vfx_effects.hlsli"
+#include "project_slime.hlsli"
+#include "vfx_emitters.hlsli"
 #include "project_post_process.hlsli"

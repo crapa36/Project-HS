@@ -1,15 +1,6 @@
 #ifndef HS_DEFERRED_SURFACE_HLSLI
 #define HS_DEFERRED_SURFACE_HLSLI
 
-#include "decal_surface_abi.hlsli"
-Texture2D<float4> HsDecalSurfaceEmission : register(HS_DECAL_JOIN(t,HS_DECAL_EMISSION_REGISTER), HS_DECAL_JOIN(space,HS_DECAL_SPACE));
-HsSurfaceClosure HsApplyDecalSurfaceEmission(HsSurfaceClosure closure,uint2 activePixel)
-{
-    if(VfxDecalCount.x>0u)
-        closure.emission+=HsDecalSurfaceEmission.Load(int3(activePixel,0)).rgb;
-    return closure;
-}
-
 float4 HsDeferredEnvironmentSpecular(float3 ambient_specular)
 {
     return float4(ambient_specular,1.0);
@@ -41,7 +32,7 @@ void HsConditionDeferredClosure(inout HsSurfaceClosure closure, uint2 metadata, 
 
 #ifdef HS_GENERATED_DEFERRED_MATERIALS
 HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 packed_normal,float4 material,
-    uint4 plane0,uint4 plane1,uint2 activePixel)
+    uint4 plane0,uint4 plane1)
 {
     HsSurfaceClosure closure = HsMaterialMakeSurfaceClosure(base.rgb,
         HsDecodeSurfaceNormal(packed_normal),
@@ -71,7 +62,7 @@ HsSurfaceClosure HsReflectionDecodeClosure(uint2 metadata,float4 base,float2 pac
         closure = HsApplyMaterialSidecars(closure, varying_mask,
             MaterialSidecarOffsets[0], MaterialSidecarOffsets[1], plane0, plane1);
     }
-    return HsApplyDecalSurfaceEmission(closure,activePixel);
+    return closure;
 }
 
 HsSurfaceClosure HsReflectionLoadClosure(uint2 activePixel,uint2 metadata,float4 base,float2 packed_normal,float4 material)
@@ -79,7 +70,7 @@ HsSurfaceClosure HsReflectionLoadClosure(uint2 activePixel,uint2 metadata,float4
     uint4 plane0=0u,plane1=0u;
     if(MaterialSidecarInfo.z>0u) plane0=SurfaceSidecar0.Load(int3(activePixel,0));
     if(MaterialSidecarInfo.z>1u) plane1=SurfaceSidecar1.Load(int3(activePixel,0));
-    return HsReflectionDecodeClosure(metadata,base,packed_normal,material,plane0,plane1,activePixel);
+    return HsReflectionDecodeClosure(metadata,base,packed_normal,material,plane0,plane1);
 }
 
 HsSurfaceClosure HsReflectionLoadClosure(uint2 activePixel)

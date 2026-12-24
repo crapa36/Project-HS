@@ -11,7 +11,6 @@
 #define HS_FRAME_GRID_AA_DISABLED 2u
 #define HS_FRAME_TRANSLUCENCY_GUIDES 4u
 #define HS_FRAME_VFX_REACTIVE 8u
-#define HS_FRAME_VFX_DISTORTION 16u
 #define HS_FRAME_WATER_BACKGROUND 32u
 
 #include "layered_translucency_abi.hlsli"

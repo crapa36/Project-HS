@@ -6,9 +6,6 @@ namespace hs
 
 Result D3D12Renderer::Impl::CreateDevice(RendererConfig &&configuration, OwnedView &view)
 {
-    if (configuration.ribbon_history_points < renderer_detail::kRibbonHistorySamples)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-            "Ribbon point budget must provide at least one 64-sample slot");
     config = std::move(configuration);
 #if !defined(HS_DEVELOPMENT_TOOLS)
     config.validation = false;
@@ -983,8 +980,7 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
     struct UavSlots { UINT offset, count; };
     constexpr std::array root_table_uav_slots{
         UavSlots{kVisibilityUavDescriptorOffset, kVisibilityUavDescriptorCount},
-        UavSlots{kTextureFeedbackDescriptorOffset + 1, 1},
-        UavSlots{kDecalSurfaceDescriptorOffset + kDecalSurfaceUavOffset, kDecalSurfaceUavCount}};
+        UavSlots{kTextureFeedbackDescriptorOffset + 1, 1}};
     D3D12_UNORDERED_ACCESS_VIEW_DESC typed_null_uav{};
     typed_null_uav.Format = DXGI_FORMAT_R32_UINT;
     typed_null_uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -1012,8 +1008,6 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         device->CreateShaderResourceView(nullptr, &view, cpu(offset));
     };
 
-    create_null_texture(kDecalSurfaceDescriptorOffset + kDecalSurfaceExportOffset + 3u,
-        D3D12_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16G16B16A16_FLOAT);
     D3D12_SHADER_RESOURCE_VIEW_DESC terrain_sections_null{};
     terrain_sections_null.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     terrain_sections_null.ViewDimension=D3D12_SRV_DIMENSION_BUFFER;
@@ -1048,17 +1042,11 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         create_null_texture(texture_offset++, kEnvironmentSrvDimensions[index],
                             kEnvironmentSrvFormats[index]);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2D,
-                        DXGI_FORMAT_R8G8B8A8_UNORM);
-    create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                        DXGI_FORMAT_R16G16B16A16_FLOAT);
+    create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2D,
                         DXGI_FORMAT_R8G8B8A8_UNORM);
     create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                         DXGI_FORMAT_R8_UNORM);
-    create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2D,
-                        DXGI_FORMAT_R8G8B8A8_UNORM);
-    for (UINT index = 0; index < 3; ++index)
-        create_null_texture(texture_offset++, D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
-                            index == 2 ? DXGI_FORMAT_R16G16_FLOAT
-                                       : DXGI_FORMAT_R8G8B8A8_UNORM);
 
     constexpr UINT root_table_cbv_slot = kVolumetricDescriptorOffset;
     device->CreateConstantBufferView(nullptr, cpu(root_table_cbv_slot));
@@ -1066,10 +1054,10 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         for (UINT index = 0; index < range.count; ++index)
             device->CreateUnorderedAccessView(nullptr, nullptr, &typed_null_uav, cpu(range.offset + index));
 
-    for (UINT index = VmSrvDepth; index < VmSrvHeroes; ++index)
+    for (UINT index = VmSrvDepth; index < VmSrvCount; ++index)
     {
         const UINT offset = kVolumetricDescriptorOffset + index + VmSrvDescriptorDepth;
-        const auto format = index == VmSrvDepth || index == VmSrvPhase || index == VmSrvPreviousDepth ||
+        const auto format = index == VmSrvDepth || index == VmSrvPreviousDepth ||
                             index == VmSrvCompactShadow || index == VmSrvColumnDepth
             ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
         if (index == VmSrvVolumes)
@@ -1091,35 +1079,17 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
                 ? DXGI_FORMAT_R16G16B16A16_FLOAT : format);
         }
     }
-    for (UINT index = VmSrvHeroes; index < VmSrvCount; ++index)
-    {
-        const UINT offset = kVolumetricDescriptorOffset + VmSrvDescriptorHeroes + index - VmSrvHeroes;
-        if (index == VmSrvHeroes)
-        {
-            D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-            view.Format = DXGI_FORMAT_UNKNOWN;
-            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            view.Buffer.NumElements = 1;
-            view.Buffer.StructureByteStride = sizeof(VolumetricHeroVolume);
-            device->CreateShaderResourceView(nullptr, &view, cpu(offset));
-        }
-        else
-            create_null_texture(offset, index == VmSrvBlueNoise ? D3D12_SRV_DIMENSION_TEXTURE2DARRAY
-                                                                 : D3D12_SRV_DIMENSION_TEXTURE3D,
-                index == VmSrvBlueNoise ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
-    }
     for (UINT index = 0; index < VmUavCount; ++index)
     {
         D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-        view.Format = index == VmUavPhase || index == VmUavColumnDepth
+        view.Format = index == VmUavColumnDepth
             ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT;
         if (index == VmUavResolved) view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         view.ViewDimension = index == VmUavColumnDepth || index == VmUavResolved
             ? D3D12_UAV_DIMENSION_TEXTURE2D : D3D12_UAV_DIMENSION_TEXTURE3D;
         if (view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE3D) view.Texture3D.WSize = 1;
         device->CreateUnorderedAccessView(nullptr, nullptr, &view,
-            cpu(kVolumetricDescriptorOffset + VmUavDescriptorMedium + index));
+            cpu(kVolumetricDescriptorOffset + VmUavDescriptorRaw + index));
     }
 
     for (const auto &copy : kVolumetricFrameInputCopies)
@@ -1132,7 +1102,7 @@ void D3D12Renderer::Impl::InitializeCanonicalDescriptors(ID3D12DescriptorHeap *h
         device->CopyDescriptorsSimple(kTextureDescriptorCount, cpu(frame * kTextureDescriptorCount),
             heap_start, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
-void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_DESCRIPTOR_HANDLE decals,
+void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot,
     D3D12_CPU_DESCRIPTOR_HANDLE translucency, D3D12_CPU_DESCRIPTOR_HANDLE volumetrics) const noexcept
 {
     StartupOperationScope startup_timing(RendererStartupOperation::DescriptorWrite);
@@ -1156,7 +1126,7 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
         destination = tail_destination;
     }
     const UINT first = skip_geometry ? geometry_end : 0u;
-    if (!decals.ptr && !translucency.ptr && !volumetrics.ptr)
+    if (!translucency.ptr && !volumetrics.ptr)
     {
         device->CopyDescriptorsSimple(kTextureDescriptorCount - first, destination, frame(first),
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -1164,10 +1134,9 @@ void D3D12Renderer::Impl::PublishFrameDescriptors(std::uint32_t slot, D3D12_CPU_
     }
     constexpr UINT after_volume = kVolumetricDescriptorOffset + kVolumetricDescriptorCount;
     const D3D12_CPU_DESCRIPTOR_HANDLE sources[]{frame(first), volumetrics.ptr ? volumetrics : frame(kVolumetricDescriptorOffset),
-        frame(after_volume), decals.ptr ? decals : frame(kDecalSurfaceDescriptorOffset),
-        translucency.ptr ? translucency : frame(kLayeredTranslucencyDescriptorOffset), frame(kViewSkinDescriptorOffset)};
-    const UINT counts[]{kVolumetricDescriptorOffset - first, kVolumetricDescriptorCount, kDecalSurfaceDescriptorOffset - after_volume,
-        kDecalSurfaceDescriptorCount, kLayeredTranslucencyDescriptorsPerFrame, kTextureDescriptorCount - kViewSkinDescriptorOffset};
+        frame(after_volume), translucency.ptr ? translucency : frame(kLayeredTranslucencyDescriptorOffset), frame(kViewSkinDescriptorOffset)};
+    const UINT counts[]{kVolumetricDescriptorOffset - first, kVolumetricDescriptorCount, kLayeredTranslucencyDescriptorOffset - after_volume,
+        kLayeredTranslucencyDescriptorsPerFrame, kTextureDescriptorCount - kViewSkinDescriptorOffset};
     const UINT destination_count = kTextureDescriptorCount - first;
     device->CopyDescriptors(1, &destination, &destination_count, static_cast<UINT>(std::size(sources)), sources, counts,
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);

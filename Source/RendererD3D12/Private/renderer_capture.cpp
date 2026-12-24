@@ -155,7 +155,7 @@ Result D3D12Renderer::Impl::WritePng(const std::filesystem::path &path,
     return Result::Success();
 }
 
-Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &path)
+Result D3D12Renderer::CaptureOutputColor(const std::filesystem::path &path)
 {
     if (!impl_->initialized)
     {
@@ -177,13 +177,12 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
     impl_->device->GetCopyableFootprints(&description, 0, 1, 0, &footprint, &rows, &row_size,
                                          &total_size);
 
-    constexpr auto particle_argument_bytes = kParticleDrawBinCount * kRibbonArgumentStride;
     AllocationResource readback;
     D3D12MA::ALLOCATION_DESC allocation{};
     allocation.HeapType = D3D12_HEAP_TYPE_READBACK;
     if (auto result = impl_->CreateAllocation(
             readback, allocation,
-            BufferDescription(total_size + particle_argument_bytes),
+            BufferDescription(total_size),
             D3D12_RESOURCE_STATE_COPY_DEST);
         !result)
     {
@@ -218,27 +217,13 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
                              D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PRESENT,
                              D3D12_BARRIER_LAYOUT_COPY_SOURCE,
                              D3D12_BARRIER_LAYOUT_PRESENT);
-    impl_->TransitionBuffer(
-        impl_->indirect_arguments.resource.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-        D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_BARRIER_SYNC_COMPUTE_SHADING,
-        D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
-        D3D12_BARRIER_ACCESS_COPY_SOURCE);
-    impl_->command_list->CopyBufferRegion(readback.resource.Get(), total_size,
-                                          impl_->indirect_arguments.resource.Get(), 0,
-                                          particle_argument_bytes);
-    impl_->TransitionBuffer(
-        impl_->indirect_arguments.resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
-        D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_BARRIER_SYNC_COPY,
-        D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS_COPY_SOURCE,
-        D3D12_BARRIER_ACCESS_UNORDERED_ACCESS);
     if (auto wait = SubmitCaptureCopy(*impl_, frame.allocator.Get(), readback); !wait)
     {
         return wait;
     }
 
     void *mapped_data{};
-    D3D12_RANGE read_range{
-        0, static_cast<SIZE_T>(total_size + particle_argument_bytes)};
+    D3D12_RANGE read_range{0, static_cast<SIZE_T>(total_size)};
     result = readback.resource->Map(0, &read_range, &mapped_data);
     if (FAILED(result))
     {
@@ -255,14 +240,6 @@ Result D3D12Renderer::CaptureOutputAndParticles(const std::filesystem::path &pat
         png_pitch = view.width * 4;
     }
     auto write = impl_->WritePng(path, png_pixels, png_pitch, {view.width, view.height});
-    impl_->last_particle_count = 0;
-    for (std::size_t bin = 0; bin < kParticleDrawBinCount; ++bin)
-    {
-        D3D12_DRAW_ARGUMENTS draw{};
-        std::memcpy(&draw, static_cast<const std::byte *>(mapped_data) +
-            total_size + bin * kRibbonArgumentStride + sizeof(std::uint32_t), sizeof(D3D12_DRAW_ARGUMENTS));
-        impl_->last_particle_count += draw.InstanceCount;
-    }
     D3D12_RANGE no_write{};
     readback.resource->Unmap(0, &no_write);
     return write;
@@ -511,7 +488,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
     if (captured_frame)
     {
         const auto &constants = *reinterpret_cast<const FrameConstants *>(captured_frame->mapped);
-        const auto count = std::bit_cast<std::uint32_t>(constants.particle_terrain.w);
+        const auto count = constants.meadow_terrain.x;
         const auto bytes = static_cast<std::uint64_t>(count) * sizeof(GpuTerrainSection);
         const auto &table = impl_->terrain_frame_sections[owner.last_submitted_frame_slot];
         const auto &bank = impl_->terrain_descriptor_banks[owner.last_submitted_frame_slot];
@@ -550,22 +527,16 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         dynamic_terrain_sources_current = dynamic_scene &&
             captured_frame->dynamic_input_ref_count == impl_->prepared_scene_package.ordered_instances.size();
     }
-    const auto decal_surfaces = owner.decal_surface.DiagnosticResources();
-    if (owner.decal_surface_active &&
-        (!decal_surfaces[0] || !decal_surfaces[1] || !decal_surfaces[2]))
-        return contract_failure("Submitted decal Surface exports are unavailable for capture.");
     const auto history_current = owner.temporal_read_index;
     const auto light_resources = owner.light_list.DiagnosticResources();
     std::vector<SurfaceCapture> surfaces{
         SurfaceCapture{"gbuffer_metadata", &owner.targets.gbuffer_metadata,
                        DXGI_FORMAT_R32_UINT, Access::ShaderRead},
     };
-    const auto *surface_normal = owner.decal_surface_active ? decal_surfaces[1] : &owner.targets.gbuffer_normal;
-    const auto *surface_material = owner.decal_surface_active ? decal_surfaces[2] : &owner.targets.gbuffer_material;
     surfaces.insert(surfaces.end(), {
-        SurfaceCapture{"gbuffer_normal", surface_normal,
+        SurfaceCapture{"gbuffer_normal", &owner.targets.gbuffer_normal,
                        DXGI_FORMAT_R16G16_SNORM, Access::ShaderRead},
-        SurfaceCapture{"gbuffer_material", surface_material,
+        SurfaceCapture{"gbuffer_material", &owner.targets.gbuffer_material,
                        DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead},
     });
     const auto motion_index = surfaces.size();
@@ -582,8 +553,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
             surfaces.push_back(SurfaceCapture{name, resource, resource->resource->GetDesc().Format,
                                                resource->graph_access});
     };
-    const auto *surface_base = owner.decal_surface_active ? decal_surfaces[0] : &owner.targets.gbuffer_base;
-    surfaces.push_back(SurfaceCapture{"gbuffer_base", surface_base,
+    surfaces.push_back(SurfaceCapture{"gbuffer_base", &owner.targets.gbuffer_base,
         DXGI_FORMAT_R8G8B8A8_UNORM, Access::ShaderRead});
     gbuffer_count = surfaces.size();
     surfaces.insert(surfaces.end(), {
@@ -919,7 +889,6 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         light_resources.frame_slot_count, light_resources.frame_slot);
     metadata_output << std::format("  \"static_shadow_preparation\": {{\"static_membership_builds\": {}, \"static_binding_rebinds\": {}}},\n",
         owner.static_membership_builds, owner.static_binding_rebinds);
-    metadata_output << std::format("  \"decal_surface_active\": {},\n", owner.decal_surface_active);
     metadata_output << "  \"terrain_surface_pages\": " << (impl_->terrain_static_pages_current ? "true" : "false") << ",\n";
     const auto probe_revision = impl_->local_probes.RevisionDiagnostics();
     const auto write_probe_revision = [&](const char *name, const render_data::SceneProbeRevisions &value) {
@@ -1083,9 +1052,7 @@ Result D3D12Renderer::CaptureSurfaceDiagnostics(const std::filesystem::path &pat
         write_floats("jitter_uv", &captured_constants.surface_jitter_uv.x, 4);
         write_floats("options", &captured_constants.temporal_options.x, 4);
         metadata_output << std::format(
-            "    \"particle_terrain\": {{\"upper_bound\": {}, \"section_count\": {}}},\n",
-            captured_constants.particle_terrain.x,
-            std::bit_cast<std::uint32_t>(captured_constants.particle_terrain.w));
+            "    \"meadow_terrain\": {{\"section_count\": {}}},\n", captured_constants.meadow_terrain.x);
         write_floats("camera_time", &captured_constants.camera_time.x, 4);
         write_floats("previous_grass_state", &captured_constants.previous_grass_state.x, 4);
         write_floats("grass_benders", &captured_constants.grass_benders[0].x,
@@ -2447,7 +2414,7 @@ Result D3D12Renderer::Capture(const CaptureRequest &request)
 
     switch (request.kind)
     {
-    case CaptureKind::Color: return CaptureOutputAndParticles(request.path);
+    case CaptureKind::Color: return CaptureOutputColor(request.path);
     case CaptureKind::SurfaceDiagnostics: return CaptureSurfaceDiagnostics(request.path);
     case CaptureKind::GeometryDiagnostics: return CaptureGeometryDiagnostics(request.path);
     case CaptureKind::VisibilityDiagnostics: return CaptureVisibilityDiagnostics(request.path);

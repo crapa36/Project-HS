@@ -12,7 +12,6 @@
 #include <hs/render_data/material_descriptor.hpp>
 #include <hs/render_data/character_descriptor.hpp>
 #include <hs/render_data/render_revision.hpp>
-#include <hs/render_data/vfx_mesh_descriptor.hpp>
 #include "renderer_geometry_catalog.hpp"
 #include <bit>
 #include <type_traits>
@@ -93,7 +92,7 @@ std::string Header(std::string_view build_id, std::uint64_t file_bytes)
 
 std::string ImageSource(std::string_view header,
                         std::uint64_t content_hash, std::uint64_t font_offset, std::uint64_t font_bytes, std::string_view font_digest,
-                        const std::array<hs::shipping::ShippingRange,2> &vfx_ranges,
+                        const hs::shipping::ShippingRange &vfx_range,
                         const std::array<hs::shipping::ShippingRange,4> &tables)
 {
     std::string source =
@@ -116,17 +115,11 @@ std::string ImageSource(std::string_view header,
         if(index)source+=',';
         source+="std::byte{"+std::to_string(std::to_integer<unsigned>(font_hash[index]))+"}";
     }
-    source += "},{{";
-    for (std::size_t row=0; row<vfx_ranges.size(); ++row)
+    source += "},{" + std::to_string(vfx_range.offset) + "ull," + std::to_string(vfx_range.size) + "ull,{";
+    for (std::size_t index=0; index<vfx_range.digest.size(); ++index)
     {
-        if (row) source += ',';
-        source += "{" + std::to_string(vfx_ranges[row].offset) + "ull," + std::to_string(vfx_ranges[row].size) + "ull,{";
-        for (std::size_t index=0; index<32; ++index)
-        {
-            if (index) source += ',';
-            source += "std::byte{" + std::to_string(std::to_integer<unsigned>(vfx_ranges[row].digest[index])) + "}";
-        }
-        source += "}}";
+        if (index) source += ',';
+        source += "std::byte{" + std::to_string(std::to_integer<unsigned>(vfx_range.digest[index])) + "}";
     }
     source += "}},{{";
     for (std::size_t i=0; i<tables.size(); ++i)
@@ -178,16 +171,12 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     ap::UpstreamProduct audio_pcm_dependency;
     ap::UpstreamProduct audio_identity_dependency;
     const auto audio_identity = audio.ReadProductBytes("audio/release-identity", audio_identity_dependency);
-    const auto &particles = renderer_results.at("vfx/particle-definitions");
     const auto &program = renderer_results.at("vfx/vfx-runtime");
-    ap::UpstreamProduct particles_dependency, program_dependency;
-    const auto particle_bytes = particles.ReadProductBytes("vfx/particle_effects.hsbin", particles_dependency);
-    const auto program_bytes = program.ReadProductBytes("vfx/vfx_program.hsbin", program_dependency);
+    ap::UpstreamProduct program_dependency;
+    const auto program_bytes = program.ReadProductBytes("vfx/vfx_effects.hsbin", program_dependency);
     hs::VfxImageData vfx;
-    const auto decoded = hs::DecodeVfxImage(Bytes(particle_bytes), Bytes(program_bytes), vfx);
+    const auto decoded = hs::DecodeVfxImage(Bytes(program_bytes), vfx);
     Require(decoded.Succeeded(), "invalid shipping VFX: " + std::string(decoded.Message()));
-    Require(vfx.has_required_sprite_bindings, "shipping VFX omits required status sprite bindings");
-    const std::array<std::string,2> vfx_digests{particles_dependency.digest, program_dependency.digest};
     ap::RequireRegularFile(font_path);
     const auto font_bytes = fs::file_size(font_path);
     Require(font_bytes != 0 && font_bytes <= UINT32_MAX, "font extent exceeds DirectWrite input range");
@@ -196,10 +185,10 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     std::map<std::uint64_t,Bulk> bulks;
     std::map<std::uint64_t,std::string_view> closure_ids;
     std::map<std::uint64_t,ap::UpstreamProduct> source_revisions;
-    const std::array<std::pair<const ap::ActionResultSnapshot *, const ap::UpstreamProduct *>, 6> authenticated{{
+    const std::array<std::pair<const ap::ActionResultSnapshot *, const ap::UpstreamProduct *>, 5> authenticated{{
         {&presentation, &presentation_dependency}, {&simulation, &simulation_dependency},
         {&identity, &identity_dependency}, {&audio, &audio_identity_dependency},
-        {&particles, &particles_dependency}, {&program, &program_dependency}}};
+        {&program, &program_dependency}}};
     std::vector<char> copy_scratch(1024 * 1024);
     struct DiscardBuffer final : std::streambuf
     {
@@ -213,7 +202,7 @@ void Link(const fs::path &build_root, const fs::path &font_path,
             const auto asset=hs::MakeAssetId(id).value;
             const auto [product,inserted]=closure_ids.emplace(asset,id);
             Require(inserted || product->second==id,"runtime closure AssetId collision");
-            if (!id.starts_with("render/") && id!="vfx/vfx_mesh_atlas.hsbin")
+            if (!id.starts_with("render/"))
             {
                 if (&snapshot == &audio && id == "audio/release-pcm") continue;
                 ap::UpstreamProduct dependency;
@@ -229,13 +218,12 @@ void Link(const fs::path &build_root, const fs::path &font_path,
             }
             using F = rd::RenderBulkFormat;
             std::optional<F> format;
-            for (const auto &[suffix,token]:std::array<std::pair<const char *,F>,11>{{
+            for (const auto &[suffix,token]:std::array<std::pair<const char *,F>,10>{{
                 {".rpkg",F::Package}, {".rpage",F::GeometryPage}, {".ghbin",F::GeometryHierarchy},
                 {".shl1",F::SceneHlod}, {".index",F::StaticShadowIndex}, {".pages",F::StaticShadowPages},
-                {".dds",F::DdsTexture}, {".spkg",F::SceneProbe}, {".dxil",F::ShaderDxil}, {".hsbin",F::VfxMeshAtlas}, {".abi",F::SurfaceLayoutAbi}}})
+                {".dds",F::DdsTexture}, {".spkg",F::SceneProbe}, {".dxil",F::ShaderDxil}, {".abi",F::SurfaceLayoutAbi}}})
                 if(id.ends_with(suffix))format=token;
-            Require(format.has_value() && (!id.ends_with(".hsbin") || id=="vfx/vfx_mesh_atlas.hsbin") &&
-                (!id.ends_with(".abi") || id=="render/abi/surface_layout.abi"), "unknown renderer bulk format");
+            Require(format.has_value() && (!id.ends_with(".abi") || id=="render/abi/surface_layout.abi"), "unknown renderer bulk format");
             Require(bulks.emplace(asset,Bulk{&snapshot,id,*format}).second,
                     "duplicate renderer bulk or AssetId collision");
         }
@@ -271,20 +259,16 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     Require(pcm_bytes<=UINT64_MAX-64ull-font_bytes,"shipping prefix extent overflow");
     ap::CopyFileBytesTo(font_path,output,font_bytes,font_digest,copy_scratch);
     std::uint64_t extent=64ull+pcm_bytes+font_bytes;
-    const std::array<std::uint64_t,2> vfx_sizes{particle_bytes.size(), program_bytes.size()};
-    Require(vfx_sizes[0] && vfx_sizes[1] && vfx_sizes[0] <= UINT32_MAX && vfx_sizes[1] <= UINT32_MAX,
+    Require(!program_bytes.empty() && program_bytes.size() <= UINT32_MAX && program_bytes.size() <= UINT64_MAX-extent,
         "VFX image exceeds startup read range");
-    Require(vfx_sizes[0] <= UINT64_MAX-extent && vfx_sizes[1] <= UINT64_MAX-extent-vfx_sizes[0], "VFX extent overflow");
-    const std::array<std::uint64_t,2> vfx_offsets{extent, extent+vfx_sizes[0]};
-    write(particle_bytes);
+    const hs::shipping::ShippingRange vfx_range{extent, program_bytes.size(), ParseDigest(program_dependency.digest)};
     write(program_bytes);
-    extent += vfx_sizes[0]+vfx_sizes[1];
+    extent += program_bytes.size();
     std::vector<hs::render_data::TextureDescriptorStorage> textures;
     std::vector<rd::GeometryDescriptorStorage> geometries;
     std::vector<rd::RendererBulkDescriptor> bulk_descriptors;
     std::vector<hs::AssetId> bulk_assets;
     std::vector<rd::RendererRevisionBulk> revision_bulk_descriptors;
-    std::optional<rd::VfxMeshAtlasDescriptor> vfx_mesh_atlas;
     Require(bulks.size()<=UINT32_MAX,"renderer bulk count exceeds index range");
     bulk_descriptors.reserve(bulks.size());
     bulk_assets.reserve(bulks.size());
@@ -319,12 +303,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
             geometries.push_back(std::move(compiled));
             write(bytes);
         }
-        else if(bulk.format==rd::RenderBulkFormat::VfxMeshAtlas)
-        {
-            const auto bytes=bulk.snapshot->ReadProductBytes(bulk.id,dependency);
-            vfx_mesh_atlas=rd::CompileVfxMeshAtlasDescriptor(Bytes(bytes),hs::AssetId{asset});
-            write(bytes);
-        }
         else if(auto retained=metadata_bytes.find(asset);retained!=metadata_bytes.end())
         {
             dependency=std::move(retained->second.dependency);
@@ -340,7 +318,6 @@ void Link(const fs::path &build_root, const fs::path &font_path,
         if(rd::IsRendererMaterialRevisionProduct(bulk.id))
             revision_bulk_descriptors.push_back({bulk.id,index});
     }
-    Require(vfx_mesh_atlas.has_value(),"runtime renderer closure omits VFX mesh atlas");
     std::vector<rd::TextureDescriptor> texture_views;
     for(const auto &texture:textures) texture_views.push_back(texture.View());
     geometry_catalog.ValidateCharacterBindings(texture_views);
@@ -389,7 +366,7 @@ void Link(const fs::path &build_root, const fs::path &font_path,
     std::vector<rd::AnimationDescriptor> animation_views;
     for (const auto &value:animations) animation_views.push_back(value.View());
     const auto renderer_payload=rd::EncodeRendererCatalog({bulk_descriptors,texture_views,
-        geometry_views,material_views,character_views,animation_views,&*vfx_mesh_atlas,
+        geometry_views,material_views,character_views,animation_views,
         revision_descriptors,revision_bulk_descriptors},extent);
     const std::array table_payloads{Bytes(simulation_payload),Bytes(presentation_payload),
         Bytes(audio_identity),std::span<const std::byte>(renderer_payload)};
@@ -407,7 +384,7 @@ void Link(const fs::path &build_root, const fs::path &font_path,
         extent=aligned+bytes.size();
     }
     const auto font_offset = 64 + pcm_bytes;
-    hs::CanonicalBytes semantic("project-hs-shipping-image", 2);
+    hs::CanonicalBytes semantic("project-hs-shipping-image", 3);
     semantic.Blob(Bytes(Header(std::string(64, '0'), extent)));
     semantic.String(HS_SHIPPING_PACK_RELATIVE_PATH);
     semantic.Fields(content_hash, font_offset, font_bytes, std::uint64_t{64}, pcm_bytes);
@@ -417,19 +394,16 @@ void Link(const fs::path &build_root, const fs::path &font_path,
         semantic.Fields(tables[i].offset,tables[i].size);
         semantic.Blob(table_payloads[i]);
     }
-    semantic.Blob(hs::CanonicalVfxImageBytes(vfx.View()));
+    semantic.Blob(Bytes(program_bytes));
     const auto image_digest = ap::Sha256Bytes(semantic.View());
     const auto build_id = image_digest.substr(7);
     auto header = Header(build_id, extent);
-    const std::array<hs::shipping::ShippingRange,2> vfx_ranges{{
-        {vfx_offsets[0], vfx_sizes[0], ParseDigest(vfx_digests[0])},
-        {vfx_offsets[1], vfx_sizes[1], ParseDigest(vfx_digests[1])}}};
-    const auto storage_tag = hs::shipping::VfxStorageTag(vfx_ranges);
+    const auto storage_tag = hs::shipping::VfxStorageTag(vfx_range);
     std::memcpy(header.data()+56, storage_tag.data(), storage_tag.size());
     output.seekp(0);write(header);output.flush();Require(bool(output),"cannot flush shipping pack");
     output.close();Require(bool(output),"cannot close shipping pack");
     Require(fs::file_size(temporary)==extent,"staged shipping pack extent differs from its catalog");
-    const auto source = ImageSource(header, content_hash, font_offset, font_bytes, font_digest, vfx_ranges, tables);
+    const auto source = ImageSource(header, content_hash, font_offset, font_bytes, font_digest, vfx_range, tables);
     const auto source_path = build_root / HS_SHIPPING_SOURCE_RELATIVE_PATH;
     ap::MakeDirectory(source_path.parent_path());
     ap::AtomicPublishFile(temporary, pack_path);

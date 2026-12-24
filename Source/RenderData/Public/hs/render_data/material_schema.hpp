@@ -146,20 +146,6 @@ inline constexpr std::uint32_t kMeshMaterialIdBase = 0x30000000u;
 inline constexpr std::array<std::string_view, 7> kCharacterMaterialNames{
     "archer_skin", "archer_cloth", "archer_cutout", "archer_equipment",
     "slime_features", "slime_body", "monster_pbr"};
-inline constexpr std::array<std::string_view, 2> kDecalMaterialNames{
-    "decal_fracture", "decal_organic"};
-inline constexpr std::uint32_t kDecalShaderBindingAbi = 1;
-enum class DecalReceiverNormalFilter : std::uint32_t { Any = 0, GroundFacing = 1 };
-struct DecalReceiverPolicy
-{
-    // Bit N selects SurfaceLayout's model N: Cel=1, Environment=2, Jelly=3.
-    std::uint32_t model_mask{1u << 2u};
-    std::uint32_t required_surface_flags{1u};
-    std::uint32_t forbidden_surface_flags{(3u << 8u) | (1u << 10u)};
-    DecalReceiverNormalFilter normal_filter{DecalReceiverNormalFilter::GroundFacing};
-    friend bool operator==(const DecalReceiverPolicy &, const DecalReceiverPolicy &) = default;
-};
-void ValidateDecalReceiverPolicy(const DecalReceiverPolicy &policy);
 enum class CharacterMaterialDomain : std::uint8_t { Opaque, Translucent };
 struct CharacterMaterialBinding
 {
@@ -185,7 +171,7 @@ inline constexpr std::uint32_t kMaterialShaderBindingAbi = 5;
 enum class MaterialTextureDimension : std::uint16_t { Texture2DArray = 1 };
 enum class MaterialTextureSemantic : std::uint16_t
 { BaseColor = 1, Surface = 2, Normal = 3, Detail = 4, Roughness = 5,
-  Gaussian = 6, Height = 7, Histogram = 8, DecalStructure = 9, DecalMask = 10 };
+  Gaussian = 6, Height = 7, Histogram = 8 };
 enum class MaterialSamplerProfile : std::uint16_t
 { LinearClamp = 1, LinearWrap = 2, EnvironmentAnisotropicWrap = 3, FoliageAnisotropicClamp = 4 };
 struct MaterialTextureDefinition
@@ -210,7 +196,6 @@ struct MaterialTextureBinding
 };
 [[nodiscard]] std::uint32_t MaterialSamplerRegister(MaterialSamplerProfile profile);
 void ValidateMaterialTextureDefinitions(std::span<const MaterialTextureDefinition> textures);
-void ValidateDecalMaterialTextureDefinition(const MaterialTextureDefinition &texture);
 void ValidateMaterialTexturePackage(const MaterialTextureDefinition &texture,
     const struct TextureDescription &description, std::uint32_t required_layer);
 [[nodiscard]] std::vector<std::byte> EncodeMaterialBindings(
@@ -251,7 +236,6 @@ enum class MaterialProgramKind : std::uint16_t
     CharacterSurfaceResolveCS = 6,
     CharacterShadowPS = 7,
     CharacterTranslucentPS = 8,
-    DecalSurfaceCS = 9,
 };
 
 struct MaterialProgram
@@ -293,21 +277,6 @@ struct CharacterMaterialPackageData
 [[nodiscard]] CharacterMaterialPackageData ReadCharacterMaterialPackage(
     std::span<const std::byte> bytes, std::string_view name);
 [[nodiscard]] CharacterMaterialPackageData ReadCharacterMaterialPackage(const PackageView &package, std::string_view name);
-
-struct DecalMaterialPackageData
-{
-    std::vector<std::string> dependencies;
-    MaterialProgram program;
-    std::uint16_t texture_dependency_index{};
-    std::string parameter_layout_hash;
-    DecalReceiverPolicy receivers;
-};
-[[nodiscard]] std::vector<std::byte> BuildDecalMaterialPackage(std::string_view name,
-    std::span<const MaterialParameterDefinition> parameters, std::string_view texture_id,
-    std::string_view shader_id, const DecalReceiverPolicy &receivers);
-[[nodiscard]] DecalMaterialPackageData ReadDecalMaterialPackage(
-    std::span<const std::byte> bytes, std::string_view name);
-[[nodiscard]] DecalMaterialPackageData ReadDecalMaterialPackage(const PackageView &package, std::string_view name);
 
 [[nodiscard]] std::vector<std::byte> EncodeMaterialProgram(
     std::span<const std::string> dependencies, std::string_view shader_id);

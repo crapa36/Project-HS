@@ -183,7 +183,8 @@ bool IsCurrent(const fs::path &build_root, const ap::ActionSpec &spec,
                 std::as_bytes(std::span(animation.data(), animation.size())),
                 hs::MakeAssetId("render/animation/" + source.output_name + ".rpkg"));
             hs::render_data::ValidateCharacterAnimationBinding(named, metadata, hs::MakeAssetId(id));
-            if (named.sample_rate_hz != 60 || named.clips.size() != source.named_animations.size() || !named.sockets.empty()) return false;
+            if (named.sample_rate_hz != 60 || named.clips.size() != source.named_animations.size() || 
+                named.sockets.size() != 1 || named.sockets.front().name != hs::render_data::kBowSocketName) return false;
         }
         const auto expected = ProductNames(source.output_name,
                                            !source.named_animations.empty(),

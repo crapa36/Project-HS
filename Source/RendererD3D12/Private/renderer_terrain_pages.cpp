@@ -208,7 +208,6 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
         return Result::Success();
 
     bool has_meadow = false;
-    float meadow_upper = std::numeric_limits<float>::lowest();
     auto &table = terrain_frame_sections[frame_slot];
     const auto table_bytes = section_count * sizeof(GpuTerrainSection);
     if (table_bytes)
@@ -231,11 +230,6 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
             if (row.mesh != static_cast<UINT>(RenderMesh::MeadowSurface) || row.span.x == 0 || row.span.y == 0)
                 return;
             has_meadow = true;
-            const double upper = double(row.heightTransform.x) +
-                std::abs(double(row.heightTransform.y)) * render_data::kMeadowGroundHeightBound;
-            float rounded = static_cast<float>(upper);
-            if (double(rounded) < upper) rounded = std::nextafter(rounded, std::numeric_limits<float>::infinity());
-            meadow_upper = std::max(meadow_upper, rounded);
         };
         UINT plane_index = 0;
         const auto &source_indices = scene_changed ? next_static_source_indices : static_terrain_source_indices;
@@ -257,7 +251,6 @@ Result D3D12Renderer::Impl::PrepareTerrainPages(const std::shared_ptr<const Stat
     }
     terrain_frame_section_counts[frame_slot]=static_cast<UINT>(section_count);
     terrain_frame_has_meadow[frame_slot]=has_meadow;
-    terrain_frame_meadow_upper[frame_slot]=meadow_upper;
     if(scene_changed)
     {
         static_terrain_source_indices=std::move(next_static_source_indices);

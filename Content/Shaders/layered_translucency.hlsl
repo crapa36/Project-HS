@@ -54,8 +54,8 @@ float3 HsWaterInScatter(float3 world,float3 transmitted,float path,float sun_vis
     {
         const float3 sun_travel=refract(-toward_sun,float3(0,1,0),1.0/1.333);
         const float entry=1.0-HsBsdfSchlickFresnel(HsBsdfCoatF0.xxx,toward_sun.y).x;
-        const float g=HsWaterPhaseG,c=dot(sun_travel,-transmitted);
-        const float phase=(1.0-g*g)/(4.0*HsBsdfPi*pow(1.0+g*g-2.0*g*c,1.5));
+        const float g=HsWaterPhaseG,c=dot(sun_travel,-transmitted),lobe=1.0+g*g-2.0*g*c;
+        const float phase=(1.0-g*g)/(4.0*HsBsdfPi*lobe*sqrt(lobe));
         const float3 k=extinction*(1.0+view_down/max(-sun_travel.y,1e-3));
         result=sun*(sun_visibility*entry*phase)*(1.0-exp(-k*path))/k;
     }

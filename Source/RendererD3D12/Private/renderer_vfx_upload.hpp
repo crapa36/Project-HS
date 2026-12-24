@@ -2,79 +2,12 @@
 
 #include "renderer_impl.hpp"
 
-#include <hs/render_data/vfx_owned_mesh.hpp>
-
-#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace hs
 {
-struct alignas(16) GpuDistortion
-{
-    DirectX::XMFLOAT4 position_radius, direction_strength, phase_alpha_shape_seed, geometry;
-    DirectX::XMUINT4 gap_range;
-};
-static_assert(sizeof(GpuDistortion) == 80);
-
-struct alignas(16) GpuDecal
-{
-    DirectX::XMFLOAT4 position_radius, axis_alpha_age, color_hdr, fracture, slab;
-    DirectX::XMUINT4 metadata;
-};
-static_assert(sizeof(GpuDecal) == 96);
-
-void CollectParticleSpawns(std::span<const ParticleSpawnCommand> spawns,
-    std::span<const VfxLineSpawnCommand> lines, std::span<const VfxRibbonSourceInput> ribbon_sources,
-    std::vector<ParticleSpawnCommand> &collected);
-
-struct TypedVfxInputs
-{
-    std::span<const VfxOwnedMeshInput> meshes;
-    std::span<const VfxMeshRecipe> mesh_recipes;
-    std::span<const float, 7> mesh_transverse_radii;
-    std::span<const DirectX::XMFLOAT3, 7> mesh_longitudinal_bounds;
-    float interpolation{};
-    std::span<const VfxFlashSpawnInput> flashes;
-    std::uint32_t additive_flash_count{};
-    std::span<const VfxGroundSpawnInput> ground;
-    std::span<const float> ground_gap_angles;
-    std::span<GpuParticleSpawnCommand> mesh_destination;
-    std::span<GpuParticleSpawnCommand> flash_destination;
-    std::span<GpuParticleSpawnCommand> ground_scratch;
-    std::span<GpuParticleSpawnCommand> ground_destination;
-    std::span<float> gaps;
-};
-
-struct TypedVfxCounts
-{
-    std::uint32_t owner_mesh_count{};
-    std::uint32_t ground_ring_count{};
-    std::uint32_t ground_add_count{};
-    std::uint32_t ground_quad_count{};
-    std::uint32_t gap_write_index{};
-};
-
-Result WriteTypedVfxCommands(const TypedVfxInputs &inputs, TypedVfxCounts &counts);
-
-struct ParticleUploadInputs
-{
-    std::span<const ParticleSpawnCommand> spawns;
-    Tick stateful_target{};
-    double native_display_tick{};
-    std::span<GpuParticleSpawnCommand> destination;
-    std::span<std::uint32_t> owners;
-};
-
-struct ParticleUploadCounts
-{
-    std::uint32_t spawn_count{};
-    std::uint32_t particle_count{};
-};
-
-ParticleUploadCounts PackParticleSpawns(const ParticleUploadInputs &inputs);
-
 struct VfxViewCull
 {
     const DirectX::XMMATRIX &view;
@@ -97,28 +30,4 @@ struct VfxLightInputs
 
 void AppendVfxLights(const VfxLightInputs &inputs, std::vector<VfxLightCandidate> &candidates,
     std::vector<LightView> &owned_lights, std::vector<std::uint64_t> &transient_ids);
-
-struct VfxDistortionInputs
-{
-    const VfxViewCull &cull;
-    std::span<const VfxDistortionInput> sources;
-    std::span<const float> gap_angles;
-    std::uint32_t limit{};
-    float coverage_limit{};
-    std::span<GpuDistortion> destination;
-    std::span<float> gaps;
-};
-
-std::uint32_t WriteVfxDistortions(const VfxDistortionInputs &inputs,
-    std::vector<VfxDistortionCandidate> &candidates, std::uint32_t &gap_write_index);
-
-struct VfxDecalInputs
-{
-    const VfxViewCull &cull;
-    std::span<const VfxDecalInput> sources;
-    std::uint32_t limit{};
-    std::span<GpuDecal> destination;
-};
-
-std::uint32_t WriteVfxDecals(const VfxDecalInputs &inputs);
 }

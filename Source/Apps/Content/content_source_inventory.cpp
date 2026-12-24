@@ -103,7 +103,7 @@ void ValidateGameDataDirectory()
     if (found_files != expected_files)
     {
         throw std::runtime_error(root.string() +
-                                 ": expected exactly the 13 declared category JSON files");
+                                 ": expected exactly the 12 declared category JSON files");
     }
 }
 
@@ -116,7 +116,7 @@ std::uint64_t ScanSourceIdentity(bool include_presentation,
     };
     for (const auto name : kDocumentNames)
     {
-        if (include_presentation || (name != "particles" && name != "audio_cues"))
+        if (include_presentation || name != "audio_cues")
             append_asset(name, GameDataCategoryPath(name));
     }
 

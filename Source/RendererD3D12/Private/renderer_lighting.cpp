@@ -69,7 +69,7 @@ Result D3D12Renderer::Impl::PrepareVolumetrics(const OwnedView &owner, const Ren
             RendererAssetSource path;
             if (auto resolved = ResolveRendererAsset(candidate_config, id, path); !resolved) return resolved;
             return ReadBinary(path, bytes);
-        }, candidate.service, &pipeline_cache, candidate_config.vfx_quality == VfxQuality::High);
+        }, candidate.service, &pipeline_cache);
 }
 Result D3D12Renderer::Impl::CommitVolumetrics(OwnedView &owner, VolumetricPrepared &&candidate)
 {

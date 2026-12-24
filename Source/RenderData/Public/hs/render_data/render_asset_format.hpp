@@ -79,7 +79,6 @@ enum class ChunkType : std::uint32_t
     CharacterFinalMatrices = 38,
     CharacterIntervalBounds = 39,
     CharacterLodDirectory = 40,
-    DecalMaterialMetadata = 43,
     QualityProfiles = 44,
     AutoFgCadence = 45,
     GeometryMaterialReference = 46,

@@ -7,7 +7,6 @@
 #include "../AssetPipeline/render_shader_binding_inputs.hpp"
 #include "../AssetPipeline/shader_source_snapshot.hpp"
 #include "material_graph_parser.hpp"
-#include "../../../Content/Shaders/decal_surface_abi.hlsli"
 #include <hs/core/cooked_format.hpp>
 
 #include <hs/core/windows_command_line.hpp>
@@ -75,12 +74,15 @@ void AddSharedRendererShaderInputs(ap::ActionSpec &spec,const fs::path &source_r
         "Content/Shaders/scene_hlod_sampling.hlsli", "Content/Shaders/scene_hlod_abi.hlsli", "Content/Shaders/texture_streaming.hlsli", "Content/Shaders/entity_surface.hlsli",
         "Content/Shaders/shadow_filter.hlsli", "Content/Shaders/environment_wind.hlsli",
         "Content/Shaders/meadow_surface.hlsli", "Content/Shaders/meadow_contact.hlsli", "Content/Shaders/grass_deformation.hlsli", "Content/Shaders/grass_plant_abi.hlsli", "Content/Shaders/environment_vertex.hlsli", "Content/Shaders/contact_map.hlsli",
-        "Content/Shaders/frame_constants.hlsli", "Content/Shaders/frame_constants_fields.hlsli", "Content/Shaders/gpu_scene_abi.hlsli", "Content/Shaders/particle_bindings.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
+        "Content/Shaders/frame_constants.hlsli", "Content/Shaders/frame_constants_fields.hlsli", "Content/Shaders/gpu_scene_abi.hlsli", "Content/Shaders/terrain_page_abi.hlsli",
         "Content/Shaders/terrain_histogram_abi.hlsli", "Content/Shaders/terrain_ground_abi.hlsli", "Content/Shaders/grass_swatches.hlsli",
         "Content/Shaders/ground_detail_atlas.hlsli", "Content/Shaders/shader_random.hlsli",
         "Content/Shaders/project_scene_geometry.hlsli", "Content/Shaders/project_scene_surface.hlsli",
-        "Content/Shaders/project_deferred_lighting.hlsli", "Content/Shaders/project_vfx_ground.hlsli",
-        "Content/Shaders/project_vfx_effects.hlsli", "Content/Shaders/project_post_process.hlsli"})
+        "Content/Shaders/project_items.hlsli",
+        "Content/Shaders/project_deferred_lighting.hlsli",
+        "Content/Shaders/project_slime.hlsli", "Content/Shaders/vfx_emitters.hlsli", "Content/Shaders/vfx_emitter_abi.hlsli", "Content/Shaders/vfx_element.hlsli", "Content/Shaders/vfx_motion.hlsli",
+        "Content/Shaders/vfx_symbols.hlsli", "Content/Shaders/vfx_materials_air.hlsli", "Content/Shaders/vfx_materials_ground.hlsli",
+        "Content/Shaders/project_post_process.hlsli"})
         if(std::ranges::none_of(spec.inputs,[&](const auto &input) { return input.logical_id==relative; }))
             spec.inputs.push_back(ap::HashInput(relative,source_root/relative));
 }
@@ -194,7 +196,6 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                  "Content/Shaders/material_sidecar.hlsli",
                                  "Content/Shaders/material_parameters.hlsli",
                                  "Content/Shaders/deferred_surface.hlsli",
-                                 "Content/Shaders/decal_surface_abi.hlsli",
                                  "Content/Shaders/subsurface_diffusion.hlsl",
                                  "Content/Shaders/subsurface_abi.hlsli",
                                  "Content/Shaders/vfx_screen_overlay.hlsl",
@@ -215,8 +216,7 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                 "Content/Shaders/geometry_records.hlsli",
                                 "Content/Shaders/surface_layout.hlsli",
                                 "Content/Shaders/temporal_reconstruction.hlsli",
-                                "Content/Shaders/display_transform.hlsli",
-                                "Content/Shaders/vfx_ribbon.hlsli"})
+                                "Content/Shaders/display_transform.hlsli"})
         spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
     }
     if (ssr)
@@ -232,7 +232,6 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
                                      "Content/Shaders/material_sidecar.hlsli",
                                      "Content/Shaders/material_parameters.hlsli",
                                      "Content/Shaders/deferred_surface.hlsli",
-                                     "Content/Shaders/decal_surface_abi.hlsli",
                                      "Content/Shaders/surface_layout.hlsli",
                                      "Content/Shaders/surface_metadata.hlsli",
                                      "Content/Shaders/shader_random.hlsli",
@@ -392,8 +391,7 @@ void ProduceMaterialPasses(const fs::path &source_root, const fs::path &build_ro
 void ProduceParameters(std::string_view name, const fs::path &source_root,
                        const fs::path &build_root)
 {
-    const bool decal = hs::material_content::IsDecalMaterialName(name);
-    Require(hs::material_content::IsAuthoredMaterialName(name) || decal,
+    Require(hs::material_content::IsAuthoredMaterialName(name),
             "unsupported material name");
     Require(source_root.is_absolute() && build_root.is_absolute(),
             "all paths must be absolute");
@@ -404,8 +402,7 @@ void ProduceParameters(std::string_view name, const fs::path &source_root,
     const auto material_path = source_root / material_relative;
     ap::RequireRegularFile(material_path);
     const auto material_text = ap::ReadBytes(material_path);
-    const auto prepared = decal ? hs::material_content::ParsePreparedDecalMaterial(name, material_text) :
-        hs::material_content::ParseMaterialDefinition(name, material_text).prepared;
+    const auto prepared = hs::material_content::ParseMaterialDefinition(name, material_text).prepared;
     const auto &graph = prepared.Graph();
     const std::span<const rd::MaterialParameterDefinition> parameters =
         graph.parameters;
@@ -474,110 +471,6 @@ void ProduceParameters(std::string_view name, const fs::path &source_root,
     }
     ap::RemoveStage(stage);
     std::cout << spec.action_id << " published\n";
-}
-
-void ProduceDecalSurface(const fs::path &source_root, const fs::path &build_root, const fs::path &dxc)
-{
-    Require(source_root.is_absolute() && build_root.is_absolute() && dxc.is_absolute(), "all paths must be absolute");
-    ap::RequireDirectory(source_root); ap::MakeDirectory(build_root); ap::RequireRegularFile(dxc);
-    ap::ActionSpec spec;
-    spec.action_id = "render.shader.decal-surface";
-    spec.recipe_id = "project-hs.render.decal-surface";
-    spec.recipe_version = 1;
-    spec.namespace_path = "render/shader/decal-surface";
-    hs::shader_content::AddRenderBindingInputs(spec.inputs, source_root);
-    std::vector<std::vector<std::byte>> reflections;
-    std::string generated;
-    for (std::size_t ordinal = 0; ordinal < rd::kDecalMaterialNames.size(); ++ordinal)
-    {
-        const std::string name(rd::kDecalMaterialNames[ordinal]);
-        const auto path = source_root / ("ContentSource/Materials/" + name + ".json");
-        const auto prepared = hs::material_content::ParsePreparedDecalMaterial(name, ap::ReadBytes(path));
-        const auto &graph = prepared.Graph();
-        const std::array layer_counts{ordinal == 0 ? 4u : 8u};
-        rd::ValidateMaterialSampleLayers(prepared, layer_counts, layer_counts.front() - 1u);
-        auto function = rd::EmitDecalMaterialContextHlsl(prepared, "HsDecalEvaluate_" + std::to_string(ordinal),
-            HS_DECAL_TEXTURE_REGISTER_BASE + static_cast<std::uint32_t>(ordinal));
-        const std::string texture_name = "HsDecalTexture_" + std::to_string(ordinal);
-        std::size_t position{};
-        while ((position = function.find("HsMaterialTexture0", position)) != std::string::npos)
-        {
-            function.replace(position, 18, texture_name); position += texture_name.size();
-        }
-        generated += function;
-        spec.inputs.push_back(SemanticInput("material/" + name + "/decal-ir", path,
-            std::as_bytes(std::span(function.data(), function.size()))));
-        auto reflection = rd::BuildDecalMaterialPackage(name, graph.parameters,
-            graph.textures.front().product_id, "render/shader/decal_surface_cs.dxil", graph.decal_receivers);
-        spec.inputs.push_back(SemanticInput("material/" + name + "/decal-package", path, reflection));
-        reflections.push_back(std::move(reflection));
-    }
-    generated += "HsSurfaceClosure HsDecalEvaluate(HsDecalContext ctx, uint ordinal)\n{\n    switch (ordinal)\n    {\n";
-    for (std::size_t ordinal = 0; ordinal < reflections.size(); ++ordinal)
-        generated += "    case " + std::to_string(ordinal) + "u: return HsDecalEvaluate_" + std::to_string(ordinal) + "(ctx);\n";
-    generated += "    default: return HsMaterialMakeSurfaceClosure(ctx.sampled_base_color, ctx.normal, ctx.sampled_roughness, 0.0, 1.0, 0.0);\n    }\n}\n";
-    for (const auto *relative : {"Content/Shaders/decal_surface.hlsl",
-        "Content/Shaders/material_surface.hlsli", "Content/Shaders/material_parameters.hlsli", "Content/Shaders/surface_metadata.hlsli",
-        "Content/Shaders/render_binding_contract.hlsli", "Content/Shaders/layered_translucency_abi.hlsli", "Content/Shaders/decal_surface_abi.hlsli"})
-        spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
-    spec.inputs.push_back(ap::HashInput("tool/dxc.exe", dxc));
-    for (const auto *library : {"dxcompiler.dll", "dxil.dll"})
-        spec.inputs.push_back(ap::HashInput(std::string("tool/") + library, dxc.parent_path() / library));
-    std::ranges::sort(spec.inputs, {}, &ap::Input::logical_id);
-    constexpr std::string_view shader_id = "render/shader/decal_surface_cs.dxil";
-    const auto result_path = build_root / "Actions" / spec.namespace_path / "result.json";
-    if (fs::exists(result_path) && fs::exists(result_path.parent_path() / "result.d"))
-    {
-        try
-        {
-            const ap::ActionResultSnapshot result(build_root, spec.namespace_path);
-            if (result.ActionId() == spec.action_id && result.ActionKeyValue() == ap::ActionKey(spec) &&
-                result.ProductCount() == reflections.size() + 1)
-            {
-                ap::UpstreamProduct ignored;
-                bool valid = ValidDxilBytes(result.ReadProductBytes(shader_id, ignored));
-                for (std::size_t ordinal = 0; ordinal < reflections.size(); ++ordinal)
-                {
-                    const std::string name(rd::kDecalMaterialNames[ordinal]);
-                    const auto bytes = result.ReadProductBytes("render/material/" + name + "/material.rpkg", ignored);
-                    const auto material = rd::ReadDecalMaterialPackage(std::as_bytes(std::span(bytes.data(), bytes.size())), name);
-                    const auto expected = rd::ReadDecalMaterialPackage(reflections[ordinal], name);
-                    valid = valid && material.receivers == expected.receivers &&
-                        material.parameter_layout_hash == expected.parameter_layout_hash;
-                }
-                if (valid) { return; }
-            }
-        }
-        catch (const std::exception &) { /* Rebuild invalid current output. */ }
-    }
-    const auto stage = ap::CreateStage(build_root / "Actions" / spec.namespace_path);
-    try
-    {
-        const auto source_snapshot = hs::shader_content::CreateShaderSourceSnapshot(spec.inputs, stage);
-        const auto include = stage / "decal_materials.generated.hlsli";
-        ap::WriteBytes(include, std::as_bytes(std::span(generated.data(), generated.size())));
-        const auto shader = stage / "decal_surface_cs.dxil";
-        RunDxc(dxc, source_snapshot, stage, shader, "Content/Shaders/decal_surface.hlsl",
-            L"DecalSurfaceCS", L"cs_6_0", L"");
-        Require(ValidDxil(shader), "DXC did not produce a decal DXIL container");
-        std::vector<ap::Product> products{ap::HashProduct(std::string(shader_id), shader.filename().string(), shader)};
-        for (std::size_t ordinal = 0; ordinal < reflections.size(); ++ordinal)
-        {
-            const std::string name(rd::kDecalMaterialNames[ordinal]);
-            const auto &package = reflections[ordinal];
-            const auto decoded = rd::ReadDecalMaterialPackage(package, name);
-            const auto output = stage / (name + ".rpkg");
-            ap::WriteBytes(output, package);
-            auto product = ap::HashProduct("render/material/" + name + "/material.rpkg", output.filename().string(), output);
-            product.dependencies = decoded.dependencies; products.push_back(std::move(product));
-        }
-        fs::remove(include);
-        ap::RemoveStage(source_snapshot);
-        ap::Publish(build_root, spec, stage, std::move(products));
-    }
-    catch (const hs::shader_content::DxcStageInUseError &) { throw; }
-    catch (...) { ap::RemoveStageAfterFailure(stage); throw; }
-    ap::RemoveStage(stage); std::cout << spec.action_id << " published\n";
 }
 
 void ProduceHero(std::string_view name, const fs::path &source_root,
@@ -740,7 +633,6 @@ void Produce(std::string_view name, const fs::path &source_root,
                                  "Content/Shaders/character_material.hlsli",
                                  "Content/Shaders/material_sidecar.hlsli",
                                  "Content/Shaders/deferred_surface.hlsli",
-                                 "Content/Shaders/decal_surface_abi.hlsli",
                                  "Content/Shaders/temporal_reconstruction.hlsli",
                                  "Content/Shaders/display_transform.hlsli",
                                  "Content/Shaders/bsdf_metallic_roughness.hlsli",
@@ -753,8 +645,7 @@ void Produce(std::string_view name, const fs::path &source_root,
                                  "Content/Shaders/visibility_buffer.hlsl",
                                  "Content/Shaders/visibility_classification.hlsli",
                                  "Content/Shaders/visibility_records.hlsli",
-                                  "Content/Shaders/triangle_sample.hlsli",
-                                  "Content/Shaders/vfx_ribbon.hlsli"})
+                                  "Content/Shaders/triangle_sample.hlsli"})
         spec.inputs.push_back(ap::HashInput(relative, source_root / relative));
     if (terrain)
     {
@@ -848,7 +739,7 @@ int wmain(int argc, wchar_t **argv)
             else if (arg == L"--dxc" && dxc.empty() && ++i < argc)
                 dxc = argv[i];
             else if (mode.empty() && (arg == L"--surface-passes" || arg == L"--translucency-diagnostics" ||
-                     arg == L"--screen-reflections" || arg == L"--decal-surface" || arg == L"--parameters"))
+                     arg == L"--screen-reflections" || arg == L"--parameters"))
                 mode = arg;
             else if (arg == L"--name" && name.empty() && ++i < argc)
             {
@@ -866,19 +757,13 @@ int wmain(int argc, wchar_t **argv)
         const bool valid_mode = name.empty() ? !mode.empty() && mode != L"--parameters" && !dxc.empty()
             : mode.empty() || (mode == L"--parameters" && dxc.empty());
         Require(valid_mode && !source_root.empty() && !build_root.empty(),
-                "usage: hs_render_material_shader (--name <archetype> [--dxc <absolute>] | --parameters --name <archetype> | --surface-passes | --translucency-diagnostics | --screen-reflections | --decal-surface --dxc <absolute>) --source-root <absolute> --build-root <absolute>");
+                "usage: hs_render_material_shader (--name <archetype> [--dxc <absolute>] | --parameters --name <archetype> | --surface-passes | --translucency-diagnostics | --screen-reflections --dxc <absolute>) --source-root <absolute> --build-root <absolute>");
         if (mode == L"--parameters")
         {
-            if (hs::material_content::IsAuthoredMaterialName(name) ||
-                hs::material_content::IsDecalMaterialName(name))
+            if (hs::material_content::IsAuthoredMaterialName(name))
                 action_id = "render.parameters." + name;
             ProduceParameters(name, source_root.lexically_normal(),
                               build_root.lexically_normal());
-        }
-        else if (mode == L"--decal-surface")
-        {
-            action_id = "render.shader.decal-surface";
-            ProduceDecalSurface(source_root.lexically_normal(), build_root.lexically_normal(), dxc.lexically_normal());
         }
         else if (mode == L"--screen-reflections")
         {

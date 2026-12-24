@@ -14,9 +14,9 @@ namespace hs::asset_pipeline { struct Input; }
 namespace hs::content
 {
 
-inline constexpr std::array<std::string_view, 13> kDocumentNames = {
+inline constexpr std::array<std::string_view, 12> kDocumentNames = {
     "audio_cues", "bosses",   "characters", "enemies", "level",
-    "materials",  "particles", "relics",    "skills",  "spawn_schedule",
+    "materials",  "relics",    "skills",  "spawn_schedule",
     "stats",      "ui_strings", "upgrades",
 };
 

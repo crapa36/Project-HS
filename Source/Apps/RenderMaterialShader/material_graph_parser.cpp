@@ -131,9 +131,7 @@ rd::MaterialOp ParseOp(std::string_view op)
           std::pair{"emission_closure", rd::MaterialOp::EmissionClosure},
           std::pair{"unlit_closure", rd::MaterialOp::UnlitClosure},
           std::pair{"subsurface_closure", rd::MaterialOp::SubsurfaceClosure},
-        std::pair{"solid_transmission_closure", rd::MaterialOp::SolidTransmissionClosure},
-        std::pair{"decal_fracture", rd::MaterialOp::DecalFracture},
-        std::pair{"decal_organic", rd::MaterialOp::DecalOrganic}};
+        std::pair{"solid_transmission_closure", rd::MaterialOp::SolidTransmissionClosure}};
     for (const auto &[name, operation] : operations)
         if (op == name) return operation;
     Require(false, "unsupported operation");
@@ -234,12 +232,7 @@ std::vector<rd::MaterialParameterDefinition> ParseParameterDeclarations(const Js
         Require(std::isfinite(value) && value >= lo && value <= hi,
                 "required material parameter default is out of range");
     };
-    if (root.at("domain") == "decal")
-    {
-        required_float("target_roughness", 0.0f, 1.0f);
-        required_float("roughness_blend", 0.0f, 1.0f);
-    }
-    else if (require_surface_defaults)
+    if (require_surface_defaults)
     {
         required_float("metallic", 0.0f, 1.0f);
         required_float("roughness_scale", 0.0f, 2.0f);
@@ -250,8 +243,6 @@ std::vector<rd::MaterialParameterDefinition> ParseParameterDeclarations(const Js
 
 rd::MaterialTextureSemantic ParseSemantic(const Json &value)
 {
-    if (value == "decal_structure") return rd::MaterialTextureSemantic::DecalStructure;
-    if (value == "decal_mask") return rd::MaterialTextureSemantic::DecalMask;
     if (value == "gaussian") return rd::MaterialTextureSemantic::Gaussian;
     if (value == "base_color") return rd::MaterialTextureSemantic::BaseColor;
     if (value == "surface") return rd::MaterialTextureSemantic::Surface;
@@ -310,8 +301,7 @@ rd::MaterialContextInput ParseContext(const Json &value)
         "d_actual_world_dx", "d_actual_world_dy", "stable_world_position", "d_stable_world_dx",
         "d_stable_world_dy", "normal", "tangent", "eye_distance", "sampled_base_color",
         "sampled_roughness", "sampled_alpha", "roughness_scale", "sampled_ao", "shading_normal",
-        "mesh", "seed", "view_direction", "metallic", "sampled_emission", "sampled_metallic",
-        "decal_tint_hdr", "decal_projector", "decal_shape"};
+        "mesh", "seed", "view_direction", "metallic", "sampled_emission", "sampled_metallic"};
     for (std::size_t i = 0; i < names.size(); ++i)
         if (value == names[i]) return static_cast<rd::MaterialContextInput>(i);
     Require(false, "unknown material context input"); return {};
@@ -324,47 +314,20 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
                                                rd::MaterialGraphKind kind)
 {
     const bool hero = IsCharacterMaterialName(name);
-    const bool decal = kind == rd::MaterialGraphKind::Decal;
     const bool transparent = kind == rd::MaterialGraphKind::Translucent || kind == rd::MaterialGraphKind::HeroRefractive;
     ExactKeys(root, {"id", "version", "domain", "shading_model", "parameters",
                      "textures", "samplers", "nodes", "outputs", "render_flags"});
     Require(root.at("version").is_number_integer() && root.at("version") == 7, "material version must be 7");
     Require(root.at("id").is_string() &&
             std::string_view(root.at("id").get_ref<const std::string &>()) == name &&
-            root.at("domain") == (decal ? "decal" : transparent ? "translucent" : "surface") &&
+            root.at("domain") == (transparent ? "translucent" : "surface") &&
             root.at("shading_model") == "metallic_roughness", "unsupported material");
     const bool has_opacity = kind == rd::MaterialGraphKind::Masked || transparent;
     const auto &flags = root.at("render_flags");
-    rd::DecalReceiverPolicy receivers;
-    if (decal)
-    {
-        ExactKeys(flags, {"alpha_mode", "receivers"});
-        Require(flags.at("alpha_mode") == "mask", "decal profile requires masked evaluation");
-        const auto &policy = flags.at("receivers");
-        ExactKeys(policy, {"models", "required_surface_flags", "forbidden_surface_flags", "normal_filter"});
-        Require(policy.at("models").is_array(), "decal receiver models must be an array");
-        receivers.model_mask = 0;
-        for (const auto &model : policy.at("models"))
-        {
-            const auto bit = model == "cel" ? 1u << 1u : model == "environment" ? 1u << 2u :
-                model == "jelly" ? 1u << 3u : 0u;
-            Require(bit != 0 && (receivers.model_mask & bit) == 0, "unknown or duplicate Surface receiver model");
-            receivers.model_mask |= bit;
-        }
-        receivers.required_surface_flags = ParseUint(policy.at("required_surface_flags"));
-        receivers.forbidden_surface_flags = ParseUint(policy.at("forbidden_surface_flags"));
-        Require(policy.at("normal_filter") == "any" || policy.at("normal_filter") == "ground_facing",
-                "unknown decal receiver normal filter");
-        receivers.normal_filter = policy.at("normal_filter") == "any"
-            ? rd::DecalReceiverNormalFilter::Any : rd::DecalReceiverNormalFilter::GroundFacing;
-    }
-    else
-    {
-        ExactKeys(flags, {"two_sided", "alpha_mode"});
-        Require(flags.at("two_sided") == (hero ? transparent : has_opacity) &&
-                flags.at("alpha_mode") == (transparent ? "blend" : has_opacity ? "mask" : "opaque"),
-                "graph kind disagrees with render flags");
-    }
+    ExactKeys(flags, {"two_sided", "alpha_mode"});
+    Require(flags.at("two_sided") == (hero ? transparent : has_opacity) &&
+            flags.at("alpha_mode") == (transparent ? "blend" : has_opacity ? "mask" : "opaque"),
+            "graph kind disagrees with render flags");
     const auto &definitions = root.at("nodes");
     Require(definitions.is_array() && !definitions.empty() && definitions.size() <= rd::kMaxMaterialGraphNodes,
             "node count out of bounds");
@@ -385,13 +348,6 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
         item.node.type = ParseType(definition.at("type"));
         switch (item.node.op)
         {
-        case rd::MaterialOp::DecalFracture: case rd::MaterialOp::DecalOrganic:
-            ExactKeys(definition, {"id", "op", "type", "inputs"});
-            Require(decal && definition.at("inputs").is_array() && definition.at("inputs").size() == 15,
-                    "projected decal requires fifteen typed operands in the decal domain");
-            for (std::size_t slot = 0; slot < 15; ++slot)
-                item.inputs[slot] = ParseEdge(definition.at("inputs")[slot]);
-            break;
         case rd::MaterialOp::TextureRef: case rd::MaterialOp::SamplerRef:
         {
             ExactKeys(definition, {"id", "op", "type", "declaration"});
@@ -667,7 +623,6 @@ static rd::MaterialGraph ParseMaterialGraphRoot(std::string_view name, const Jso
 
     rd::MaterialGraph graph;
     graph.kind = kind;
-    graph.decal_receivers = receivers;
     graph.parameters = std::move(parameters);
     graph.textures = std::move(textures);
     graph.samplers = std::move(samplers);
@@ -724,18 +679,6 @@ bool IsAuthoredMaterialName(std::string_view name)
 bool IsCharacterMaterialName(std::string_view name)
 {
     return std::ranges::find(rd::kCharacterMaterialNames, name) != rd::kCharacterMaterialNames.end();
-}
-
-bool IsDecalMaterialName(std::string_view name)
-{
-    return std::ranges::find(rd::kDecalMaterialNames, name) != rd::kDecalMaterialNames.end();
-}
-
-rd::PreparedMaterial ParsePreparedDecalMaterial(std::string_view name, std::string_view json_text)
-{
-    Require(IsDecalMaterialName(name), "unknown decal material name");
-    return rd::PrepareMaterial(ParseMaterialGraphRoot(name, Json::parse(json_text),
-        rd::MaterialGraphKind::Decal), rd::MaterialPreparationDomain::Decal);
 }
 
 bool IsMaskedEnvironmentMaterial(std::string_view name)

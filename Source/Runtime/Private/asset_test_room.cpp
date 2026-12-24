@@ -1,5 +1,5 @@
 #include "asset_test_room.hpp"
-#include <hs/render_data/vfx_payload_ids.hpp>
+#include "vfx_effect_sources.hpp"
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 #include <hs/presentation/meadow_surface.hpp>
@@ -44,10 +44,14 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             entry.group = Group::Model;
             entry.scale = scale; entry.yaw = yaw; entry.color = color; entries.push_back(std::move(entry));
         };
-        add_builtin(RenderMesh::Pickup, "Pickup / experience", {0,.32f,0}, {.34f,.34f,.34f}, .785398f, 0xffffd040u);
-        add_builtin(RenderMesh::Pickup, "Pickup / heal", {0,.32f,0}, {.26f,.55f,.26f}, 0, 0xff40e060u);
-        add_builtin(RenderMesh::Pickup, "Pickup / magnet", {0,.32f,0}, {.48f,.48f,.48f}, 0, 0xffff3030u);
-        add_builtin(RenderMesh::Pickup, "Pickup / relic", {0,.32f,0}, {.4f,.4f,.4f}, 0, 0xffe080ffu);
+        const auto add_pickup = [&](ItemShape shape, const char *name, float height, float size, std::uint32_t color) {
+            add_builtin(RenderMesh::Pickup, name, {0, height, 0}, {size, size, size}, 0.4f, color);
+            entries.back().variant = static_cast<std::uint32_t>(shape);
+        };
+        add_pickup(ItemShape::Crystal, "Pickup / experience", .42f, .52f, 0xffffd040u);
+        add_pickup(ItemShape::Flask, "Pickup / heal", .52f, .72f, 0xff40e060u);
+        add_pickup(ItemShape::Magnet, "Pickup / magnet", .58f, .78f, 0xffff3030u);
+        add_pickup(ItemShape::Chest, "Pickup / relic", .575f, 1.15f, 0xffe080ffu);
         add_builtin(RenderMesh::PlayerProjectile, "Projectile / basic", {0,1.05f,0}, {.24f,.24f,.825f}, 0, 0xff40e8ffu);
         add_builtin(RenderMesh::PlayerProjectile, "Projectile / piercing", {0,1.05f,0}, {.28f,.28f,1.25f}, 0, 0xffffe8a0u);
         add_builtin(RenderMesh::PlayerProjectile, "Projectile / multishot", {0,1.05f,0}, {.18f,.18f,.7f}, 0, 0xffffd878u);
@@ -68,49 +72,26 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             entries.push_back({mesh, ordinal - first, {}, {}, std::string(render_data::kEnvironmentMaterialNames[ordinal]), 1});
             entries.back().group = Group::Model;
         }
-        for (const auto &lookup : vfx.program.effect_lookup)
+        for (const auto &effect : vfx.effects)
         {
-            if (!lookup.handle || lookup.handle > vfx.program.effects.size())
-            {
-                Entry invalid{}; invalid.mesh = RenderMesh::Archer; invalid.effect_id = lookup.effect_id;
-                invalid.group = Group::Vfx;
-                invalid.name = std::format("VFX {:016x} / invalid handle", lookup.effect_id);
-                entries.push_back(std::move(invalid));
-                continue;
-            }
-            const auto &effect = vfx.program.effects[lookup.handle - 1];
             Entry entry{}; entry.mesh = RenderMesh::Archer;
             entry.group = Group::Vfx;
             entry.fixed_pose = true;
-            entry.owner_kind = TestRoomPersistentKind(lookup.effect_id, effect);
-            if (lookup.handle == vfx.entity_surface_routes.phase_effect || lookup.handle == vfx.entity_surface_routes.death_effect ||
-                entry.owner_kind == PersistentVfxKind::BossPhaseTransition)
+            entry.owner_kind = OwnerKindOf(effect);
+            if (vfx.FindEntitySurface(effect.handle))
                 entry.mesh = RenderMesh::BossFinal;
-            entry.name = std::format("VFX {:016x} / {}", lookup.effect_id,
-                effect.input_mode == 0 ? "event" : entry.owner_kind ? "owner" : "unmapped owner");
-            entry.duration = std::isfinite(effect.seconds) && effect.seconds > 0 ? effect.seconds : 2;
-            entry.effect_id = lookup.effect_id; entry.effect_handle = lookup.handle; entry.payload_kind = effect.payload_kind;
-            entry.screen_effect = IsVfxTypedScreenEffect(vfx, lookup.handle);
+            entry.name = std::format("VFX {:016x} / {}", effect.effect_id,
+                effect.input_mode == VfxInputMode::Event ? "event" : entry.owner_kind ? "owner" : "unmapped owner");
+            entry.duration = effect.Timed() ? effect.seconds : 2;
+            entry.effect_id = effect.effect_id; entry.effect_handle = effect.handle; entry.payload_kind = effect.payload_kind;
+            if (effect.effect_id == MakeAssetId("particle.skill.charged_shot").value ||
+                effect.effect_id == MakeAssetId("particle.skill.charged_shot.impact").value) entry.projectile_radius = .88f;
+            entry.bow_height = effect.effect_id == MakeAssetId("particle.skill.charged_shot.ready").value ||
+                effect.effect_id == MakeAssetId("particle.upgrade.charged.radial_split").value;
+            entry.screen_effect = vfx.IsScreenEffect(effect.handle);
             if (entry.owner_kind == PersistentVfxKind::EnemyBleedStatus || entry.owner_kind == PersistentVfxKind::EnemyBurnStatus ||
                 entry.owner_kind == PersistentVfxKind::EnemySlowStatus || entry.owner_kind == PersistentVfxKind::EnemyMarkStatus)
                 entry.mesh = RenderMesh::MonsterMelee;
-            entries.push_back(std::move(entry));
-        }
-        for (const auto &definition : vfx.definitions)
-        {
-            if (std::ranges::any_of(vfx.program.effect_lookup,
-                    [&](const auto &lookup) { return lookup.effect_id == definition.effect_id; })) continue;
-            Entry entry{}; entry.mesh = RenderMesh::Archer; entry.effect_id = definition.effect_id; entry.legacy = true;
-            entry.group = Group::Vfx;
-            entry.fixed_pose = true;
-            entry.name = std::format("VFX {:016x} / legacy", definition.effect_id);
-            float lifetime = definition.kind == VfxDefinitionKind::Line ? definition.line_lifetime : 0;
-            for (std::size_t index = 0; index < definition.emitter_count; ++index)
-            {
-                const auto emitter = std::size_t(definition.first_emitter) + index;
-                if (emitter < vfx.emitters.size()) lifetime = std::max(lifetime, vfx.emitters[emitter].lifetime_max);
-            }
-            entry.duration = std::isfinite(lifetime) && lifetime > 0 ? lifetime : 2;
             entries.push_back(std::move(entry));
         }
         float row_front = 3.0f;
@@ -132,16 +113,8 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
                     (zone == 1 && entry.group != Group::Vfx && !character) ||
                     (zone == 2 && entry.group == Group::Vfx)) members.push_back(i);
             }
-            const auto profile = [&](const Entry &entry) {
-                if (!entry.effect_handle || entry.effect_handle > vfx.program.effects.size()) return 0xffffffffu;
-                const auto &effect = vfx.program.effects[entry.effect_handle - 1];
-                if (!effect.sources.count || effect.sources.first >= vfx.program.sources.size()) return 0xffffffffu;
-                const auto &source = vfx.program.sources[effect.sources.first];
-                if (!source.outputs.count || source.outputs.first >= vfx.program.outputs.size()) return 0xffffffffu;
-                return static_cast<std::uint32_t>(vfx.program.outputs[source.outputs.first].profile);
-            };
             std::stable_sort(members.begin(), members.end(), [&](std::size_t a, std::size_t b) {
-                return zone == 2 ? profile(entries[a]) < profile(entries[b]) :
+                return zone == 2 ? entries[a].payload_kind < entries[b].payload_kind :
                     static_cast<std::uint32_t>(entries[a].mesh) < static_cast<std::uint32_t>(entries[b].mesh);
             });
             const auto cell_size = [&](const Entry &entry) {
@@ -159,13 +132,9 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
                 }
                 if (entry.screen_effect) return 9.0f;
                 const auto kind = entry.payload_kind;
-                if (kind == hs::vfx_payload::SourceTarget || kind == hs::vfx_payload::ProjectilePath) return 7.0f;
-                const auto output = profile(entry);
-                if (output == static_cast<std::uint32_t>(VfxOutputProfile::RibbonAdd) ||
-                    output == static_cast<std::uint32_t>(VfxOutputProfile::RibbonOit) ||
-                    output == static_cast<std::uint32_t>(VfxOutputProfile::GroundSdfSoft) ||
-                    output == static_cast<std::uint32_t>(VfxOutputProfile::GroundSdfAdd) ||
-                    output == static_cast<std::uint32_t>(VfxOutputProfile::GroundSdfOit)) return 6.0f;
+                if (kind == VfxPayloadKind::Link) return 7.0f;
+                if (kind == VfxPayloadKind::Circle || kind == VfxPayloadKind::Line || kind == VfxPayloadKind::Cone ||
+                    kind == VfxPayloadKind::RingGaps || kind == VfxPayloadKind::SafeSector) return 6.0f;
                 return 3.0f;
             };
             for (std::size_t first = 0; first < members.size(); )
@@ -241,8 +210,9 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
         const auto add_floor = [&](float left, float right, float front, float back) {
             if (right <= left || back <= front) return;
             RenderInstance floor{}; floor.mesh = RenderMesh::Ground;
-            floor.scale = {right - left, .1f, back - front};
-            floor.position = {(left + right) * .5f, -.055f, (front + back) * .5f};
+            // Ground VFX displace this plane by scale.y times the meadow height field; keep that below their 0.045 m lift.
+            floor.scale = {right - left, .001f, back - front};
+            floor.position = {(left + right) * .5f, -.0055f, (front + back) * .5f};
             floor.environment_seed = render_data::kMeadowSurfaceSeed;
             floor.stable_id = 0x545354524f4f4d01ull + floors.size();
             PopulateRenderInstanceRevisions(floor);
@@ -273,10 +243,8 @@ AssetTestRoom::AssetTestRoom(const std::vector<RendererCharacterAnimationClip> &
             PopulateRenderInstanceRevisions(bed);
             floors.push_back(bed);
         }
-        station_instances.resize(entries.size());
-        last_event_cycles.assign(entries.size(), std::numeric_limits<std::uint64_t>::max());
-        last_legacy_cycles = last_event_cycles;
-        prepared_cycles = last_event_cycles;
+        last_event_cycles.resize(entries.size());
+        RestartCycles();
         station_starts.resize(entries.size());
     }
 

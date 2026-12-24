@@ -1,6 +1,5 @@
 #include "renderer_impl.hpp"
 #include <hs/render_data/render_package.hpp>
-#include <tuple>
 #include "renderer_reconstruction.hpp"
 #include "renderer_named_animation.hpp"
 #include "renderer_entity_surface.hpp"
@@ -14,132 +13,18 @@ Result ViewFailure(std::string_view message)
     return Result::Failure(ErrorCode::InvalidArgument, "hs_render_view", std::string(message));
 }
 
-auto HeroKey(const VfxVolumeIdentity &i)
-{return std::tie(i.effect_id,i.source_id,i.source_index,i.output_index,i.effect_handle,i.event_sequence,i.owner_id,i.episode_generation);}
-bool Affine(const DirectX::XMFLOAT4X4 &m)
-{
-    const auto matrix = DirectX::XMLoadFloat4x4(&m);
-    const float determinant=DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(matrix));
-    return !DirectX::XMMatrixIsNaN(matrix)&&!DirectX::XMMatrixIsInfinite(matrix)&&std::isfinite(determinant)&&determinant!=0&&m._14==0&&m._24==0&&m._34==0&&m._44==1;
 }
 
-Result PrepareVfxHeroVolumes(VfxVolumeInputs inputs, std::uint32_t gradient_rows, PreparedVfxHeroVolumes &states)
+Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &input)
 {
-    states.clear();
-    states.reserve(inputs.size());
-    for(const auto &input:inputs)
-    {
-        if (input.gradient_row >= gradient_rows)
-            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume output references a row outside the actual resident authored gradient LUT.");
-        const auto &id=input.identity;VolumetricHeroState state{};state.identity=id;
-        std::memcpy(&state.gpu.world_to_local,input.world_to_local.data(),sizeof(state.gpu.world_to_local));
-        DirectX::XMFLOAT4X4 localToWorld;std::memcpy(&localToWorld,input.local_to_world.data(),sizeof(localToWorld));
-        const auto &albedo=input.scattering_albedo;const auto &emission=input.emission;
-        const bool crown=input.shape==VfxVolumeShape::BoundedCrown;
-        if(!id.effect_id||!id.effect_handle||!id.source_id||bool(id.owner_id)==bool(id.event_sequence)||
-           !Affine(state.gpu.world_to_local)||!Affine(localToWorld)||input.minimum_quality!=2||
-           input.steps!=(crown?18u:12u)||std::uint32_t(input.shape)>std::uint32_t(VfxVolumeShape::BoundedCrown)||
-           input.noise!=(crown?VfxVolumeNoise::None:VfxVolumeNoise::Fbm3D)||input.half_resolution>1||
-           !std::isfinite(input.elapsed_seconds)||input.elapsed_seconds<0||!std::isfinite(input.source_age)||input.source_age<0||input.source_age>1||
-           !std::isfinite(input.source_envelope)||input.source_envelope<0||input.source_envelope>1||
-           !std::isfinite(input.density)||input.density<0||!std::isfinite(input.alpha)||input.alpha<0||input.alpha>1||
-           !std::isfinite(input.extinction)||input.extinction<0||!std::isfinite(input.anisotropy)||std::abs(input.anisotropy)>=1||
-           !std::isfinite(albedo.x)||!std::isfinite(albedo.y)||!std::isfinite(albedo.z)||albedo.x<0||albedo.y<0||albedo.z<0||albedo.x>1||albedo.y>1||albedo.z>1||
-           !std::isfinite(emission.x)||!std::isfinite(emission.y)||!std::isfinite(emission.z)||emission.x<0||emission.y<0||emission.z<0)
-            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume requires its exact event/owner identity, authored shape/sample budget, finite affine bounds and valid optical/appearance coefficients.");
-        const float density=input.density*input.alpha*input.source_envelope;
-        if(!std::isfinite(density)||!std::isfinite(density*input.extinction)||
-           !std::isfinite(density*emission.x)||!std::isfinite(density*emission.y)||!std::isfinite(density*emission.z))
-            return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume density or raw HDR source overflowed.");
-        DirectX::XMFLOAT4X4 product;
-        DirectX::XMStoreFloat4x4(&product,DirectX::XMLoadFloat4x4(&localToWorld)*DirectX::XMLoadFloat4x4(&state.gpu.world_to_local));
-        for(UINT row=0;row<4;++row)for(UINT col=0;col<4;++col)
-            if(!std::isfinite(product.m[row][col])||std::abs(product.m[row][col]-(row==col?1.0f:0.0f))>0.001f)
-                return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero volume local/world matrices are not actual mutual inverses.");
-        state.bounds={input.bounds_min.x,input.bounds_min.y,input.bounds_min.z,input.bounds_max.x,input.bounds_max.y,input.bounds_max.z};
-        for(UINT axis=0;axis<3;++axis)
-        {
-            const float extent=std::abs(localToWorld.m[0][axis])+std::abs(localToWorld.m[1][axis])+std::abs(localToWorld.m[2][axis]);
-            const float minimum=localToWorld.m[3][axis]-extent,maximum=localToWorld.m[3][axis]+extent;
-            if(!std::isfinite(state.bounds[axis])||!std::isfinite(state.bounds[axis+3])||state.bounds[axis]>=state.bounds[axis+3]||
-               std::abs(state.bounds[axis]-minimum)>0.001f*std::max(1.0f,extent)||
-               std::abs(state.bounds[axis+3]-maximum)>0.001f*std::max(1.0f,extent))
-                return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","Hero shadow receiver bounds do not match the actual transformed canonical shape.");
-        }
-        state.gpu.optical={density,input.extinction,input.anisotropy,input.elapsed_seconds};
-        state.gpu.albedo={albedo.x,albedo.y,albedo.z,input.source_age};
-        state.gpu.emission={emission.x,emission.y,emission.z,float(input.gradient_row)};
-        state.gpu.sampling={input.steps,UINT(input.noise),input.stable_seed,UINT(input.shape)};
-        state.gpu.effect_source={UINT(id.effect_id),UINT(id.effect_id>>32),id.source_id,id.source_index};
-        state.gpu.owner_event={UINT(id.owner_id),UINT(id.owner_id>>32),UINT(id.event_sequence),UINT(id.event_sequence>>32)};
-        state.gpu.episode_output={UINT(id.episode_generation),UINT(id.episode_generation>>32),id.output_index,id.effect_handle};
-        state.local_to_world=input.local_to_world;
-        states.push_back(state);
-    }
-    std::sort(states.begin(),states.end(),[](const auto &a,const auto &b){return HeroKey(a.identity)<HeroKey(b.identity);});
-    for(std::size_t i=1;i<states.size();++i)if(states[i-1].identity==states[i].identity)
-        return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_volumetrics","A hero volume output was submitted twice with the same exact identity.");
-    return Result::Success();
-}
-
-}
-
-Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &frame_input, PreparedVfxHeroVolumes &hero_volumes)
-{
-    const auto &input = frame_input;
-    const auto &batch = input.vfx.world_batch;
-    if (batch.session != input.snapshots.current.header.session_id ||
-        (batch.sequence == 0 && (batch.reset_particle_state ||
-            !input.vfx.particle_spawns.empty() || !input.vfx.effect_lines.empty())))
-        return ViewFailure("Native VFX batch must match the session and identify its emission/reset submission.");
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (input.devtools.delta_seconds &&
         (!std::isfinite(*input.devtools.delta_seconds) || *input.devtools.delta_seconds < 0))
         return ViewFailure("Frame delta must be finite and nonnegative.");
 #endif
-    if (input.vfx.fresnels.size() > 32) return ViewFailure("Too many Fresnel shell commands.");
-    const auto fresnel_recipes = config.vfx_fresnel_recipes.Rows();
-    for (const auto &source : input.vfx.fresnels)
-        if (source.recipe_index >= fresnel_recipes.size())
-            return ViewFailure("Fresnel recipe index exceeds its admitted table.");
-    const auto mesh_recipes = config.vfx_mesh_recipes.Rows();
-    for (const auto &source : input.vfx.meshes)
-        if (source.recipe_index >= mesh_recipes.size())
-            return ViewFailure("Owned mesh recipe index exceeds its admitted table.");
-    prepared_scene_package.additive_flash_count = 0;
-    for (const auto &source : input.vfx.flashes)
-    {
-        if (source.appearance.get().gradient_row >= vfx_gradient_rows)
-            return ViewFailure("Flash command exceeds its resident atlas range.");
-        prepared_scene_package.additive_flash_count += !source.appearance.get().oit;
-    }
-    for (const auto &source : input.vfx.ground)
-        if (!source.geometry.GapStorageConsistent(input.vfx.ground_gap_angles.size()) ||
-            source.gradient_row >= vfx_gradient_rows ||
-            (source.geometry.mask_slice != 0xffffffffu && source.geometry.mask_slice >= 12))
-            return ViewFailure("Ground command exceeds its gap or resident atlas range.");
-    for (const auto &source : input.vfx.distortions)
-        if (!source.GapStorageConsistent(input.vfx.distortion_gap_angles.size()))
-            return ViewFailure("Distortion command exceeds its gap storage.");
-    for (const auto &source : input.vfx.decals)
-        if (source.gradient_row >= vfx_gradient_rows ||
-            source.texture_slice >= (source.kind == VfxDecalKind::Fracture ? 4u : 8u) ||
-            source.kind > VfxDecalKind::Organic)
-            return ViewFailure("Decal command exceeds its resident atlas range.");
-    for (const auto &source : input.vfx.particle_spawns)
-        if (source.mesh_index > 7 ||
-            (source.authored_ballistic && source.authored_gradient_row >= vfx_gradient_rows))
-            return ViewFailure("Particle command exceeds its resident atlas range.");
     for (const auto &source : input.vfx.screen)
         if (source.gradient_row >= vfx_gradient_rows)
             return ViewFailure("Screen command exceeds its resident gradient atlas.");
-    if (auto r = PrepareVfxHeroVolumes(input.vfx.volumes, vfx_gradient_rows, hero_volumes); !r) return r;
-    std::uint64_t gaps{};
-    for (const auto &ground : input.vfx.ground) gaps += ground.geometry.GapCount();
-    for (const auto &distortion : input.vfx.distortions)
-        if (distortion.shape == VfxDistortionShape::GappedAnnulus) gaps += distortion.GapCount();
-    if (gaps > UINT32_MAX || input.vfx.ground.size() > UINT32_MAX || input.vfx.flashes.size() > UINT32_MAX || input.vfx.meshes.size() > UINT32_MAX)
-        return ViewFailure("Authored VFX upload counts exceed their native index capacity.");
     const auto &snapshot = input.snapshots.current;
     const auto &static_scene = snapshot.static_scene;
     const auto render_instances = snapshot.instances;
@@ -207,10 +92,6 @@ Result D3D12Renderer::Impl::PrepareFramePayload(const RenderPackage &frame_input
                     keys, instance.stable_id, {}, &RenderSceneInstanceKey::stable_id))
                 return ViewFailure("Static scene identity does not match its prepared owner.");
     }
-    std::string ribbon_error;
-    if (!ribbon_state.ValidateFrameSources(input.vfx.ribbons.sources, ribbon_error,
-            input.vfx.ribbons.outputs))
-        return ViewFailure(ribbon_error);
     return Result::Success();
 }
 

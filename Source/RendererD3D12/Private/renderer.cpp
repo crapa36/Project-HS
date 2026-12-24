@@ -101,7 +101,7 @@ Result D3D12Renderer::Impl::PrepareScreenOverlay(const RendererConfig &candidate
 
 Result D3D12Renderer::Impl::PrepareViewFeatures(const OwnedView &owner,
     const RendererConfig &candidate_config, ViewExtent capacity, ViewExtent output_extent,
-    bool decal_work, ViewFeatureCandidates &candidates) const
+    ViewFeatureCandidates &candidates) const
 {
     if (auto prepared = PrepareAdaptiveShading(owner, candidate_config, capacity, candidates.adaptive); !prepared)
         return prepared;
@@ -116,8 +116,6 @@ Result D3D12Renderer::Impl::PrepareViewFeatures(const OwnedView &owner,
     if (auto prepared = PrepareHdrPost(owner, candidate_config, capacity, output_extent, candidates.hdr); !prepared)
         return prepared;
     if (auto prepared = PrepareScreenOverlay(candidate_config, capacity, candidates.overlay); !prepared)
-        return prepared;
-    if (auto prepared = PrepareDecalSurface(candidate_config, capacity, decal_work, candidates.decals); !prepared)
         return prepared;
     if (auto prepared = PrepareLightList(owner, candidate_config, capacity, candidates.lights); !prepared)
         return prepared;
@@ -143,8 +141,6 @@ Result D3D12Renderer::Impl::CommitViewFeaturePrefix(OwnedView &owner,
         return committed;
     if (auto committed = owner.screen_overlay.Commit(std::move(candidates.overlay), completed); !committed)
         return committed;
-    if (auto committed = owner.decal_surface.Commit(std::move(candidates.decals), completed); !committed)
-        return committed;
     if (auto committed = owner.light_list.Commit(std::move(candidates.lights), completed); !committed)
         return committed;
     if (auto committed = owner.virtual_shadows.Commit(std::move(candidates.shadows), completed); !committed)
@@ -164,7 +160,7 @@ void RendererConfig::UseRendererCatalog(std::shared_ptr<const render_data::Rende
     const auto view = prepared_renderer_catalog ? prepared_renderer_catalog->View() : render_data::RendererCatalogView{};
     packed_bulks = view.bulks; packed_textures = view.textures; packed_geometry = view.geometry;
     packed_materials = view.materials; packed_characters = view.characters; packed_animations = view.animations;
-    packed_vfx_mesh_atlas = view.atlas; packed_source_revisions = view.source_revisions;
+    packed_source_revisions = view.source_revisions;
     packed_revision_bulks = view.revision_bulks;
 }
 
@@ -261,11 +257,10 @@ Result D3D12Renderer::Initialize(RendererConfig config)
     if (config.packed_content)
     {
         if (auto valid = ValidatePackedCatalog(config); !valid) return valid;
-        if (auto valid = ValidatePackedVfxMeshCatalog(config); !valid) return valid;
     }
     else if (config.prepared_renderer_catalog || !config.packed_bulks.empty() || !config.packed_textures.empty() || !config.packed_geometry.empty() ||
         !config.packed_materials.empty() || !config.packed_characters.empty() || !config.packed_animations.empty() ||
-        config.packed_vfx_mesh_atlas || !config.packed_source_revisions.empty() || !config.packed_revision_bulks.empty())
+        !config.packed_source_revisions.empty() || !config.packed_revision_bulks.empty())
         return Result::Failure(ErrorCode::InvalidArgument, "RendererPack", "Catalog requires its opened pack owner.");
     if (!config.window)
     {
@@ -287,8 +282,6 @@ Result D3D12Renderer::Initialize(RendererConfig config)
         ApplyProjectedRendererOptions(config, options);
     }
     if (auto validated = MeasureStartupStep(RendererStartupStep::Configuration, [&] { return ValidateNativeOptions(config); }); !validated) return validated;
-    if (!std::isfinite(config.distortion_coverage) || config.distortion_coverage < 0 || config.distortion_coverage > 1)
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Distortion coverage budget must be finite and within 0..1.");
     if (config.vfx_light_count > 32)
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "VFX light budget exceeds 32.");
     impl_->applied_graphics = {};
@@ -560,7 +553,7 @@ Result D3D12Renderer::InitializeWorldTransportBake(RendererConfig &&native_confi
     if (native_config.prepared_renderer_catalog || !native_config.packed_bulks.empty() || !native_config.packed_textures.empty() ||
         !native_config.packed_geometry.empty() || !native_config.packed_materials.empty() ||
         !native_config.packed_characters.empty() || !native_config.packed_animations.empty() ||
-        native_config.packed_vfx_mesh_atlas || !native_config.packed_source_revisions.empty() ||
+        !native_config.packed_source_revisions.empty() ||
         !native_config.packed_revision_bulks.empty())
         return Result::Failure(ErrorCode::InvalidArgument, "RendererPack",
                                "Catalog requires its opened pack owner.");
@@ -643,7 +636,7 @@ Result D3D12Renderer::Resize(std::uint32_t width, std::uint32_t height)
     const auto render_height = capacity.height;
     Impl::ViewFeatureCandidates view_features;
     if (auto prepared = impl_->PrepareViewFeatures(owned_view, impl_->config, capacity,
-            {width, height}, false, view_features); !prepared)
+            {width, height}, view_features); !prepared)
         return prepared;
     Impl::OptionTargets targets;
     Impl::UiResources ui_targets;
@@ -973,14 +966,9 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
         if (auto prepared = impl_->PrepareHdrPost(owned_view, feature_config, capacity,
                 {owned_view.width, owned_view.height}, hdr_post); !prepared) return prepared;
     }
-    const bool recreate_decal_surface = capacity != owned_view.state.render_capacity;
-    DecalSurfaceCandidate decal_surface;
-    if (recreate_decal_surface)
-        if (auto prepared = impl_->PrepareDecalSurface(feature_config, capacity, false, decal_surface); !prepared) return prepared;
     const bool recreate_light_list = capacity != owned_view.state.render_capacity;
     const bool recreate_volumetrics = capacity != owned_view.state.render_capacity ||
-        options.volumetric_quality != impl_->config.volumetric_quality ||
-        options.vfx_quality != impl_->config.vfx_quality;
+        options.volumetric_quality != impl_->config.volumetric_quality;
     const bool recreate_local_probes =
         (options.gi_mode == GraphicsGiMode::Off && options.reflection_mode == GraphicsReflectionMode::Off) !=
         (impl_->config.gi_mode == GraphicsGiMode::Off && impl_->config.reflection_mode == GraphicsReflectionMode::Off);
@@ -1037,7 +1025,7 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     if (!presentation_recreated)
         if (auto display = impl_->ApplyDisplayOptions(options); !display) return display;
     if (previous_hdr != owned_view.display_state.hdr_active) owned_view.temporal_history_valid = false;
-    if (change_texture_policy || replace_shadow || recreate_surfaces || recreate_adaptive || recreate_ambient || recreate_surface_lighting || recreate_transparency || replace_provider || recreate_hdr_post || recreate_screen_overlay || recreate_light_list || recreate_virtual_shadows || recreate_volumetrics || recreate_decal_surface || recreate_local_probes)
+    if (change_texture_policy || replace_shadow || recreate_surfaces || recreate_adaptive || recreate_ambient || recreate_surface_lighting || recreate_transparency || replace_provider || recreate_hdr_post || recreate_screen_overlay || recreate_light_list || recreate_virtual_shadows || recreate_volumetrics || recreate_local_probes)
         if (auto drained = impl_->WaitForGpu(); !drained) return drained;
     if (replace_provider)
     {
@@ -1067,9 +1055,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
                 impl_->graph_queue_executor.Completed()); !committed) return committed;
     if (recreate_screen_overlay)
         if (auto committed = owned_view.screen_overlay.Commit(std::move(screen_overlay),
-                impl_->graph_queue_executor.Completed()); !committed) return committed;
-    if (recreate_decal_surface)
-        if (auto committed = owned_view.decal_surface.Commit(std::move(decal_surface),
                 impl_->graph_queue_executor.Completed()); !committed) return committed;
     if (recreate_light_list)
         if (auto committed = owned_view.light_list.Commit(std::move(light_list),
@@ -1136,7 +1121,6 @@ Result D3D12Renderer::ApplyOptions(const RendererOptions &options)
     feature_config.temporal_reconstruction = owned_view.reconstruction_plan.temporal_enabled;
     feature_config.render_scale_percent = render_scale;
     feature_config.shadow_resolution = shadow_resolution;
-    feature_config.particle_percentage = std::min(options.particle_percentage, 100u);
     if (impl_->config.presentation_request.mode != feature_config.presentation_request.mode)
     {
         impl_->auto_fg_cadence_suppressed = false;
@@ -1483,10 +1467,6 @@ Result D3D12Renderer::Shutdown()
     impl_->material_parameter_candidate.Reset();
     impl_->material_parameters.Reset();
     impl_->material_parameter_slot_count = 0;
-    impl_->decal_material_programs = {};
-    impl_->decal_material_policies = {};
-    impl_->decal_parameter_bases = {};
-    impl_->decal_parameter_counts = {};
     impl_->environment_brdf_init_pending = false;
     impl_->environment_brdf_init_upload.Reset();
     impl_->environment_brdf_init_device.Reset();
@@ -1551,7 +1531,6 @@ Result D3D12Renderer::Shutdown()
         frame.static_retest_args.Reset();
         frame.dynamic_visible_refs.Reset();
         frame.dynamic_draw_args.Reset();
-        frame.ribbon_arguments.Reset();
         frame.geometry_draw_records.Reset();
         frame.geometry_draw_records_upload.Reset();
         frame.geometry_draw_records_cpu.clear();
@@ -1570,6 +1549,7 @@ Result D3D12Renderer::Shutdown()
     impl_->archer_geometry.Reset();
     impl_->gel_projectile_geometry.Reset();
     impl_->procedural_geometry.Reset();
+    for (auto &item : impl_->item_geometry) item.Reset();
     impl_->mesh_pipeline_pairs.clear();
     impl_->virtual_shadow_indexed_pipelines.clear();
     impl_->virtual_shadow_mesh_pipelines.clear();
@@ -1587,7 +1567,6 @@ Result D3D12Renderer::Shutdown()
     for (auto &pipeline : impl_->cluster_shadow_pipelines) pipeline.Reset();
     for (auto &pipeline : impl_->cluster_visibility_pipelines) pipeline.Reset();
     impl_->slime_pipeline.Reset();
-    impl_->vfx_distortion_pipeline.Reset();
     for (auto &asset : impl_->monster_assets)
         asset.Reset();
     for(auto &asset:impl_->monster_reduced_geometry)
@@ -1600,33 +1579,12 @@ Result D3D12Renderer::Shutdown()
     impl_->monster_ram.Reset();
     impl_->family_diffuse.Reset();
     impl_->family_normal.Reset();
-    impl_->vfx_masks.Reset();
-    impl_->ribbon_history.Reset();
-    impl_->ribbon_previous.Reset();
-    impl_->vfx_smoke_motion.Reset();
-    impl_->vfx_flow_curl.Reset();
     impl_->vfx_stbn_scalar.Reset();
-    impl_->vfx_fracture_decals.Reset();
-    impl_->vfx_organic_decals.Reset();
-    impl_->vfx_smoke_neg.Reset();
-    impl_->vfx_smoke_pos.Reset();
-    impl_->vfx_curve_lut.Reset();
     impl_->vfx_noise_basis.Reset();
     impl_->vfx_noise_volume.Reset();
-    impl_->vfx_authored_mask.Reset();
-    impl_->ribbon_detail.Reset();
     impl_->vfx_gradient.Reset();
     impl_->vfx_gradient_rows = 0;
-    impl_->vfx_mesh_atlas.Reset();
-    impl_->particles.Reset();
-    for (auto &alive : impl_->particle_alive)
-    {
-        alive.Reset();
-    }
-    impl_->particle_dead.Reset();
-    impl_->particle_counters.Reset();
     impl_->contact_map.Reset();
-    impl_->indirect_arguments.Reset();
     impl_->material_sidecar_layout = {};
     impl_->material_surface_layouts = {};
     for (auto &visibility : impl_->visibility_frames) visibility.Reset();
@@ -1655,7 +1613,6 @@ Result D3D12Renderer::Shutdown()
     for (auto &sections : impl_->terrain_frame_sections) sections.Reset();
     impl_->terrain_frame_section_counts.fill(0);
     impl_->terrain_frame_has_meadow.fill(false);
-    impl_->terrain_frame_meadow_upper.fill(std::numeric_limits<float>::lowest());
     impl_->static_terrain_source_indices.clear();
     impl_->terrain_static_pages_current = false;
     impl_->terrain_retry_budget_bytes = 0;
@@ -1735,11 +1692,6 @@ std::uint64_t D3D12Renderer::ValidationErrorCount() const noexcept
 RendererValidationStatus D3D12Renderer::ValidationStatus() const noexcept
 {
     return impl_ ? impl_->validation_status : RendererValidationStatus{};
-}
-
-std::uint32_t D3D12Renderer::LastParticleCount() const noexcept
-{
-    return impl_->last_particle_count;
 }
 
 const GpuFrameTiming &D3D12Renderer::LastCompletedGpuFrameTiming() const noexcept

@@ -569,9 +569,9 @@ void ContactShadowCS(uint3 dispatch : SV_DispatchThreadID, uint3 thread : SV_Gro
     if (in_bounds) g = AoLoadGuide(int2(dispatch.xy));
     float visibility = 1.0;
     bool receiver_is_grass = false;
-    if (in_bounds && g.valid && dot(AoTowardLight.xyz, AoTowardLight.xyz) > 1e-8)
+    if (in_bounds && g.valid && any(AoViewTowardLight.xyz != 0.0))
     {
-        const float3 light = normalize(mul(float4(AoTowardLight.xyz, 0.0), AoWorldToView).xyz);
+        const float3 light = AoViewTowardLight.xyz;
         const float3 normal = normalize(mul(float4(g.normal, 0.0), AoWorldToView).xyz);
         const float3 view_dir = normalize(-g.position);
         const uint g_flags = HsUnpackSurfaceMetadata(g.material).y;

@@ -230,6 +230,7 @@ const GeometryPageGpu *D3D12Renderer::Impl::GeometryPageAt(std::uint32_t page_sl
     case GeometryPageRange::Monster: return &monster_assets[page_slot - kMonsterGeometryPage];
     case GeometryPageRange::Projectile: return &gel_projectile_geometry;
     case GeometryPageRange::Procedural: return &procedural_geometry;
+    case GeometryPageRange::Item: return &item_geometry[page_slot - kItemGeometryPage];
     case GeometryPageRange::MonsterReduced:
     {
         const auto reduced = page_slot - kMonsterReducedGeometryPage;

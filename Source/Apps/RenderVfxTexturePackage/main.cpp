@@ -41,14 +41,10 @@ const TextureSpec &FindTexture(std::wstring_view name)
 
 std::string SourceId(const TextureSpec &texture)
 {
-    return texture.masks ? "vfx/vfx_masks.dds" :
-        "vfx/Content/Textures/VFX/" + std::string(texture.name) + ".dds";
+    return "vfx/Content/Textures/VFX/" + std::string(texture.name) + ".dds";
 }
 
-std::string SourceNamespace(const TextureSpec &texture)
-{
-    return texture.masks ? "vfx/masks" : "vfx/vfx-runtime";
-}
+constexpr std::string_view kSourceNamespace = "vfx/vfx-runtime";
 
 std::string ProductId(const TextureSpec &texture)
 {
@@ -145,7 +141,7 @@ void ProduceVolume(const fs::path &build_root, const TextureSpec &texture)
     const auto action_namespace = "render/texture/" + std::string(texture.name);
     const auto filename = std::string(texture.name) + ".rpkg";
     ap::UpstreamProduct upstream;
-    const ap::ActionResultSnapshot snapshot(build_root, SourceNamespace(texture));
+    const ap::ActionResultSnapshot snapshot(build_root, kSourceNamespace);
     const auto dds = snapshot.ReadProductBytes(source_id, upstream);
     const auto bytes = std::as_bytes(std::span(dds.data(), dds.size()));
     const auto description = ParseVolumeDds(bytes, texture);
@@ -206,7 +202,7 @@ void Produce(const fs::path &build_root, const TextureSpec &texture)
     const auto action_namespace = "render/texture/" + std::string(texture.name);
     const auto filename = std::string(texture.name) + ".rpkg";
     ap::UpstreamProduct upstream;
-    const ap::ActionResultSnapshot snapshot(build_root, SourceNamespace(texture));
+    const ap::ActionResultSnapshot snapshot(build_root, kSourceNamespace);
     const auto dds = snapshot.ReadProductBytes(source_id, upstream);
     const auto bytes = std::as_bytes(std::span(dds.data(), dds.size()));
     const auto description = ParseDds(bytes, texture);

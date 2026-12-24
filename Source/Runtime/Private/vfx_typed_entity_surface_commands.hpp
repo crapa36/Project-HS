@@ -11,11 +11,11 @@ namespace hs::runtime_detail
 {
 struct VfxEntitySurfaceEventCapture
 {
-    const VfxEventInput &input;
-    const RenderInstance &instance;
-    bool retained_instance{};
+    VfxEventInput input;
+    RenderInstance instance{};
+    bool captured{}; // The body was seen; a dying one may never be again.
     bool has_animation_pose{};
-    const AnimationPoseRef &animation_pose;
+    AnimationPoseRef animation_pose{};
 };
 
 struct VfxEntitySurfacePersistentCapture
@@ -29,6 +29,7 @@ void AppendVfxTypedEntitySurfaceCommands(
     const VfxImage &image,
     std::span<const VfxEntitySurfaceEventCapture> events,
     std::span<const VfxEntitySurfacePersistentCapture> persistent,
+    VfxQuality quality,
     double current_tick,
     double death_current_tick,
     std::vector<VfxEntitySurfaceCommand> &result);

@@ -218,32 +218,6 @@ void D3D12Renderer::Impl::WriteViewDescriptors(OwnedView &owner, std::uint32_t f
     InitializeFrameSamplerDescriptors(frame);
 }
 
-Result D3D12Renderer::Impl::PrepareDecalSurface(const RendererConfig &candidate_config,
-    ViewExtent capacity, bool admitted_work, DecalSurfaceCandidate &candidate) const
-{
-    return DecalSurfaceSystem{}.Prepare(device.Get(), allocator, root_signature.Get(), pipeline_cache, capacity, kFrameCount,
-        admitted_work, [&](std::string_view name, std::vector<std::byte> &bytes) {
-            if (candidate_config.packed_content && name == "decal_surface_cs.dxil")
-            {
-                for (const auto &material : candidate_config.packed_materials)
-                {
-                    if (material.kind != render_data::MaterialKind::Decal) continue;
-                    const auto program = std::ranges::find(material.programs, render_data::MaterialProgramKind::DecalSurfaceCS,
-                        &render_data::MaterialProgramDescriptor::kind);
-                    if (program != material.programs.end() && program->product_id == "render/shader/decal_surface_cs.dxil")
-                    {
-                        StartupOperationScope timing(RendererStartupOperation::CheckedBinaryRead);
-                        return ReadRendererMaterialProgram(candidate_config, *program, bytes);
-                    }
-                }
-                return Result::Failure(ErrorCode::InvalidState, "RendererPack", "Missing declared decal Surface program.");
-            }
-            RendererAssetSource path;
-            if (auto r = ResolveRendererAsset(candidate_config, "render/shader/" + std::string(name), path); !r) return r;
-            return ReadBinary(path, bytes);
-        }, candidate);
-}
-
 Result D3D12Renderer::Impl::ResetOwnedViewAfterCompletion(OwnedView &view)
 {
     view.last_history_frame_slot = UINT32_MAX;
@@ -260,7 +234,6 @@ Result D3D12Renderer::Impl::ResetOwnedViewAfterCompletion(OwnedView &view)
     if (auto r = view.local_shadows.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
     if (auto r = view.volumetrics.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
     if (auto r = view.light_list.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
-    if (auto r = view.decal_surface.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
     if (auto r = view.reconstruction_guides.ResetAfterCompletion(graph_queue_executor.Completed()); !r) return r;
     return Result::Success();
 }

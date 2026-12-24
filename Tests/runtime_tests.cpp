@@ -2,18 +2,12 @@
 #include <hs/core/shipped_content_owner.hpp>
 #include <hs/runtime/audio_engine.hpp>
 #include <hs/core/cooked_format.hpp>
-#include <hs/render_data/vfx_payload_ids.hpp>
 #include <hs/core/sha256.hpp>
 #include <hs/renderer/renderer.hpp>
-#include <hs/runtime/vfx_image_io.hpp>
 #include "runtime_channels.hpp"
 #include "native_input_frame.hpp"
 #include "window.hpp"
-#include "vfx_session_state.hpp"
 #include "renderer_receipts.hpp"
-#include "vfx_catalog.hpp"
-#include "vfx_typed_frame_adapter.hpp"
-#include "vfx_typed_mote_commands.hpp"
 
 #include <Windows.h>
 
@@ -225,8 +219,6 @@ void TestUiPacketReceiptFollowsExactPresentedFrame()
 
 void TestRendererReceiptsSurviveLaterFailure()
 {
-    hs::runtime_detail::VfxSessionState state;
-    (void)state.Synchronize(7);
     hs::runtime_detail::UiDrawPackets packets;
     auto ui = std::make_shared<hs::UiFrame>();
     ui->generation = 10;
@@ -234,46 +226,22 @@ void TestRendererReceiptsSurviveLaterFailure()
     hs::RendererFrameResult frame;
     frame.rendered_view.output_extent = {1920, 1080};
     frame.presented_ui_packet_generation = 10;
-    const auto set_native_receipt = [&](hs::Tick tick) {
-        const auto identity = state.PrepareNativeBatch(tick, true)->identity;
-        frame.vfx_world_session_id = identity.session;
-        frame.vfx_world_tick = identity.stateful_target;
-        frame.vfx_world_batch_sequence = identity.sequence;
-        frame.vfx_world_step_submitted = true;
-    };
-    set_native_receipt(5);
-    auto facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
-    Check(facts.native_batch_accepted && !facts.ui_receipt_rejected &&
-          !state.native_batch_active &&
+    auto facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7);
+    Check(!facts.ui_receipt_rejected &&
           packets.presented_ui_packet.load(std::memory_order_acquire)->frame == ui,
-          "accepted UI and native receipts precede overall Render failure handling");
+          "accepted UI receipt precedes overall Render failure handling");
     const auto shown = packets.presented_ui_packet.load(std::memory_order_acquire);
 
-    set_native_receipt(6);
     frame.presented_ui_packet_generation = 0;
-    frame.vfx_world_step_submitted = false;
-    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
-    Check(!facts.native_batch_accepted && !facts.ui_receipt_rejected && state.native_batch_active &&
+    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7);
+    Check(!facts.ui_receipt_rejected &&
           packets.presented_ui_packet.load(std::memory_order_acquire) == shown,
-          "unsubmitted work and absent Present leave both pending owners unchanged");
-    frame.vfx_world_step_submitted = true;
-    ++frame.vfx_world_batch_sequence;
-    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
-    Check(!facts.native_batch_accepted && state.native_batch_active,
-          "mismatched native receipt cannot consume the frozen batch");
-    --frame.vfx_world_batch_sequence;
+          "absent Present leaves the shown packet unchanged");
     frame.presented_ui_packet_generation = 11;
-    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
-    Check(facts.native_batch_accepted && facts.ui_receipt_rejected && !state.native_batch_active &&
+    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7);
+    Check(facts.ui_receipt_rejected &&
           packets.presented_ui_packet.load(std::memory_order_acquire) == shown,
-          "rejected UI receipt cannot prevent acknowledgement of accepted GPU work");
-
-    set_native_receipt(7);
-    frame.presented_ui_packet_generation = 0;
-    facts = hs::runtime_detail::AcceptRendererReceipts(frame, packets, ui, 7, state);
-    Check(facts.native_batch_accepted && !state.native_batch_active &&
-          packets.presented_ui_packet.load(std::memory_order_acquire) == shown,
-          "Present failure leaves UI unchanged while accepted world mutation stays acknowledged");
+          "a mismatched receipt cannot replace the shown packet");
 }
 
 }

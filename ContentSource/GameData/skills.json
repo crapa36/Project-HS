@@ -30,7 +30,6 @@
       "input": "LMB",
       "projectile_asset_id": "procedural.mesh.projectile.arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.basic_attack",
       "parameters": [
         {"key": "damage_multiplier", "value": 1, "unit": "multiplier"},
         {"key": "projectile_speed", "value": 32, "unit": "meters_per_second"},
@@ -60,7 +59,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.piercing_arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.skill.piercing_shot",
       "parameters": [
         {"key": "cooldown", "value": 4, "unit": "seconds"},
         {"key": "damage_multiplier", "value": 1.8, "unit": "multiplier"},
@@ -85,7 +83,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.multishot_arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.skill.multishot",
       "parameters": [
         {"key": "cooldown", "value": 5.5, "unit": "seconds"},
         {"key": "fan_angle", "value": 50, "unit": "degrees"},
@@ -107,7 +104,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.charged_arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.skill.charged_shot",
       "parameters": [
         {"key": "maximum_charge_time", "value": 1, "unit": "seconds"},
         {"key": "minimum_damage_multiplier", "value": 2, "unit": "multiplier"},
@@ -138,7 +134,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.explosive_arrow",
       "material_id": "material.effect.additive",
-      "particle_id": "particle.skill.explosive_arrow",
       "parameters": [
         {"key": "cooldown", "value": 6.5, "unit": "seconds"},
         {"key": "projectile_speed", "value": 22, "unit": "meters_per_second"},
@@ -157,7 +152,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.ricochet_arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.skill.ricochet_arrow",
       "parameters": [
         {"key": "cooldown", "value": 6, "unit": "seconds"},
         {"key": "damage_multiplier", "value": 0.8, "unit": "multiplier"},
@@ -177,7 +171,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.effect.arrow_rain",
       "material_id": "material.effect.area",
-      "particle_id": "particle.skill.arrow_rain",
       "parameters": [
         {"key": "target_range", "value": 20, "unit": "meters"},
         {"key": "cooldown", "value": 9, "unit": "seconds"},
@@ -198,7 +191,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.effect.trap",
       "material_id": "material.effect.area",
-      "particle_id": "particle.skill.trap",
       "parameters": [
         {"key": "forward_roll_distance", "value": 5, "unit": "meters"},
         {"key": "forward_roll_duration", "value": 0.25, "unit": "seconds"},
@@ -225,7 +217,6 @@
       "input": "automatic_slot",
       "projectile_asset_id": "procedural.mesh.projectile.retreat_arrow",
       "material_id": "material.projectile.arrow",
-      "particle_id": "particle.skill.retreat_shot",
       "parameters": [
         {"key": "forced_move_duration", "value": 0.2, "unit": "seconds"},
         {"key": "forced_move_distance", "value": 5, "unit": "meters"},

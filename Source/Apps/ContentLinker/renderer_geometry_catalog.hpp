@@ -209,7 +209,8 @@ public:
                 const auto animation=std::ranges::find(animations_,id,&PreparedAnimation::product_id);
                 Require(animation!=animations_.end(),"missing Archer animation descriptor");
                 Require(animation->package.dependencies.empty(),"direct character animation must not depend on a legacy exchange");
-                Require(animation->data.sample_rate_hz==60 && animation->data.clips.size()==11 && animation->data.sockets.empty(),
+                Require(animation->data.sample_rate_hz==60 && animation->data.clips.size()==11 &&
+                    animation->data.sockets.size()==1 && animation->data.sockets.front().name==hs::render_data::kBowSocketName,
                     "authored Archer animation extension shape mismatch");
             }
         }

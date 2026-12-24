@@ -51,8 +51,6 @@ struct CpuStageClock
     std::uint64_t Stage() { return Lap(stage_start); }
 };
 
-bool CurrentThreadCpuTicks(std::uint64_t &ticks) noexcept;
-
 #if defined(HS_DEVELOPMENT_TOOLS)
 void CalibrateQueueClocks(const RenderGraphQueueExecutor &executor, bool enabled,
     std::span<FrameContext::ClockAnchor> clocks);

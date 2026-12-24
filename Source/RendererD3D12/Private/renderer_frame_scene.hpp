@@ -6,6 +6,8 @@
 #include "renderer_monster_lod.hpp"
 #include "renderer_vfx_candidates.hpp"
 
+#include <hs/render_data/vfx_emitter_input.hpp>
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -142,20 +144,11 @@ struct StaticDrawInputs
 
 [[nodiscard]] Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws);
 
-constexpr std::uint32_t kMaxDistortions = 32;
-constexpr std::uint32_t kMaxDecals = VfxDecalCandidates::kCapacity;
-constexpr std::size_t kMaxFresnelShells = 32;
-
 struct FrameUploadInputs
 {
     std::size_t instance_count{};
     std::size_t entity_surface_bytes{};
-    std::size_t particle_spawn_count{};
-    std::span<const VfxGroundSpawnInput> ground_spawns;
-    std::size_t flash_spawn_count{}, owner_mesh_count{};
-    std::size_t ribbon_update_count{}, ribbon_output_count{};
-    std::span<const VfxDistortionInput> distortions;
-    std::size_t fresnel_count{};
+    std::size_t emitter_count{};
     std::size_t archer_instance_count{};
     std::uint32_t archer_bone_count{};
     std::size_t dynamic_slot_count{};
@@ -164,11 +157,7 @@ struct FrameUploadInputs
 struct FrameUploadLayout
 {
     std::size_t dynamic_scene_staging_capacity{};
-    std::size_t particle_spawn_data_offset{}, particle_owner_data_offset{};
-    std::size_t ground_ring_data_offset{}, flash_data_offset{}, owner_mesh_data_offset{};
-    std::size_t ribbon_update_offset{}, ribbon_output_offset{};
-    std::size_t ground_gap_offset{}, ground_gap_count{};
-    std::size_t distortion_data_offset{}, decal_data_offset{}, fresnel_data_offset{};
+    std::size_t emitter_data_offset{};
     std::size_t dynamic_ref_data_offset{};
     std::size_t visibility_range_offset{}, dynamic_visibility_range_offset{}, retest_visibility_range_offset{};
     std::size_t archer_palette_data_offset{}, archer_palette_stride{}, archer_palette_bytes{};

@@ -18,7 +18,6 @@ struct RendererOptions
     float dynamic_min_percent{50.0f};
     float dynamic_max_percent{100.0f};
     std::uint32_t shadow_resolution{1024};
-    std::uint32_t particle_percentage{100};
     VfxQuality vfx_quality{VfxQuality::High};
     std::uint32_t anisotropic_filtering{16};
     float bloom_strength{1.0f};

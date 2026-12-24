@@ -2,14 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <utility>
 
 namespace hs::runtime_detail
 {
-namespace
-{
-Result Invalid(const char *message)
-{ return Result::Failure(ErrorCode::InvalidArgument,"hs_vfx_screen",message); }
-}
 void VfxLowHealthPulseState::Advance(std::uint64_t stable,std::uint64_t owner,Tick tick,float ratio) noexcept
 {
     if(stable_id!=stable||owner_id!=owner||tick<last_tick)
@@ -33,65 +29,61 @@ float VfxLowHealthPulseState::EntryFade(double display_tick) const noexcept
 {
     return static_cast<float>(std::clamp((display_tick-static_cast<double>(entered_tick))/9.0,0.0,1.0));
 }
-bool IsVfxTypedScreenEffect(const VfxImage &image,VfxEffectHandle handle) noexcept
+
+void BuildVfxTypedScreenCommands(const VfxImage &image, std::span<const VfxEventInput> events,
+    std::span<const VfxPersistentInput> persistent, Tick observation_tick, double display_tick,
+    VfxLowHealthPulseState &pulse, std::vector<VfxScreenInput> &output)
 {
-    return handle&&handle<=image.screen_effect_recipes.size()&&
-        image.screen_effect_recipes[handle-1].route!=VfxScreenRoute::Unsupported;
-}
-Result BuildVfxTypedScreenCommands(const VfxImage &image,VfxEventView events,
-    std::span<const VfxPersistentInput> persistent,Tick observation_tick,double display_tick,VfxQuality admission,
-    VfxLowHealthPulseState &pulse,std::vector<VfxScreenInput> &output)
-{
-    output.clear();std::vector<VfxScreenInput> commands;commands.swap(output);auto next_pulse=pulse;
-    const auto append=[&](const VfxScreenEffectRecipe &effect,const VfxContextPayload &context,
-        float phase,float age,bool persistent_owner,std::uint64_t sequence,std::uint64_t owner,float entry_fade)
-    {
-        for(std::size_t i=effect.outputs.first;i<static_cast<std::size_t>(effect.outputs.first)+effect.outputs.count;++i)
+    output.clear();
+    // Calls visit with every overlay of the effect.
+    const auto each_overlay = [&](VfxEffectHandle handle, auto &&visit) {
+        for (std::size_t row = 0; row < image.screen_recipes.size(); ++row)
         {
-            const auto &recipe=image.screen_recipes[i];
-            if(recipe.min_quality>static_cast<std::uint32_t>(admission))continue;
-            if(!persistent_owner&&(age<recipe.knot_start||age>=recipe.knot_end))continue;
-            const float source_age=persistent_owner?age:(age-recipe.knot_start)/(recipe.knot_end-recipe.knot_start);
-            VfxScreenInput v;v.event_sequence=sequence;v.owner_id=owner;v.output_index=recipe.output_index;
-            v.gradient_row=recipe.gradient_row;v.shape=recipe.shape;v.color={recipe.rgb.x,recipe.rgb.y,recipe.rgb.z,1};
-            v.alpha=recipe.alpha;v.hdr=recipe.hdr;v.center_clear=recipe.center_clear;v.edge_power=recipe.edge_power;
-            v.source_direction={-context.direction.x,-context.direction.y,-context.direction.z};
-            v.gradient_age=std::clamp(source_age,0.0f,1.0f);
-            if(persistent_owner)
-            {
-                v.gradient_age=phase;
-                v.envelope=entry_fade*(0.75f+0.25f*std::cos(2.0f*std::numbers::pi_v<float>*phase));
-            }
-            commands.push_back(v);
+            const auto &recipe = image.screen_recipes[row];
+            if (recipe.effect_handle != handle) continue;
+            VfxScreenInput command;
+            command.output_index = static_cast<std::uint32_t>(row);
+            command.gradient_row = recipe.gradient_row;
+            command.shape = recipe.shape;
+            command.color = {recipe.rgb.x, recipe.rgb.y, recipe.rgb.z, 1};
+            command.alpha = recipe.alpha;
+            command.hdr = recipe.hdr;
+            command.center_clear = recipe.center_clear;
+            command.edge_power = recipe.edge_power;
+            if (visit(recipe, command)) output.push_back(command);
         }
     };
-    for(const auto &v:events)
+    // Several bites in a row are one warning, told by the latest; stacking them would drown the view.
+    const VfxEventInput *latest{};
+    for (const auto &event : events)
+        if (image.IsScreenEffect(event.effect_handle) && display_tick >= event.event_tick &&
+            (!latest || std::pair(event.event_tick, event.sequence) > std::pair(latest->event_tick, latest->sequence)))
+            latest = &event;
+    if (latest)
     {
-        if(!v.effect_handle||v.effect_handle>image.screen_effect_recipes.size())continue;
-        const auto &effect=image.screen_effect_recipes[v.effect_handle-1];if(effect.route!=VfxScreenRoute::EventHit)continue;
-        const auto *context=std::get_if<VfxContextPayload>(&v.payload);
-        if(!v.sequence||!context||!std::isfinite(context->direction.x)||
-           !std::isfinite(context->direction.y)||!std::isfinite(context->direction.z))
-            return Invalid("Screen hit requires an actual timed damage context.");
-        if(display_tick<v.event_tick)continue;
-        const float elapsed=float(display_tick-v.event_tick)/60.0f;if(elapsed>=effect.seconds)continue;
-        append(effect,*context,elapsed,elapsed/effect.seconds,false,v.sequence,0,1.0f);
+        const auto &direction = std::get<VfxContextPayload>(latest->payload).direction;
+        const float age = static_cast<float>(display_tick - latest->event_tick) / 60.0f / image.Effect(latest->effect_handle)->seconds;
+        each_overlay(latest->effect_handle, [&](const VfxScreenRecipe &recipe, VfxScreenInput &command) {
+            command.event_sequence = latest->sequence;
+            command.source_direction = {-direction.x, -direction.y, -direction.z};
+            command.gradient_age = std::clamp((age - recipe.start) / (recipe.end - recipe.start), 0.0f, 1.0f);
+            return age >= recipe.start && age < recipe.end;
+        });
     }
-    bool health_present=false;
-    for(const auto &v:persistent)
+    const auto low_health = std::ranges::find(persistent, PersistentVfxKind::PlayerLowHealthVignette, &VfxPersistentInput::source_visual_kind);
+    if (low_health == persistent.end())
     {
-        if(!v.effect_handle||v.effect_handle>image.screen_effect_recipes.size())continue;
-        const auto &effect=image.screen_effect_recipes[v.effect_handle-1];if(effect.route!=VfxScreenRoute::PersistentLowHealth)continue;
-        const auto *context=std::get_if<VfxContextPayload>(&v.payload);
-        if(!v.stable_id||!context||!context->owner_id||health_present||
-           !std::isfinite(context->ratio01)||context->ratio01<0||context->ratio01>0.35f||
-           !std::isfinite(v.elapsed_seconds)||v.elapsed_seconds<0)
-            return Invalid("Screen health requires its live low-health owner and tick clock.");
-        health_present=true;next_pulse.Advance(v.stable_id,context->owner_id,observation_tick,context->ratio01);
-        append(effect,*context,float(next_pulse.PhaseAt(display_tick)),v.normalized_age,true,0,
-            v.stable_id,next_pulse.EntryFade(display_tick));
+        pulse.Clear();
+        return;
     }
-    if(!health_present)next_pulse.Clear();
-    pulse=next_pulse;output.swap(commands);return Result::Success();
+    const auto &context = std::get<VfxContextPayload>(low_health->payload);
+    pulse.Advance(low_health->stable_id, context.owner_id, observation_tick, context.ratio01);
+    each_overlay(low_health->effect_handle, [&](const VfxScreenRecipe &, VfxScreenInput &command) {
+        command.owner_id = low_health->stable_id;
+        command.gradient_age = static_cast<float>(pulse.PhaseAt(display_tick));
+        command.envelope = pulse.EntryFade(display_tick) *
+            (0.75f + 0.25f * std::cos(2.0f * std::numbers::pi_v<float> * command.gradient_age));
+        return true;
+    });
 }
 }

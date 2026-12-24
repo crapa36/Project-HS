@@ -55,7 +55,7 @@ void Produce(const fs::path &source, const fs::path &build)
     ap::ActionSpec spec;
     spec.action_id = "render.config.quality-profiles";
     spec.recipe_id = "project-hs.render.quality-profiles";
-    spec.recipe_version = 1;
+    spec.recipe_version = 2;
     spec.namespace_path = "render/config/quality-profiles";
     const auto schema_path = source / "Schemas/quality_profiles.schema.json";
     const auto schema_bytes = ap::ReadBytes(schema_path);
@@ -77,7 +77,6 @@ void Produce(const fs::path &source, const fs::path &build)
         p.geometry_screen_error_px = row.at("geometry_screen_error_px").get<float>();
         p.foliage_density = row.at("foliage_density").get<float>();
         p.texture_finest_mip = row.at("texture_finest_mip").get<std::uint32_t>();
-        p.decorative_particle_fraction = row.at("decorative_particle_fraction").get<float>();
         p.shadow_cache_mib = row.at("shadow_cache_mib").get<std::uint32_t>();
         p.shadow_filter_samples = row.at("shadow_filter_samples").get<std::uint32_t>();
         p.shadow_resolution = row.at("shadow_resolution").get<std::uint32_t>();
@@ -101,8 +100,6 @@ void Produce(const fs::path &source, const fs::path &build)
         p.gi_logical_cascades = row.at("gi_logical_cascades").get<std::uint32_t>();
         p.gi_internal_resolution_percent = row.at("gi_internal_resolution_percent").get<std::uint32_t>();
         p.vfx_light_fraction = row.at("vfx_light_fraction").get<float>();
-        p.vfx_distortion_fraction = row.at("vfx_distortion_fraction").get<float>();
-        p.vfx_decal_fraction = row.at("vfx_decal_fraction").get<float>();
         p.terrain_detail_fade_start_m = row.at("terrain_detail_fade_start_m").get<float>();
         p.terrain_detail_fade_end_m = row.at("terrain_detail_fade_end_m").get<float>();
         p.subsurface_half_samples = row.at("subsurface_half_samples").get<std::uint32_t>();

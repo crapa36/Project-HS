@@ -1,6 +1,8 @@
 #ifndef HS_PROJECT_SCENE_SURFACE_HLSLI
 #define HS_PROJECT_SCENE_SURFACE_HLSLI
 
+#include "project_items.hlsli"
+
 struct GBufferOutput
 {
     float4 BaseColor : SV_Target0;
@@ -19,13 +21,13 @@ struct GBufferOutput
 
 float4 SampleArcherDiffuse(uint material, float2 uv, HsSceneGradients gradients)
 {
-    const uint slice = min(material, max(ParticleOptions.w, 1u) - 1u);
+    const uint slice = min(material, max(CharacterSurfaceOptions.x, 1u) - 1u);
     return ArcherDiffuse.SampleGrad(MaterialSampler, float3(uv, slice), gradients.uvDx, gradients.uvDy);
 }
 
 float3 SampleArcherNormal(uint material, float2 uv, HsSceneGradients gradients)
 {
-    const uint slice = min(material, max(ParticleOptions.w, 1u) - 1u);
+    const uint slice = min(material, max(CharacterSurfaceOptions.x, 1u) - 1u);
     return ArcherNormal.SampleGrad(MaterialSampler, float3(uv, slice), gradients.uvDx, gradients.uvDy).xyz;
 }
 
@@ -458,6 +460,8 @@ GBufferOutput HsEvaluateSceneSurface(SceneOutput input, bool front,
 #endif
     output.Material.r = roughness;
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
+    if (HsIsItemMesh(input.Mesh))
+        HsEvaluateItemSurface(input.Uv, input.Color.rgb, output.BaseColor, output.Material);
     if (input.Mesh >= HS_MESH_BOSS_FIVE_MINUTE && input.Mesh <= HS_MESH_BOSS_FINAL)
     {
         float3 ram;

@@ -171,6 +171,7 @@ struct PickupView
     Tick motion_started{};
     bool moving_to_player{};
     float motion_initial_distance{};
+    Float2 dropped_from{};
 };
 
 struct BossActionView

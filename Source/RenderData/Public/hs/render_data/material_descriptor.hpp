@@ -6,7 +6,7 @@
 
 namespace hs::render_data
 {
-enum class MaterialKind : std::uint32_t { Environment, Hero, Decal };
+enum class MaterialKind : std::uint32_t { Environment, Hero };
 struct MaterialHandle
 {
     std::uint32_t value{std::numeric_limits<std::uint32_t>::max()};
@@ -43,7 +43,6 @@ struct MaterialDescriptor
     std::uint32_t flags{};
     std::uint32_t opacity_texture_mask{};
     CharacterMaterialDomain domain{CharacterMaterialDomain::Opaque};
-    DecalReceiverPolicy receivers;
 };
 struct MaterialDescriptorStorage
 {

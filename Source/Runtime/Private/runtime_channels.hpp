@@ -90,7 +90,6 @@ struct RenderPorts
     const std::atomic<std::uint8_t> &ui_page;
     runtime_detail::UiDrawPackets &ui_packets;
 #if defined(HS_DEVELOPMENT_TOOLS)
-    std::uint32_t &rendered_particles;
     std::atomic<std::shared_ptr<const MeadowGroundQuery>> &room_ground;
 #endif
     runtime_detail::MainWake *main_wake{};
@@ -189,7 +188,6 @@ struct SimulationPorts
 struct RuntimeChannels
 {
 #if defined(HS_DEVELOPMENT_TOOLS)
-    std::uint32_t rendered_particles{};
     std::atomic<std::shared_ptr<const MeadowGroundQuery>> room_ground;
 #endif
     explicit RuntimeChannels(runtime_detail::MainWake *wake = nullptr)
@@ -261,7 +259,7 @@ struct RuntimeChannels
                 dropped_input_edges, dropped_presentation_events, devtools_capture_mouse,
                 devtools_capture_keyboard, renderer_graphics_ui, session_phase, ui_page, ui_packets,
 #if defined(HS_DEVELOPMENT_TOOLS)
-                rendered_particles, room_ground,
+                room_ground,
 #endif
                 main_wake};
     }

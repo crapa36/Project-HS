@@ -28,6 +28,49 @@ constexpr Tick Seconds(float v) noexcept { return static_cast<Tick>(v*60.0f+0.5f
 constexpr Tick kRecoilClipTicks=41, kAnimationBlendOutTicks=6;
 constexpr float kPi=std::numbers::pi_v<float>;
 constexpr std::uint64_t kPlayerRenderId=1ull<<60,kEnemyRenderId=2ull<<60,kProjectileRenderId=3ull<<60,kAreaRenderId=4ull<<60,kPickupRenderId=5ull<<60;
+
+struct PickupLook
+{
+    ItemShape shape{};
+    std::uint32_t color{};
+    float size{}, height{}, spin{}, bob{}; // Metres, metres above the ground, radians per second, metres.
+};
+// In the order of PickupKind.
+constexpr std::array<PickupLook, kPickupKindCount> kPickupLooks{{
+    {ItemShape::Crystal, 0xFFFFD040u, 0.52f, 0.42f, 2.1f, 0.05f},
+    {ItemShape::Flask, 0xFF40E060u, 0.72f, 0.52f, 1.2f, 0.06f},
+    {ItemShape::Magnet, 0xFFFF3030u, 0.78f, 0.58f, 1.6f, 0.07f},
+    {ItemShape::Chest, 0xFFE080FFu, 1.15f, 0.575f, 0.0f, 0.0f},
+}};
+
+struct PickupPose
+{
+    Float3 position{}, scale{};
+    float yaw{};
+};
+// Thrown out of the body it came from, one low bounce, then hovering in place.
+PickupPose PosePickup(const PickupView &pickup, const PickupLook &look, Tick tick) noexcept
+{
+    constexpr float kFlight = 0.42f, kBounce = 0.2f;
+    const float seconds = static_cast<float>(tick - std::min(pickup.spawned_tick, tick)) / 60.0f;
+    const float flight = std::min(seconds / kFlight, 1.0f), left = (1.0f - flight) * (1.0f - flight);
+    const float arc = 4.0f * flight * (1.0f - flight) * 1.25f;
+    const float hop = std::clamp((seconds - kFlight) / kBounce, 0.0f, 1.0f), bounce = 4.0f * hop * (1.0f - hop) * 0.16f;
+    const float settled = std::clamp((seconds - kFlight - kBounce) * 2.0f, 0.0f, 1.0f);
+    const float phase = static_cast<float>(pickup.id.value % 64u) * 0.0981748f;
+    const float grown = std::min(1.0f, 0.35f + 2.2f * flight);
+    // The landing presses it flat for a moment.
+    const float squash = seconds > kFlight ? 0.22f * std::exp(-(seconds - kFlight) * 11.0f) : 0.0f;
+    PickupPose pose;
+    pose.position = {pickup.position.x + (pickup.dropped_from.x - pickup.position.x) * left,
+        look.height + arc + bounce + look.bob * settled * std::sin(seconds * 2.6f + phase),
+        pickup.position.y + (pickup.dropped_from.y - pickup.position.y) * left};
+    const float size = look.size * grown;
+    pose.scale = {size * (1.0f + 0.5f * squash), size * (1.0f - squash), size * (1.0f + 0.5f * squash)};
+    pose.yaw = look.spin == 0.0f ? 0.0f
+        : std::remainder(phase + look.spin * seconds + 6.0f * left, 2.0f * std::numbers::pi_v<float>);
+    return pose;
+}
 constexpr float kRunCycleMetres = 3.12f;
 constexpr std::uint8_t kBossTelemetryBase =
     static_cast<std::uint8_t>(EnemyKind::Suicide) + 1u;
@@ -462,7 +505,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             height += ground.Height({position.x + radius * side.x, position.y + radius * side.y});
         return height * .2f;
     };
-    struct ProjectileGroundHeights { float current{}, previous{}; };
     const auto grounded = [&](Float3 position) {
         position.y += ground.Height({position.x, position.z});
         return position;
@@ -473,27 +515,11 @@ Result ProjectDynamicTick(const TickReadView &model,
         PopulateRenderInstanceIdentity(instance);
         snapshot.AddInstance(instance);
     };
-    const auto add_visual = [&](PersistentVfxVisual visual,
-                                const ProjectileGroundHeights *projectile_ground = nullptr) {
-        visual.position.y += projectile_ground
-            ? projectile_ground->current : ground.Height({visual.position.x, visual.position.z});
-        if (projectile_ground && visual.projectile_hitbox_radius > 0.0f) {
-                visual.projectile_current_position.y += projectile_ground->current;
-                visual.projectile_previous_position.y += projectile_ground->previous;
-        }
-        switch (visual.kind) {
-        case PersistentVfxKind::RicochetLink:
-        case PersistentVfxKind::RicochetReturnLink:
-        case PersistentVfxKind::BurnTransferLink:
-        case PersistentVfxKind::RelicChainLink:
-        case PersistentVfxKind::PickupXpMagnetTrail:
+    const auto add_visual = [&](PersistentVfxVisual visual, const float *prepared_height = nullptr) {
+        visual.position.y += prepared_height ? *prepared_height : ground.Height({visual.position.x, visual.position.z});
+        if (visual.kind == PersistentVfxKind::BurnTransferLink || visual.kind == PersistentVfxKind::RelicChainLink ||
+            visual.kind == PersistentVfxKind::PickupXpMagnetTrail)
             visual.link_target_position = grounded(visual.link_target_position);
-            break;
-        default: break;
-        }
-        if (visual.kind == PersistentVfxKind::BasicArrowReturn ||
-            visual.kind == PersistentVfxKind::RicochetReturnLink)
-            visual.return_start_position = grounded(visual.return_start_position);
         snapshot.AddPersistentVfx(visual);
     };
 
@@ -518,8 +544,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         vignette.kind = PersistentVfxKind::PlayerLowHealthVignette;
         vignette.stable_id = kPlayerRenderId | 1ull;
         vignette.position = {model.player.position.x, 0.0f, model.player.position.y};
-        vignette.active_tick = model.tick;
-        vignette.expires = model.tick + 1;
         vignette.entity_health_fraction = std::clamp(
             static_cast<float>(std::max(model.player.health, 0)) /
                 static_cast<float>(model.player.max_health), 0.0f, 1.0f);
@@ -745,7 +769,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         const float enemy_ground = terrain_height(enemy.position);
         const float body_ground = enemy.boss ? enemy_ground
             : body_height(enemy.position, .5f * projected.instance.scale.x);
-        const ProjectileGroundHeights enemy_ground_pair{enemy_ground, enemy_ground};
         add_instance(projected.instance, &body_ground);
         constexpr std::array status_kinds{PersistentVfxKind::EnemyBleedStatus, PersistentVfxKind::EnemyBurnStatus,
             PersistentVfxKind::EnemySlowStatus, PersistentVfxKind::EnemyMarkStatus};
@@ -760,9 +783,8 @@ Result ProjectDynamicTick(const TickReadView &model,
             status.status_episode_generation=episode.generation;
             status.active_tick=episode.started;status.expires=episode.expires;status.effect_asset=status_assets[i];
             status.entity_health_fraction=enemy.max_health>0?std::clamp(static_cast<float>(enemy.health)/enemy.max_health,0.0f,1.0f):0.0f;
-            status.entity_state_flags=1u<<i;
             status.entity_render_id=kEnemyRenderId | enemy.id.value;
-            add_visual(status, &enemy_ground_pair);
+            add_visual(status, &enemy_ground);
         }
         if (enemy.boss && enemy.footprint_radius > 0.0f)
         {
@@ -807,7 +829,6 @@ Result ProjectDynamicTick(const TickReadView &model,
                 aura.entity_health_fraction = enemy.max_health > 0
                     ? std::clamp(static_cast<float>(enemy.health) / enemy.max_health,
                                  0.0f, 1.0f) : 0.0f;
-                aura.entity_state_flags = 2;
                 aura.entity_render_id = kEnemyRenderId | enemy.id.value;
                 add_visual(aura);
                 if (model.tick < enemy.invulnerable_until)
@@ -817,7 +838,6 @@ Result ProjectDynamicTick(const TickReadView &model,
                     transition.expires = enemy.invulnerable_until;
                     transition.stable_id = identity(0xA3u, enemy.phase2_started);
                     transition.effect_asset = HS_STATIC_ASSET_ID("persistent.boss.phase_transition_invulnerable");
-                    transition.entity_state_flags = 3;
                     add_visual(transition);
                 }
             }
@@ -831,11 +851,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             const auto range = enemy.warning_extent;
             const auto center = Add(enemy.position,
                                     Multiply(enemy.locked_aim, range * 0.5f));
-            add_instance(
-                {{center.x, 0.025f, center.y},
-                 std::atan2(enemy.locked_aim.x, enemy.locked_aim.y),
-                 {enemy.warning_half_width * 2.0f, 0.03f, range}, 0xA03030FFu,
-                 RenderMesh::Area, 0, 0, 0, 0, enemy.warning_sequence});
             if (enemy.warning_sequence != 0)
             {
                 PersistentVfxVisual warning{};
@@ -853,9 +868,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         if (!enemy.boss && enemy.kind == EnemyKind::Suicide && enemy.attacking)
         {
             const auto radius = enemy.warning_extent;
-            add_instance(
-                {{enemy.position.x, 0.025f, enemy.position.y}, 0.0f,
-                 {radius, 0.03f, radius}, 0x803030FFu, RenderMesh::Area, 0, 0, 0, 0, enemy.warning_sequence});
             if (enemy.warning_sequence != 0 && model.tick < enemy.attack_resolve)
             {
                 PersistentVfxVisual warning{};
@@ -870,7 +882,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                 countdown.kind = PersistentVfxKind::SuicideCountdownLoop;
                 countdown.effect_asset = HS_STATIC_ASSET_ID("particle.enemy.suicide.countdown_loop");
                 countdown.stable_id = StableVisualId({model.session_id, enemy.id.value,
-                    static_cast<std::uint64_t>(enemy.attack_started), countdown.effect_asset.value});
+                    enemy.warning_sequence, countdown.effect_asset.value});
                 countdown.position = {enemy.position.x, 0.0f, enemy.position.y};
                 countdown.radius = enemy.footprint_radius;
                 countdown.active_tick = enemy.attack_started;
@@ -931,7 +943,6 @@ Result ProjectDynamicTick(const TickReadView &model,
         visual.cast_id = delivery.cast_id;
         visual.skill = static_cast<std::uint8_t>(delivery.skill);
         visual.source_upgrade = delivery.source_upgrade;
-        visual.projectile_owner_id = delivery.owner_id;
         visual.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.arrow_rain.incoming_arrow");
         add_visual(visual);
     }
@@ -961,26 +972,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             default: return basic_attack;
             }
         }();
-        auto scale = projectile.player_owned ? Float3{0.24f, 0.24f, 0.825f}
-                                             : Float3{0.24f, 0.24f, 0.8f};
-        auto color = projectile.player_owned ? 0xFF40E8FFu : 0xFF4040FFu;
-        if (projectile.player_owned)
-        {
-            switch (projectile.skill)
-            {
-            case SkillKind::PiercingShot: scale = {0.28f, 0.28f, 1.25f}; color = 0xFFFFE8A0u; break;
-            case SkillKind::MultiShot: scale = {0.18f, 0.18f, 0.7f}; color = 0xFFFFD878u; break;
-            case SkillKind::ChargedShot:
-                scale = {std::lerp(0.228f, 0.42f, projectile.charge_ratio),
-                         std::lerp(0.228f, 0.42f, projectile.charge_ratio),
-                         std::lerp(0.81f, 1.26f, projectile.charge_ratio)};
-                color = 0xFFFFF0C0u;
-                break;
-            case SkillKind::ExplosiveArrow: scale = {0.34f, 0.34f, 1.0f}; color = 0xFF188CFFu; break;
-            case SkillKind::RicochetArrow: scale = {0.25f, 0.25f, 0.85f}; color = 0xFFFFA840u; break;
-            default: break;
-            }
-        }
         const float hit_low = projectile.player_owned ? 0.45f : 0.2f;
         const float hit_high = projectile.player_owned ? 1.35f : 1.3f;
         const auto launch_ground = terrain_height(projectile.launch_position);
@@ -989,18 +980,15 @@ Result ProjectDynamicTick(const TickReadView &model,
             return std::clamp(launch_ground, local + hit_low - render_height,
                               local + hit_high - render_height);
         };
-        const ProjectileGroundHeights projectile_ground{
-            flight_ground(projectile.position), flight_ground(projectile.previous_position)};
+        const float projectile_ground = flight_ground(projectile.position);
         const auto render_position = projectile.position;
-        add_instance(
-            {{render_position.x,
-              render_height,
-              render_position.y},
-             std::atan2(projectile.velocity.x, projectile.velocity.y),
-             scale, color,
-             projectile.player_owned ? RenderMesh::PlayerProjectile
-                                      : RenderMesh::EnemyProjectile,
-              kProjectileRenderId | projectile.id.value}, &projectile_ground.current);
+        // Player arrows are pure energy: their effect draws the whole arrow.
+        if (!projectile.player_owned)
+            add_instance(
+                {{render_position.x, render_height, render_position.y},
+                 std::atan2(projectile.velocity.x, projectile.velocity.y), Float3{0.24f, 0.24f, 0.8f}, 0xFF4040FFu,
+                 RenderMesh::EnemyProjectile, kProjectileRenderId | projectile.id.value},
+                &projectile_ground);
         PersistentVfxVisual head;
         head.position = {projectile.position.x, render_height, projectile.position.y};
         head.yaw = std::atan2(projectile.velocity.x, projectile.velocity.y);
@@ -1013,172 +1001,8 @@ Result ProjectDynamicTick(const TickReadView &model,
         head.skill = static_cast<std::uint8_t>(projectile.skill);
         head.source_upgrade = projectile.skill == SkillKind::ChargedShot &&
             HasUpgrade(projectile.upgrade_mask, 3) ? 2 : projectile.source_upgrade;
-        head.projectile_current_position = head.position;
-        head.projectile_previous_position = {projectile.previous_position.x, render_height,
-                                             projectile.previous_position.y};
-        head.projectile_velocity = {projectile.velocity.x, 0.0f, projectile.velocity.y};
-        head.projectile_hitbox_radius = projectile.radius;
-        head.projectile_spawned_tick = projectile.spawned_tick;
-        head.projectile_owner_id = owner_id;
-        head.projectile_state_flags = (projectile.returning ? 1u : 0u) |
-                                      (projectile.homing ? 2u : 0u);
+        head.velocity = {projectile.velocity.x, 0.0f, projectile.velocity.y};
         add_visual(head, &projectile_ground);
-        const auto projectile_effect_id = [&](std::uint64_t effect_tag,
-                                              std::uint64_t episode) {
-            return StableVisualId({model.session_id, owner_id, effect_tag, episode});
-        };
-        if (projectile.skill == SkillKind::MultiShot &&
-            projectile.origin == EffectOrigin::Derived &&
-            projectile.source_upgrade == 7 && projectile.homing &&
-            projectile.spawned_tick <= model.tick &&
-            model.tick - projectile.spawned_tick < 18)
-        {
-            PersistentVfxVisual retarget = head;
-            retarget.kind = PersistentVfxKind::MultishotRetarget;
-            retarget.stable_id = projectile_effect_id(1, projectile.spawned_tick);
-            retarget.active_tick = projectile.spawned_tick;
-            retarget.expires = projectile.spawned_tick + 18;
-            retarget.skill = static_cast<std::uint8_t>(SkillKind::MultiShot);
-            retarget.source_upgrade = 7;
-            retarget.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.retarget");
-            add_visual(retarget, &projectile_ground);
-        }
-        if (projectile.skill == SkillKind::BasicAttack && projectile.returning &&
-            projectile.source_upgrade == 6 &&
-            projectile.return_started_tick <= model.tick &&
-            model.tick - projectile.return_started_tick < 30)
-        {
-            PersistentVfxVisual returning = head;
-            returning.kind = PersistentVfxKind::BasicArrowReturn;
-            returning.stable_id = projectile_effect_id(3, projectile.return_started_tick);
-            returning.active_tick = projectile.return_started_tick;
-            returning.expires = projectile.return_started_tick + 30;
-            returning.skill = static_cast<std::uint8_t>(SkillKind::BasicAttack);
-            returning.source_upgrade = 6;
-            returning.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.arrow.return");
-            returning.return_start_position =
-                {projectile.return_start_position.x, render_height,
-                 projectile.return_start_position.y};
-            add_visual(returning, &projectile_ground);
-        }
-        if (projectile.skill == SkillKind::RicochetArrow)
-        {
-            for (std::size_t episode = 0; episode < projectile.bleed_extend_ticks.size(); ++episode)
-            {
-                const auto started = projectile.bleed_extend_ticks[episode];
-                if (started > model.tick || model.tick - started >= 21) continue;
-                PersistentVfxVisual extend{};
-                extend.kind = PersistentVfxKind::RicochetBleedExtend;
-                extend.stable_id = projectile_effect_id(2, episode + 1);
-                extend.position = head.position;
-                extend.yaw = head.yaw;
-                extend.radius = projectile.radius;
-                extend.active_tick = started;
-                extend.expires = started + 21;
-                extend.skill = static_cast<std::uint8_t>(SkillKind::RicochetArrow);
-                extend.source_upgrade = 2;
-                extend.cast_id = projectile.cast_id;
-                extend.effect_asset = HS_STATIC_ASSET_ID("particle.upgrade.ricochet.bleed_extend");
-                extend.projectile_current_position = head.projectile_current_position;
-                extend.projectile_previous_position = head.projectile_previous_position;
-                extend.projectile_velocity = head.projectile_velocity;
-                extend.projectile_hitbox_radius = projectile.radius;
-                extend.projectile_spawned_tick = projectile.spawned_tick;
-                extend.projectile_owner_id = owner_id;
-                extend.projectile_state_flags = head.projectile_state_flags;
-                extend.entity_render_id = kProjectileRenderId | owner_id;
-                add_visual(extend, &projectile_ground);
-            }
-        }
-        if (projectile.player_owned)
-        {
-            const auto speed = std::sqrt(LengthSquared(projectile.velocity));
-            const auto short_trail = projectile.skill == SkillKind::BasicAttack ||
-                                     projectile.skill == SkillKind::MultiShot;
-            const auto trail_length = std::clamp(speed * (short_trail ? 0.025f : 0.05f),
-                                                 0.2f, short_trail ? 0.45f : 1.0f);
-            const auto trail_direction = Normalize(projectile.velocity);
-            const auto body_half_length = scale.z * 0.5f;
-            const auto trail_position = Subtract(
-                projectile.position,
-                Multiply(trail_direction, body_half_length + trail_length * 0.5f));
-            const auto body_center_height =
-                1.05f +
-                scale.y * 0.5f;
-            const auto trail_radius = projectile.skill == SkillKind::ChargedShot
-                                          ? 0.035f
-                                          : short_trail
-                                                ? 0.05f
-                                                : std::min(0.06f,
-                                                           projectile.radius * 0.35f);
-            PersistentVfxVisual trail{
-                {trail_position.x, body_center_height, trail_position.y},
-                std::atan2(projectile.velocity.x, projectile.velocity.y), trail_radius,
-                trail_length,
-                projectile.skill == SkillKind::RicochetArrow
-                    ? PersistentVfxKind::RicochetProjectileTrail
-                    : PersistentVfxKind::ProjectileTrail,
-                kProjectileRenderId | owner_id};
-            trail.active_tick = projectile.spawned_tick;
-            trail.projectile_current_position = {projectile.position.x, render_height,
-                                                 projectile.position.y};
-            trail.projectile_previous_position = {projectile.previous_position.x,
-                                                  render_height,
-                                                  projectile.previous_position.y};
-            trail.projectile_velocity = {projectile.velocity.x, 0.0f, projectile.velocity.y};
-            trail.projectile_hitbox_radius = projectile.radius;
-            trail.projectile_spawned_tick = projectile.spawned_tick;
-            trail.projectile_owner_id = owner_id;
-            trail.projectile_state_flags = (projectile.returning ? 1u : 0u) |
-                                            (projectile.homing ? 2u : 0u);
-            add_visual(trail, &projectile_ground);
-            if (projectile.skill == SkillKind::RicochetArrow && projectile.returning &&
-                (projectile.upgrade_mask & std::uint8_t{1}) != 0)
-            {
-                PersistentVfxVisual returning_link{
-                    {projectile.position.x, render_height, projectile.position.y},
-                    std::atan2(model.player.position.x - projectile.position.x,
-                               model.player.position.y - projectile.position.y),
-                    std::max(0.01f, projectile.radius), 0.0f,
-                    PersistentVfxKind::RicochetReturnLink,
-                    (kProjectileRenderId | owner_id) ^ (1ull << 58)};
-                returning_link.active_tick = projectile.return_started_tick;
-                returning_link.expires = model.tick + 1;
-                returning_link.cast_id = projectile.cast_id;
-                returning_link.skill = static_cast<std::uint8_t>(SkillKind::RicochetArrow);
-                returning_link.source_upgrade = 0;
-                returning_link.projectile_owner_id = owner_id;
-                returning_link.projectile_current_position =
-                    {projectile.position.x, render_height, projectile.position.y};
-                returning_link.projectile_previous_position =
-                    {projectile.previous_position.x, render_height, projectile.previous_position.y};
-                returning_link.projectile_hitbox_radius = projectile.radius;
-                returning_link.link_target_position =
-                    {model.player.position.x, render_height, model.player.position.y};
-                returning_link.return_start_position =
-                    {projectile.return_start_position.x, render_height,
-                     projectile.return_start_position.y};
-                returning_link.link_width = std::max(0.01f, projectile.radius);
-                add_visual(returning_link, &projectile_ground);
-            }
-            if (projectile.skill == SkillKind::ChargedShot)
-            {
-                PersistentVfxVisual outer{
-                    {trail_position.x, body_center_height, trail_position.y},
-                    std::atan2(projectile.velocity.x, projectile.velocity.y), 0.075f,
-                    trail_length, PersistentVfxKind::ProjectileTrailOuter,
-                    (kProjectileRenderId | owner_id) ^ (1ull << 59)};
-                outer.active_tick = projectile.spawned_tick;
-                outer.projectile_current_position = trail.projectile_current_position;
-                outer.projectile_previous_position = trail.projectile_previous_position;
-                outer.projectile_velocity = trail.projectile_velocity;
-                outer.projectile_hitbox_radius = projectile.radius;
-                outer.projectile_spawned_tick = projectile.spawned_tick;
-                outer.projectile_owner_id = owner_id;
-                outer.projectile_state_flags = trail.projectile_state_flags;
-                add_visual(outer, &projectile_ground);
-            }
-        }
     }
     for (const auto &area : model.areas)
     {
@@ -1262,11 +1086,7 @@ Result ProjectDynamicTick(const TickReadView &model,
                 std::atan2(area.direction.x, area.direction.y), area.radius,
                 area.half_length * 2.0f, PersistentVfxKind::DamageTrail);
         }
-        const auto particle_visual = area.kind == AreaViewKind::Slow ||
-            area.kind == AreaViewKind::Trap ||
-            area.kind == AreaViewKind::Damage;
-        if (particle_visual) continue;
-        if (area.ring_outer_radius > 0.0f)
+        if (area.kind == AreaViewKind::EnemyDamage && area.ring_outer_radius > 0.0f)
         {
             const auto duration = std::max<Tick>(area.expires - area.active_tick, 1);
             const auto progress = std::clamp(
@@ -1275,59 +1095,20 @@ Result ProjectDynamicTick(const TickReadView &model,
                 0.0f, 1.0f);
             const auto radius = std::lerp(area.ring_inner_radius,
                                           area.ring_outer_radius, progress);
-            if (area.kind == AreaViewKind::EnemyDamage)
-            {
-                PersistentVfxVisual wavefront{};
-                wavefront.position = {area.position.x, 0.03f, area.position.y};
-                wavefront.ring_inner_radius = std::max(0.0f, radius - area.ring_half_width);
-                wavefront.ring_outer_radius = radius + area.ring_half_width;
-                wavefront.radius = wavefront.ring_outer_radius;
-                wavefront.kind = PersistentVfxKind::BossShockwaveWavefront;
-                wavefront.stable_id = kAreaRenderId | area.id.value;
-                wavefront.active_tick = area.active_tick;
-                wavefront.expires = area.expires;
-                wavefront.cast_id = area.cast_id;
-                wavefront.gap_count = area.safe_gap_count;
-                wavefront.gap_half_angle_degrees = area.safe_gap_degrees * 0.5f;
-                wavefront.gap_offset_degrees = static_cast<float>(area.cast_id % 360);
-                add_visual(wavefront);
-            }
-            constexpr std::uint32_t kSegments = 64;
-            for (std::uint32_t index = 0; index < kSegments; ++index)
-            {
-                const auto degrees = 360.0f * static_cast<float>(index) / kSegments;
-                if (area.safe_gap_count > 0)
-                {
-                    const auto spacing = 360.0f /
-                                         static_cast<float>(area.safe_gap_count);
-                    const auto offset = static_cast<float>(area.cast_id % 360);
-                    const auto nearest_gap =
-                        std::fmod(degrees - offset + spacing * 0.5f + 360.0f,
-                                  spacing) - spacing * 0.5f;
-                    if (std::abs(nearest_gap) <= area.safe_gap_degrees * 0.5f)
-                        continue;
-                }
-                const auto direction = Rotate({1.0f, 0.0f}, degrees * kPi / 180.0f);
-                const auto position = Add(area.position, Multiply(direction, radius));
-                add_instance(
-                    {{position.x, 0.03f, position.y}, -degrees * kPi / 180.0f,
-                     {0.24f, 0.04f, std::max(0.35f, radius * 0.05f)},
-                     0xB04040FFu, RenderMesh::Area, 0, 0, 0, 0,
-                     kAreaRenderId | area.id.value});
-            }
-        }
-        else
-        {
-            const auto trail = area.half_length > 0.0f;
-            add_instance(
-                {{area.position.x, 0.01f, area.position.y},
-                 trail ? std::atan2(area.direction.x, area.direction.y) : 0.0f,
-                 trail ? Float3{area.radius * 2.0f, 0.04f,
-                                area.half_length * 2.0f}
-                       : Float3{area.radius, 0.04f, area.radius},
-                 area.kind == AreaViewKind::EnemyDamage ? 0x604040FFu :
-                 area.kind == AreaViewKind::Slow ? 0x6040A0FFu : 0x6080D040u,
-                 RenderMesh::Area, kAreaRenderId | area.id.value});
+            PersistentVfxVisual wavefront{};
+            wavefront.position = {area.position.x, 0.03f, area.position.y};
+            wavefront.ring_inner_radius = std::max(0.0f, radius - area.ring_half_width);
+            wavefront.ring_outer_radius = radius + area.ring_half_width;
+            wavefront.radius = wavefront.ring_outer_radius;
+            wavefront.kind = PersistentVfxKind::BossShockwaveWavefront;
+            wavefront.stable_id = kAreaRenderId | area.id.value;
+            wavefront.active_tick = area.active_tick;
+            wavefront.expires = area.expires;
+            wavefront.cast_id = area.cast_id;
+            wavefront.gap_count = area.safe_gap_count;
+            wavefront.gap_half_angle_degrees = area.safe_gap_degrees * 0.5f;
+            wavefront.gap_offset_degrees = static_cast<float>(area.cast_id % 360);
+            add_visual(wavefront);
         }
     }
     for (const auto &spawn : model.spawn_warnings)
@@ -1359,12 +1140,10 @@ Result ProjectDynamicTick(const TickReadView &model,
         Tick duration{};
         switch (link.kind)
         {
-        case DomainSignalKind::RicochetLinked:
-            visual.kind = PersistentVfxKind::RicochetLink; visual.link_width = .09f; duration = 8; break;
         case DomainSignalKind::BurnTransferred:
-            visual.kind = PersistentVfxKind::BurnTransferLink; visual.link_width = .12f; duration = 11; break;
+            visual.kind = PersistentVfxKind::BurnTransferLink; duration = 11; break;
         case DomainSignalKind::RelicChainLinked:
-            visual.kind = PersistentVfxKind::RelicChainLink; visual.link_width = .10f; duration = 9; break;
+            visual.kind = PersistentVfxKind::RelicChainLink; duration = 9; break;
         default: continue;
         }
         visual.stable_id = link.sequence;
@@ -1440,93 +1219,16 @@ Result ProjectDynamicTick(const TickReadView &model,
             warning.gap_offset_degrees = static_cast<float>(action.cast_id % 360);
             add_visual(warning);
         }
-        const auto warning_color = 0xA03030FFu;
-        if (action.kind == BossActionViewKind::Dash)
-        {
-            auto direction = action.direction;
-            if (LengthSquared(direction) <= 0.0001f)
-                direction = Normalize(Subtract(model.player.position, boss->position));
-            constexpr std::uint32_t kMarkers = 20;
-            for (std::uint32_t index = 1; index <= kMarkers; ++index)
-            {
-                const auto position = Add(
-                    boss->position,
-                    Multiply(direction, action.distance * static_cast<float>(index) /
-                                            static_cast<float>(kMarkers)));
-                add_instance(
-                    {{position.x, 0.025f, position.y}, 0.0f,
-                     {0.28f, 0.03f, 0.28f}, warning_color, RenderMesh::Area, 0, 0, 0, 0, action.warning_sequence});
-            }
-        }
-        else if (action.kind == BossActionViewKind::Volley)
-        {
-            const auto direction = LengthSquared(action.direction) > 0.0001f
-                                       ? action.direction
-                                       : Normalize(Subtract(model.player.position,
-                                                            boss->position));
-            const std::array angles{-action.arc_degrees * 0.5f + action.angle_offset,
-                                    action.arc_degrees * 0.5f + action.angle_offset};
-            for (const auto angle : angles)
-            {
-                const auto edge = Rotate(direction, -angle * kPi / 180.0f);
-                const auto range = std::max(action.volley_range, 0.0f);
-                for (std::uint32_t index = 1; index <= 12; ++index)
-                {
-                    const auto position = Add(boss->position,
-                        Multiply(edge, range * static_cast<float>(index) / 12.0f));
-                    add_instance(
-                        {{position.x, 0.025f, position.y}, 0.0f,
-                         {0.22f, 0.03f, 0.22f}, warning_color, RenderMesh::Area, 0, 0, 0, 0, action.warning_sequence});
-                }
-            }
-        }
-        else
-        {
-            const auto center = action.position;
-            const auto radius = action.radius;
-            constexpr std::uint32_t kSegments = 48;
-            for (std::uint32_t index = 0; index < kSegments; ++index)
-            {
-                const auto degrees = 360.0f * static_cast<float>(index) / kSegments;
-                if (action.kind == BossActionViewKind::Shockwave)
-                {
-                    const auto offset = static_cast<float>(action.cast_id % 360);
-                    if (action.safe_gap_count != 0)
-                    {
-                        const auto spacing = 360.0f /
-                                             static_cast<float>(action.safe_gap_count);
-                        const auto nearest_gap =
-                            std::fmod(degrees - offset + spacing * 0.5f + 360.0f,
-                                      spacing) - spacing * 0.5f;
-                        if (std::abs(nearest_gap) <= action.safe_gap_degrees * 0.5f)
-                            continue;
-                    }
-                }
-                const auto direction = Rotate({1.0f, 0.0f}, degrees * kPi / 180.0f);
-                const auto position = Add(center, Multiply(direction, radius));
-                add_instance(
-                    {{position.x, 0.025f, position.y}, 0.0f,
-                     {0.24f, 0.03f, 0.24f}, warning_color, RenderMesh::Area, 0, 0, 0, 0,
-                     action.warning_sequence});
-            }
-        }
     }
     for (const auto &pickup : model.pickups)
     {
         if (pickup.dead) continue;
-        const RenderInstance instance{
-            {pickup.position.x, 0.32f, pickup.position.y},
-             pickup.kind == PickupKind::Experience ? 0.785398f : 0.0f,
-             pickup.kind == PickupKind::Experience ? Float3{0.34f, 0.34f, 0.34f} :
-             pickup.kind == PickupKind::Heal ? Float3{0.26f, 0.55f, 0.26f} :
-             pickup.kind == PickupKind::Magnet ? Float3{0.48f, 0.48f, 0.48f} :
-                                                 Float3{0.40f, 0.40f, 0.40f},
-             pickup.kind == PickupKind::Experience ? 0xFFFFD040u :
-             pickup.kind == PickupKind::Heal ? 0xFF40E060u :
-             pickup.kind == PickupKind::Magnet ? 0xFFFF3030u : 0xFFE080FFu,
-             RenderMesh::Pickup, kPickupRenderId | pickup.id.value};
+        const auto &look = kPickupLooks[static_cast<std::size_t>(pickup.kind)];
+        const auto pose = PosePickup(pickup, look, model.tick);
+        RenderInstance instance{pose.position, pose.yaw, pose.scale, look.color, RenderMesh::Pickup,
+            kPickupRenderId | pickup.id.value};
+        instance.environment_variant = static_cast<std::uint32_t>(look.shape);
         const float pickup_ground = terrain_height(pickup.position);
-        const ProjectileGroundHeights pickup_ground_pair{pickup_ground, pickup_ground};
         add_instance(instance, &pickup_ground);
         constexpr std::array idle_kinds{
             PersistentVfxKind::PickupXpIdle, PersistentVfxKind::PickupHealIdle,
@@ -1540,12 +1242,12 @@ Result ProjectDynamicTick(const TickReadView &model,
                                          static_cast<std::uint64_t>(pickup.spawned_tick)});
         idle.position = instance.position;
         idle.yaw = instance.yaw;
-        idle.radius = std::max(instance.scale.x, instance.scale.z);
+        idle.radius = look.size;
         idle.active_tick = pickup.spawned_tick;
         idle.expires = 0;
         idle.effect_asset = idle_assets[kind_index];
         idle.entity_render_id = instance.stable_id;
-        add_visual(idle, &pickup_ground_pair);
+        add_visual(idle, &pickup_ground);
         if (pickup.kind == PickupKind::Experience && pickup.moving_to_player &&
             pickup.motion_started <= model.tick)
         {
@@ -1556,7 +1258,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             trail.position = instance.position;
             trail.link_target_position = {model.player.position.x, 0.55f,
                                           model.player.position.y};
-            trail.link_width = instance.scale.x * 0.04f;
             trail.radius = pickup.motion_initial_distance;
             trail.length = std::hypot(model.player.position.x - pickup.position.x,
                                       model.player.position.y - pickup.position.y);
@@ -1576,7 +1277,6 @@ Result ProjectDynamicTick(const TickReadView &model,
             if (timer.stable_id == 0) timer.stable_id = 1;
             timer.position = {0, 0.025f, 0};
             timer.radius = model.arena_half_extent;
-            timer.active_tick = model.tick;
             timer.source_horizon_tick = model.tick + wave.start - model.session.growth_ticks;
             timer.effect_asset = HS_STATIC_ASSET_ID("particle.session.wave_warning");
             add_visual(timer);

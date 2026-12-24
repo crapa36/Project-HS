@@ -18,6 +18,8 @@ struct NamedCharacterClip
     bool looping{};
 };
 
+inline constexpr std::string_view kBowSocketName = "bow";
+
 struct CharacterAnimationSocket
 {
     std::string name;

@@ -4,51 +4,23 @@
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <hs/render_data/ui_draw_content.hpp>
 #include <hs/render_data/devtools_frame_data.hpp>
-#include <hs/render_data/vfx_decal_input.hpp>
-#include <hs/render_data/vfx_distortion_input.hpp>
+#include <hs/render_data/vfx_emitter_input.hpp>
 #include <hs/render_data/vfx_entity_surface_input.hpp>
 #include <hs/render_data/vfx_frame_input.hpp>
-#include <hs/render_data/vfx_fresnel_input.hpp>
 #include <hs/render_data/vfx_light_input.hpp>
-#include <hs/render_data/vfx_owned_mesh.hpp>
-#include <hs/render_data/vfx_ribbon_input.hpp>
 #include <hs/render_data/vfx_screen_input.hpp>
-#include <hs/render_data/vfx_spawn_command.hpp>
-#include <hs/render_data/vfx_volume_input.hpp>
 #include <cstdint>
 #include <memory>
 
 namespace hs
 {
-// A zero sequence supplies only the held world clock; nonzero identifies a frozen batch.
-struct RenderVfxWorldBatch
-{
-    std::uint64_t session{};
-    Tick stateful_target{};
-    std::uint64_t sequence{};
-    bool reset_particle_state{};
-};
-
 struct RenderVfxFrameInput
 {
-    // Producer supplies the complete native birth set; Renderer does not synthesize snapshot births.
-    std::span<const ParticleSpawnCommand> particle_spawns;
-    std::span<const VfxLineSpawnCommand> effect_lines;
-    std::span<const VfxGroundSpawnInput> ground;
-    std::span<const VfxFlashSpawnInput> flashes;
-    std::span<const VfxOwnedMeshInput> meshes;
-    std::span<const VfxFresnelInput> fresnels;
-    VfxRibbonFrameInput ribbons;
+    // Drawn in order; the producer sorts back to front.
+    std::span<const VfxEmitterInput> emitters;
     std::span<const VfxLightInput> lights;
-    std::span<const VfxDistortionInput> distortions;
-    std::span<const VfxDecalInput> decals;
-    VfxVolumeInputs volumes;
     VfxScreenInputs screen;
     VfxEntitySurfaceInputs entity_surfaces;
-    RenderVfxWorldBatch world_batch;
-    // Borrowed with the other frame spans; commands address slices by index.
-    std::span<const float> distortion_gap_angles;
-    std::span<const float> ground_gap_angles;
 };
 struct RenderDisplaySample
 {

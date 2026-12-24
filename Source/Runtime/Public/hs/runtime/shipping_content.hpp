@@ -26,7 +26,7 @@ struct ShippingImageInfo
     std::uint64_t content_hash;
     std::uint64_t font_offset{}, font_bytes{};
     std::array<std::byte,32> font_digest{};
-    std::array<ShippingRange,2> vfx{};
+    ShippingRange vfx{};
     std::array<ShippingRange,static_cast<std::size_t>(ShippingTable::Count)> tables{};
 };
 [[nodiscard]] const ShippingImageInfo &ImageInfo() noexcept;

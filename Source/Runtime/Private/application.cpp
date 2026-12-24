@@ -27,25 +27,6 @@
 #include "runtime_diagnostics.hpp"
 #include "translucency_diagnostics_log.hpp"
 #include "audio_session.hpp"
-#include "vfx_catalog.hpp"
-#include "vfx_typed_frame_adapter.hpp"
-#include "vfx_typed_ground_commands.hpp"
-#include "vfx_upgrade_dispatch.hpp"
-#include "vfx_typed_light_commands.hpp"
-#include "vfx_typed_distortion_commands.hpp"
-#include "vfx_typed_decal_commands.hpp"
-#include "vfx_typed_volume_commands.hpp"
-#include "vfx_typed_screen_commands.hpp"
-#include "vfx_typed_mesh_commands.hpp"
-#include "vfx_typed_fresnel_commands.hpp"
-#include "vfx_typed_ribbon_commands.hpp"
-#include "vfx_typed_flash_commands.hpp"
-#include "vfx_typed_mote_commands.hpp"
-#include "vfx_typed_ballistic_commands.hpp"
-#include "vfx_birth_admission.hpp"
-#include "vfx_profile_admission.hpp"
-#include "vfx_birth_retirement.hpp"
-#include "vfx_visible_outputs.hpp"
 #include "frame_performance_schema.hpp"
 #include "vfx_session_state.hpp"
 #include "renderer_receipts.hpp"
@@ -135,7 +116,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
         config.replay_compare || !config.replay_directory.empty() || config.resize_test ||
         config.monster_preview_asset != kNoConfigIndex || config.boss_vfx_capture != kNoConfigIndex ||
         config.boss_phase2_capture || config.slime_family_preview_count || config.environment_preview ||
-        config.character_preview || config.vfx_showcase || config.skill_vfx_capture != kNoConfigIndex ||
+        config.character_preview || config.skill_vfx_capture != kNoConfigIndex ||
         config.preview_camera || !config.capture_plan.empty() ||
         !config.timeline_actions.empty())
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
@@ -145,7 +126,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     if (config.test_room && ((config.smoke && !config.test_room_capture) || config.record_playtest || config.replay_compare ||
         !config.replay_directory.empty() || config.skill_vfx_capture < kCombatSkillCount ||
         config.monster_preview_asset < kEnemyArchetypeCount || config.environment_preview || config.character_preview ||
-        config.vfx_showcase || config.slime_family_preview_count || config.boss_vfx_capture < kBossKindCount ||
+        config.slime_family_preview_count || config.boss_vfx_capture < kBossKindCount ||
         config.boss_phase2_capture))
         return {Result::Failure(ErrorCode::InvalidArgument, "hs_runtime",
             "The asset test room cannot be combined with replay or another preview mode; smoke requires a capture target.")};
@@ -236,9 +217,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
 #ifdef HS_DEVELOPMENT_TOOLS
     const auto content_hash = prepared_content.content_hash;
 #endif
-    VfxCatalog vfx_catalog;
-    if (auto bound = vfx_catalog.Bind(prepared_content.vfx.View()); !bound)
-        return {bound};
+    const auto vfx_image = prepared_content.vfx.View();
 #ifdef HS_DEVELOPMENT_TOOLS
     PlaytestReplay replay;
     const auto replaying = !config.replay_directory.empty();
@@ -305,7 +284,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     const auto initial_settings = PrepareStartupGraphicsSettings(requested_settings, config);
 #endif
     const bool mute_audio = config.mute_audio || capture_diagnostics || config.environment_preview ||
-        config.character_preview || config.vfx_showcase || config.preview_camera
+        config.character_preview || config.preview_camera
 #if defined(HS_DEVELOPMENT_TOOLS)
         || config.test_room
 #endif
@@ -642,7 +621,7 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
             .prepared_content = prepared_content,
             .shipped_content = shipped_content,
             .deployment_id = deployment_id,
-            .vfx_catalog = vfx_catalog,
+            .vfx_image = vfx_image,
             .task_system = task_system,
             .window = window,
             .channels = render_ports,
@@ -1283,10 +1262,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     const auto checksum = channels.gameplay_checksum.load(std::memory_order_acquire);
     const auto rendered_frames = channels.rendered_frames.load(std::memory_order_acquire);
 #ifdef HS_DEVELOPMENT_TOOLS
-    const auto rendered_particles = channels.rendered_particles;
     auto valid =
         result && final_tick >= (config.smoke ? config.maximum_ticks : 0) && rendered_frames > 0 &&
-        rendered_particles <= 10'000u &&
         channels.dropped_input_edges.load() == 0 &&
         channels.dropped_presentation_events.load() == 0;
 #endif
@@ -1310,18 +1287,15 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
                               "\"mode\":\"offscreen_render\",\"execution_valid\":{},"
                               "\"assertions_passed\":{},"
                               "\"tick\":{},\"checksum\":{},\"rendered_frames\":{},"
-                              "\"rendered_particles\":{},"
                               "\"content_hash\":{},\"generation_id\":\"{}\","
                               "\"worker_count\":{},"
-                              "\"dropped_input_edges\":{},\"dropped_presentation_events\":{},"
-                              "\"particle_effects_hash\":{}}}\n",
+                              "\"dropped_input_edges\":{},\"dropped_presentation_events\":{}}}\n",
                               config.seed, config.maximum_ticks,
                               valid ? "true" : "false", valid ? "true" : "false", final_tick,
-                              checksum, rendered_frames, rendered_particles, content_hash, deployment_id,
+                              checksum, rendered_frames, content_hash, deployment_id,
                               task_system.WorkerCount(),
                               channels.dropped_input_edges.load(),
-                              channels.dropped_presentation_events.load(),
-                              vfx_catalog.PayloadHash()));
+                              channels.dropped_presentation_events.load()));
     }
 #endif
 
@@ -1329,8 +1303,8 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     if (!valid && result)
     {
         result = Result::Failure(ErrorCode::InvalidState, "hs_runtime",
-            std::format("Runtime execution assertions failed (tick={}, frames={}, particles={}, dropped input={}, dropped events={}).",
-                final_tick, rendered_frames, rendered_particles,
+            std::format("Runtime execution assertions failed (tick={}, frames={}, dropped input={}, dropped events={}).",
+                final_tick, rendered_frames,
                 channels.dropped_input_edges.load(), channels.dropped_presentation_events.load()));
     }
 #endif

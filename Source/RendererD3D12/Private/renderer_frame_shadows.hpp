@@ -112,6 +112,7 @@ struct ShadowSurfaceInputs
     std::span<const std::uint16_t> ordered_monster_lods;
     const render_data::GeometryBounds &projectile_bounds;
     const render_data::GeometryBounds &procedural_bounds;
+    std::span<const GeometryPageGpu, kItemShapeCount> items;
     float wind_radius{};
 };
 
@@ -159,6 +160,8 @@ struct ShadowCasterGeometryInputs
     const GeometryPasses &dynamic_passes;
     std::uint32_t ground_pass{}, dynamic_terrain_pass{}, procedural_pass{};
     const GeometryPageGpu &procedural;
+    std::span<const std::array<std::uint32_t, 4>, kItemShapeCount> item_passes;
+    std::span<const GeometryPageGpu, kItemShapeCount> items;
     std::span<const std::uint32_t> material_parameter_bases;
 };
 
@@ -166,7 +169,7 @@ struct ShadowGroupTable
 {
     std::vector<VirtualShadowDrawGroup> &groups;
     std::vector<ShadowBinding> &bindings;
-    std::array<std::array<UINT, kGpuVisibilityBucketCount + 2>, 2> indices;
+    std::array<std::array<UINT, kGpuVisibilityBucketCount + 2 + kItemShapeCount>, 2> indices;
 };
 
 struct StaticShadowCasterInputs

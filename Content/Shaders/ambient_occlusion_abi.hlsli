@@ -18,7 +18,7 @@
  X(Float4,gtao_parameters,AoParameters,Gtao) \
  X(Float4,filter_parameters,AoFilterParameters,Filter) \
  X(Float4,contact_parameters,AoContactParameters,Contact) \
- X(Float4,toward_light,AoTowardLight,Zero) \
+ X(Float4,view_toward_light,AoViewTowardLight,Zero) \
  X(Uint4,sample_counts,AoSampleCounts,Zero) \
  X(Uint4,frame_info,AoFrameInfo,Zero)
 

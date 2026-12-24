@@ -45,7 +45,9 @@ struct CaptureView
     std::string name;
     PreviewCamera camera;
     Tick tick{};
+    AssetId effect{}; // Test room exhibit to isolate; it starts kTestRoomCaptureLeadTicks after the previous effect's last view.
 };
+inline constexpr Tick kTestRoomCaptureLeadTicks = 30;
 
 struct ApplicationConfig
 {
@@ -75,10 +77,10 @@ struct ApplicationConfig
     float monster_preview_time{0.5f};
     std::optional<PreviewCamera> preview_camera;
     std::vector<CaptureView> capture_plan; // Ascending ticks; replaces the final smoke capture.
-    bool vfx_showcase{};
     std::uint32_t skill_vfx_capture{kNoConfigIndex};
     std::uint32_t skill_vfx_upgrade_mask{0xFFu};
     Float2 skill_vfx_aim{0.0f, 9.0f};
+    std::optional<Float2> skill_vfx_move; // Run toward this point while the captured skill is used.
     bool capture_diagnostics{}; // Opt in to full performance CSV/NDJSON; ordinary play writes no detailed logs.
     bool capture_gpu_timings{true};
     std::uint32_t diagnostic_enemy_count{}; // Smoke + diagnostics only; zero keeps ordinary spawning.

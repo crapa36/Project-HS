@@ -45,7 +45,6 @@ struct DevToolsPanelInputs
     DirectX::XMFLOAT4X4 label_view_projection{};
     std::uint64_t tick{}, checksum{};
     std::size_t instance_count{}, ui_model_count{};
-    std::uint32_t particle_count{}, particle_capacity{};
 };
 
 DevToolsDebugCommand DrawDevToolsPanel(const DevToolsPanelInputs &inputs, PreviewEditValues &preview);
@@ -79,21 +78,6 @@ struct TranslucencyCoverage
 };
 
 [[nodiscard]] TranslucencyCoverage ResolveTranslucencyCoverage(const TranslucencyCoverageInputs &inputs);
-
-struct RibbonDrawPass
-{
-    ID3D12PipelineState *oit_pipeline{};
-    ID3D12PipelineState *additive_pipeline{};
-    ID3D12CommandSignature *signature{};
-    ID3D12Resource *arguments{};
-    D3D12_GPU_VIRTUAL_ADDRESS outputs{};
-    D3D12_GPU_VIRTUAL_ADDRESS previous{};
-    D3D12_GPU_DESCRIPTOR_HANDLE skin_table{};
-    std::uint32_t additive_count{};
-    std::uint32_t total_count{};
-};
-
-void DrawRibbons(ID3D12GraphicsCommandList *list, const RibbonDrawPass &pass, bool oit);
 
 void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindings,
     ID3D12PipelineState *pipeline, D3D12_CPU_DESCRIPTOR_HANDLE target, std::uint32_t width, std::uint32_t height);

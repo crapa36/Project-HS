@@ -12,7 +12,6 @@
 #include "runtime_channels.hpp"
 #include "runtime_diagnostics.hpp"
 #include "runtime_thread_support.hpp"
-#include "vfx_catalog.hpp"
 #include "window.hpp"
 
 #include <atomic>
@@ -36,7 +35,7 @@ struct RenderThreadContext
     shipping::PreparedContent &prepared_content;
     const std::shared_ptr<ShippedContentOwner> &shipped_content;
     const std::string &deployment_id;
-    VfxCatalog &vfx_catalog;
+    const VfxImage &vfx_image;
     TaskSystem &task_system;
     Window &window;
     RenderPorts channels;

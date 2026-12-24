@@ -320,13 +320,8 @@ hs_configure_target(hs_audio_image_io)
 endif()
 
 if(HS_BUILD_RUNTIME OR HS_BUILD_CONTENT_TOOLS)
-add_library(hs_vfx_program_io STATIC EXCLUDE_FROM_ALL Source/RendererD3D12/Private/vfx_program_loader.cpp)
-target_include_directories(hs_vfx_program_io PUBLIC Source/RendererD3D12/Public)
-target_link_libraries(hs_vfx_program_io PUBLIC hs_core hs_render_data_values)
-hs_configure_target(hs_vfx_program_io)
-add_library(hs_vfx_image_io STATIC EXCLUDE_FROM_ALL Source/Runtime/Private/vfx_image_io.cpp
-    Source/Runtime/Private/vfx_image_identity.cpp)
-target_link_libraries(hs_vfx_image_io PUBLIC hs_runtime_contracts hs_vfx_program_io)
+add_library(hs_vfx_image_io STATIC EXCLUDE_FROM_ALL Source/Runtime/Private/vfx_image_io.cpp)
+target_link_libraries(hs_vfx_image_io PUBLIC hs_runtime_contracts)
 hs_configure_target(hs_vfx_image_io)
 endif()
 
@@ -431,7 +426,6 @@ add_library(
     Source/RendererD3D12/Private/skin_cache.cpp
     Source/RendererD3D12/Private/renderer_diagnostics.cpp
     Source/RendererD3D12/Private/renderer_device.cpp
-    Source/RendererD3D12/Private/vfx_ribbon_state.cpp
     Source/RendererD3D12/Private/renderer_pipeline.cpp
     Source/RendererD3D12/Private/renderer_pipeline_cache.cpp
     Source/RendererD3D12/Private/renderer_resources.cpp
@@ -466,8 +460,6 @@ add_library(
     Source/RendererD3D12/Private/renderer_probe.cpp
     Source/RendererD3D12/Private/renderer_hdr_post.cpp
     Source/RendererD3D12/Private/renderer_entity_surface.cpp
-    Source/RendererD3D12/Private/renderer_decal_surface.cpp
-    Source/RendererD3D12/Private/renderer_decal_materials.cpp
     Source/RendererD3D12/Private/renderer_settings.cpp
     Source/RendererD3D12/Private/renderer_named_animation.cpp
     Source/RendererD3D12/Private/renderer_virtual_shadow.cpp
@@ -581,21 +573,18 @@ add_library(
     Source/Runtime/Private/prepared_content.cpp
     Source/Runtime/Private/audio_engine.cpp
     Source/Runtime/Private/save_store.cpp
-    Source/Runtime/Private/vfx_catalog.cpp
+    Source/Runtime/Private/prepared_pair_facts.cpp
+    Source/Runtime/Private/vfx_combat_arrows.cpp
+    Source/Runtime/Private/vfx_combat_charged.cpp
+    Source/Runtime/Private/vfx_combat_effects.cpp
+    Source/Runtime/Private/vfx_combat_moments.cpp
+    Source/Runtime/Private/vfx_cue_table.cpp
+    Source/Runtime/Private/vfx_stage.cpp
+    Source/Runtime/Private/vfx_combat_fields.cpp
+    Source/Runtime/Private/vfx_combat_director.cpp
     Source/Runtime/Private/vfx_typed_frame_adapter.cpp
-    Source/Runtime/Private/vfx_persistent_state.cpp
-    Source/Runtime/Private/vfx_upgrade_dispatch.cpp
-    Source/Runtime/Private/vfx_typed_decal_commands.cpp
-    Source/Runtime/Private/vfx_typed_volume_commands.cpp
-    Source/Runtime/Private/vfx_typed_distortion_commands.cpp
-    Source/Runtime/Private/vfx_typed_light_commands.cpp
-    Source/Runtime/Private/vfx_typed_ballistic_commands.cpp
-    Source/Runtime/Private/vfx_typed_mote_commands.cpp
-    Source/Runtime/Private/vfx_typed_flash_commands.cpp
-    Source/Runtime/Private/vfx_typed_ground_commands.cpp
-    Source/Runtime/Private/vfx_typed_mesh_commands.cpp
-    Source/Runtime/Private/vfx_typed_fresnel_commands.cpp
-    Source/Runtime/Private/vfx_typed_ribbon_commands.cpp
+    Source/Runtime/Private/vfx_effect_sources.cpp
+    Source/Runtime/Private/vfx_payloads.cpp
     Source/Runtime/Private/vfx_typed_screen_commands.cpp
     Source/Runtime/Private/vfx_typed_entity_surface_commands.cpp
     Source/Runtime/Private/window.cpp
@@ -673,8 +662,15 @@ set(HS_MATERIAL_SURFACE_LIBRARY
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_scene_geometry.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_scene_surface.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_deferred_lighting.hlsli"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_vfx_ground.hlsli"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_vfx_effects.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_slime.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_items.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_emitters.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_emitter_abi.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_element.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_motion.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_symbols.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_materials_air.hlsli"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_materials_ground.hlsli"
     "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/project_post_process.hlsli")
 
 endif()
@@ -1110,7 +1106,7 @@ target_link_libraries(hs_render_runtime_shader PRIVATE
     hs_asset_pipeline hs_core nlohmann_json::nlohmann_json)
 target_compile_definitions(hs_render_runtime_shader PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_render_runtime_shader)
-foreach(family IN ITEMS terrain-page project particle-simulation fullscreen ui-draw geometry visibility visibility-classification static-visibility depth-pyramid skin-cache cluster-refinement ambient-occlusion adaptive-gtao reconstruction-guides sdk-presentation hdr-post light-list virtual-shadow volumetrics scene-hlod local-probe-bake)
+foreach(family IN ITEMS terrain-page project fullscreen ui-draw geometry visibility visibility-classification static-visibility depth-pyramid skin-cache cluster-refinement ambient-occlusion adaptive-gtao reconstruction-guides sdk-presentation hdr-post light-list virtual-shadow volumetrics scene-hlod local-probe-bake)
     if(family STREQUAL "project" OR family STREQUAL "fullscreen")
         set(family_source project_hs.hlsl)
     elseif(family STREQUAL "visibility")
@@ -1165,9 +1161,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_histogram_abi.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_ribbon.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/deferred_surface.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/decal_surface_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/subsurface_diffusion.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/subsurface_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_screen_overlay.hlsl"
@@ -1200,7 +1194,6 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/screen_reflections.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/screen_reflection_confidence.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/deferred_surface.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/decal_surface_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/character_material.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_sidecar.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_parameters.hlsli"
@@ -1237,9 +1230,7 @@ hs_add_asset_action(
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/meadow_contact.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_page_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/terrain_histogram_abi.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_ribbon.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/deferred_surface.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/decal_surface_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/subsurface_diffusion.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/subsurface_abi.hlsli"
         "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_screen_overlay.hlsl"
@@ -1313,7 +1304,6 @@ foreach(name IN LISTS HS_AUTHORED_MATERIAL_NAMES)
             "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/local_probe_draw.hlsli"
             ${material_library_inputs}
             ${HS_MATERIAL_SURFACE_LIBRARY}
-            "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/vfx_ribbon.hlsli"
             "${HS_GPU_SCENE_TABLES_SOURCE}"
             "${HS_GEOMETRY_SHADER_SOURCE}"
             ${HS_VISIBILITY_SHADER_SOURCE}
@@ -1439,35 +1429,6 @@ foreach(name IN LISTS HS_CHARACTER_MATERIAL_NAMES)
     list(APPEND HS_RENDER_ACTION_RESULTS "${hero_parameters}")
 endforeach()
 add_custom_target(hs_shaders DEPENDS ${HS_RENDER_SHADER_RESULTS})
-set(HS_DECAL_MATERIAL_NAMES decal_fracture decal_organic)
-set(HS_DECAL_MATERIAL_RESULTS
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/decal-surface/result.json")
-set(HS_DECAL_MATERIAL_SOURCES)
-foreach(name IN LISTS HS_DECAL_MATERIAL_NAMES)
-    set(decal_source "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/Materials/${name}.json")
-    set(decal_parameters "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/material/${name}/parameters/result.json")
-    list(APPEND HS_DECAL_MATERIAL_SOURCES "${decal_source}")
-    list(APPEND HS_DECAL_MATERIAL_RESULTS "${decal_parameters}")
-    hs_add_asset_action(
-        BUILDER hs_render_material_shader
-        RESULT "${decal_parameters}"
-        DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/material/${name}/parameters/result.d"
-        STATIC_INPUTS "${decal_source}"
-        ARGS --parameters --name "${name}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-            --build-root "${CMAKE_CURRENT_BINARY_DIR}")
-endforeach()
-hs_add_asset_action(
-    NAME hs_render_material_shader_decal_surface BUILDER hs_render_material_shader
-    RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/decal-surface/result.json"
-    DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/shader/decal-surface/result.d"
-    STATIC_INPUTS ${HS_DECAL_MATERIAL_SOURCES}
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/decal_surface.hlsl"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/decal_surface_abi.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_surface.hlsli"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Content/Shaders/material_parameters.hlsli"
-        ${HS_DXC_TOOL_INPUTS}
-    ARGS --decal-surface --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-        --build-root "${CMAKE_CURRENT_BINARY_DIR}" --dxc "${HS_DXC}")
 add_library(hs_character_geometry_cooker STATIC Source/Apps/Content/character_products.cpp)
 target_link_libraries(hs_character_geometry_cooker PRIVATE
     hs_core hs_render_data hs_geometry_cooker hs_meshoptimizer_cook nlohmann_json::nlohmann_json)
@@ -1561,43 +1522,20 @@ endforeach()
 add_custom_target(hs_render_character_texture_products DEPENDS ${HS_CHARACTER_TEXTURE_RESULTS})
 add_executable(hs_vfx_content
     Source/Apps/VfxContent/main.cpp
-    Source/Apps/Content/particle_effect_cooker.cpp
-    Source/Apps/Content/vfx_spec_validation.cpp
-    Source/Apps/Content/vfx_texture_validation.cpp
-    Source/Apps/Content/vfx_gradient_cooker.cpp
-    Source/Apps/Content/vfx_program_cooker.cpp
-    Source/Apps/Content/vfx_mesh_cooker.cpp)
-target_include_directories(hs_vfx_content PRIVATE Source/RendererD3D12/Public Source/RenderData/Public)
+    Source/Apps/Content/vfx_cooker.cpp)
 target_link_libraries(hs_vfx_content PRIVATE
-    hs_asset_pipeline hs_content_json hs_core
-    nlohmann_json::nlohmann_json DirectXTex ole32)
+    hs_asset_pipeline hs_content_json hs_core hs_vfx_image_io hs_render_data_texture
+    nlohmann_json::nlohmann_json)
 target_compile_definitions(hs_vfx_content PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_vfx_content)
-foreach(mode IN ITEMS particle-definitions masks vfx-runtime mesh-atlas)
-    if(mode STREQUAL "particle-definitions" OR mode STREQUAL "masks")
-        set(action_inputs
-            "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/GameData/particles.json")
-    elseif(mode STREQUAL "vfx-runtime")
-        set(action_inputs
-            "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/VFX/production_spec.v4.json")
-    else()
-        set(action_inputs
-            "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/VFX/Meshes/vfx_mesh_atlas.json")
-    endif()
-    hs_add_asset_action(
-        BUILDER hs_vfx_content
-        RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/${mode}/result.json"
-        DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/${mode}/result.d"
-        STATIC_INPUTS ${action_inputs}
-        ARGS "--${mode}" --source-root "${CMAKE_CURRENT_SOURCE_DIR}"
-            --build-root "${CMAKE_CURRENT_BINARY_DIR}")
-endforeach()
-add_custom_target(hs_vfx_products
-    DEPENDS
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/particle-definitions/result.json"
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/masks/result.json"
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/vfx-runtime/result.json"
-        "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/mesh-atlas/result.json")
+set(HS_VFX_RUNTIME_RESULT "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/vfx-runtime/result.json")
+hs_add_asset_action(
+    BUILDER hs_vfx_content
+    RESULT "${HS_VFX_RUNTIME_RESULT}"
+    DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/vfx-runtime/result.d"
+    STATIC_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/ContentSource/VFX/effects.json"
+    ARGS --source-root "${CMAKE_CURRENT_SOURCE_DIR}" --build-root "${CMAKE_CURRENT_BINARY_DIR}")
+add_custom_target(hs_vfx_products DEPENDS "${HS_VFX_RUNTIME_RESULT}")
 add_executable(hs_render_vfx_texture_package
     Source/Apps/RenderVfxTexturePackage/main.cpp)
 target_link_libraries(hs_render_vfx_texture_package PRIVATE
@@ -1605,23 +1543,14 @@ target_link_libraries(hs_render_vfx_texture_package PRIVATE
 target_compile_definitions(hs_render_vfx_texture_package PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 hs_configure_target(hs_render_vfx_texture_package)
 set(HS_RENDER_VFX_TEXTURE_RESULTS)
-foreach(texture_name IN ITEMS
-        vfx_masks vfx_gradient_lut vfx_ribbon_detail_array vfx_authored_mask_array
-        vfx_noise_basis_2d vfx_noise_volume_64 vfx_curve_lut vfx_smoke6way_pos vfx_smoke6way_neg
-        vfx_smoke_motion_vectors vfx_flow_curl_2d vfx_stbn_scalar
-        vfx_fracture_decal_array vfx_organic_decal_array)
-    if(texture_name STREQUAL "vfx_masks")
-        set(texture_upstream "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/masks/result.json")
-    else()
-        set(texture_upstream "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/vfx-runtime/result.json")
-    endif()
+foreach(texture_name IN ITEMS vfx_gradient_lut vfx_noise_basis_2d vfx_noise_volume_64 vfx_stbn_scalar)
     set(texture_result
         "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/texture/${texture_name}/result.json")
     hs_add_asset_action(
         BUILDER hs_render_vfx_texture_package
         RESULT "${texture_result}"
         DEPFILE "${CMAKE_CURRENT_BINARY_DIR}/Actions/render/texture/${texture_name}/result.d"
-        UPSTREAM_RESULTS "${texture_upstream}"
+        UPSTREAM_RESULTS "${HS_VFX_RUNTIME_RESULT}"
         ARGS --build-root "${CMAKE_CURRENT_BINARY_DIR}" --name "${texture_name}")
     list(APPEND HS_RENDER_VFX_TEXTURE_RESULTS "${texture_result}")
 endforeach()
@@ -1644,11 +1573,7 @@ set(HS_RUNTIME_FULL_RESULTS
     ${HS_ENVIRONMENT_MESH_RESULTS}
     ${HS_RENDER_SHADER_RESULTS}
     ${HS_RENDER_ACTION_RESULTS}
-    ${HS_DECAL_MATERIAL_RESULTS}
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/particle-definitions/result.json"
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/masks/result.json"
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/vfx-runtime/result.json"
-    "${CMAKE_CURRENT_BINARY_DIR}/Actions/vfx/mesh-atlas/result.json"
+    "${HS_VFX_RUNTIME_RESULT}"
     ${HS_RENDER_VFX_TEXTURE_RESULTS}
     ${HS_CHARACTER_ACTION_RESULTS}
     ${HS_CHARACTER_TEXTURE_RESULTS})

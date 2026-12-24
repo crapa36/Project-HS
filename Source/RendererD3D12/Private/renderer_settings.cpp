@@ -43,15 +43,6 @@ Result D3D12Renderer::Impl::LoadQualityProfiles(const RendererConfig &source)
     catch (const std::exception &error)
     { return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", error.what()); }
 }
-float D3D12Renderer::DecorativeParticleFraction() const noexcept
-{
-    if (!impl_->quality_profiles) return 0;
-    const auto quality = impl_->last_applied_graphics_request_available
-        ? impl_->last_applied_graphics_request.particle_quality : impl_->config.requested_graphics
-            ? impl_->config.requested_graphics->particle_quality : GraphicsQuality::High;
-    return impl_->quality_profiles->profiles[static_cast<std::size_t>(quality)].decorative_particle_fraction;
-}
-
 RendererOptions ProjectRendererOptions(const GraphicsSettings &graphics,
                                        const RendererConfig &legacy_defaults,
                                        const render_data::QualityProfiles &profiles)
@@ -68,8 +59,6 @@ RendererOptions ProjectRendererOptions(const GraphicsSettings &graphics,
     options.dynamic_min_percent = graphics.dynamic_min_percent;
     options.dynamic_max_percent = graphics.dynamic_max_percent;
     options.shadow_resolution = profiles.profiles.at(static_cast<std::size_t>(graphics.shadow_quality)).shadow_resolution;
-    options.particle_percentage = static_cast<std::uint32_t>(std::lround(100.0f *
-        profiles.profiles.at(static_cast<std::size_t>(graphics.particle_quality)).decorative_particle_fraction));
     options.vfx_quality = graphics.particle_quality == GraphicsQuality::Low ? VfxQuality::Low
         : graphics.particle_quality == GraphicsQuality::Medium ? VfxQuality::Medium : VfxQuality::High;
     options.anisotropic_filtering = graphics.anisotropic_filtering;
@@ -125,7 +114,6 @@ void ApplyProjectedRendererOptions(RendererConfig &config, const RendererOptions
     config.dynamic_min_percent = options.dynamic_min_percent;
     config.dynamic_max_percent = options.dynamic_max_percent;
     config.shadow_resolution = options.shadow_resolution;
-    config.particle_percentage = options.particle_percentage;
     config.vfx_quality = options.vfx_quality;
     config.anisotropic_filtering = options.anisotropic_filtering;
     config.bloom_strength = options.bloom_strength;

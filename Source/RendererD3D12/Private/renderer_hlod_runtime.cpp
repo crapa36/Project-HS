@@ -599,8 +599,8 @@ Result D3D12Renderer::Impl::DrawHlodGeometry(ID3D12GraphicsCommandList *list,
     if (!context || !context->frames.at(frame_slot).registered) return Result::Success();
     if (!list || view >= 4u) return HlodFailure("HLOD draw has an invalid native list/view.");
     const auto &native = context->frames[frame_slot];
-    list->SetGraphicsRootShaderResourceView(34, static_gpu_scene->instances.resource->GetGPUVirtualAddress());
-    list->SetGraphicsRootShaderResourceView(35,
+    list->SetGraphicsRootShaderResourceView(12, static_gpu_scene->instances.resource->GetGPUVirtualAddress());
+    list->SetGraphicsRootShaderResourceView(14,
         static_gpu_scene->refs->storage.resource->GetGPUVirtualAddress());
     for (std::uint32_t index = 0; index < native.buckets.size(); ++index)
     {

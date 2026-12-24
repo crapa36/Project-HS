@@ -354,8 +354,7 @@ void FillFaceConstants(FrameConstants &c,const LocalProbeCaptureView &view,std::
     c.temporal_options={view.irradiance_node?1.f:0.f,0,view.far_distance,view.near_distance};
     c.grass_bender_count={0,0,0,0}; c.previous_grass_state={};
     c.contact_window={};
-    c.vfx_decal_count={0,0,0,0};
-    c.particle_options={0,0,0,0}; c.authored_particle_clock={0,0,0,0}; c.lod_clock={0,0,0,0};
+    c.character_surface_options={0,0,0,0}; c.lod_clock={0,0,0,0};
     c.skin_cache_options={0,0,0,generation}; c.lighting_options={0,0,1,1};
     c.display_options={0,0,0,0}; c.post_options={0,0,0,0}; c.render_options={0,0,0,0};
     c.render_options.w=offline_previous_grid;
@@ -465,7 +464,7 @@ struct LocalProbeCaptureFrame
     {
         ID3D12DescriptorHeap *heaps[]{descriptors.Get(),samplers.Get()}; list->SetDescriptorHeaps(2,heaps);
         list->SetGraphicsRootSignature(capture->native->root.Get());
-        constexpr std::array<UINT, 5> roots{18, 20, 25, 28, 35};
+        constexpr std::array<UINT, 3> roots{18, 20, 14};
         for (const auto root : roots) list->SetGraphicsRootShaderResourceView(root, 0);
         list->SetGraphicsRootConstantBufferView(15,
             constants.resource->GetGPUVirtualAddress()+UINT64(bank)*kConstantsStride);
@@ -477,16 +476,11 @@ struct LocalProbeCaptureFrame
         list->SetGraphicsRootDescriptorTable(5,table(0));
         list->SetGraphicsRootDescriptorTable(13,table(renderer_detail::kPostTextureDescriptorCount));
         list->SetGraphicsRootDescriptorTable(19,table(kCaptureSkinDescriptorOffset));
-        list->SetGraphicsRootDescriptorTable(24,table(renderer_detail::kPostTextureDescriptorCount+
-            renderer_detail::kCharacterDescriptorCount+renderer_detail::kMonsterPbrDescriptorCount+
-            renderer_detail::kEnvironmentDescriptorCount+renderer_detail::kVfxGradientDescriptorCount+3));
-        list->SetGraphicsRootDescriptorTable(26,table(renderer_detail::kVfxDistortionDescriptorOffset));
-        list->SetGraphicsRootDescriptorTable(29,table(renderer_detail::kVfxDistortionDescriptorOffset+3));
-        list->SetGraphicsRootDescriptorTable(30,table(renderer_detail::kBloomTextureDescriptorOffset));
-        list->SetGraphicsRootDescriptorTable(32,table(renderer_detail::kTemporalTextureDescriptorOffset));
-        list->SetGraphicsRootDescriptorTable(33,table(renderer_detail::kTemporalTextureDescriptorOffset+1));
-        list->SetGraphicsRootDescriptorTable(36,table(renderer_detail::kLayeredTranslucencyDescriptorOffset));
-        list->SetGraphicsRootShaderResourceView(34,static_instances->GetGPUVirtualAddress());
+        list->SetGraphicsRootDescriptorTable(2,table(renderer_detail::kBloomTextureDescriptorOffset));
+        list->SetGraphicsRootDescriptorTable(9,table(renderer_detail::kTemporalTextureDescriptorOffset));
+        list->SetGraphicsRootDescriptorTable(10,table(renderer_detail::kTemporalTextureDescriptorOffset+1));
+        list->SetGraphicsRootDescriptorTable(1,table(renderer_detail::kLayeredTranslucencyDescriptorOffset));
+        list->SetGraphicsRootShaderResourceView(12,static_instances->GetGPUVirtualAddress());
         list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     }
     void DrawInstances(ID3D12GraphicsCommandList *list,bool shadow_pass,const LocalProbeFrustum *frustum=nullptr)

@@ -41,7 +41,7 @@ SceneOutput EvaluateClusterVertex(uint vertex_id, uint instance_id, bool evaluat
     const uint canonical_vertex = GeometryBuffers[NonUniformResourceIndex(descriptors + 1u)].Load(
         (record.FirstIndex + vertex_id) * 4u);
     return EvaluateSceneVertex(LoadGeometryVertex(descriptors, canonical_vertex),
-        GeometryVisibleInstance(instance_id), canonical_vertex, (SceneDrawMaterial & 1u) != 0,
+        GeometryVisibleInstance(instance_id), canonical_vertex,
         evaluate_history, shadow_pass);
 }
 
@@ -95,7 +95,7 @@ SceneOutput HsEvaluateGeometryMeshVertex(HsGeometryMeshDispatch dispatch, uint t
         (dispatch.header.x + thread_id) * 4u);
     const SceneInput input = LoadGeometryVertex(dispatch.descriptors, unique_vertex);
     SceneOutput output = EvaluateSceneVertex(input, dispatch.visible, unique_vertex,
-        (dispatch.record.Flags & HS_GEOMETRY_GPU_SCENE_REFS) != 0u, evaluate_history && !shadow, PassValue);
+        evaluate_history && !shadow, PassValue);
     if (shadow)
     {
         const float3 shadow_world = HsShadowWorldPosition(output);

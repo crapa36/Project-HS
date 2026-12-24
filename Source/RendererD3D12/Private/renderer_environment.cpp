@@ -144,13 +144,8 @@ Result D3D12Renderer::Impl::PrepareMaterialParameters(
                 static_cast<std::uint32_t>(material.defaults.size());
             slots.insert(slots.end(), material.defaults.begin(), material.defaults.end());
         }
-        if (scope == MaterialPreparationScope::Resident)
-            if (auto prepared = PrepareDecalMaterialParameters(candidate, slots); !prepared)
-                return prepared;
-
-        const auto max_slot_count = scope == MaterialPreparationScope::StaticEnvironment
-            ? 64 * kAuthoredMaterialNames.size()
-            : 64 * (kResidentMaterialCount + render_data::kDecalMaterialNames.size());
+        const auto max_slot_count = 64 * (scope == MaterialPreparationScope::StaticEnvironment
+            ? kAuthoredMaterialNames.size() : kResidentMaterialCount);
         if (slots.empty() || slots.size() > max_slot_count)
             return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                    "Invalid material parameter slot count.");

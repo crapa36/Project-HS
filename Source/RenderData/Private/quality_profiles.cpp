@@ -9,7 +9,7 @@ namespace hs::render_data
 {
 namespace
 {
-constexpr std::uint16_t kQualityProfilesVersion = 4;
+constexpr std::uint16_t kQualityProfilesVersion = 5;
 void Require(bool value)
 { if (!value) throw std::runtime_error("Invalid quality profiles package."); }
 void Word(std::vector<std::byte> &bytes, std::uint32_t word)
@@ -39,7 +39,7 @@ void ValidateQualityProfiles(const QualityProfiles &table)
     for (const auto &p : table.profiles)
     {
         Require(std::isfinite(p.geometry_screen_error_px) && p.geometry_screen_error_px > 0 && p.geometry_screen_error_px <= 64);
-        Require(Ratio(p.foliage_density) && Ratio(p.decorative_particle_fraction));
+        Require(Ratio(p.foliage_density));
         Require(p.texture_finest_mip <= 16 && p.shadow_cache_mib >= 1 && p.shadow_cache_mib <= 4096 &&
             p.shadow_filter_samples >= 1 && p.shadow_filter_samples <= 16 &&
             (p.shadow_resolution == 1024 || p.shadow_resolution == 2048));
@@ -57,7 +57,7 @@ void ValidateQualityProfiles(const QualityProfiles &table)
             p.local_shadow_budget_mib >= 1 && p.local_shadow_budget_mib <= 4096);
         Require(p.gi_logical_cascades >= 1 && p.gi_logical_cascades <= 8 && (p.gi_internal_resolution_percent == 25 ||
             p.gi_internal_resolution_percent == 50 || p.gi_internal_resolution_percent == 75 || p.gi_internal_resolution_percent == 100));
-        for (float f : {p.vfx_light_fraction, p.vfx_distortion_fraction, p.vfx_decal_fraction}) Require(std::isfinite(f) && f >= 0 && f <= 1);
+        Require(std::isfinite(p.vfx_light_fraction) && p.vfx_light_fraction >= 0 && p.vfx_light_fraction <= 1);
         Require(std::isfinite(p.terrain_detail_fade_start_m) && std::isfinite(p.terrain_detail_fade_end_m) &&
             p.terrain_detail_fade_start_m > 0 && p.terrain_detail_fade_end_m > p.terrain_detail_fade_start_m && p.terrain_detail_fade_end_m <= 65504 && PositiveHalf(p.terrain_detail_fade_start_m) > 0 &&
             PositiveHalf(p.terrain_detail_fade_start_m) < PositiveHalf(p.terrain_detail_fade_end_m));
@@ -75,13 +75,13 @@ std::vector<std::byte> EncodeQualityProfiles(const QualityProfiles &table)
     {
 #define F(name) Word(rows, std::bit_cast<std::uint32_t>(p.name))
 #define U(name) Word(rows, p.name)
-        F(geometry_screen_error_px); F(foliage_density); U(texture_finest_mip); F(decorative_particle_fraction);
+        F(geometry_screen_error_px); F(foliage_density); U(texture_finest_mip);
         U(shadow_cache_mib); U(shadow_filter_samples); U(shadow_resolution); F(ao_axis_ratio);
         U(ao_directions); U(ao_steps); U(contact_shadow_steps); U(ao_spatial_radius); F(ssr_axis_ratio);
         U(ssr_samples); U(ssr_max_steps); U(ssr_refine_steps);
         U(froxel_stride); U(froxel_slices);
         U(hero_refraction_layers); U(pom_max_steps); U(pom_refinement_steps);
-        U(local_shadow_max_lights); U(local_shadow_resolution); U(local_shadow_budget_mib); U(gi_logical_cascades); U(gi_internal_resolution_percent); F(vfx_light_fraction); F(vfx_distortion_fraction); F(vfx_decal_fraction); F(terrain_detail_fade_start_m); F(terrain_detail_fade_end_m); U(subsurface_half_samples);
+        U(local_shadow_max_lights); U(local_shadow_resolution); U(local_shadow_budget_mib); U(gi_logical_cascades); U(gi_internal_resolution_percent); F(vfx_light_fraction); F(terrain_detail_fade_start_m); F(terrain_detail_fade_end_m); U(subsurface_half_samples);
 #undef F
 #undef U
     }
@@ -109,13 +109,13 @@ QualityProfiles DecodeQualityProfiles(std::span<const std::byte> bytes)
     {
 #define F(name) p.name = std::bit_cast<float>(Word(rows->bytes, offset))
 #define U(name) p.name = Word(rows->bytes, offset)
-        F(geometry_screen_error_px); F(foliage_density); U(texture_finest_mip); F(decorative_particle_fraction);
+        F(geometry_screen_error_px); F(foliage_density); U(texture_finest_mip);
         U(shadow_cache_mib); U(shadow_filter_samples); U(shadow_resolution); F(ao_axis_ratio);
         U(ao_directions); U(ao_steps); U(contact_shadow_steps); U(ao_spatial_radius); F(ssr_axis_ratio);
         U(ssr_samples); U(ssr_max_steps); U(ssr_refine_steps);
         U(froxel_stride); U(froxel_slices);
         U(hero_refraction_layers); U(pom_max_steps); U(pom_refinement_steps);
-        U(local_shadow_max_lights); U(local_shadow_resolution); U(local_shadow_budget_mib); U(gi_logical_cascades); U(gi_internal_resolution_percent); F(vfx_light_fraction); F(vfx_distortion_fraction); F(vfx_decal_fraction); F(terrain_detail_fade_start_m); F(terrain_detail_fade_end_m); U(subsurface_half_samples);
+        U(local_shadow_max_lights); U(local_shadow_resolution); U(local_shadow_budget_mib); U(gi_logical_cascades); U(gi_internal_resolution_percent); F(vfx_light_fraction); F(terrain_detail_fade_start_m); F(terrain_detail_fade_end_m); U(subsurface_half_samples);
 #undef F
 #undef U
     }

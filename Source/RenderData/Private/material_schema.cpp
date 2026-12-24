@@ -475,17 +475,6 @@ bool TextureProductId(std::string_view id)
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
-bool DecalTextureProductId(std::string_view id)
-{
-    constexpr std::string_view prefix = "render/texture/vfx_";
-    constexpr std::string_view suffix = "_decal_array.rpkg";
-    if (!id.starts_with(prefix) || !id.ends_with(suffix) ||
-        id.size() <= prefix.size() + suffix.size()) return false;
-    const auto token = id.substr(prefix.size(), id.size() - prefix.size() - suffix.size());
-    return std::ranges::all_of(token, [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
-}
-
 void ValidateBindingSemantic(std::size_t slot, MaterialTextureSemantic semantic)
 {
     Require((slot == 0 && (semantic == MaterialTextureSemantic::BaseColor ||
@@ -514,15 +503,6 @@ void ValidateMaterialTextureDefinitions(std::span<const MaterialTextureDefinitio
                 "unsupported texture dimension");
         ValidateBindingSemantic(i, textures[i].semantic);
     }
-}
-
-void ValidateDecalMaterialTextureDefinition(const MaterialTextureDefinition &texture)
-{
-    Require(ValidParameterId(texture.id) && DecalTextureProductId(texture.product_id) &&
-            texture.dimension == MaterialTextureDimension::Texture2DArray &&
-            (texture.semantic == MaterialTextureSemantic::DecalStructure ||
-             texture.semantic == MaterialTextureSemantic::DecalMask),
-            "invalid decal array texture declaration");
 }
 
 void ValidateMaterialTexturePackage(const MaterialTextureDefinition &texture,
@@ -554,12 +534,6 @@ void ValidateMaterialTexturePackage(const MaterialTextureDefinition &texture,
         compatible = description.format == kTextureFormatBc4; break;
     case MaterialTextureSemantic::Histogram:
         compatible = description.format == kTextureFormatRgba32Float; break;
-    case MaterialTextureSemantic::DecalStructure:
-        compatible = description.format == kTextureFormatRgba8 ||
-                     description.format == kTextureFormatBc7; break;
-    case MaterialTextureSemantic::DecalMask:
-        compatible = description.format == kTextureFormatR8 ||
-                     description.format == kTextureFormatBc4; break;
     default: break;
     }
     Require(compatible, "texture format/channel contract disagrees with semantic");
@@ -654,7 +628,7 @@ std::vector<MaterialProgram> DecodeMaterialPrograms(
             bytes.size() == 4 * kMaterialProgramStride, "invalid material program size");
     std::vector<MaterialProgram> programs;
     programs.reserve(bytes.size() / kMaterialProgramStride);
-    bool opaque = false, masked_scene = false, masked_shadow = false, decal = false;
+    bool opaque = false, masked_scene = false, masked_shadow = false;
     std::uint32_t hero_mask{};
     std::string_view material_name;
     for (std::size_t i = 0; i < bytes.size(); i += kMaterialProgramStride)
@@ -704,108 +678,16 @@ std::vector<MaterialProgram> DecodeMaterialPrograms(
             hero_mask |= bit;
             kind = static_cast<MaterialProgramKind>(value);
         }
-        else if (value == static_cast<std::uint32_t>(MaterialProgramKind::DecalSurfaceCS))
-        {
-            Require(!decal && programs.empty(), "duplicate or mixed decal program");
-            Require(id == "render/shader/decal_surface_cs.dxil", "unknown decal Surface program");
-            decal = true;
-            kind = MaterialProgramKind::DecalSurfaceCS;
-        }
         else Require(false, "unknown material program kind");
         programs.push_back({static_cast<std::uint16_t>(index), kind});
     }
-    Require((decal && programs.size() == 1 && !opaque && !masked_scene && !masked_shadow && hero_mask == 0) ||
-            (!decal && hero_mask == 0 && programs.size() == 1 && opaque && !masked_scene && !masked_shadow) ||
+    Require((hero_mask == 0 && programs.size() == 1 && opaque && !masked_scene && !masked_shadow) ||
             (hero_mask == 0 && programs.size() == 2 && !opaque && masked_scene && masked_shadow) ||
             (!opaque && !masked_scene && !masked_shadow &&
              ((programs.size() == 4 && hero_mask == 15u) ||
               (programs.size() == 1 && hero_mask == 16u))),
             "missing required material program kind");
     return programs;
-}
-
-void ValidateDecalReceiverPolicy(const DecalReceiverPolicy &policy)
-{
-    constexpr auto models = (1u << 1u) | (1u << 2u) | (1u << 3u);
-    constexpr auto flags = 1u | (3u << 8u) | (1u << 10u);
-    Require(policy.model_mask != 0 && (policy.model_mask & ~models) == 0 &&
-            (policy.required_surface_flags & ~flags) == 0 &&
-            (policy.forbidden_surface_flags & ~flags) == 0 &&
-            (policy.required_surface_flags & policy.forbidden_surface_flags) == 0 &&
-            (policy.required_surface_flags & 1u) != 0 &&
-            policy.normal_filter <= DecalReceiverNormalFilter::GroundFacing,
-            "decal receivers disagree with SurfaceLayout v1 classifications/flags");
-}
-
-DecalMaterialPackageData ReadDecalMaterialPackage(std::span<const std::byte> bytes, std::string_view name)
-{
-    Require(std::ranges::find(kDecalMaterialNames, name) != kDecalMaterialNames.end(), "unknown decal material name");
-    return ReadDecalMaterialPackage(ReadPackage(bytes, MakeAssetId("render/material/" + std::string(name) + "/material.rpkg")), name);
-}
-
-DecalMaterialPackageData ReadDecalMaterialPackage(const PackageView &package, std::string_view name)
-{
-    Require(std::ranges::find(kDecalMaterialNames, name) != kDecalMaterialNames.end(), "unknown decal material name");
-    Require(package.asset_id.value == MakeAssetId("render/material/" + std::string(name) + "/material.rpkg").value,
-            "decal material package identity mismatch");
-    Require(package.chunks.size() == 3 && std::ranges::all_of(package.chunks,
-            [](const auto &chunk) { return chunk.required; }), "decal material requires three mandatory chunks");
-    const auto find = [&](ChunkType type) -> const ChunkView & {
-        const auto found = std::ranges::find(package.chunks, type, &ChunkView::type);
-        Require(found != package.chunks.end(), "decal material is missing a mandatory chunk");
-        return *found;
-    };
-    const auto metadata = find(ChunkType::DecalMaterialMetadata).bytes;
-    Require(Get(metadata, 0, 4) == kDecalShaderBindingAbi &&
-            Get(metadata, 22, 2) == 0 && Get(metadata, 24, 4) == 0,
-            "decal material shader ABI or reserved fields are invalid");
-    DecalMaterialPackageData result;
-    result.dependencies = package.dependencies;
-    result.receivers = {Get(metadata, 4, 4), Get(metadata, 8, 4), Get(metadata, 12, 4),
-        static_cast<DecalReceiverNormalFilter>(Get(metadata, 16, 4))};
-    ValidateDecalReceiverPolicy(result.receivers);
-    result.texture_dependency_index = static_cast<std::uint16_t>(Get(metadata, 20, 2));
-    Require(result.texture_dependency_index < package.dependencies.size() &&
-            DecalTextureProductId(package.dependencies[result.texture_dependency_index]), "invalid decal texture dependency");
-    result.parameter_layout_hash = DecodeMaterialParameterLayout(find(ChunkType::MaterialParameterLayout).bytes);
-    const auto programs = DecodeMaterialPrograms(find(ChunkType::MaterialProgram).bytes, package.dependencies);
-    Require(programs.size() == 1 && programs.front().kind == MaterialProgramKind::DecalSurfaceCS &&
-            package.dependencies[programs.front().dependency_index] == "render/shader/decal_surface_cs.dxil",
-            "decal material program identity mismatch");
-    result.program = programs.front();
-    std::vector<std::string> expected{"render/material/" + std::string(name) + "/parameters.rpkg",
-        package.dependencies[result.texture_dependency_index], package.dependencies[result.program.dependency_index]};
-    std::ranges::sort(expected);
-    Require(package.dependencies == expected, "decal material has missing or undeclared dependencies");
-    return result;
-}
-
-std::vector<std::byte> BuildDecalMaterialPackage(std::string_view name,
-    std::span<const MaterialParameterDefinition> parameters, std::string_view texture_id,
-    std::string_view shader_id, const DecalReceiverPolicy &receivers)
-{
-    ValidateDecalReceiverPolicy(receivers);
-    Require(DecalTextureProductId(texture_id), "invalid decal texture product ID");
-    std::vector<std::string> dependencies{"render/material/" + std::string(name) + "/parameters.rpkg",
-        std::string(texture_id), std::string(shader_id)};
-    std::ranges::sort(dependencies);
-    const std::array programs{MaterialProgramSource{shader_id, MaterialProgramKind::DecalSurfaceCS}};
-    const auto program_bytes = EncodeMaterialPrograms(dependencies, programs);
-    const auto layout = EncodeMaterialParameterLayout(parameters);
-    std::vector<std::byte> metadata(28);
-    Put(metadata, 0, kDecalShaderBindingAbi, 4);
-    Put(metadata, 4, receivers.model_mask, 4);
-    Put(metadata, 8, receivers.required_surface_flags, 4);
-    Put(metadata, 12, receivers.forbidden_surface_flags, 4);
-    Put(metadata, 16, static_cast<std::uint32_t>(receivers.normal_filter), 4);
-    Put(metadata, 20, static_cast<std::uint32_t>(std::ranges::find(dependencies, texture_id) - dependencies.begin()), 2);
-    const std::array chunks{
-        ChunkSource{static_cast<std::uint32_t>(ChunkType::MaterialProgram), 1, true, program_bytes, 1, kMaterialProgramStride},
-        ChunkSource{static_cast<std::uint32_t>(ChunkType::MaterialParameterLayout), 1, true, layout, 1, 32},
-        ChunkSource{static_cast<std::uint32_t>(ChunkType::DecalMaterialMetadata), 2, true, metadata, 1, 28}};
-    const auto package = BuildPackage(MakeAssetId("render/material/" + std::string(name) + "/material.rpkg"), dependencies, chunks);
-    (void)ReadDecalMaterialPackage(package, name);
-    return package;
 }
 
 CharacterMaterialPackageData ReadCharacterMaterialPackage(std::span<const std::byte> bytes, std::string_view name)

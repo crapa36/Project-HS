@@ -25,25 +25,6 @@
 #include "runtime_diagnostics.hpp"
 #include "translucency_diagnostics_log.hpp"
 #include "audio_session.hpp"
-#include "vfx_catalog.hpp"
-#include "vfx_typed_frame_adapter.hpp"
-#include "vfx_typed_ground_commands.hpp"
-#include "vfx_upgrade_dispatch.hpp"
-#include "vfx_typed_light_commands.hpp"
-#include "vfx_typed_distortion_commands.hpp"
-#include "vfx_typed_decal_commands.hpp"
-#include "vfx_typed_volume_commands.hpp"
-#include "vfx_typed_screen_commands.hpp"
-#include "vfx_typed_mesh_commands.hpp"
-#include "vfx_typed_fresnel_commands.hpp"
-#include "vfx_typed_ribbon_commands.hpp"
-#include "vfx_typed_flash_commands.hpp"
-#include "vfx_typed_mote_commands.hpp"
-#include "vfx_typed_ballistic_commands.hpp"
-#include "vfx_birth_admission.hpp"
-#include "vfx_profile_admission.hpp"
-#include "vfx_birth_retirement.hpp"
-#include "vfx_visible_outputs.hpp"
 #include "frame_performance_schema.hpp"
 #include "vfx_session_state.hpp"
 #include "renderer_receipts.hpp"
@@ -339,7 +320,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         const auto is_line_signal = [](DomainSignalKind kind) {
             switch (kind)
             {
-            case DomainSignalKind::RicochetLinked:
             case DomainSignalKind::BurnTransferred:
             case DomainSignalKind::RelicChainLinked: return true;
             default: return false;
@@ -545,6 +525,11 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             {
                 input.held.aim_world = {config.skill_vfx_aim.x, 0.0f,
                                         config.skill_vfx_aim.y};
+                if (config.skill_vfx_move)
+                {
+                    input.held.move_held = true;
+                    input.held.move_target_world = {config.skill_vfx_move->x, 0.0f, config.skill_vfx_move->y};
+                }
                 input.held.basic_attack_held =
                     captured_skill == SkillKind::BasicAttack && input.target_tick >= 5;
                 const auto add_edge = [&](GameAction action, EdgeKind kind) {

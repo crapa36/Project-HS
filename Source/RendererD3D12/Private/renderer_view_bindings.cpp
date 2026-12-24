@@ -59,8 +59,7 @@ ViewDescriptorTables WriteViewDescriptorTables(const ViewDescriptorHeaps &heaps,
 {
     const auto stride = heaps.srv_stride;
     const auto view_skin_cpu = FrameCpuDescriptor(heaps, kViewSkinDescriptorOffset);
-    const ViewRawBuffer view_skin_buffers[]{inputs.previous_scene, inputs.view_skins, inputs.contact_map,
-        inputs.ribbon_history};
+    const ViewRawBuffer view_skin_buffers[]{inputs.previous_scene, inputs.view_skins, inputs.contact_map};
     for (std::uint32_t entry = 0; entry < std::size(view_skin_buffers); ++entry)
     {
         const auto &buffer = view_skin_buffers[entry];
@@ -75,12 +74,6 @@ ViewDescriptorTables WriteViewDescriptorTables(const ViewDescriptorHeaps &heaps,
         destination.ptr += entry * stride;
         heaps.device->CreateShaderResourceView(buffer.resource, &descriptor, destination);
     }
-    auto view_skin_source = view_skin_cpu;
-    view_skin_source.ptr += stride;
-    auto ribbon_skin_destination = view_skin_cpu;
-    ribbon_skin_destination.ptr += 4u * stride;
-    heaps.device->CopyDescriptorsSimple(2, ribbon_skin_destination, view_skin_source,
-        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     WriteTextureDescriptor(heaps, kTemporalTextureDescriptorOffset, inputs.temporal_read, kHdrColorFormat);
     WriteTextureDescriptor(heaps, kTemporalTextureDescriptorOffset + 1u, inputs.temporal_write, kHdrColorFormat);
@@ -89,23 +82,16 @@ ViewDescriptorTables WriteViewDescriptorTables(const ViewDescriptorHeaps &heaps,
     sampler.ptr += static_cast<UINT64>(heaps.frame_slot) * 2 * heaps.sampler_stride;
     const auto texture = Offset(heaps.srv_heap->GetGPUDescriptorHandleForHeapStart(),
         heaps.frame_slot * kTextureDescriptorCount, stride);
-    const auto scene_skin = Offset(texture, kViewSkinDescriptorOffset, stride);
-    const auto character = Offset(texture, kPostTextureDescriptorCount, stride);
     return {
         .heaps{heaps.srv_heap, heaps.sampler_heap},
         .sampler = sampler,
         .texture = texture,
-        .scene_skin = scene_skin,
-        .ribbon_skin = Offset(scene_skin, 3u, stride),
-        .distortion = Offset(texture, kVfxDistortionDescriptorOffset, stride),
-        .decal = Offset(texture, kVfxDistortionDescriptorOffset + 3u, stride),
+        .scene_skin = Offset(texture, kViewSkinDescriptorOffset, stride),
         .bloom = Offset(texture, kBloomTextureDescriptorOffset, stride),
         .history_read = Offset(texture, kTemporalTextureDescriptorOffset, stride),
         .history_write = Offset(texture, kTemporalTextureDescriptorOffset + 1u, stride),
         .hero = Offset(texture, kLayeredTranslucencyDescriptorOffset, stride),
-        .character = character,
-        .curve = Offset(character, kCharacterDescriptorCount + kMonsterPbrDescriptorCount +
-            kEnvironmentDescriptorCount + kVfxGradientDescriptorCount + 3u, stride),
+        .character = Offset(texture, kPostTextureDescriptorCount, stride),
     };
 }
 
@@ -128,16 +114,11 @@ void BindGraphicsRoots(ID3D12GraphicsCommandList *list, const ViewRootBindings &
     list->SetGraphicsRootDescriptorTable(5, tables.texture);
     list->SetGraphicsRootDescriptorTable(13, tables.character);
     list->SetGraphicsRootDescriptorTable(19, tables.scene_skin);
-    list->SetGraphicsRootDescriptorTable(24, tables.curve);
-    list->SetGraphicsRootDescriptorTable(26, tables.distortion);
-    list->SetGraphicsRootDescriptorTable(29, tables.decal);
-    list->SetGraphicsRootDescriptorTable(30, tables.bloom);
-    list->SetGraphicsRootDescriptorTable(32, tables.history_read);
-    list->SetGraphicsRootDescriptorTable(33, tables.history_write);
-    list->SetGraphicsRootDescriptorTable(36, tables.hero);
+    list->SetGraphicsRootDescriptorTable(2, tables.bloom);
+    list->SetGraphicsRootDescriptorTable(9, tables.history_read);
+    list->SetGraphicsRootDescriptorTable(10, tables.history_write);
+    list->SetGraphicsRootDescriptorTable(1, tables.hero);
     list->SetGraphicsRootConstantBufferView(15, bindings.frame_constants);
-    list->SetGraphicsRootShaderResourceView(25, bindings.ground_gaps);
-    list->SetGraphicsRootShaderResourceView(28, bindings.decals);
 }
 
 void BindGraphics(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindings)
@@ -156,7 +137,7 @@ void BindCompute(ID3D12GraphicsCommandList *list, const ViewRootBindings &bindin
     list->SetDescriptorHeaps(static_cast<UINT>(tables.heaps.size()), tables.heaps.data());
     list->SetComputeRootDescriptorTable(0, tables.sampler);
     list->SetComputeRootDescriptorTable(19, tables.scene_skin);
-    list->SetComputeRootDescriptorTable(32, tables.history_read);
+    list->SetComputeRootDescriptorTable(9, tables.history_read);
     const std::array<UINT, 2> defaults{};
     list->SetComputeRoot32BitConstants(6, 2, defaults.data(), 0);
 }
@@ -165,7 +146,6 @@ void BindSurfaceCompute(ID3D12GraphicsCommandList *list, const ViewRootBindings 
 {
     BindCompute(list, bindings);
     list->SetComputeRootDescriptorTable(13, bindings.tables.character);
-    list->SetComputeRootDescriptorTable(26, bindings.tables.distortion);
     list->SetComputeRootShaderResourceView(18, bindings.previous_skin_vertices
         ? bindings.previous_skin_vertices : bindings.frame_constants);
     list->SetComputeRootShaderResourceView(20, bindings.skin_vertices

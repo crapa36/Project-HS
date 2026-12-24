@@ -32,7 +32,6 @@
             "geometry_screen_error_px",
             "foliage_density",
             "texture_finest_mip",
-            "decorative_particle_fraction",
             "shadow_cache_mib",
             "shadow_filter_samples",
             "shadow_resolution",
@@ -56,8 +55,6 @@
             "gi_logical_cascades",
             "gi_internal_resolution_percent",
             "vfx_light_fraction",
-            "vfx_distortion_fraction",
-            "vfx_decal_fraction",
             "terrain_detail_fade_start_m",
             "terrain_detail_fade_end_m",
             "subsurface_half_samples"
@@ -77,11 +74,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 16
-            },
-            "decorative_particle_fraction": {
-              "type": "number",
-              "minimum": 0.01,
-              "maximum": 1
             },
             "shadow_cache_mib": {
               "type": "integer",
@@ -204,16 +196,6 @@
               ]
             },
             "vfx_light_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_distortion_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_decal_fraction": {
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -242,7 +224,6 @@
             "geometry_screen_error_px",
             "foliage_density",
             "texture_finest_mip",
-            "decorative_particle_fraction",
             "shadow_cache_mib",
             "shadow_filter_samples",
             "shadow_resolution",
@@ -266,8 +247,6 @@
             "gi_logical_cascades",
             "gi_internal_resolution_percent",
             "vfx_light_fraction",
-            "vfx_distortion_fraction",
-            "vfx_decal_fraction",
             "terrain_detail_fade_start_m",
             "terrain_detail_fade_end_m",
             "subsurface_half_samples"
@@ -287,11 +266,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 16
-            },
-            "decorative_particle_fraction": {
-              "type": "number",
-              "minimum": 0.01,
-              "maximum": 1
             },
             "shadow_cache_mib": {
               "type": "integer",
@@ -414,16 +388,6 @@
               ]
             },
             "vfx_light_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_distortion_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_decal_fraction": {
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -452,7 +416,6 @@
             "geometry_screen_error_px",
             "foliage_density",
             "texture_finest_mip",
-            "decorative_particle_fraction",
             "shadow_cache_mib",
             "shadow_filter_samples",
             "shadow_resolution",
@@ -476,8 +439,6 @@
             "gi_logical_cascades",
             "gi_internal_resolution_percent",
             "vfx_light_fraction",
-            "vfx_distortion_fraction",
-            "vfx_decal_fraction",
             "terrain_detail_fade_start_m",
             "terrain_detail_fade_end_m",
             "subsurface_half_samples"
@@ -497,11 +458,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 16
-            },
-            "decorative_particle_fraction": {
-              "type": "number",
-              "minimum": 0.01,
-              "maximum": 1
             },
             "shadow_cache_mib": {
               "type": "integer",
@@ -624,16 +580,6 @@
               ]
             },
             "vfx_light_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_distortion_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_decal_fraction": {
               "type": "number",
               "minimum": 0,
               "maximum": 1
@@ -662,7 +608,6 @@
             "geometry_screen_error_px",
             "foliage_density",
             "texture_finest_mip",
-            "decorative_particle_fraction",
             "shadow_cache_mib",
             "shadow_filter_samples",
             "shadow_resolution",
@@ -686,8 +631,6 @@
             "gi_logical_cascades",
             "gi_internal_resolution_percent",
             "vfx_light_fraction",
-            "vfx_distortion_fraction",
-            "vfx_decal_fraction",
             "terrain_detail_fade_start_m",
             "terrain_detail_fade_end_m",
             "subsurface_half_samples"
@@ -707,11 +650,6 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 16
-            },
-            "decorative_particle_fraction": {
-              "type": "number",
-              "minimum": 0.01,
-              "maximum": 1
             },
             "shadow_cache_mib": {
               "type": "integer",
@@ -834,16 +772,6 @@
               ]
             },
             "vfx_light_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_distortion_fraction": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1
-            },
-            "vfx_decal_fraction": {
               "type": "number",
               "minimum": 0,
               "maximum": 1

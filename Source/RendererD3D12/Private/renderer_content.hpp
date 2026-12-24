@@ -28,19 +28,11 @@ inline const render_data::AnimationDescriptor *FindRendererAnimation(const Rende
     return found == entries.end() || found->asset_id.value != asset.value ? nullptr : &*found;
 }
 
-inline Result ValidatePackedVfxMeshCatalog(const RendererConfig &config)
-{
-    if (!config.packed_vfx_mesh_atlas ||
-        config.packed_vfx_mesh_atlas->asset_id.value != MakeAssetId("vfx/vfx_mesh_atlas.hsbin").value)
-        return Result::Failure(ErrorCode::InvalidArgument, "RendererPack", "Compiled VFX atlas identity is absent.");
-    return Result::Success();
-}
-
 inline Result ValidatePackedCatalog(const RendererConfig &config)
 {
     const render_data::RendererCatalogView view{config.packed_bulks, config.packed_textures,
         config.packed_geometry, config.packed_materials, config.packed_characters,
-        config.packed_animations, config.packed_vfx_mesh_atlas,
+        config.packed_animations,
         config.packed_source_revisions, config.packed_revision_bulks};
     if (!config.packed_content || !config.packed_content->Identity() || view.bulks.empty())
         return Result::Failure(ErrorCode::InvalidArgument, "RendererPack", "Pack owner or catalogue is absent.");
@@ -51,7 +43,7 @@ inline Result ValidatePackedCatalog(const RendererConfig &config)
         return same(view.bulks,prepared.bulks) && same(view.textures,prepared.textures) &&
             same(view.geometry,prepared.geometry) && same(view.materials,prepared.materials) &&
             same(view.characters,prepared.characters) && same(view.animations,prepared.animations) &&
-            view.atlas == prepared.atlas && same(view.source_revisions,prepared.source_revisions) &&
+            same(view.source_revisions,prepared.source_revisions) &&
             same(view.revision_bulks,prepared.revision_bulks);
     };
     if (config.prepared_renderer_catalog)

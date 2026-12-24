@@ -16,7 +16,11 @@ param(
     [double]$Captures = 14,
     [switch]$Intermediates,
     [string]$Spec,
-    [string]$Plan
+    [string]$Plan,
+    [string]$Label,
+    [int]$Count = 12,
+    [double]$Interval,
+    [string[]]$Game = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,6 +33,7 @@ $debugRoot = Join-Path $buildRoot 'msvc-debug'
 $captureRoot = Join-Path $buildRoot 'captures'
 # powershell -File passes a,b as one string.
 $View = @($View | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$Game = @($Game | ForEach-Object { $_ -split ' ' } | Where-Object { $_ })
 
 $help = @'
 hs <command> [options]          Project HS agent tools. Every game launch adds --mute.
@@ -38,7 +43,11 @@ hs <command> [options]          Project HS agent tools. Every game launch adds -
   capture [label] [-View a,b]   Capture tools/capture_views.json views in one hidden lockstep launch.
           [label] -At x,y,z [-Look yaw,pitch] [-Dist d] [-Tick n] [-View name]   ad-hoc view.
           [label] -Plan views.json      another view list in the capture_views.json format.
+          [label] -Plan tools/capture_charged_shot.json -Game "--skill-vfx-capture=3 --skill-vfx-upgrade-mask=0"   a cast in play.
           -> Build/captures/<label>/<view>.png and _sheet.png. Label defaults to a timestamp.
+  vfx <effect id|wildcard>... [-Label name] [-Count 12 | -Interval seconds] [-Look yaw,pitch] [-Dist d]
+          Asset test room: one launch plays each effect alone and samples its duration, denser at the start.
+          -> Build/captures/<label>/<effect>.png, cropped to the pixels the effect changed; full images in frames/.
   compare <labelA> <labelB> [-Crop x,y,w,h]   Side-by-side per common view; no pass/fail.
   events <run>                  Summarize events.ndjson of a run directory or label.
   gpu-state [label] [-View name | -At ...]   --capture-diagnostics readback (~500 MB; hs clean).
@@ -89,8 +98,8 @@ function Start-Game([string[]]$GameArguments, [string]$ErrorLog) {
     if (!(Test-Path -LiteralPath $exe)) { Fail "missing $exe; run hs build ProjectHS" }
     $all = @('--mute') + $GameArguments
     $start = @{ FilePath = $exe; WorkingDirectory = $repoRoot; Wait = $true; PassThru = $true
-        ArgumentList = ($all | ForEach-Object { Quote-Native $_ }) }
-    if ($ErrorLog) { $start.RedirectStandardError = $ErrorLog }
+        ArgumentList = ($all | ForEach-Object { Quote-Native $_ }); NoNewWindow = $true }
+    if ($ErrorLog) { $start.RedirectStandardError = $ErrorLog; $start.RedirectStandardOutput = "$ErrorLog.out" }
     (Start-Process @start).ExitCode
 }
 
@@ -169,8 +178,8 @@ function Invoke-Capture {
     [IO.File]::WriteAllText($planPath, ($capturePlan | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     $views = @($capturePlan.views)
     Write-Host "hs: capturing $($views.Count) views into $directory"
-    $exit = Start-Game @('--smoke', '--smoke-render-lockstep', '--seed=1', "--graphics-preset=$Preset",
-        "--resolution=$Resolution", "--capture-plan=$planPath", "--artifacts=$directory") (Join-Path $directory 'stderr.log')
+    $exit = Start-Game (@('--smoke', '--smoke-render-lockstep', '--seed=1', "--graphics-preset=$Preset",
+        "--resolution=$Resolution", "--capture-plan=$planPath", "--artifacts=$directory") + $Game) (Join-Path $directory 'stderr.log')
     $cells = foreach ($view in $views) {
         $image = Join-Path $directory "$($view.name).png"
         if (Test-Path -LiteralPath $image) { @{ Images = @($image); Title = "$($view.name)  $($view.camera)"; Crop = $null } }
@@ -182,6 +191,119 @@ function Invoke-Capture {
     Save-Sheet @($cells) 3 640 (Join-Path $directory '_sheet.png')
     Write-Output (Join-Path $directory '_sheet.png')
     if ($exit -ne 0 -or @($cells).Count -ne $views.Count) { exit 1 }
+}
+
+function Get-VfxSpec {
+    $effects = [ordered]@{}
+    $source = [IO.File]::ReadAllText((Join-Path $repoRoot 'ContentSource/VFX/effects.json')) | ConvertFrom-Json
+    foreach ($effect in $source.effects) { $effects[$effect.id] = if ($effect.PSObject.Properties['seconds']) { [double]$effect.seconds } else { 0.0 } }
+    $effects
+}
+
+function Get-VfxFrames([double]$Seconds) {
+    # Effects without a fixed length loop in the test room every two seconds.
+    $last = [int][Math]::Ceiling($(if ($Seconds) { $Seconds } else { 2.0 }) * 60) - 1
+    if ($Interval) { $step = [Math]::Max(1, [int][Math]::Round($Interval * 60)); return @(for ($f = 0; $f -le $last; $f += $step) { $f }) }
+    $power = if ($Seconds) { 1.6 } else { 1.0 }
+    @(for ($i = 0; $i -lt $Count; ++$i) { [int][Math]::Round($last * [Math]::Pow($i / [Math]::Max(1, $Count - 1), $power)) }) | Select-Object -Unique
+}
+
+function Initialize-VfxBounds {
+    if ('HsVfxBounds' -as [type]) { return }
+    Initialize-Drawing
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public static class HsVfxBounds {
+    static byte[] Load(string path, out int width, out int height) {
+        using (var image = new Bitmap(path)) {
+            width = image.Width; height = image.Height;
+            var data = image.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            var pixels = new byte[width * height * 4];
+            for (int y = 0; y < height; ++y) Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels, y * width * 4, width * 4);
+            image.UnlockBits(data);
+            return pixels;
+        }
+    }
+    // Union of 8 px blocks where at least a quarter of the pixels differ from the effect-free reference.
+    public static Rectangle Changed(string reference, string[] frames, int threshold) {
+        int width, height; var basis = Load(reference, out width, out height);
+        int left = width, top = height, right = 0, bottom = 0;
+        foreach (var path in frames) {
+            int w, h; var pixels = Load(path, out w, out h);
+            for (int by = 0; by + 8 <= height; by += 8) for (int bx = 0; bx + 8 <= width; bx += 8) {
+                int changed = 0;
+                for (int y = by; y < by + 8; ++y) for (int x = bx; x < bx + 8; ++x) {
+                    int o = (y * width + x) * 4;
+                    if (Math.Abs(pixels[o] - basis[o]) + Math.Abs(pixels[o + 1] - basis[o + 1]) + Math.Abs(pixels[o + 2] - basis[o + 2]) > threshold) ++changed;
+                }
+                if (changed < 16) continue;
+                left = Math.Min(left, bx); top = Math.Min(top, by); right = Math.Max(right, bx + 8); bottom = Math.Max(bottom, by + 8);
+            }
+        }
+        return right > left ? Rectangle.FromLTRB(left, top, right, bottom) : Rectangle.Empty;
+    }
+    public static Rectangle Fit(Rectangle area, int width, int height, int minimumWidth) {
+        double w = Math.Max(minimumWidth, area.Width * 1.2), h = area.Height * 1.2, aspect = (double)width / height;
+        w = Math.Min(width, Math.Max(w, h * aspect)); h = w / aspect;
+        double x = area.X + area.Width / 2.0 - w / 2, y = area.Y + area.Height / 2.0 - h / 2;
+        return new Rectangle((int)Math.Max(0, Math.Min(width - w, x)), (int)Math.Max(0, Math.Min(height - h, y)), (int)w, (int)h);
+    }
+}
+"@
+}
+
+function Invoke-Vfx {
+    if (!$Arguments) { Fail 'usage: hs vfx <effect id|wildcard>... [-Label name] [-Count n | -Interval seconds]' }
+    if ($Count -lt 1) { Fail '-Count must be positive' }
+    $spec = Get-VfxSpec
+    $effects = @($Arguments | ForEach-Object { $_ -split ',' } | Where-Object { $_ } | ForEach-Object {
+        $pattern = $_
+        $found = @($spec.Keys | Where-Object { $_ -like $pattern })
+        if (!$found) { Fail "no effect matches '$pattern'" }
+        $found
+    } | Select-Object -Unique)
+    $directory = Join-Path $captureRoot (Resolve-CaptureLabel $Label)
+    $frameRoot = Join-Path $directory 'frames'
+    New-Item -ItemType Directory -Force -Path $frameRoot | Out-Null
+    Get-ChildItem -LiteralPath $directory, $frameRoot -Filter '*.png' | Remove-Item
+    $camera = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0},{1}', $Look, $Dist)
+    $views = [Collections.Generic.List[object]]::new()
+    $index = 0
+    $jobs = @(foreach ($effect in $effects) {
+        $prefix = 'e{0:d3}' -f $index++
+        $frameList = @(Get-VfxFrames $spec[$effect])
+        # The runtime starts an exhibit's clock 30 ticks after the previous exhibit's last view; tick 29 is the clean reference.
+        $views.Add([ordered]@{ name = "${prefix}_ref"; effect = $effect; camera = $camera; ticks = 30 })
+        $previous = -1
+        foreach ($frame in $frameList) {
+            $views.Add([ordered]@{ name = ('{0}_f{1:d3}' -f $prefix, $frame); effect = $effect; camera = $camera; ticks = $frame - $previous })
+            $previous = $frame
+        }
+        [pscustomobject]@{ Effect = $effect; Prefix = $prefix; Frames = $frameList }
+    })
+    $planPath = Join-Path $directory 'plan.json'
+    [IO.File]::WriteAllText($planPath, ([ordered]@{ views = $views } | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
+    Write-Host "hs: $($jobs.Count) effects, $($views.Count) images in one launch -> $directory"
+    $exit = Start-Game @("--graphics-preset=$Preset", "--resolution=$Resolution", "--capture-plan=$planPath", "--artifacts=$frameRoot") (Join-Path $directory 'stderr.log')
+    $failed = $exit -ne 0
+    if ($failed) { Write-Warning "ProjectHS exited $exit; see $(Join-Path $directory 'stderr.log')" }
+    Initialize-VfxBounds
+    foreach ($job in $jobs) {
+        $reference = Join-Path $frameRoot "$($job.Prefix)_ref.png"
+        $images = @($job.Frames | ForEach-Object { Join-Path $frameRoot ('{0}_f{1:d3}.png' -f $job.Prefix, $_) })
+        if (@(@($reference) + $images | Where-Object { !(Test-Path -LiteralPath $_) })) { Write-Warning "$($job.Effect): missing images"; $failed = $true; continue }
+        $area = [HsVfxBounds]::Changed($reference, [string[]]$images, 36)
+        $size = $Resolution -split 'x'
+        if ($area.IsEmpty) { Write-Warning "$($job.Effect): nothing visible"; $crop = $null }
+        else { $crop = [HsVfxBounds]::Fit($area, [int]$size[0], [int]$size[1], 240) }
+        $cells = @(for ($i = 0; $i -lt $images.Count; ++$i) {
+            @{ Images = @($images[$i]); Title = "f$($job.Frames[$i])  $([Math]::Round($job.Frames[$i] * 1000 / 60)) ms"; Crop = $crop }
+        })
+        $output = Join-Path $directory "$($job.Effect).png"
+        Save-Sheet $cells 4 480 $output
+        Write-Output $output
+    }
+    if ($failed) { exit 1 }
 }
 
 function Invoke-Compare {
@@ -381,6 +503,7 @@ switch ($Command) {
     }
     'run' { exit (Start-Game $Arguments $null) }
     'capture' { Invoke-Capture }
+    'vfx' { Invoke-Vfx }
     'compare' { Invoke-Compare }
     'events' { Invoke-Events }
     'gpu-state' { Invoke-GpuState }

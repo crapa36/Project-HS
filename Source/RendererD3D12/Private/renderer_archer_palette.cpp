@@ -1,5 +1,6 @@
 #include "renderer_archer_palette.hpp"
 
+#include "renderer_character_pose.hpp"
 #include "renderer_named_animation.hpp"
 
 #include <algorithm>
@@ -18,28 +19,6 @@ float EasedWeight(float weight)
     return clamped * clamped * (3.0f - 2.0f * clamped);
 }
 
-CharacterLocalTransform BlendTransform(const CharacterLocalTransform &first,
-                                       const CharacterLocalTransform &second, float weight)
-{
-    CharacterLocalTransform output;
-    for (std::size_t axis = 0; axis < 3; ++axis)
-    {
-        output.translation[axis] = std::lerp(first.translation[axis], second.translation[axis], weight);
-        output.scale[axis] = std::lerp(first.scale[axis], second.scale[axis], weight);
-    }
-    auto first_rotation = DirectX::XMQuaternionNormalize(DirectX::XMVectorSet(
-        first.rotation[0], first.rotation[1], first.rotation[2], first.rotation[3]));
-    auto second_rotation = DirectX::XMQuaternionNormalize(DirectX::XMVectorSet(
-        second.rotation[0], second.rotation[1], second.rotation[2], second.rotation[3]));
-    if (DirectX::XMVectorGetX(DirectX::XMQuaternionDot(first_rotation, second_rotation)) < 0.0f)
-        second_rotation = DirectX::XMVectorNegate(second_rotation);
-    DirectX::XMFLOAT4 rotation;
-    DirectX::XMStoreFloat4(&rotation, DirectX::XMQuaternionNormalize(
-        DirectX::XMQuaternionSlerp(first_rotation, second_rotation, weight)));
-    output.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
-    return output;
-}
-
 struct LegacyClipFrames
 {
     std::uint32_t first_transform_base;
@@ -47,7 +26,7 @@ struct LegacyClipFrames
     float fraction;
 };
 
-std::optional<LegacyClipFrames> FindLegacyClipFrames(const ArcherPaletteInputs &rig,
+std::optional<LegacyClipFrames> FindLegacyClipFrames(const ArcherRig &rig,
     CharacterAnimationClip clip, float time)
 {
     const auto found = std::ranges::find(rig.clips, clip, &CharacterClipHeader::clip);
@@ -61,7 +40,7 @@ std::optional<LegacyClipFrames> FindLegacyClipFrames(const ArcherPaletteInputs &
                             frame_position - static_cast<float>(first_frame)};
 }
 
-CharacterLocalTransform SampleLegacyClip(const ArcherPaletteInputs &rig, const LegacyClipFrames &frames,
+CharacterLocalTransform SampleLegacyClip(const ArcherRig &rig, const LegacyClipFrames &frames,
     std::uint32_t bone_index)
 {
     const auto first_index = frames.first_transform_base + bone_index;
@@ -70,10 +49,10 @@ CharacterLocalTransform SampleLegacyClip(const ArcherPaletteInputs &rig, const L
         : rig.packed_transforms[first_index].Value();
     const auto second = rig.packed_transforms.empty() ? rig.transforms[second_index]
         : rig.packed_transforms[second_index].Value();
-    return BlendTransform(first, second, frames.fraction);
+    return BlendCharacterTransform(first, second, frames.fraction);
 }
 
-Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPoseRef &pose,
+Result SampleLegacyArcherPose(const ArcherRig &rig, const AnimationPoseRef &pose,
     std::span<DirectX::XMFLOAT4X4> output)
 {
     if (output.size() < rig.bone_count)
@@ -95,12 +74,12 @@ Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPos
     const auto secondary_weight = EasedWeight(pose.secondary_weight);
     const auto upper_body_weight = EasedWeight(pose.upper_body_weight);
     std::optional<LegacyClipFrames> upper_clip;
-    std::array<DirectX::XMFLOAT4X4, kMaxCharacterBones> global_transforms{};
+    CharacterSkinComposer composer(rig.parents, rig.inverse_bind_matrices);
     for (std::uint32_t bone_index = 0; bone_index < rig.bone_count; ++bone_index)
     {
         auto base = SampleLegacyClip(rig, base_clip, bone_index);
         const auto secondary = SampleLegacyClip(rig, secondary_clip, bone_index);
-        base = BlendTransform(base, secondary, secondary_weight);
+        base = BlendCharacterTransform(base, secondary, secondary_weight);
         const auto upper_weight = upper_body_weight * rig.upper_body_weights[bone_index];
         if (upper_weight > 0.0f)
         {
@@ -112,26 +91,9 @@ Result SampleLegacyArcherPose(const ArcherPaletteInputs &rig, const AnimationPos
                     return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
                                            "Cooked upper-body animation cannot be blended.");
             }
-            base = BlendTransform(base, SampleLegacyClip(rig, *upper_clip, bone_index), upper_weight);
+            base = BlendCharacterTransform(base, SampleLegacyClip(rig, *upper_clip, bone_index), upper_weight);
         }
-        const auto local =
-            DirectX::XMMatrixScaling(base.scale[0], base.scale[1], base.scale[2]) *
-            DirectX::XMMatrixRotationQuaternion(DirectX::XMVectorSet(
-                base.rotation[0], base.rotation[1], base.rotation[2], base.rotation[3])) *
-            DirectX::XMMatrixTranslation(base.translation[0], base.translation[1], base.translation[2]);
-        const auto parent = rig.parents[bone_index];
-        const auto global = parent == std::numeric_limits<std::uint16_t>::max()
-            ? local : local * DirectX::XMLoadFloat4x4(&global_transforms[parent]);
-        DirectX::XMStoreFloat4x4(&global_transforms[bone_index], global);
-        DirectX::XMFLOAT4X4 inverse_bind;
-        std::memcpy(&inverse_bind, rig.inverse_bind_matrices[bone_index].data(), sizeof(inverse_bind));
-        const auto skin = DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&inverse_bind)) * global;
-        const auto determinant = DirectX::XMVectorGetX(DirectX::XMMatrixDeterminant(skin));
-        if (!std::isfinite(determinant) || std::abs(determinant) <= 0.0001f ||
-            DirectX::XMMatrixIsNaN(skin) || DirectX::XMMatrixIsInfinite(skin))
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
-                                   "Blended animation produced an invalid skin pose.");
-        DirectX::XMStoreFloat4x4(&output[bone_index], DirectX::XMMatrixTranspose(skin));
+        output[bone_index] = composer.TransposedSkin(bone_index, base);
     }
     if (pose.clip != CharacterAnimationClip::Death && !rig.support_vertices.empty())
     {
@@ -165,10 +127,19 @@ const AnimationPoseRef &ArcherPoseLookup::operator()(std::size_t ordered) const
     return fallback;
 }
 
+Result SampleArcherSkin(const ArcherRig &rig, const RenderInstance &instance, const AnimationPoseRef *pose,
+    std::span<DirectX::XMFLOAT4X4> output)
+{
+    if (pose) return SampleLegacyArcherPose(rig, *pose, output);
+    return rig.compiled_animation
+        ? SampleNamedCharacterAnimation(*rig.compiled_animation, rig.named_packed_transforms, instance, output)
+        : SampleNamedCharacterAnimation(*rig.named_animations, instance, output);
+}
+
 Result PrepareArcherPalettes(const ArcherPaletteInputs &inputs,
     std::vector<PreparedArcherPalette> &cache, ArcherPalettes &palettes)
 {
-    const auto stride = static_cast<std::size_t>(inputs.bone_count) * sizeof(DirectX::XMFLOAT4X4);
+    const auto stride = static_cast<std::size_t>(inputs.rig.bone_count) * sizeof(DirectX::XMFLOAT4X4);
     const auto end = inputs.first + inputs.count;
     palettes.sources.clear();
     palettes.sources.reserve(inputs.count);
@@ -192,22 +163,58 @@ Result PrepareArcherPalettes(const ArcherPaletteInputs &inputs,
         {
             auto &next = cache.emplace_back();
             next.key = key;
-            const auto output = std::span(next.bones.data(), inputs.bone_count);
-            if (instance.animation_clip_id.value != 0)
-            {
-                const auto sampled = inputs.compiled_animation
-                    ? SampleNamedCharacterAnimation(*inputs.compiled_animation,
-                        inputs.named_packed_transforms, instance, output)
-                    : SampleNamedCharacterAnimation(inputs.named_animations, instance, output);
-                if (!sampled) return sampled;
-            }
-            else if (auto sampled = SampleLegacyArcherPose(inputs, *instance_pose, output); !sampled)
-                return sampled;
+            const auto output = std::span(next.bones.data(), inputs.rig.bone_count);
+            if (auto sampled = SampleArcherSkin(inputs.rig, instance, instance_pose, output); !sampled) return sampled;
         }
         std::memcpy(inputs.destination.data() + slot * stride, cache[cached].bones.data(), stride);
         palettes.sources.push_back(cached);
         palettes.slots[index] = static_cast<std::uint32_t>(slot);
     }
     return Result::Success();
+}
+
+ArcherRig D3D12Renderer::Impl::ArcherRigView() const noexcept
+{
+    return {.clips = archer_clips, .transforms = archer_transforms, .packed_transforms = archer_packed_transforms,
+        .parents = archer_parents, .inverse_bind_matrices = archer_inverse_bind_matrices,
+        .upper_body_weights = archer_upper_body_weights, .support_vertices = archer_support_vertices,
+        .compiled_animation = archer_compiled_animation, .named_packed_transforms = archer_named_packed_transforms,
+        .named_animations = &archer_named_animations, .bone_count = archer_bone_count,
+        .ground_offset = archer_ground_offset};
+}
+
+std::optional<RendererBowPose> D3D12Renderer::SampleBowPose(const RenderInstance &archer,
+    const AnimationPoseRef *pose) const
+{
+    using namespace DirectX;
+    if (!impl_) return {};
+    std::uint32_t bone{};
+    CharacterLocalTransform local;
+    const auto find = [&](const auto &sockets) {
+        const auto socket = std::ranges::find(sockets, render_data::kBowSocketName,
+            [](const auto &entry) { return std::string_view(entry.name); });
+        if (socket == sockets.end()) return false;
+        bone = socket->bone_index;
+        local = socket->local_transform;
+        return true;
+    };
+    if (!(impl_->archer_compiled_animation ? find(impl_->archer_compiled_animation->sockets)
+                                           : find(impl_->archer_named_animations.sockets))) return {};
+    std::array<XMFLOAT4X4, kMaxCharacterBones> skin;
+    const auto rig = impl_->ArcherRigView();
+    if (!SampleArcherSkin(rig, archer, archer.animation_clip_id.value ? nullptr : pose, skin)) return {};
+    XMFLOAT4X4 inverse_bind;
+    std::memcpy(&inverse_bind, rig.inverse_bind_matrices[bone].data(), sizeof(inverse_bind));
+    const auto animated = XMMatrixInverse(nullptr, XMMatrixTranspose(XMLoadFloat4x4(&inverse_bind))) *
+        XMMatrixTranspose(XMLoadFloat4x4(&skin[bone])) *
+        XMMatrixTranslation(0.0f, rig.ground_offset, 0.0f) *
+        XMMatrixScaling(archer.scale.x, archer.scale.y, archer.scale.z) * XMMatrixRotationY(archer.yaw) *
+        XMMatrixTranslation(archer.position.x, archer.position.y, archer.position.z);
+    XMFLOAT3 grip, direction;
+    XMStoreFloat3(&grip, XMVector3TransformCoord(XMVectorSet(local.translation[0], local.translation[1],
+        local.translation[2], 1.0f), animated));
+    XMStoreFloat3(&direction, XMVector3Normalize(XMVector3TransformNormal(XMVector3Rotate(XMVectorSet(0, 0, 1, 0),
+        XMVectorSet(local.rotation[0], local.rotation[1], local.rotation[2], local.rotation[3])), animated)));
+    return RendererBowPose{{grip.x, grip.y, grip.z}, {direction.x, direction.y, direction.z}};
 }
 }

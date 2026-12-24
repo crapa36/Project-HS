@@ -83,18 +83,6 @@ Result BuildFinalGraph(RenderGraphBuilder &graph, ResourceVersion back_buffer,
     return Result::Success();
 }
 
-bool CurrentThreadCpuTicks(std::uint64_t &ticks) noexcept
-{
-    FILETIME created{}, exited{}, kernel{}, user{};
-    const auto previous_error = GetLastError();
-    const bool available = GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user) != FALSE;
-    SetLastError(previous_error);
-    if (!available) return false;
-    ticks = (static_cast<std::uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime) +
-            (static_cast<std::uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime);
-    return true;
-}
-
 #if defined(HS_DEVELOPMENT_TOOLS)
 void CalibrateQueueClocks(const RenderGraphQueueExecutor &executor, bool enabled,
     std::span<FrameContext::ClockAnchor> clocks)

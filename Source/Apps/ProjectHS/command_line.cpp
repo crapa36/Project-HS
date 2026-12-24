@@ -1,6 +1,7 @@
 #include "command_line.hpp"
 
 #if defined(HS_DEVELOPMENT_TOOLS)
+#include <hs/core/cooked_format.hpp>
 #include <hs/game_domain/game_types.hpp>
 
 #include <nlohmann/json.hpp>
@@ -110,7 +111,15 @@ std::expected<std::vector<CaptureView>, std::string> LoadCapturePlan(const std::
         const auto view_hold = hold(entry, *plan_hold);
         if (!camera || !view_hold) return std::unexpected(std::format("view '{}' has an invalid camera or ticks", name));
         tick += *view_hold;
-        views.push_back({.name = std::move(name), .camera = *camera, .tick = tick});
+        AssetId effect{};
+        if (entry.contains("effect"))
+        {
+            if (!entry["effect"].is_string()) return std::unexpected(std::format("view '{}' has a non-string effect", name));
+            effect = MakeAssetId(entry["effect"].get<std::string>());
+        }
+        if (!views.empty() && (views.back().effect.value == 0) != (effect.value == 0))
+            return std::unexpected("either every view or no view names an effect");
+        views.push_back({.name = std::move(name), .camera = *camera, .tick = tick, .effect = effect});
     }
     return views;
 }
@@ -250,7 +259,6 @@ ApplicationConfig ParseProjectHsArguments(
             config.capture_plan = std::move(*plan);
             continue;
         }
-        if (argument == "--vfx-showcase") { config.vfx_showcase = true; continue; }
         if (const auto value = OptionValue(argument, "--skill-vfx-capture="))
         {
             std::uint32_t skill{};
@@ -269,15 +277,23 @@ ApplicationConfig ParseProjectHsArguments(
             else invalid();
             continue;
         }
+        const auto ground_point = [&](std::string_view value, auto &target) {
+            const auto comma = value.find(',');
+            Float2 point{};
+            if (comma != std::string_view::npos &&
+                ParseExact(value.substr(0, comma), point.x) && ParseExact(value.substr(comma + 1), point.y) &&
+                std::isfinite(point.x) && std::isfinite(point.y))
+                target = point;
+            else invalid();
+        };
         if (const auto value = OptionValue(argument, "--skill-vfx-aim="))
         {
-            const auto comma = value->find(',');
-            Float2 aim{};
-            if (comma != std::string_view::npos &&
-                ParseExact(value->substr(0, comma), aim.x) && ParseExact(value->substr(comma + 1), aim.y) &&
-                std::isfinite(aim.x) && std::isfinite(aim.y))
-                config.skill_vfx_aim = aim;
-            else invalid();
+            ground_point(*value, config.skill_vfx_aim);
+            continue;
+        }
+        if (const auto value = OptionValue(argument, "--skill-vfx-move="))
+        {
+            ground_point(*value, config.skill_vfx_move);
             continue;
         }
         if (argument == "--record-playtest") { config.record_playtest = true; continue; }
@@ -406,6 +422,8 @@ ApplicationConfig ParseProjectHsArguments(
         WarnIgnored(argument, "unrecognized");
     }
 #if defined(HS_DEVELOPMENT_TOOLS)
+    if (!config.capture_plan.empty() && config.capture_plan.front().effect.value && !config.test_room_capture)
+        config.test_room_capture = 1;
     if (config.test_room_capture)
     {
         config.test_room = true;

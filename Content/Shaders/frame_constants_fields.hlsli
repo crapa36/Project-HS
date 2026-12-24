@@ -18,11 +18,9 @@
     uint4 MonsterAssetMeta[6]; \
     uint4 MonsterClipMeta[6][5]; \
     float4 RenderOptions; \
-    uint4 ParticleOptions; \
+    uint4 CharacterSurfaceOptions; \
     float4 GrassBenders[32]; \
     uint4 GrassBenderCount; \
-    uint4 AuthoredParticleClock; \
-    uint4 VfxDecalCount; \
     uint4 SkinCacheOptions; \
     row_major float4x4 InverseViewProjection; \
     row_major float4x4 CurrentUnjitteredViewProjection; \

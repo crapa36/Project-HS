@@ -18,7 +18,7 @@ struct ArcherPoseLookup
     [[nodiscard]] const AnimationPoseRef &operator()(std::size_t ordered) const;
 };
 
-struct ArcherPaletteInputs
+struct ArcherRig
 {
     std::span<const CharacterClipHeader> clips;
     std::span<const CharacterLocalTransform> transforms;
@@ -29,9 +29,14 @@ struct ArcherPaletteInputs
     std::span<const SkinnedVertex> support_vertices;
     const render_data::AnimationDescriptor *compiled_animation{};
     std::span<const render_data::PackedCharacterTransform> named_packed_transforms;
-    const render_data::CharacterAnimationExtensionData &named_animations;
+    const render_data::CharacterAnimationExtensionData *named_animations{};
     std::uint32_t bone_count{};
     float ground_offset{};
+};
+
+struct ArcherPaletteInputs
+{
+    const ArcherRig &rig;
     const ArcherPoseLookup &poses;
     std::span<const RenderInstance> instances;
     std::size_t first{}, count{};
@@ -44,6 +49,9 @@ struct ArcherPalettes
     std::vector<std::uint32_t> slots;
 };
 
+// A null pose samples the clip named by the instance.
+[[nodiscard]] Result SampleArcherSkin(const ArcherRig &rig, const RenderInstance &instance,
+    const AnimationPoseRef *pose, std::span<DirectX::XMFLOAT4X4> output);
 [[nodiscard]] Result PrepareArcherPalettes(const ArcherPaletteInputs &inputs,
     std::vector<PreparedArcherPalette> &cache, ArcherPalettes &palettes);
 }

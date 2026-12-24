@@ -165,7 +165,7 @@ bool Known(std::uint32_t type)
 bool SupportedVersion(std::uint32_t type, std::uint16_t version)
 {
     if (type == static_cast<std::uint32_t>(ChunkType::QualityProfiles))
-        return version == 4;
+        return version == 5;
     if(type == static_cast<std::uint32_t>(ChunkType::TerrainSurfaceSections))
         return version >= 1 && version <= 4;
     if (type == static_cast<std::uint32_t>(ChunkType::GeometryVertices) ||
@@ -173,7 +173,7 @@ bool SupportedVersion(std::uint32_t type, std::uint16_t version)
         return version == 1 || version == 2;
     return type == static_cast<std::uint32_t>(ChunkType::TextureMetadata)
                 ? (version == 1 || version == 2)
-                : version == (type == static_cast<std::uint32_t>(ChunkType::DecalMaterialMetadata) ? 2 : 1);
+                : version == 1;
 }
 
 void ValidateKnown(std::uint32_t type, std::uint16_t version,
@@ -244,9 +244,6 @@ void ValidateKnown(std::uint32_t type, std::uint16_t version,
         Require(stride == (version == 1 ? kLegacyMaterialSurfaceLayoutStride : kMaterialSurfaceLayoutStride) &&
                 count == 1 && size == stride,
                 "invalid material surface layout chunk");
-    else if (type == static_cast<std::uint32_t>(ChunkType::DecalMaterialMetadata))
-        Require(stride == 28 && count == 1 && size == stride,
-                "invalid decal material metadata chunk");
     else if (type == static_cast<std::uint32_t>(ChunkType::GeometryHierarchyReference))
         Require(stride == kGeometryHierarchyReferenceStride && count == 1 && size == stride,
                 "invalid geometry hierarchy reference chunk");

@@ -5,7 +5,7 @@
 
 namespace hs::render_data
 {
-inline constexpr std::uint32_t kQualityProfileStride = 128;
+inline constexpr std::uint32_t kQualityProfileStride = 116;
 inline constexpr std::uint32_t kAutoFgCadenceStride = 12;
 inline constexpr std::string_view kQualityProfilesProduct = "render/config/quality_profiles.rpkg";
 
@@ -15,7 +15,6 @@ struct QualityProfile
 {
     float geometry_screen_error_px{}, foliage_density{};
     std::uint32_t texture_finest_mip{};
-    float decorative_particle_fraction{};
     std::uint32_t shadow_cache_mib{}, shadow_filter_samples{}, shadow_resolution{};
     float ao_axis_ratio{};
     std::uint32_t ao_directions{}, ao_steps{}, contact_shadow_steps{}, ao_spatial_radius{};
@@ -25,7 +24,7 @@ struct QualityProfile
     std::uint32_t hero_refraction_layers{}, pom_max_steps{}, pom_refinement_steps{};
     std::uint32_t local_shadow_max_lights{}, local_shadow_resolution{}, local_shadow_budget_mib{};
     std::uint32_t gi_logical_cascades{}, gi_internal_resolution_percent{};
-    float vfx_light_fraction{}, vfx_distortion_fraction{}, vfx_decal_fraction{};
+    float vfx_light_fraction{};
     float terrain_detail_fade_start_m{}, terrain_detail_fade_end_m{};
     std::uint32_t subsurface_half_samples{};
 };

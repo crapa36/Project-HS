@@ -1160,58 +1160,6 @@ Result D3D12Renderer::Impl::CreateGpuData()
     if (auto uploaded = upload_immutable(monster_skin_matrices, std::as_bytes(std::span(skin_matrices))); !uploaded)
         return uploaded;
 
-    RendererAssetSource atlas_path;
-    if (auto resolved = ResolveRendererAsset(config, "vfx/vfx_mesh_atlas.hsbin", atlas_path);
-        !resolved)
-        return resolved;
-    StartupOperationScope atlas_read_timing(RendererStartupOperation::CheckedBinaryRead);
-    const auto atlas_failure = [] {
-        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Invalid or missing VFX mesh atlas");
-    };
-    std::uint64_t atlas_size{};
-    if (auto sized = atlas_path.ByteCount(atlas_size); !sized) return sized;
-    if (atlas_size < 100 || atlas_size > 64 * 1024 * 1024) return atlas_failure();
-    std::vector<std::uint32_t> atlas_words(static_cast<std::size_t>(atlas_size) / 4);
-    if (static_cast<std::size_t>(atlas_size) % 4 != 0) return atlas_failure();
-    std::vector<std::byte> atlas_bytes;
-    if (auto read = atlas_path.Read(atlas_bytes, atlas_size); !read) return read;
-    std::memcpy(atlas_words.data(), atlas_bytes.data(), atlas_bytes.size());
-    atlas_read_timing.Stop();
-    render_data::VfxMeshAtlasDescriptor developer_atlas;
-    const render_data::VfxMeshAtlasDescriptor *atlas = config.packed_vfx_mesh_atlas;
-    if (config.packed_content)
-    {
-        if (!atlas || atlas->asset_id.value != MakeAssetId("vfx/vfx_mesh_atlas.hsbin").value)
-            return atlas_failure();
-    }
-    else
-    {
-        try { developer_atlas = render_data::CompileVfxMeshAtlasDescriptor(
-            atlas_bytes, MakeAssetId("vfx/vfx_mesh_atlas.hsbin")); }
-        catch (const std::exception &) { return atlas_failure(); }
-        atlas = &developer_atlas;
-    }
-    std::uint64_t vertex_count{};
-    for (std::size_t mesh = 0; mesh < atlas->meshes.size(); ++mesh)
-    {
-        const auto &entry = atlas->meshes[mesh];
-        if (!entry.vertex_count || !std::isfinite(entry.transverse_radius) || entry.transverse_radius <= 0 ||
-            !std::isfinite(entry.minimum_z) || !std::isfinite(entry.widest_z) || !std::isfinite(entry.maximum_z) ||
-            entry.minimum_z >= entry.maximum_z || entry.widest_z < entry.minimum_z ||
-            entry.widest_z > entry.maximum_z || atlas_words[5 + mesh * 3] != vertex_count ||
-            atlas_words[6 + mesh * 3] != entry.vertex_count)
-            return atlas_failure();
-        vertex_count += entry.vertex_count;
-        vfx_mesh_vertex_counts[mesh] = entry.vertex_count;
-        vfx_mesh_transverse_radii[mesh] = entry.transverse_radius;
-        vfx_mesh_longitudinal_bounds[mesh] = {entry.minimum_z, entry.widest_z, entry.maximum_z};
-    }
-    if (atlas_words[0] != 0x4d565348u || atlas_words[1] != 1 || atlas_words[2] != 7 ||
-        vertex_count != atlas_words[3] || atlas_words.size() != 25ull + 12ull * vertex_count)
-        return atlas_failure();
-    if (auto uploaded = upload_immutable(vfx_mesh_atlas, std::as_bytes(std::span(atlas_words))); !uploaded)
-        return uploaded;
-
     const std::string archer_logical_id = "render/character/archer.rpkg";
     render_data::CharacterMetadataPackageData archer_package;
     std::vector<render_data::ExpandedVertex> cooked_vertices;
@@ -1296,53 +1244,9 @@ Result D3D12Renderer::Impl::CreateGpuData()
     {
         D3D12MA::ALLOCATION_DESC default_allocation{};
         default_allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
-        const auto particle_description =
-            BufferDescription(kParticleCount * sizeof(GpuParticle),
-                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        if (auto created = CreateAllocation(particles, default_allocation, particle_description,
-                                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            !created)
-        {
-            return created;
-        }
-        const auto particle_index_description =
-            BufferDescription(kParticleCount * sizeof(std::uint32_t),
-                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        for (auto &alive : particle_alive)
-        {
-            if (auto created = CreateAllocation(alive, default_allocation,
-                                                BufferDescription((1 + kParticleDrawBinCount) * kParticleCount * sizeof(std::uint32_t),
-                                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-                                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-                !created)
-            {
-                return created;
-            }
-        }
-        if (auto created = CreateAllocation(particle_dead, default_allocation,
-                                            particle_index_description,
-                                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            !created)
-        {
-            return created;
-        }
-        if (auto created = CreateAllocation(
-                particle_counters, default_allocation,
-                BufferDescription((3 + kParticleDrawBinCount) * sizeof(std::uint32_t), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            !created)
-        {
-            return created;
-        }
         if (auto created = CreateAllocation(contact_map, default_allocation,
                 BufferDescription(kContactMapWords * sizeof(std::uint32_t), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS); !created)
-            return created;
-        const auto indirect_description =
-            BufferDescription(kParticleDrawBinCount * kRibbonArgumentStride,
-                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-        if (auto created = CreateAllocation(indirect_arguments, default_allocation, indirect_description,
-                                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS); !created)
             return created;
     }
     if (auto prepared = PrepareMeshMaterialBindings(command_list.Get(), geometry_uploads, optical_ratios); !prepared) return prepared;
@@ -1536,14 +1440,11 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
                                         std::uint32_t expected_array_size,
                                         DXGI_FORMAT format,
                                         D3D12_RESOURCE_STATES final_state,
-                                        std::uint32_t *actual_array_size = nullptr,
                                         std::uint32_t *actual_height = nullptr) -> Result
     {
         const auto name = std::filesystem::path(filename).stem().string();
         const auto package_id = "render/texture/" + name + ".rpkg";
-        const auto source_id = name == "vfx_masks"
-            ? "vfx/vfx_masks.dds"
-            : "vfx/Content/Textures/VFX/" + std::string(filename);
+        const auto source_id = "vfx/Content/Textures/VFX/" + std::string(filename);
         RendererAssetSource path;
         if (auto resolved = ResolveRendererAsset(config, package_id, path); !resolved)
             return resolved;
@@ -1651,66 +1552,24 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         barrier.Transition.StateAfter = final_state;
         barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
         command_list->ResourceBarrier(1, &barrier);
-        if (actual_array_size) *actual_array_size = shape.array_size;
         if (actual_height) *actual_height = shape.height;
         return Result::Success();
     };
     const auto graph_owned_vfx_upload_state = enhanced
         ? D3D12_RESOURCE_STATE_COMMON
         : kAllShaderRead;
-    if (auto uploaded = upload_vfx_package(vfx_masks, "vfx_masks.dds",
-            512, 512, 10, 0, DXGI_FORMAT_BC4_UNORM,
-            kAllShaderRead, &vfx_sprite_count);
-        !uploaded) return uploaded;
     if (auto uploaded = upload_vfx_package(vfx_gradient, "vfx_gradient_lut.dds",
             256, 0, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT,
-            graph_owned_vfx_upload_state, nullptr, &vfx_gradient_rows);
+            graph_owned_vfx_upload_state, &vfx_gradient_rows);
         !uploaded) return uploaded;
-    if ((!config.vfx_fresnel_recipes.Rows().empty() &&
-            (!config.vfx_fresnel_recipes.IsAdmitted() ||
-             config.vfx_fresnel_recipes.MaximumGradientRow() >= vfx_gradient_rows)) ||
-        (!config.vfx_mesh_recipes.Rows().empty() &&
-            (!config.vfx_mesh_recipes.IsAdmitted() ||
-             config.vfx_mesh_recipes.MaximumGradientRow() >= vfx_gradient_rows)))
-        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
-            "VFX catalog recipes exceed the resident gradient atlas.");
     vfx_gradient.graph_access = enhanced ? Access::Common : Access::AllShaderRead;
-    if (auto uploaded = upload_vfx_package(ribbon_detail, "vfx_ribbon_detail_array.dds",
-            256, 64, 9, 8, DXGI_FORMAT_R8_UNORM,
-            kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_authored_mask, "vfx_authored_mask_array.dds",
-            256, 256, 9, 12, DXGI_FORMAT_R8_UNORM,
-            kAllShaderRead); !uploaded) return uploaded;
     if (auto uploaded = upload_vfx_package(vfx_noise_basis, "vfx_noise_basis_2d.dds",
             256, 256, 9, 1, DXGI_FORMAT_R8G8B8A8_UNORM,
             kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_curve_lut, "vfx_curve_lut.dds",
-            256, 7, 1, 1, DXGI_FORMAT_R16_FLOAT,
-            kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_smoke_pos, "vfx_smoke6way_pos.dds",
-            128, 128, 8, 64, DXGI_FORMAT_R8G8B8A8_UNORM,
-            kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_smoke_neg, "vfx_smoke6way_neg.dds",
-            128, 128, 8, 64, DXGI_FORMAT_R8G8B8A8_UNORM,
-            kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_smoke_motion, "vfx_smoke_motion_vectors.dds",
-            128, 128, 8, 64, DXGI_FORMAT_R8G8_SNORM,
-            kAllShaderRead); !uploaded) return uploaded;
-    if (auto uploaded = upload_vfx_package(vfx_flow_curl, "vfx_flow_curl_2d.dds",
-            256, 256, 9, 1, DXGI_FORMAT_R8G8_SNORM,
-            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); !uploaded) return uploaded;
     if (auto uploaded = upload_vfx_package(vfx_stbn_scalar, "vfx_stbn_scalar.dds",
             64, 64, 1, 64, DXGI_FORMAT_R8_UNORM,
             graph_owned_vfx_upload_state); !uploaded) return uploaded;
     vfx_stbn_scalar.graph_access = enhanced ? Access::Common : Access::AllShaderRead;
-    if (auto uploaded = upload_vfx_package(vfx_fracture_decals, "vfx_fracture_decal_array.dds",
-            512, 512, 10, 4, DXGI_FORMAT_R8G8B8A8_UNORM,
-            graph_owned_vfx_upload_state); !uploaded) return uploaded;
-    vfx_fracture_decals.graph_access = enhanced ? Access::Common : Access::AllShaderRead;
-    if (auto uploaded = upload_vfx_package(vfx_organic_decals, "vfx_organic_decal_array.dds",
-            512, 512, 10, 8, DXGI_FORMAT_R8_UNORM,
-            graph_owned_vfx_upload_state); !uploaded) return uploaded;
-    vfx_organic_decals.graph_access = enhanced ? Access::Common : Access::AllShaderRead;
     if (auto uploaded = UploadVfxNoiseVolume(uploads); !uploaded) return uploaded;
     result = command_list->Close();
     if (FAILED(result))
@@ -1741,14 +1600,6 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         create_view(archer_diffuse.resource.Get(),
                     DXGI_FORMAT_BC7_UNORM_SRGB);
         create_view(archer_normal.resource.Get(), DXGI_FORMAT_BC7_UNORM);
-        D3D12_SHADER_RESOURCE_VIEW_DESC vfx_view{};
-        vfx_view.Format = DXGI_FORMAT_BC4_UNORM;
-        vfx_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-        vfx_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        vfx_view.Texture2DArray.MipLevels = 10;
-        vfx_view.Texture2DArray.ArraySize = vfx_sprite_count;
-        device->CreateShaderResourceView(vfx_masks.resource.Get(), &vfx_view, handle);
-        handle.ptr += srv_stride;
         auto create_shared_view = [&](ID3D12Resource *texture, DXGI_FORMAT format) {
             D3D12_SHADER_RESOURCE_VIEW_DESC view{};
             view.Format = format;
@@ -1770,76 +1621,20 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         };
         create_family_view(family_diffuse.resource.Get(), DXGI_FORMAT_BC7_UNORM_SRGB);
         create_family_view(family_normal.resource.Get(), DXGI_FORMAT_BC7_UNORM);
-        auto gradient_handle = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
-        gradient_handle.ptr +=
+        handle = srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr +=
             (static_cast<SIZE_T>(frame_index) * kTextureDescriptorCount +
              kPostTextureDescriptorCount + kCharacterDescriptorCount +
              kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount) * srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC gradient_view{};
-        gradient_view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        gradient_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        gradient_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        gradient_view.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(vfx_gradient.resource.Get(), &gradient_view,
-                                          gradient_handle);
-        auto ribbon_detail_handle = gradient_handle;
-        ribbon_detail_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC ribbon_detail_view{};
-        ribbon_detail_view.Format = DXGI_FORMAT_R8_UNORM;
-        ribbon_detail_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-        ribbon_detail_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        ribbon_detail_view.Texture2DArray.MipLevels = 9;
-        ribbon_detail_view.Texture2DArray.ArraySize = 8;
-        device->CreateShaderResourceView(ribbon_detail.resource.Get(), &ribbon_detail_view,
-                                          ribbon_detail_handle);
-        auto impact_handle = ribbon_detail_handle;
-        impact_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC mask_view = ribbon_detail_view;
-        mask_view.Texture2DArray.ArraySize = 12;
-        device->CreateShaderResourceView(vfx_authored_mask.resource.Get(), &mask_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC noise_view{};
-        noise_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        noise_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-        noise_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        noise_view.Texture2D.MipLevels = 9;
-        device->CreateShaderResourceView(vfx_noise_basis.resource.Get(), &noise_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC curve_view = noise_view;
-        curve_view.Format = DXGI_FORMAT_R16_FLOAT;
-        curve_view.Texture2D.MipLevels = 1;
-        device->CreateShaderResourceView(vfx_curve_lut.resource.Get(), &curve_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC smoke_view{};
-        smoke_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        smoke_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-        smoke_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        smoke_view.Texture2DArray.MipLevels = 8;
-        smoke_view.Texture2DArray.ArraySize = 64;
-        device->CreateShaderResourceView(vfx_smoke_pos.resource.Get(), &smoke_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        device->CreateShaderResourceView(vfx_smoke_neg.resource.Get(), &smoke_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        smoke_view.Format = DXGI_FORMAT_R8G8_SNORM;
-        device->CreateShaderResourceView(vfx_smoke_motion.resource.Get(), &smoke_view, impact_handle);
-        impact_handle.ptr += 2 * srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC flow_view = noise_view;
-        flow_view.Format = DXGI_FORMAT_R8G8_SNORM;
-        device->CreateShaderResourceView(vfx_flow_curl.resource.Get(), &flow_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        smoke_view.Format = DXGI_FORMAT_R8_UNORM;
-        smoke_view.Texture2DArray.MipLevels = 1;
-        device->CreateShaderResourceView(vfx_stbn_scalar.resource.Get(), &smoke_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        D3D12_SHADER_RESOURCE_VIEW_DESC decal_view = smoke_view;
-        decal_view.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        decal_view.Texture2DArray.MipLevels = 10;
-        decal_view.Texture2DArray.ArraySize = 4;
-        device->CreateShaderResourceView(vfx_fracture_decals.resource.Get(), &decal_view, impact_handle);
-        impact_handle.ptr += srv_stride;
-        decal_view.Format = DXGI_FORMAT_R8_UNORM;
-        decal_view.Texture2DArray.ArraySize = 8;
-        device->CreateShaderResourceView(vfx_organic_decals.resource.Get(), &decal_view, impact_handle);
+        create_shared_view(vfx_gradient.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
+        create_shared_view(vfx_noise_basis.resource.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+        D3D12_SHADER_RESOURCE_VIEW_DESC stbn_view{};
+        stbn_view.Format = DXGI_FORMAT_R8_UNORM;
+        stbn_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+        stbn_view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        stbn_view.Texture2DArray.MipLevels = 1;
+        stbn_view.Texture2DArray.ArraySize = 64;
+        device->CreateShaderResourceView(vfx_stbn_scalar.resource.Get(), &stbn_view, handle);
     }
     return Result::Success();
 }

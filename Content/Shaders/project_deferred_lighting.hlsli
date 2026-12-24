@@ -90,18 +90,6 @@ float ShadowVisibility(float3 world, float3 world_dx, float3 world_dy)
     }
     return visibility;
 }
-float3 VfxLocalLighting(float3 base, float3 normal, float3 world)
-{
-    HsSurfaceClosure surface=HsMaterialMakeSurfaceClosure(base,normal,1.0,0.0,1.0,1.0);
-    surface.normal_is_world=true;
-    return HsLightListEvaluate(surface,world,CameraTime.xyz,1.0,HsLightLocalMask,true);
-}
-
-float3 VfxLocalLighting(HsSurfaceClosure surface, float3 world)
-{
-    return HsLightListEvaluate(surface,world,CameraTime.xyz,1.0,HsLightLocalMask,true);
-}
-
 float3 JellyLighting(float3 base, float3 normal, float3 world, float roughness, float charge,
     float3 world_dx, float3 world_dy)
 {
@@ -120,19 +108,6 @@ float3 JellyLighting(float3 base, float3 normal, float3 world, float roughness, 
     return (base*0.30)+base*internal+lerp(base,float3(0.70,0.85,1.0),0.30)*fresnel*0.32+
         HsLightListEvaluate(surface,world,CameraTime.xyz,visibility,HsLightAllMask,true);
 }
-
-struct VfxDecalGpu
-{
-    float4 PositionRadius;
-    float4 AxisAlphaAge;
-    float4 ColorHdr;
-    float4 Fracture;
-    float4 Slab;
-    uint4 Metadata;
-};
-StructuredBuffer<VfxDecalGpu> VfxDecals : register(t19, space3);
-Texture2DArray<float4> VfxFractureDecals : register(t20, space3);
-Texture2DArray<float> VfxOrganicDecals : register(t21, space3);
 
 struct HsDeferredOutput
 {
@@ -174,16 +149,22 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
     const float4 material = GBufferMaterial.Load(int3(surface.pixel, 0));
     const uint model = HsSurfaceModel(surface.metadata);
     const uint hero_ordinal=HsCharacterOrdinal(surface.metadata.x);
-    if (model == HsSurfaceModelEnvironment || HsCharacterOpaqueOrdinalValid(hero_ordinal))
+    const bool item = model == HsSurfaceModelCel && surface.metadata.x >= HS_MESH_MATERIAL_ID_BASE &&
+        HsIsItemMesh(surface.metadata.x - HS_MESH_MATERIAL_ID_BASE);
+    if (item || model == HsSurfaceModelEnvironment || HsCharacterOpaqueOrdinalValid(hero_ordinal))
     {
 #ifdef HS_GENERATED_DEFERRED_MATERIALS
-        HsSurfaceClosure closure=HsReflectionLoadClosure(uint2(surface.pixel),surface.metadata,base,packed_normal,material);
+        HsSurfaceClosure closure;
+        if (!item) closure=HsReflectionLoadClosure(uint2(surface.pixel),surface.metadata,base,packed_normal,material);
+        else
 #else
-        HsSurfaceClosure closure = HsMaterialMakeSurfaceClosure(
+        HsSurfaceClosure closure;
+#endif
+        {
+        closure = HsMaterialMakeSurfaceClosure(
             base.rgb, normal, material.r, material.g, material.b, 1.0, base.a);
         closure.normal_is_world = true;
-        closure=HsApplyDecalSurfaceEmission(closure,uint2(surface.pixel));
-#endif
+        }
         if(closure.unlit)
         {
             output.Radiance=float4(closure.base_color+closure.emission,1.0);
@@ -197,7 +178,8 @@ HsDeferredOutput DeferredPS(FullScreenOutput input)
         const float contact = LightingOptions.y > 0.0 ? SceneContactShadow.Load(int3(surface.pixel, 0)) : 1.0;
         const float3 view = normalize(CameraTime.xyz-world);
         const float n_var = coherent ? min(dot(normal_dx, normal_dx) + dot(normal_dy, normal_dy), 0.18) : 0.0;
-        HsConditionDeferredClosure(closure, surface.metadata, saturate(material.a), view, n_var);
+        HsConditionDeferredClosure(closure, surface.metadata, item ? 0.0 : saturate(material.a), view, n_var);
+        if (item) closure.emission += HsItemEmission(base.rgb, material.a, normal, view);
         const float effective_contact = lerp(contact, 1.0, HsBsdfThinTransmissionWeight(closure) * 0.55);
         float sun_visibility = 0.0;
         if (effective_contact > 0.0)

@@ -2,7 +2,6 @@
 #include "light_list.hlsli"
 #include "shadow_data.hlsli"
 #include "local_probe_grid.hlsli"
-#include "shader_random.hlsli"
 
 struct VmVolume
 {
@@ -10,21 +9,9 @@ struct VmVolume
     float4 density_extinction,scattering;
     uint4 identity;
 };
-struct VmHeroVolume
-{
-    row_major float4x4 world_to_local;
-    float4 optical,albedo,emission;
-    uint4 sampling,effect_source,owner_event,episode_output;
-};
 HS_VM_LOCAL_SRVS(HS_VM_HLSL_SRV)
-Texture2D<float4> VmHeroGradient : register(HS_VM_JOIN(t,HS_VM_GRADIENT_REGISTER),HS_VM_JOIN(space,HS_VM_GRADIENT_SPACE));
-SamplerState VmWrapSampler : register(s2);
 HS_VM_UAVS(HS_VM_HLSL_UAV)
 
-uint VmHash(uint value)
-{
-    return HsLowbias32(value);
-}
 float VmPixelDepth(int2 pixel)
 {
     const float depth=VmDepth.Load(int3(pixel,0));
@@ -79,111 +66,6 @@ float VmDirectionalVisibility(HsGpuLightRecord light,float3 world)
     }
     return visibility+remaining;
 }
-float3 VmHeroSeedOffset(uint seed)
-{
-    return float3(VmHash(seed^0x9e3779b9u)&0xffffu,
-                  VmHash(seed^0x243f6a88u)&0xffffu,
-                  VmHash(seed^0xb7e15162u)&0xffffu) * (1.0/65536.0);
-}
-float VmHeroFbm(float3 coordinate,uint seed)
-{
-    const float3 seed_offset=VmHeroSeedOffset(seed);
-    float sum=0.0,weight=0.5,total=0.0;
-    [unroll] for(uint octave=0u;octave<5u;++octave)
-    {
-        const float scale=0.5*exp2(float(octave));
-        const float3 uv=frac(coordinate*scale+seed_offset+
-            float(octave)*float3(0.173,0.317,0.541));
-        const float4 authored=VmHeroNoiseVolume.SampleLevel(VmWrapSampler,uv,0.0);
-        float value=octave==0u?authored.r:octave==1u?(1.0-authored.g):
-            octave==2u?authored.b:octave==3u?authored.a:authored.b;
-        sum+=weight*value;total+=weight;weight*=0.5;
-    }
-    return saturate(sum/total);
-}
-float VmHeroDensity(VmHeroVolume volume,float3 world)
-{
-    const float3 local=mul(float4(world,1.0),volume.world_to_local).xyz;
-    if(any(abs(local)>1.0))return 0.0;
-    if(volume.sampling.w==0u)
-    {
-        const float radius=length(local);if(radius>=1.0)return 0.0;
-        const float3 flow=local*2.0+float3(0.12*sin(volume.optical.w*0.4),-volume.optical.w*0.22,0.0);
-        const float noise=VmHeroFbm(flow,volume.sampling.z);
-        return smoothstep(0.0,0.2,1.0-radius)*smoothstep(0.24,0.72,noise);
-    }
-    const float radius=length(local.xz),angle=atan2(local.z,local.x);
-    const float curl=angle+volume.optical.w*0.3+local.y*1.5+(1.0-radius)*4.0;
-    const float outer=0.92+0.08*cos(6.0*angle);
-    const float annulus=smoothstep(0.50,0.68,radius)*(1.0-smoothstep(outer-0.12,outer,radius));
-    const float crest=0.35+0.65*pow(0.5+0.5*cos(6.0*angle),2.0);
-    const float vertical=smoothstep(-1.0,-0.75,local.y)*(1.0-smoothstep(crest-0.2,crest,local.y));
-    return annulus*vertical*(0.35+0.65*pow(0.5+0.5*sin(curl*3.0),2.0));
-}
-bool VmHeroIntersection(VmHeroVolume volume,float3 near_world,float3 far_world,out float2 interval)
-{
-    const float3 origin=mul(float4(near_world,1.0),volume.world_to_local).xyz;
-    const float3 direction=mul(float4(far_world-near_world,0.0),volume.world_to_local).xyz;
-    interval=float2(0.0,1.0);
-    if(volume.sampling.w==0u)
-    {
-        const float a=dot(direction,direction);if(a<=0.0)return false;
-        const float closest=-dot(origin,direction)/a;
-        const float3 closest_point=origin+direction*closest;
-        const float chord_squared=1.0-dot(closest_point,closest_point);
-        if(chord_squared<0.0)return false;
-        const float half_chord=sqrt(chord_squared/a);
-        interval=float2(max(0.0,closest-half_chord),min(1.0,closest+half_chord));
-    }
-    else
-    {
-        [unroll] for(uint axis=0u;axis<3u;++axis)
-        {
-            if(direction[axis]==0.0)
-            {if(abs(origin[axis])>1.0)return false;}
-            else
-            {
-                const float2 face=float2(-1.0-origin[axis],1.0-origin[axis])/direction[axis];
-                interval.x=max(interval.x,min(face.x,face.y));interval.y=min(interval.y,max(face.x,face.y));
-            }
-        }
-    }
-    return interval.y>interval.x;
-}
-float VmHeroCellAverage(VmHeroVolume volume,uint3 cell)
-{
-    const float2 uv=(float2(cell.xy)+0.5)*VmFroxelSize.zw;
-    const float near_depth=VmOriginNear.w,far_depth=VmDepthRange.x;
-    const VmRay ray=VmPrepareRay(uv);
-    const float3 near_world=VmRayAtDepth(ray,near_depth)+VmOriginNear.xyz;
-    const float3 far_world=VmRayAtDepth(ray,far_depth)+VmOriginNear.xyz;
-    float2 interval;if(!VmHeroIntersection(volume,near_world,far_world,interval))return 0.0;
-    const float depth_span=far_depth-near_depth;
-    const float opaque_fraction=(VmColumnDepth.Load(int3(cell.xy,0))-near_depth)/depth_span;
-    interval.y=min(interval.y,opaque_fraction);if(interval.y<=interval.x)return 0.0;
-    const float2 cell_interval=(float2(VmBoundaryDepth(float(cell.z)),VmBoundaryDepth(float(cell.z)+1.0))-near_depth)/depth_span;
-    if(cell_interval.y<=interval.x||cell_interval.x>=interval.y)return 0.0;
-    const uint seed=volume.sampling.z;
-    const uint2 noise_pixel=(cell.xy+uint2(seed,seed>>8))&63u;
-    const float jitter=min(VmHeroBlueNoise.Load(int4(noise_pixel,VmFrameInfo.x&63u,0)),0.999999);
-    const float step_size=(interval.y-interval.x)/float(volume.sampling.x);float integral=0.0;
-    [loop] for(uint sample=0u;sample<volume.sampling.x;++sample)
-    {
-        const float begin=interval.x+float(sample)*step_size,end=begin+step_size;
-        const float overlap=max(0.0,min(cell_interval.y,end)-max(cell_interval.x,begin));
-        if(overlap==0.0)continue;
-        const float t=begin+jitter*step_size;
-        integral+=VmHeroDensity(volume,lerp(near_world,far_world,t))*overlap;
-    }
-    return integral/(cell_interval.y-cell_interval.x);
-}
-float VmHeroGradientAlpha(VmHeroVolume volume)
-{
-    uint width,rows;VmHeroGradient.GetDimensions(width,rows);
-    const float x=volume.albedo.w*float(width-1u);const uint left=uint(floor(x)),row=uint(volume.emission.w);
-    return max(0.0,lerp(VmHeroGradient.Load(int3(left,row,0)).a,
-        VmHeroGradient.Load(int3(min(left+1u,width-1u),row,0)).a,frac(x)));
-}
 float4 VmEvaluateMediumAt(float3 world,float depth,out float g)
 {
     const float start=VmAerialParams.z;
@@ -206,74 +88,39 @@ float4 VmEvaluateMediumAt(float3 world,float depth,out float g)
     g=phase_weight>0.0?phase/phase_weight:0.0;
     return medium;
 }
-float4 VmEvaluateMedium(uint3 p,out float g)
+[numthreads(4,4,1)]
+void VolumetricColumnDepthCS(uint3 p:SV_DispatchThreadID)
 {
-    const float depth=VmBoundaryDepth(float(p.z)+0.5);
-    const float3 world=VmRelativeAtDepth((float2(p.xy)+0.5)*VmFroxelSize.zw,depth)+VmOriginNear.xyz;
-    return VmEvaluateMediumAt(world,depth,g);
-}
-[numthreads(4,4,4)]
-void VolumetricDensityCS(uint3 p:SV_DispatchThreadID)
-{
-    if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    if(VmHeroInfo.x!=0u)
+    if(any(p.xy>=uint2(VmFroxelSize.xy))) return;
+    const int2 first=int2(floor(float2(p.xy)*VmRenderSize.xy*VmFroxelSize.zw));
+    const int2 last=min(int2(ceil(float2(p.xy+1u)*VmRenderSize.xy*VmFroxelSize.zw)),int2(VmRenderSize.xy));
+    float nearest_device=0.0; int2 nearest_pixel=first;
+    [loop] for(int y=first.y;y<last.y;++y) [loop] for(int x=first.x;x<last.x;++x)
     {
-        float g;
-        VmMediumOutput[p]=VmEvaluateMedium(p,g); VmPhaseOutput[p]=g;
-        VmRawOutput[p]=0.0;
+        const float device=VmDepth.Load(int3(x,y,0));
+        if(device>nearest_device) { nearest_device=device; nearest_pixel=int2(x,y); }
     }
-    if(p.z==0u)
-    {
-        const int2 first=int2(floor(float2(p.xy)*VmRenderSize.xy*VmFroxelSize.zw));
-        const int2 last=min(int2(ceil(float2(p.xy+1u)*VmRenderSize.xy*VmFroxelSize.zw)),int2(VmRenderSize.xy));
-        float nearest_device=0.0; int2 nearest_pixel=first;
-        [loop] for(int y=first.y;y<last.y;++y) [loop] for(int x=first.x;x<last.x;++x)
-        {
-            const float device=VmDepth.Load(int3(x,y,0));
-            if(device>nearest_device) { nearest_device=device; nearest_pixel=int2(x,y); }
-        }
-        VmDepthOutput[p.xy]=nearest_device>0.0 ? min(VmDepthRange.x,VmPixelDepth(nearest_pixel)) : VmDepthRange.x;
-    }
-}
-[numthreads(4,4,4)]
-void VolumetricHeroDensityCS(uint3 p:SV_DispatchThreadID)
-{
-    if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y)return;
-    float4 medium=VmMediumOutput[p];float phase=VmPhaseOutput[p]*medium.w;float3 emission=0.0;
-    [loop] for(uint index=0u;index<VmHeroInfo.x;++index)
-    {
-        const VmHeroVolume volume=VmHeroes[index];
-        const float density=volume.optical.x*VmHeroGradientAlpha(volume)*VmHeroCellAverage(volume,p);
-        const float extinction=density*volume.optical.y;
-        medium+=float4(volume.albedo.xyz*extinction,extinction);
-        phase+=extinction*volume.optical.z;emission+=density*volume.emission.xyz;
-    }
-    VmMediumOutput[p]=medium;VmPhaseOutput[p]=medium.w>0.0?phase/medium.w:0.0;
-    VmRawOutput[p]+=float4(emission,0.0);
+    VmDepthOutput[p.xy]=nearest_device>0.0 ? min(VmDepthRange.x,VmPixelDepth(nearest_pixel)) : VmDepthRange.x;
 }
 [numthreads(4,4,4)]
 void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
     const float depth=VmBoundaryDepth(float(p.z)+0.5);
-    if(VmHeroInfo.x==0u && (VmCounts.x==0u || depth<=0.8*VmAerialParams.z))
+    if(VmCounts.x==0u || depth<=0.8*VmAerialParams.z)
     {
         VmRawOutput[p]=0.0;
         return;
     }
-    float g=0.0;float4 medium;
-    const float2 uv=(float2(p.xy)+0.5)*VmFroxelSize.zw;
-    VmRay ray=(VmRay)0;
-    [branch] if(VmHeroInfo.x!=0u){medium=VmMedium.Load(int4(p,0));g=VmPhase.Load(int4(p,0));}
-    else {ray=VmPrepareRay(uv);medium=VmEvaluateMediumAt(VmRayAtDepth(ray,depth)+VmOriginNear.xyz,depth,g);}
-    const float3 emission=VmHeroInfo.x!=0u?VmRawOutput[p].xyz:0.0;
+    const VmRay ray=VmPrepareRay((float2(p.xy)+0.5)*VmFroxelSize.zw);
+    const float3 world=VmRayAtDepth(ray,depth)+VmOriginNear.xyz;
+    float g;
+    const float4 medium=VmEvaluateMediumAt(world,depth,g);
     [branch] if(all(medium.xyz==0.0))
     {
-        VmRawOutput[p]=float4(emission,medium.w);
+        VmRawOutput[p]=float4(0.0.xxx,medium.w);
         return;
     }
-    [branch] if(VmHeroInfo.x!=0u) ray=VmPrepareRay(uv);
-    const float3 world=VmRayAtDepth(ray,depth)+VmOriginNear.xyz;
     const float3 view=-normalize(ray.per_depth);
     float3 lighting=VmSkyAmbient.xyz;
     if(VmCounts.w!=0u)
@@ -291,14 +138,14 @@ void VolumetricLightingCS(uint3 p:SV_DispatchThreadID)
         float3 direction,incident;
         if(!HsLightIncident(light,world,direction,incident)) continue;
         const float visibility=light.identity.w==0u?VmDirectionalVisibility(light,world):
-            (VmHeroInfo.z!=0u?HsLocalShadowVisibility(light,world,0.0.xxx):1.0);
+            (VmFrameInfo.w!=0u?HsLocalShadowVisibility(light,world,0.0.xxx):1.0);
         const float cos_theta=dot(-direction,view);
         const float phase=light.identity.w==0u
             ? lerp(VmRayleighPhase(cos_theta),VmPhaseFunction(cos_theta,max(g,VmAerialSun.w)),0.45)
             : VmPhaseFunction(cos_theta,g);
         lighting+=incident*phase*visibility;
     }
-    VmRawOutput[p]=float4(medium.xyz*lighting+emission,medium.w);
+    VmRawOutput[p]=float4(medium.xyz*lighting,medium.w);
 }
 float4 VmPreviousSample(float3 coordinate)
 {
@@ -315,7 +162,7 @@ float4 VmPreviousSample(float3 coordinate)
 void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    if(VmHeroInfo.x==0u && (VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z))
+    if(VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z)
     {
         VmTemporalOutput[p]=0.0;
         return;
@@ -363,7 +210,7 @@ void VolumetricTemporalCS(uint3 p:SV_DispatchThreadID)
 void VolumetricSpatialCS(uint3 p:SV_DispatchThreadID)
 {
     if(any(p.xy>=uint2(VmFroxelSize.xy))||p.z>=VmCounts.y) return;
-    if(VmHeroInfo.x==0u && (VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z))
+    if(VmCounts.x==0u || VmBoundaryDepth(float(min(p.z+1u,VmCounts.y-1u))+0.5)<=0.8*VmAerialParams.z)
     {
         VmFilteredOutput[p]=0.0;
         return;
@@ -393,7 +240,7 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
     VmCumulativeTransportOutput[uint3(p.xy,0)]=float4(0.0,0.0,0.0,1.0);
     if(VmCounts.y!=0u)
     {
-        if(VmHeroInfo.x==0u && VmCounts.x==0u)
+        if(VmCounts.x==0u)
         {
             [loop] for(uint slice=0u;slice<VmCounts.y;++slice)
                 VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(0.0,0.0,0.0,1.0);
@@ -403,12 +250,11 @@ void VolumetricIntegrateCS(uint3 p:SV_DispatchThreadID)
         const VmRayMetric ray_metric=VmPrepareRayMetric(uv);
         float near_depth=VmBoundaryDepth(0.0);
         const float slice_ratio=VmBoundaryDepth(1.0)/VmOriginNear.w;
-        const bool skip_empty_prefix=VmHeroInfo.x==0u;
         const float active_start=0.8*VmAerialParams.z;
         [loop] for(uint slice=0u;slice<VmCounts.y;++slice)
         {
             const float far_depth=near_depth*slice_ratio;
-            if(skip_empty_prefix && VmBoundaryDepth(float(min(slice+1u,VmCounts.y-1u))+0.5)<=active_start)
+            if(VmBoundaryDepth(float(min(slice+1u,VmCounts.y-1u))+0.5)<=active_start)
             {
                 VmCumulativeTransportOutput[uint3(p.xy,slice+1u)]=float4(0.0,0.0,0.0,1.0);
             }

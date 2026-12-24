@@ -5,7 +5,6 @@
 #include "renderer_virtual_shadow.hpp"
 #include "renderer_local_shadow.hpp"
 #include <hs/core/graphics_settings.hpp>
-#include <hs/render_data/vfx_volume_input.hpp>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -19,9 +18,8 @@ namespace hs
 #undef HS_VM_NATIVE
 using VolumetricShaderBinder = std::function<Result(ID3D12GraphicsCommandList *)>;
 using VolumetricShaderReader = std::function<Result(std::string_view, std::vector<std::byte> &)>;
-inline constexpr std::uint32_t kVolumetricDescriptorCount=VmExternalGradient;
+inline constexpr std::uint32_t kVolumetricDescriptorCount=VmExternalLight;
 inline constexpr std::uint32_t kVolumetricFrameDescriptorCount=VmExternalLocalShadow+VmExternalCountLocalShadow;
-inline constexpr std::uint32_t kVolumetricGradientOffset=VmExternalGradient;
 inline constexpr std::uint32_t kVolumetricLightOffset=VmExternalLight;
 inline constexpr std::uint32_t kVolumetricShadowOffset=VmExternalShadow;
 inline constexpr std::uint32_t kVolumetricLocalShadowOffset=VmExternalLocalShadow;
@@ -35,30 +33,6 @@ struct alignas(16) VolumetricVolume
 };
 static_assert(sizeof(VolumetricVolume)==112);
 static_assert(offsetof(VolumetricVolume,density_extinction)==64);
-struct alignas(16) VolumetricHeroVolume
-{
-    DirectX::XMFLOAT4X4 world_to_local{};
-    DirectX::XMFLOAT4 optical{};
-    DirectX::XMFLOAT4 albedo{},emission{};
-    DirectX::XMUINT4 sampling{};
-    DirectX::XMUINT4 effect_source{};
-    DirectX::XMUINT4 owner_event{};
-    DirectX::XMUINT4 episode_output{};
-};
-static_assert(sizeof(VolumetricHeroVolume)==176);
-struct VolumetricHeroState
-{
-    VfxVolumeIdentity identity;
-    VolumetricHeroVolume gpu;
-    std::array<float,16> local_to_world;
-    std::array<float,6> bounds;
-    bool operator==(const VolumetricHeroState &other) const
-    {
-        return identity==other.identity && std::memcmp(&gpu,&other.gpu,sizeof(gpu))==0 &&
-            local_to_world==other.local_to_world && bounds==other.bounds;
-    }
-};
-using PreparedVfxHeroVolumes = std::vector<VolumetricHeroState>;
 struct VolumetricCamera
 {
     DirectX::XMFLOAT4X4 inverse_view_projection{},view_projection{},world_to_view{};
@@ -97,10 +71,6 @@ struct VolumetricInputs
     float aerial_start_m{18.0f};
     VolumetricCompactShadow compact_shadow;
     std::span<const VolumetricVolume> volumes;
-    std::span<const VolumetricHeroState> hero_volumes;
-    VolumetricGuide hero_blue_noise;
-    VolumetricGuide hero_gradient;
-    VolumetricGuide hero_noise_volume;
     VolumetricCamera camera,previous_camera;
     ViewExtent render_active;
     std::uint32_t frame_slot{};
@@ -127,38 +97,33 @@ struct VolumetricOutputs
 };
 inline constexpr std::uint32_t kVolumetricImportConstants = 0;
 inline constexpr std::uint32_t kVolumetricImportVolumes = 1;
-inline constexpr std::uint32_t kVolumetricImportHeroes = 2;
-inline constexpr std::uint32_t kVolumetricImportMedium = 3;
-inline constexpr std::uint32_t kVolumetricImportPhase = 4;
-inline constexpr std::uint32_t kVolumetricImportRaw = 5;
-inline constexpr std::uint32_t kVolumetricImportCurrent = 6;
-inline constexpr std::uint32_t kVolumetricImportCurrentDepth = 7;
-inline constexpr std::uint32_t kVolumetricImportFiltered = 8;
-inline constexpr std::uint32_t kVolumetricImportCumulativeTransport = 9;
-inline constexpr std::uint32_t kVolumetricImportResolved = 10;
-inline constexpr std::uint32_t kVolumetricImportPrevious = 11;
-inline constexpr std::uint32_t kVolumetricImportPreviousDepth = 12;
-inline constexpr std::uint32_t kVolumetricImportCount = 13;
+inline constexpr std::uint32_t kVolumetricImportRaw = 2;
+inline constexpr std::uint32_t kVolumetricImportCurrent = 3;
+inline constexpr std::uint32_t kVolumetricImportCurrentDepth = 4;
+inline constexpr std::uint32_t kVolumetricImportFiltered = 5;
+inline constexpr std::uint32_t kVolumetricImportCumulativeTransport = 6;
+inline constexpr std::uint32_t kVolumetricImportResolved = 7;
+inline constexpr std::uint32_t kVolumetricImportPrevious = 8;
+inline constexpr std::uint32_t kVolumetricImportPreviousDepth = 9;
+inline constexpr std::uint32_t kVolumetricImportCount = 10;
 struct VolumetricLayout
 {
     std::uint64_t storage_generation{};
-    std::array<ResourceVersion, 17> input_versions{};
+    std::array<ResourceVersion, 14> input_versions{};
     std::array<ResourceHandle, kVolumetricImportCount> imports{};
     std::array<ResourceVersion, 5> output_versions{};
     std::uint32_t first_pass{};
-    bool history{}, hero{}, shadows{}, local_shadows{}, compact_shadow{};
+    bool history{}, shadows{}, local_shadows{}, compact_shadow{};
     bool probe_ready{};
 };
 struct VolumetricShapeInput
 {
     std::uint32_t frame_slot{};
     std::size_t volume_count{};
-    std::span<const VolumetricHeroState> hero_volumes;
     bool reset_history{};
     std::uint64_t frame_index{};
     VolumetricRevisions revisions{};
     const VolumetricCamera *previous_camera{};
-    ID3D12Resource *hero_blue_noise{}, *hero_gradient{}, *hero_noise_volume{};
     bool shadows{}, local_shadows{}, compact_shadow{};
 };
 struct VolumetricStorage;
@@ -180,8 +145,7 @@ class VolumetricSystem
     VolumetricSystem &operator=(const VolumetricSystem &)=delete;
     [[nodiscard]] Result Prepare(ID3D12Device *,D3D12MA::Allocator *,
         GraphicsOptionalQuality,const render_data::QualityProfile &,ViewExtent capacity,std::uint32_t frame_slots,std::uint32_t max_volumes,
-        const VolumetricShaderReader &,VolumetricCandidate &,RendererPipelineCache *cache=nullptr,
-        bool hero_enabled=false) const;
+        const VolumetricShaderReader &,VolumetricCandidate &,RendererPipelineCache *cache=nullptr) const;
     [[nodiscard]] Result Commit(VolumetricCandidate &&,const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &,const VolumetricInputs &,VolumetricOutputs &,
         VolumetricLayout *layout=nullptr);

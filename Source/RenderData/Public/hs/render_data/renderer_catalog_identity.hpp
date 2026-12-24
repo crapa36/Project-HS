@@ -3,7 +3,6 @@
 #include <hs/core/canonical_bytes.hpp>
 #include <hs/render_data/character_descriptor.hpp>
 #include <hs/render_data/render_revision.hpp>
-#include <hs/render_data/vfx_mesh_descriptor.hpp>
 
 namespace hs::content_identity
 {
@@ -71,9 +70,7 @@ inline void Material(CanonicalBytes &b, const render_data::MaterialDescriptor &v
         out.Fields(r.slot, r.texture.value, r.dimension, r.semantic, r.shader_binding_abi);
         out.String(r.product_id);
     });
-    b.Fields(v.metallic, v.roughness_scale, v.flags, v.opacity_texture_mask, v.domain,
-        v.receivers.model_mask, v.receivers.required_surface_flags,
-        v.receivers.forbidden_surface_flags, v.receivers.normal_filter);
+    b.Fields(v.metallic, v.roughness_scale, v.flags, v.opacity_texture_mask, v.domain);
 }
 inline void Character(CanonicalBytes &b, const render_data::CharacterDescriptor &v)
 {
@@ -111,12 +108,5 @@ inline void Animation(CanonicalBytes &b, const render_data::AnimationDescriptor 
         out.String(r.name); out.Scalar(r.bone_index); Transform(out, r.local_transform);
     });
     Bulk(b, v.transforms);
-}
-inline void Atlas(CanonicalBytes &b, const render_data::VfxMeshAtlasDescriptor &v)
-{
-    b.Scalar(v.asset_id.value);
-    b.Sequence(v.meshes, [](CanonicalBytes &out, const auto &r) {
-        out.Fields(r.vertex_count, r.transverse_radius, r.minimum_z, r.widest_z, r.maximum_z);
-    });
 }
 }

@@ -101,7 +101,8 @@ Do not repeat a broader gate when an unchanged valid result still covers the rel
 `tools/hs <command>` (bash; `tools/hs.ps1` in PowerShell, `hs help` for options). Game launches always add `--mute`.
 
 - `build [targets] [-Release]`, `verify [-Core] [-Test name]`: the only build entry points; one shared tree under a lock. A hook rejects other `cmake -B`/`--preset` trees.
-- `capture [label] [-View a,b | -At x,y,z -Look yaw,pitch -Dist d -Tick n | -Plan file]`: named views in `tools/capture_views.json` (`-Plan tools/capture_combat.json` for archer, monsters and hit VFX), one hidden lockstep launch (`--capture-plan`) → `Build/captures/<label>/_sheet.png`. Read the sheet, not single images.
+- `capture [label] [-View a,b | -At x,y,z -Look yaw,pitch -Dist d -Tick n | -Plan file]`: named views in `tools/capture_views.json` (`-Plan tools/capture_combat.json` for archer, monsters and hit VFX), one hidden lockstep launch (`--capture-plan`; `-Game "<args>"` adds game arguments, e.g. `--skill-vfx-capture=3` with `-Plan tools/capture_charged_shot.json`) → `Build/captures/<label>/_sheet.png`. Read the sheet, not single images.
+- `vfx <effect id|wildcard>... [-Label name] [-Count 12 | -Interval seconds] [-Look yaw,pitch] [-Dist d]`: each effect alone in the test room, all in one hidden launch, auto-cropped to the effect → `Build/captures/<label>/<effect>.png`.
 - `compare <labelA> <labelB> [-Crop x,y,w,h]`: side-by-side per view for judgement by eye; no thresholds.
 - `run [args]`, `events <run>`, `gpu-state [label] [-View v]` (`--capture-diagnostics` readback), `inspect mesh <name>` (`.hsmesh` source).
 - `perf -Spec <json>`: hs_experiment pass timings, performance-improvement work only. `clean [-Captures days] [-Intermediates] [-WhatIf]`.

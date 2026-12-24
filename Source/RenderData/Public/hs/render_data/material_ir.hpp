@@ -17,7 +17,7 @@ namespace hs::render_data
 {
 enum class MaterialType { Float, Float3, Bool, Uint, Float2, Float4, TextureRef, SamplerRef,
                           TerrainResult, SurfaceClosure };
-enum class MaterialGraphKind { Opaque = 2, Masked, Terrain, Translucent, HeroRefractive, Decal };
+enum class MaterialGraphKind { Opaque = 2, Masked, Terrain, Translucent, HeroRefractive };
 enum class MaterialNormalSpace { Tangent, World };
 enum class MaterialOp
 {
@@ -79,12 +79,6 @@ enum class MaterialOp
     // absorption_per_m independently describes bulk Beer attenuation.
     SubsurfaceClosure,
     SolidTransmissionClosure,
-    // Projected decal functions return the modified receiver closure. Signature:
-    // texture, sampler, uv, layer, dx, dy, receiver base/normal/roughness,
-    // tint_hdr, projector(axis.xy, radius, alpha), shape(age, glow, cells), seed,
-    // target roughness, roughness blend. Sampling uses explicit gradients.
-    DecalFracture,
-    DecalOrganic,
 };
 enum class MaterialContextInput
 {
@@ -92,7 +86,6 @@ enum class MaterialContextInput
     StableWorldPosition, DStableWorldDx, DStableWorldDy, Normal, Tangent, EyeDistance,
     SampledBaseColor, SampledRoughness, SampledAlpha, RoughnessScale, SampledAo, ShadingNormal,
     Mesh, Seed, ViewDirection, Metallic, SampledEmission, SampledMetallic,
-    DecalTintHdr, DecalProjector, DecalShape,
 };
 [[nodiscard]] constexpr std::uint32_t MaterialContextInputMask(MaterialContextInput input)
 {
@@ -123,9 +116,6 @@ enum class MaterialContextInput
     case MaterialContextInput::Metallic: return 1u << 22;
     case MaterialContextInput::SampledEmission: return 1u << 23;
     case MaterialContextInput::SampledMetallic: return 1u << 24;
-    case MaterialContextInput::DecalTintHdr: return 1u << 25;
-    case MaterialContextInput::DecalProjector: return 1u << 26;
-    case MaterialContextInput::DecalShape: return 1u << 27;
     }
     return 0;
 }
@@ -176,7 +166,6 @@ inline constexpr std::size_t kNoMaterialInput = std::numeric_limits<std::size_t>
     case MaterialOp::SampleLevel: return 5;
     case MaterialOp::SeededNoise2D: case MaterialOp::FresnelSchlick: return 2;
     case MaterialOp::TerrainStochastic: return 15;
-    case MaterialOp::DecalFracture: case MaterialOp::DecalOrganic: return 15;
     case MaterialOp::TerrainField: return 1;
     case MaterialOp::MetallicRoughnessClosure: return 7;
     case MaterialOp::CoatClosure: case MaterialOp::AnisotropyClosure:
@@ -221,10 +210,9 @@ struct MaterialGraph
     std::vector<MaterialTextureDefinition> textures;
     std::vector<MaterialSamplerDefinition> samplers;
     MaterialNormalSpace normal_space{MaterialNormalSpace::Tangent};
-    DecalReceiverPolicy decal_receivers;
 };
 
-enum class MaterialPreparationDomain { Environment, Hero, Decal };
+enum class MaterialPreparationDomain { Environment, Hero };
 struct ClosureReflection;
 
 class PreparedMaterial
@@ -248,7 +236,6 @@ private:
     friend MaterialContextDemand AnalyzeContextDemand(const PreparedMaterial &);
     friend std::uint32_t AnalyzeOpacityTextureMask(const PreparedMaterial &);
     friend std::string EmitUniformClosureHlsl(const PreparedMaterial &, std::string_view);
-    friend std::string EmitDecalMaterialContextHlsl(const PreparedMaterial &, std::string_view, std::uint32_t);
     friend void ValidateMaterialSampleLayers(const PreparedMaterial &, std::span<const std::uint32_t>, std::uint32_t);
     friend std::string EmitEnvironmentMaterialContextHlsl(const PreparedMaterial &, std::size_t);
     friend std::string EmitCharacterMaterialContextHlsl(const PreparedMaterial &, std::string_view, std::string_view);
@@ -308,10 +295,6 @@ SolidTransmissionProfileBits(const PreparedMaterial &material);
 [[nodiscard]] std::string EmitUniformClosureHlsl(const PreparedMaterial &material,
     std::string_view function_name = "HsMaterialApplyUniformLayers");
 
-// Emits one typed evaluator and its declared texture at t<texture_register>/space36.
-// HsDecalContext is a decal-only extension; shared geometry context is unchanged.
-[[nodiscard]] std::string EmitDecalMaterialContextHlsl(const PreparedMaterial &material,
-    std::string_view function_name, std::uint32_t texture_register);
 // Proves every authored sample layer is in its declared texture array. Context
 // layer is enumerated; unknown bool conditions conservatively include both branches.
 void ValidateMaterialSampleLayers(const PreparedMaterial &material,
