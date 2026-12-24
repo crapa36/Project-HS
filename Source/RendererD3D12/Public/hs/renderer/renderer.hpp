@@ -387,7 +387,6 @@ struct RendererCpuTimings
     std::uint64_t wait_us{}, streaming_us{}, scene_prepare_us{}, ui_us{};
     std::uint64_t prepare_render_data_us{}, graph_build_us{}, graph_prepare_us{}, descriptors_us{};
     std::uint64_t graph_plan_us{}, graph_record_us{}, graph_submit_us{};
-    bool graph_frontend_reused{};
     std::uint64_t post_submit_us{}, present_us{}, diagnostics_us{}, wrapper_us{};
     std::uint64_t frame_slot_wait_begin_qpc{}, frame_slot_wait_end_qpc{};
     // Capture-only nested Prepare scopes are included in graph_prepare_us, with cleanup left as residual.
@@ -643,6 +642,8 @@ class D3D12Renderer
     [[nodiscard]] RendererDiagnosticsSnapshot GetDiagnostics();
 #endif
 
+    struct Impl;
+
   private:
 #if defined(HS_OFFLINE_PROBE_BAKER)
     enum class WorldTransportBakeKind { Terrain, SceneProbe };
@@ -654,11 +655,9 @@ class D3D12Renderer
     [[nodiscard]] Result CaptureVisibilityDiagnostics(const std::filesystem::path &path);
     [[nodiscard]] Result ApplyOptions(const RendererOptions &options);
     [[nodiscard]] Result InitializeGraphicsSettings(const GraphicsSettings &);
-    struct CanonicalFrame;
     [[nodiscard]] Result RenderFrame(const RenderPackage &, RendererFrameResult &, RendererFrameCapture *);
-    [[nodiscard]] Result RenderView(const CanonicalFrame &, const RenderViewSample &,
+    [[nodiscard]] Result RenderView(const RenderPackage &, const RenderViewSample &,
                                     float view_delta_seconds, RendererFrameResult &, RendererFrameCapture *);
-    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 

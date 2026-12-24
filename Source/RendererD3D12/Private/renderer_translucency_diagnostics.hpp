@@ -15,14 +15,9 @@ class TranslucencyDiagnosticsCapture
     void Pipeline(std::uint32_t, const D3D12_GRAPHICS_PIPELINE_STATE_DESC &,
         std::span<const std::byte> vertex, std::span<const std::byte> pixel,
         std::string_view vertex_product, std::string_view pixel_product);
-    [[nodiscard]] Result Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        TranslucencyDiagnosticsRetainedLayout *layout = nullptr);
+    [[nodiscard]] Result Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &);
     void DeclarePhase(RenderGraphBuilder &, PassBuilder &, std::uint32_t slot,
-        std::uint32_t phase, TranslucencyDiagnosticsRetainedLayout *layout = nullptr);
-    [[nodiscard]] Result BindRetainedBegin(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        const TranslucencyDiagnosticsRetainedLayout &);
-    [[nodiscard]] Result BindRetainedPhase(RenderGraphBuilder &, std::uint32_t slot,
-        std::uint32_t phase, const TranslucencyDiagnosticsRetainedLayout &);
+        std::uint32_t phase);
     void Record(ID3D12GraphicsCommandList *, ID3D12PipelineState *, const LayeredTranslucencyInputs &,
         LayeredTranslucencyPhase, std::uint32_t layer, std::uint32_t phase, D3D12_GPU_DESCRIPTOR_HANDLE);
     void Submitted(const RenderGraphBuilder &, std::uint32_t slot, const CompletionSet &, bool success);

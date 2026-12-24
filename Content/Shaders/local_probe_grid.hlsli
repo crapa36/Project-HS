@@ -129,7 +129,9 @@ float3 HsLocalProbeGridIsotropicIrradiance(HsProbeGridCell c)
     }
     return max(total>1e-5 ? front/total : front_unmasked,0);
 }
-void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float3 normal,
+// Rows of a probe's nine coefficients that hold its bands: the first three carry the constant and linear ones.
+static const uint HsProbeRowsLinear=3u,HsProbeRowsAll=7u;
+void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float3 normal,uint rows,
     bool need_back,out float3 front,out float3 back)
 {
     float corner_vis[8];
@@ -158,7 +160,7 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
         const float weight=trilinear_weight*vis*normal_weight;
         const uint first=7u*(node.x+c.dims.x*(node.y+c.dims.y*node.z));
         float3 front_value=0,back_value=0,odd_value=0;
-        [unroll] for(uint block=0;block<7;++block)
+        [unroll] for(uint block=0;block<rows;++block)
         {
             const float4 row=HsLocalProbeData[first+block];
             HsAccumulateProbeShBlock(front_value,row,block,basis,1.0);
@@ -189,7 +191,7 @@ void HsLocalProbeGridIrradianceComponents(HsProbeGridCell c,float basis[9],float
 float3 HsLocalProbeGridIrradiance(HsProbeGridCell c,float basis[9],float3 normal)
 {
     float3 front,back;
-    HsLocalProbeGridIrradianceComponents(c,basis,normal,false,front,back);
+    HsLocalProbeGridIrradianceComponents(c,basis,normal,HsProbeRowsAll,false,front,back);
     return front;
 }
 float3 HsLocalProbeGridIrradiance(HsProbeGridCell c,float basis[9])
@@ -199,11 +201,11 @@ float3 HsLocalProbeGridIrradiance(HsProbeGridCell c,float basis[9])
 void HsLocalProbeGridIrradiancePair(HsProbeGridCell c,float basis[9],float3 normal,
     out float3 front,out float3 back)
 {
-    HsLocalProbeGridIrradianceComponents(c,basis,normal,true,front,back);
+    HsLocalProbeGridIrradianceComponents(c,basis,normal,HsProbeRowsAll,true,front,back);
 }
 void HsLocalProbeGridIrradiancePair(HsProbeGridCell c,float basis[9],
     out float3 front,out float3 back)
 {
-    HsLocalProbeGridIrradianceComponents(c,basis,float3(0,0,0),true,front,back);
+    HsLocalProbeGridIrradianceComponents(c,basis,float3(0,0,0),HsProbeRowsAll,true,front,back);
 }
 #endif

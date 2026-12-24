@@ -54,12 +54,6 @@ Result CreateTexture(D3D12MA::Allocator *allocator, ViewExtent extent, Allocatio
     texture.graph_access = Access::Common;
     return Result::Success();
 }
-std::array<ResourceVersion, 6> GuideVersions(const SubsurfaceInputs &inputs) noexcept
-{
-#define HS_SSS_VERSION(name) HS_SSS_GRAPH_##name,
-    return {HS_SSS_LAYOUT_GUIDES(HS_SSS_VERSION)};
-#undef HS_SSS_VERSION
-}
 }
 
 struct SubsurfaceTargets
@@ -239,42 +233,13 @@ Result SubsurfaceSystem::Commit(SubsurfaceCandidate &&candidate, const Completio
 }
 
 Result SubsurfaceSystem::Register(RenderGraphBuilder &graph, const SubsurfaceInputs &inputs,
-    SubsurfaceConstants constants, SubsurfaceOutputs &outputs, SubsurfaceLayout *layout)
-{
-    return RegisterFrame(graph, inputs, constants, outputs, layout, nullptr);
-}
-
-bool SubsurfaceSystem::MatchesShape(const SubsurfaceLayout &layout) const noexcept
-{
-    const auto &storage = impl_->targets;
-    if (!layout.valid || !storage || layout.enabled != storage->enabled) return false;
-    return !storage->enabled || (layout.capacity.width==storage->capacity.width&&layout.capacity.height==storage->capacity.height);
-}
-bool SubsurfaceSystem::MatchesLayout(const SubsurfaceInputs &inputs, const SubsurfaceLayout &layout) const noexcept
-{
-    return MatchesShape(layout) && (!impl_->targets->enabled ||
-        layout.guides == GuideVersions(inputs));
-}
-
-Result SubsurfaceSystem::BindRetained(RenderGraphBuilder &graph, const SubsurfaceInputs &inputs,
-    SubsurfaceConstants constants, const SubsurfaceLayout &layout, SubsurfaceOutputs &outputs)
-{
-    assert(MatchesLayout(inputs, layout));
-    return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
-}
-
-Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const SubsurfaceInputs &inputs,
-    SubsurfaceConstants constants, SubsurfaceOutputs &outputs,
-    SubsurfaceLayout *capture, const SubsurfaceLayout *retained)
+    SubsurfaceConstants constants, SubsurfaceOutputs &outputs)
 {
     outputs = {};
-    if (capture) *capture = {};
     auto storage = impl_->targets;
     if (!storage) return SssFailure(ErrorCode::InvalidState, "Prepare and commit subsurface targets before registration.");
-    if (capture) { capture->enabled = storage->enabled; capture->capacity = storage->capacity; }
     if (!storage->enabled)
     {
-        if (capture) capture->valid = true;
         return Result::Success();
     }
     if (impl_->pending.graph || storage->requires_replacement)
@@ -286,7 +251,6 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         return SssFailure(ErrorCode::InvalidArgument, "Subsurface active extent or completed frame slot is invalid.");
     assert(inputs.depth.resource && inputs.normal.resource && inputs.metadata.resource &&
            inputs.material_parameters.resource && inputs.diffuse.resource && inputs.hdr.resource);
-    if (capture) capture->guides = GuideVersions(inputs);
     constants.render_size = {static_cast<float>(active.width), static_cast<float>(active.height),
         1.0f / static_cast<float>(active.width), 1.0f / static_cast<float>(active.height)};
     std::memcpy(storage->mapped + SIZE_T(inputs.frame_slot) * kConstantStride, &constants, sizeof(constants));
@@ -300,27 +264,18 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
     auto &pending = impl_->pending;
     pending.imports.clear();
     pending.graph = &graph; pending.targets = storage; pending.slot = inputs.frame_slot;
-    std::size_t import_index{};
-    bool bound = true;
     Result binding_result = Result::Success();
     auto import = [&](AllocationResource &allocation, std::string_view name) {
         if (auto checked = allocation.EnsureNativeContract(storage->device.Get()); !checked)
         { binding_result = checked; return ResourceVersion{}; }
-        const auto handle = retained ? retained->textures[import_index] :
-            graph.ImportTexture({allocation.resource.Get(), allocation.graph_completion, allocation.graph_queue, {}, allocation.NativeContract()},
+        const auto handle = graph.ImportTexture({allocation.resource.Get(), allocation.graph_completion, allocation.graph_queue, {}, allocation.NativeContract()},
                 allocation.graph_access, name);
-        if (retained)
-            bound &= graph.BindTexture(handle, {allocation.resource.Get(), allocation.graph_completion,
-                allocation.graph_queue, {}, allocation.NativeContract()}, allocation.graph_access);
-        if (capture) capture->textures[import_index] = handle;
-        ++import_index;
         pending.imports.push_back({&allocation, handle});
         return graph.Version(handle);
     };
     auto horizontal = import(storage->horizontal, "Subsurface.HorizontalDiffuse");
     auto corrected = import(storage->corrected, "Subsurface.CorrectedHDR");
     if (!binding_result) return binding_result;
-    if (!bound) return SssFailure(ErrorCode::InvalidState, "Subsurface retained texture binding failed.");
     const auto parameterAddress = inputs.material_parameters.resource->GetGPUVirtualAddress();
     auto *storage_ptr = storage.get();
     auto execute = [storage_ptr, slot = inputs.frame_slot, active, parameterAddress](std::uint32_t pipeline) {
@@ -342,40 +297,23 @@ Result SubsurfaceSystem::RegisterFrame(RenderGraphBuilder &graph, const Subsurfa
         HS_SSS_GUIDES(HS_SSS_READ)
 #undef HS_SSS_READ
     };
-    if (capture) capture->passes[0] = graph.PassCount();
-    auto horizontalBinding = retained ? graph.BindPass(retained->passes[0], 60) :
-        std::optional<PassBuilder>{graph.AddPass(60, "SubsurfaceHorizontal", QueueHint::Direct)};
-    if (!horizontalBinding) return SssFailure(ErrorCode::InvalidState, "Subsurface retained horizontal pass is missing.");
-    auto &horizontalPass = *horizontalBinding;
-    if (!retained)
-    {
-        readGuides(horizontalPass);
+    auto horizontalPass = graph.AddPass(60, "SubsurfaceHorizontal", QueueHint::Direct);
+    readGuides(horizontalPass);
 #define HS_SSS_WRITE(name) HS_SSS_GRAPH_##name = horizontalPass.Write(HS_SSS_GRAPH_##name, Access::UnorderedWrite);
-        HS_SSS_HORIZONTAL_WRITES(HS_SSS_WRITE)
+    HS_SSS_HORIZONTAL_WRITES(HS_SSS_WRITE)
 #undef HS_SSS_WRITE
-    }
     horizontalPass.SetExecute(execute(0));
-    if (capture) capture->passes[1] = graph.PassCount();
-    auto verticalBinding = retained ? graph.BindPass(retained->passes[1], 61) :
-        std::optional<PassBuilder>{graph.AddPass(61, "SubsurfaceVertical", QueueHint::Direct)};
-    if (!verticalBinding) return SssFailure(ErrorCode::InvalidState, "Subsurface retained vertical pass is missing.");
-    auto &verticalPass = *verticalBinding;
-    if (retained) corrected = retained->corrected;
-    else
-    {
-        readGuides(verticalPass);
+    auto verticalPass = graph.AddPass(61, "SubsurfaceVertical", QueueHint::Direct);
+    readGuides(verticalPass);
 #define HS_SSS_READ(name) verticalPass.Read(HS_SSS_GRAPH_##name, Access::ComputeRead);
 #define HS_SSS_WRITE(name) HS_SSS_GRAPH_##name = verticalPass.Write(HS_SSS_GRAPH_##name, Access::UnorderedWrite);
-        HS_SSS_VERTICAL_READS(HS_SSS_READ)
-        HS_SSS_VERTICAL_WRITES(HS_SSS_WRITE)
+    HS_SSS_VERTICAL_READS(HS_SSS_READ)
+    HS_SSS_VERTICAL_WRITES(HS_SSS_WRITE)
 #undef HS_SSS_READ
 #undef HS_SSS_WRITE
-    }
-    if (capture) capture->corrected = corrected;
     verticalPass.SetExecute(execute(1));
     outputs.corrected = corrected; outputs.corrected_resource = storage->corrected.resource.Get();
     outputs.corrected_srv = storage->export_descriptors->GetCPUDescriptorHandleForHeapStart();
-    if (capture) capture->valid = true;
     return Result::Success();
 }
 

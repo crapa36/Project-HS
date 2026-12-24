@@ -84,17 +84,6 @@ struct PostSubgraphPlan
     PostSubgraphOutputs outputs;
 };
 
-struct PostSubgraphLayout
-{
-    struct Pass { std::uint32_t declaration_index{}, id{}; };
-    std::array<ResourceVersion, 29> inputs{};
-    std::array<Pass, 9> passes{};
-    PostSubgraphOutputs outputs{};
-    std::uint32_t pass_count{};
-    bool bloom{}, fxaa_identity{}, initialize_post_targets{};
-    bool pre_bloom{}, pre_tone_map{}, devtools_ui{};
-};
-
 [[nodiscard]] Result CompilePostSubgraphs(const PostSubgraphInputs &inputs,
     const PostSubgraphTargets &targets, PostSubgraphPlan &plan);
 }

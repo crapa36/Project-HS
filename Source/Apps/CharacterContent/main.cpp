@@ -217,7 +217,7 @@ void Produce(std::string_view mode, const fs::path &source_root,
     ap::ActionSpec spec;
     spec.action_id = "character." + std::string(mode);
     spec.recipe_id = "project-hs.character." + std::string(mode) + ".geometry";
-    spec.recipe_version = 9;
+    spec.recipe_version = 10;
     spec.namespace_path = "character/" + std::string(mode);
 
     const auto character_source = hs::content::CharacterAssetSources(source_root)

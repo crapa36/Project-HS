@@ -447,40 +447,7 @@ Result LocalShadowSystem::PrepareFrameRecordData(LocalShadowInputs &&in,
     return Result::Success();
 }
 Result LocalShadowSystem::Register(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
-    LocalShadowFramePlan &plan,LocalShadowOutputs &out,LocalShadowLayout *layout)
-{return RegisterImpl(graph,in,plan,out,layout,nullptr);}
-Result LocalShadowSystem::BindRetained(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
-    LocalShadowFramePlan &plan,const LocalShadowLayout &layout,LocalShadowOutputs &out)
-{
-    assert(MatchesLayout(in, plan, layout));
-    return RegisterImpl(graph,in,plan,out,nullptr,&layout);
-}
-bool LocalShadowSystem::MatchesLayout(const LocalShadowGraphInputs &in,
-    const LocalShadowFramePlan &plan,const LocalShadowLayout &layout) const noexcept
-{
-    if(!MatchesShape(plan,bool(in.declare_material_sampling),layout)||
-        layout.native_reads.size()!=in.native_reads.size())return false;
-    for(std::size_t index=0;index<in.native_reads.size();++index)
-        if(layout.native_reads[index].version!=in.native_reads[index].version||
-            layout.native_reads[index].access!=in.native_reads[index].access)return false;
-    return true;
-}
-bool LocalShadowSystem::MatchesShape(const LocalShadowFramePlan &plan,bool material_sampling,
-    const LocalShadowLayout &layout) const noexcept
-{
-    const auto &s=impl_->storage;
-    if(!s||!s->usable||!plan.data||
-        plan.data->storage!=s||plan.data->consumed||
-        layout.storage_generation!=s->generation||
-        layout.initialized!=s->initialized||
-        layout.material_sampling!=material_sampling)return false;
-    for(UINT layer=0;layer<2;++layer)
-        if(layout.sampled_layers[layer]!=(plan.has_batches[layer]&&material_sampling))return false;
-    return true;
-}
-Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShadowGraphInputs &in,
-    LocalShadowFramePlan &plan,LocalShadowOutputs &out,LocalShadowLayout *layout,
-    const LocalShadowLayout *retained)
+    LocalShadowFramePlan &plan,LocalShadowOutputs &out)
 {
     out={};auto s=impl_->storage;if(!s)return Result::Success();
     if(!in.draw)
@@ -499,25 +466,6 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
             &frame.indexed,&frame.mesh,
             &s->static_bank,&s->dynamic_bank})
         if(auto certified=resource->EnsureNativeContract(s->device.Get());!certified)return certified;
-    if(layout)
-    {
-        *layout={};layout->storage_generation=s->generation;
-        layout->initialized=s->initialized;
-        layout->material_sampling=bool(in.declare_material_sampling);
-        layout->native_reads.assign(in.native_reads.begin(),in.native_reads.end());
-        for(UINT layer=0;layer<2;++layer)
-            layout->sampled_layers[layer]=plan.has_batches[layer]&&layout->material_sampling;
-    }
-    std::optional<std::uint32_t> next_pass;
-    if (retained) next_pass = retained->first_pass;
-    else if (layout) layout->first_pass = graph.PassCount();
-    auto copy_pass = graph.AddOrBindNextPass(next_pass, 220, "LocalShadow.UploadCommands", QueueHint::Direct);
-    std::array layer_passes{
-        graph.AddOrBindNextPass(next_pass, 221, "LocalShadow.StaticBank"),
-        graph.AddOrBindNextPass(next_pass, 222, "LocalShadow.DynamicBank")};
-    auto ready_pass = graph.AddOrBindNextPass(next_pass, 223, "LocalShadow.ShadowDataReady");
-    if (!copy_pass || !layer_passes[0] || !layer_passes[1] || !ready_pass)
-        return Failure(ErrorCode::InvalidState, "Local shadow retained pass changed.");
     const auto draw_bytes=std::size_t(data->draw_count)*sizeof(GpuShadowDrawRecord);
     const auto indexed_bytes=std::size_t(data->indexed_count)*sizeof(IndexedCommand);
     const auto mesh_bytes=std::size_t(data->mesh_count)*sizeof(MeshCommand);
@@ -527,36 +475,20 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     pending.opacity_bindings=std::move(data->opacity_bindings);
     pending.light_records=std::move(data->light_records);out.light_records=pending.light_records;
     data->consumed=true;
-    bool imports_valid=true;UINT import_index{};
     auto import=[&](AllocationResource &r,std::string_view name,bool texture=false)
     {
-        const UINT index=import_index++;
-        const auto handle=retained?retained->imports[index]:
-            (texture?graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name):
+        const auto handle=(texture?graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name):
                 graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name));
-        if(retained)
-            imports_valid&=texture?graph.BindTexture(handle,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access):
-                graph.BindBuffer(handle,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access);
-        if(layout)layout->imports[index]=handle;
         pending.imports.push_back({&r,handle});return graph.Version(handle);
     };
     auto upload=import(frame.upload,"LocalShadow.Upload"),meta=import(frame.metadata,"LocalShadow.Metadata"),record=import(frame.records,"LocalShadow.Records"),
         draw=import(frame.draws,"LocalShadow.DrawRecords"),index=import(frame.indexed,"LocalShadow.Indexed"),mesh_args=import(frame.mesh,"LocalShadow.Mesh"),
         statics=import(s->static_bank,"LocalShadow.StaticBank",true),dynamics=import(s->dynamic_bank,"LocalShadow.DynamicBank",true);
-    if(!imports_valid)return Failure(ErrorCode::InvalidState,"Local shadow retained resource binding changed.");
-    auto &copy = *copy_pass;
-    if(!retained)
-    {
-        copy.Read(upload,Access::CopySource);
-        meta=copy.Write(meta,Access::CopyDest);record=copy.Write(record,Access::CopyDest);
-        draw=copy.Write(draw,Access::CopyDest);index=copy.Write(index,Access::CopyDest);
-        mesh_args=copy.Write(mesh_args,Access::CopyDest);
-    }
-    else
-    {
-        meta=retained->outputs[0];record=retained->outputs[1];draw=retained->outputs[2];
-        index=retained->outputs[3];mesh_args=retained->outputs[4];
-    }
+    auto copy = graph.AddPass(220, "LocalShadow.UploadCommands", QueueHint::Direct);
+    copy.Read(upload,Access::CopySource);
+    meta=copy.Write(meta,Access::CopyDest);record=copy.Write(record,Access::CopyDest);
+    draw=copy.Write(draw,Access::CopyDest);index=copy.Write(index,Access::CopyDest);
+    mesh_args=copy.Write(mesh_args,Access::CopyDest);
     const auto record_bytes=std::size_t(data->record_count)*sizeof(GpuLocalShadowRecord);
     copy.SetExecute([s,slot,draw_bytes,indexed_bytes,mesh_bytes,record_bytes](RenderPassContext &context)
     {auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());auto &f=s->frames[slot];
@@ -576,18 +508,15 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
     out.indexed_arguments=frame.indexed.resource.Get();out.mesh_arguments=frame.mesh.resource.Get();
     for(UINT layer=0;layer<2;++layer)
     {
-        auto &pass = *layer_passes[layer];
-        if(!retained)
-        {
-            for(auto version:{meta,record,draw})pass.Read(version,Access::ShaderRead);
-            for(auto version:{index,mesh_args})pass.Read(version,Access::IndirectArgs);
-            for(const auto &r:in.native_reads)pass.Read(r.version,r.access);
-            if(plan.has_batches[layer]&&in.declare_material_sampling)
-                in.declare_material_sampling(pass);
-        }
+        auto pass = graph.AddPass(221u + static_cast<std::uint32_t>(layer),
+            layer ? "LocalShadow.DynamicBank" : "LocalShadow.StaticBank", QueueHint::Direct);
+        for(auto version:{meta,record,draw})pass.Read(version,Access::ShaderRead);
+        for(auto version:{index,mesh_args})pass.Read(version,Access::IndirectArgs);
+        for(const auto &r:in.native_reads)pass.Read(r.version,r.access);
+        if(plan.has_batches[layer]&&in.declare_material_sampling)
+            in.declare_material_sampling(pass);
         auto &bank=layer?dynamics:statics;
-        bank=retained?retained->outputs[5+layer]:
-            (s->initialized?pass.ReadWrite(bank,Access::DepthWrite):pass.Write(bank,Access::DepthWrite));
+        bank=(s->initialized?pass.ReadWrite(bank,Access::DepthWrite):pass.Write(bank,Access::DepthWrite));
         pass.SetExecuteChecked([s,slot,layer,callback=in.draw,outputs=out,initialize=!s->initialized](RenderPassContext &context)->Result
         {
             auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());const auto &f=s->frames[slot];
@@ -602,11 +531,10 @@ Result LocalShadowSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalShad
             cmd->RSSetViewports(1,&viewport);cmd->RSSetScissorRects(1,&rect);return callback(context,outputs,batches);
         });
     }
-    auto &ready = *ready_pass;
-    if(!retained)for(auto version:{meta,record,statics,dynamics,draw})
+    auto ready = graph.AddPass(223, "LocalShadow.ShadowDataReady", QueueHint::Direct);
+    for(auto version:{meta,record,statics,dynamics,draw})
         ready.Read(version,Access::AllShaderRead);
     ready.SetExecute([](RenderPassContext &){});out.static_bank=statics;out.dynamic_bank=dynamics;
-    if(layout)layout->outputs={meta,record,draw,index,mesh_args,statics,dynamics};
     frame.owners=in.owners;return Result::Success();
 }
 Result LocalShadowSystem::CompleteSubmission(const RenderGraphBuilder &graph,const CompletionSet &completion,bool success)

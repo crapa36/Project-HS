@@ -57,13 +57,9 @@ ClusterFrameRecordData D3D12Renderer::Impl::PrepareClusterFrameRecordData(
 Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
     ResourceVersion &geometry_records, ResourceVersion *visibility_raster_records,
     ResourceVersion static_scene, ClusterFrameGraph &state,
-    const ClusterFrameRecordData &record,ClusterGraphLayout *capture,
-    const ClusterGraphLayout *retained)
+    const ClusterFrameRecordData &record)
 {
-    if (!cluster_runtime || frame_slot >= kClusterRuntimeFrames || state.prepared ||
-        !geometry_records.resource || !cluster_root_signature ||
-        (capture && retained) || record.frame_slot!=frame_slot ||
-        record.visibility!=(visibility_raster_records!=nullptr))
+    if (!cluster_runtime || frame_slot >= kClusterRuntimeFrames || state.prepared || !geometry_records.resource || !cluster_root_signature || record.frame_slot!=frame_slot || record.visibility!=(visibility_raster_records!=nullptr))
         return GraphFailure("Cluster graph has an invalid runtime/frame/shared record input.");
     auto &runtime = *cluster_runtime;
     auto &native = runtime.frames[frame_slot];
@@ -78,17 +74,7 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             if (entry.native == &resource) return entry;
         if(auto certified=resource.EnsureNativeContract(device.Get());!certified)
             throw std::runtime_error("cluster graph native buffer contract failed: "+std::string(certified.Message()));
-        BufferHandle handle{};
-        if(retained)
-        {
-            if(state.imports.size()>=retained->imports.size())
-                throw std::runtime_error("cluster graph retained import count changed");
-            handle=retained->imports[state.imports.size()];
-            if(!graph.BindBuffer(handle,{resource.resource.Get(),resource.graph_completion,
-                resource.graph_queue,{},resource.NativeContract()},resource.graph_access))
-                throw std::runtime_error("cluster graph retained native import changed");
-        }
-        else handle = graph.ImportBuffer({resource.resource.Get(), resource.graph_completion,
+        const auto handle = graph.ImportBuffer({resource.resource.Get(), resource.graph_completion,
             resource.graph_queue,{},resource.NativeContract()}, resource.graph_access, name);
         ClusterGraphBuffer entry{&resource, handle, graph.Version(handle)};
         state.imports.push_back(entry);
@@ -158,13 +144,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
         }
     }
     catch (const std::exception &error) { return GraphFailure(error.what()); }
-    if(retained && state.imports.size()!=retained->imports.size())
-        return GraphFailure("Cluster graph retained import set changed.");
-    if(capture)
-    {
-        capture->record=record;capture->imports.clear();
-        for(const auto &entry:state.imports) capture->imports.push_back(entry.handle);
-    }
     const auto *hlod_view=ActiveHlodView();
     const bool current_hlod_leaf=hlod_view && hlod_view->frames[frame_slot].registered;
     if(runtime.generation!=record.runtime_generation ||
@@ -177,26 +156,15 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             native.cuts[ordinal].output_capacity!=record.output_capacities[ordinal] ||
             native.cuts[ordinal].geometry_frontend_flags!=record.frontend_flags[ordinal])
             return GraphFailure("Cluster cut changed after topology preflight.");
-    const auto make_pass=[&](std::uint32_t id,std::string_view name,QueueHint queue,
-        std::uint32_t *capture_index,std::uint32_t retained_index) -> std::optional<PassBuilder> {
-        if(retained) return graph.BindPass(retained_index,id);
-        if(capture_index) *capture_index=graph.PassCount();
-        return graph.AddPass(id,name,queue);
-    };
     const bool geometry_upload=std::ranges::any_of(state.geometry, [](const auto &page) { return page.upload; });
     if (native.page_upload_pending || geometry_upload)
     {
-        auto upload=make_pass(39u,"ClusterPageUpload",geometry_upload?QueueHint::Copy:QueueHint::Direct,
-            capture?&capture->upload_pass:nullptr,retained?retained->upload_pass:UINT32_MAX);
-        if(!upload) return GraphFailure("Cluster page upload pass differs from retained plan.");
-        if(!retained)
-        {
-            if (native.page_upload_pending) state.pages.version = upload->Write(state.pages.version, Access::CopyDest);
-            for (auto &page : state.geometry)
-                if (page.upload)
-                    page.buffer.version = upload->Write(page.buffer.version, Access::CopyDest);
-        }
-        upload->SetExecute([this, frame_slot, &state](RenderPassContext &context) {
+        auto upload=graph.AddPass(39u,"ClusterPageUpload",geometry_upload?QueueHint::Copy:QueueHint::Direct);
+        if (native.page_upload_pending) state.pages.version = upload.Write(state.pages.version, Access::CopyDest);
+        for (auto &page : state.geometry)
+            if (page.upload)
+                page.buffer.version = upload.Write(page.buffer.version, Access::CopyDest);
+        upload.SetExecute([this, frame_slot, &state](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             if (cluster_runtime->frames[frame_slot].page_upload_pending) RecordClusterPageTableUpload(list, frame_slot);
             for (const auto &page : state.geometry)
@@ -271,21 +239,16 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                     read_once(cut.previous_status.version);
                 }
         };
-        auto count=make_pass(40u,"ClusterCutCount",QueueHint::Direct,
-            capture?&capture->count_pass:nullptr,retained?retained->count_pass:UINT32_MAX);
-        if(!count) return GraphFailure("Cluster count pass differs from retained plan.");
-        if(!retained)
-        {
-            read_tables(*count);
-            for (auto &cut : state.cuts)
-                if (cut.active)
-                {
-                    for (auto *buffer : {&cut.counts, &cut.demand, &cut.status, &cut.command_counts,
-                        &cut.history_bits})
-                        buffer->version = count->Write(buffer->version, Access::UnorderedWrite);
-                }
-        }
-        count->SetExecute([this, frame_slot, &state, bind](RenderPassContext &context) {
+        auto count=graph.AddPass(40u,"ClusterCutCount",QueueHint::Direct);
+        read_tables(count);
+        for (auto &cut : state.cuts)
+            if (cut.active)
+            {
+                for (auto *buffer : {&cut.counts, &cut.demand, &cut.status, &cut.command_counts,
+                    &cut.history_bits})
+                    buffer->version = count.Write(buffer->version, Access::UnorderedWrite);
+            }
+        count.SetExecute([this, frame_slot, &state, bind](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             constexpr UINT zero[4]{};
             const auto clear = [&](std::uint32_t ordinal, std::uint32_t clear_index, AllocationResource &resource) {
@@ -324,36 +287,32 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
         for (std::uint32_t stage = 0; stage < 3; ++stage)
         {
             constexpr std::array names{"ClusterCutPrefix0", "ClusterCutPrefix1", "ClusterCutPrefix2"};
-            auto prefix=make_pass(41u+stage,names[stage],QueueHint::Direct,
-                capture?&capture->prefix_pass[stage]:nullptr,
-                retained?retained->prefix_pass[stage]:UINT32_MAX);
-            if(!prefix) return GraphFailure("Cluster prefix pass differs from retained plan.");
-            if(!retained)
-                for (auto &cut : state.cuts)
+            auto prefix=graph.AddPass(41u+stage,names[stage],QueueHint::Direct);
+            for (auto &cut : state.cuts)
+            {
+                if (!cut.active) continue;
+                cut.status.version = prefix.ReadWrite(cut.status.version, Access::UnorderedWrite);
+                cut.command_counts.version = prefix.ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
+                if (stage == 0)
                 {
-                    if (!cut.active) continue;
-                    cut.status.version = prefix->ReadWrite(cut.status.version, Access::UnorderedWrite);
-                    cut.command_counts.version = prefix->ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
-                    if (stage == 0)
-                    {
-                        prefix->Read(cut.counts.version, Access::UnorderedRead);
-                        cut.offsets.version = prefix->Write(cut.offsets.version, Access::UnorderedWrite);
-                        cut.block_sums.version = prefix->Write(cut.block_sums.version, Access::UnorderedWrite);
-                    }
-                    else if (stage == 1)
-                    {
-                        prefix->Read(cut.block_sums.version, Access::UnorderedRead);
-                        cut.block_offsets.version = prefix->Write(cut.block_offsets.version, Access::UnorderedWrite);
-                    }
-                    else
-                    {
-                        prefix->Read(cut.block_offsets.version, Access::UnorderedRead);
-                        cut.offsets.version = prefix->ReadWrite(cut.offsets.version, Access::UnorderedWrite);
-                        auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
-                        commands.version = prefix->ReadWrite(commands.version, Access::UnorderedWrite);
-                    }
+                    prefix.Read(cut.counts.version, Access::UnorderedRead);
+                    cut.offsets.version = prefix.Write(cut.offsets.version, Access::UnorderedWrite);
+                    cut.block_sums.version = prefix.Write(cut.block_sums.version, Access::UnorderedWrite);
                 }
-            prefix->SetExecute([this, frame_slot, &state, bind, stage](RenderPassContext &context) {
+                else if (stage == 1)
+                {
+                    prefix.Read(cut.block_sums.version, Access::UnorderedRead);
+                    cut.block_offsets.version = prefix.Write(cut.block_offsets.version, Access::UnorderedWrite);
+                }
+                else
+                {
+                    prefix.Read(cut.block_offsets.version, Access::UnorderedRead);
+                    cut.offsets.version = prefix.ReadWrite(cut.offsets.version, Access::UnorderedWrite);
+                    auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
+                    commands.version = prefix.ReadWrite(commands.version, Access::UnorderedWrite);
+                }
+            }
+            prefix.SetExecute([this, frame_slot, &state, bind, stage](RenderPassContext &context) {
                 auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
                 list->SetPipelineState(cluster_prefix_pipeline.Get());
                 for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
@@ -367,34 +326,29 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                 }
             });
         }
-        auto emit=make_pass(44u,"ClusterCutEmit",QueueHint::Direct,
-            capture?&capture->emit_pass:nullptr,retained?retained->emit_pass:UINT32_MAX);
-        if(!emit) return GraphFailure("Cluster emit pass differs from retained plan.");
-        if(!retained)
+        auto emit=graph.AddPass(44u,"ClusterCutEmit",QueueHint::Direct);
+        read_tables(emit);
+        geometry_records = emit.ReadWrite(geometry_records, Access::UnorderedWrite);
+        state.geometry_records = geometry_records;
+        state.refs.version = emit.Write(state.refs.version, Access::UnorderedWrite);
+        if (visibility_raster_records)
         {
-            read_tables(*emit);
-            geometry_records = emit->ReadWrite(geometry_records, Access::UnorderedWrite);
-            state.geometry_records = geometry_records;
-            state.refs.version = emit->Write(state.refs.version, Access::UnorderedWrite);
-            if (visibility_raster_records)
-            {
-                *visibility_raster_records = emit->ReadWrite(*visibility_raster_records, Access::UnorderedWrite);
-                state.raster_records = *visibility_raster_records;
-            }
-            for (auto &cut : state.cuts)
-            {
-                if (!cut.active) continue;
-                emit->Read(cut.counts.version, Access::UnorderedRead);
-                emit->Read(cut.offsets.version, Access::UnorderedRead);
-                for (auto *buffer : {&cut.status, &cut.command_counts, &cut.history_bits})
-                    buffer->version = emit->ReadWrite(buffer->version, Access::UnorderedWrite);
-                for (auto *buffer : {&cut.history_generations, &cut.selected_bounds})
-                    buffer->version = emit->Write(buffer->version, Access::UnorderedWrite);
-                auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
-                commands.version = emit->ReadWrite(commands.version, Access::UnorderedWrite);
-            }
+            *visibility_raster_records = emit.ReadWrite(*visibility_raster_records, Access::UnorderedWrite);
+            state.raster_records = *visibility_raster_records;
         }
-        emit->SetExecute([this, frame_slot, &state, bind](RenderPassContext &context) {
+        for (auto &cut : state.cuts)
+        {
+            if (!cut.active) continue;
+            emit.Read(cut.counts.version, Access::UnorderedRead);
+            emit.Read(cut.offsets.version, Access::UnorderedRead);
+            for (auto *buffer : {&cut.status, &cut.command_counts, &cut.history_bits})
+                buffer->version = emit.ReadWrite(buffer->version, Access::UnorderedWrite);
+            for (auto *buffer : {&cut.history_generations, &cut.selected_bounds})
+                buffer->version = emit.Write(buffer->version, Access::UnorderedWrite);
+            auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
+            commands.version = emit.ReadWrite(commands.version, Access::UnorderedWrite);
+        }
+        emit.SetExecute([this, frame_slot, &state, bind](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             list->SetPipelineState(cluster_emit_pipeline.Get());
             for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
@@ -404,18 +358,15 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
                 DispatchClusterGroups(list, cluster_runtime->frames[frame_slot].cuts[ordinal].candidate_count);
             }
         });
-        auto readback=make_pass(50u,"ClusterDemandStatusReadback",QueueHint::Copy,
-            capture?&capture->readback_pass:nullptr,retained?retained->readback_pass:UINT32_MAX);
-        if(!readback) return GraphFailure("Cluster readback pass differs from retained plan.");
-        if(!retained)
-            for (auto &cut : state.cuts)
-            {
-                if (!cut.active) continue;
-                readback->Read(cut.demand.version, Access::CopySource);
-                readback->Read(cut.status.version, Access::CopySource);
-                cut.readback.version = readback->Write(cut.readback.version, Access::CopyDest);
-            }
-        readback->SetExecute([this, frame_slot, &state](RenderPassContext &context) {
+        auto readback=graph.AddPass(50u,"ClusterDemandStatusReadback",QueueHint::Copy);
+        for (auto &cut : state.cuts)
+        {
+            if (!cut.active) continue;
+            readback.Read(cut.demand.version, Access::CopySource);
+            readback.Read(cut.status.version, Access::CopySource);
+            cut.readback.version = readback.Write(cut.readback.version, Access::CopyDest);
+        }
+        readback.SetExecute([this, frame_slot, &state](RenderPassContext &context) {
             auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             const auto demand_bytes = cluster_runtime->cpu.pages.size() * sizeof(std::uint32_t);
             for (std::uint32_t ordinal = 0; ordinal < kClusterRuntimeCatalogs; ++ordinal)
@@ -427,8 +378,6 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             }
         });
     }
-    if(!retained)
-    {
     graph.SetFinalAccess(state.groups.version, Access::ComputeRead);
     graph.SetFinalAccess(state.children.version, Access::ComputeRead);
     graph.SetFinalAccess(state.clusters.version, Access::ComputeRead);
@@ -452,34 +401,14 @@ Result D3D12Renderer::Impl::AddClusterFramePasses(std::uint32_t frame_slot,
             if (cut.previous_frame_slot != UINT32_MAX) graph.SetFinalAccess(cut.previous_pages.version, Access::ComputeRead);
             graph.SetFinalAccess(cut.previous_status.version, Access::ComputeRead);
         }
-    }
-    if(retained)
-    {
-        if(!retained->geometry_records.resource ||
-            (visibility_raster_records && !retained->raster_records.resource))
-            return GraphFailure("Cluster retained output version inventory changed.");
-        state.geometry_records=retained->geometry_records;
-        state.raster_records=retained->raster_records;
-        geometry_records=state.geometry_records;
-        if(visibility_raster_records) *visibility_raster_records=state.raster_records;
-    }
-    if(capture)
-    {
-        capture->geometry_records=state.geometry_records;
-        capture->raster_records=state.raster_records;
-    }
     state.prepared = true;
     return Result::Success();
 }
 
 Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint32_t frame_slot,
-    ClusterFrameGraph &state, ResourceVersion hzb, bool retest,
-    ClusterGraphLayout *capture,const ClusterGraphLayout *retained)
+    ClusterFrameGraph &state, ResourceVersion hzb, bool retest)
 {
-    if (!cluster_runtime || !state.prepared || state.frame_slot != frame_slot ||
-        frame_slot >= kClusterRuntimeFrames || !hzb.resource ||
-        (capture && retained) ||
-        (retest ? !state.previous_occlusion || state.current_retest : state.previous_occlusion))
+    if (!cluster_runtime || !state.prepared || state.frame_slot != frame_slot || frame_slot >= kClusterRuntimeFrames || !hzb.resource || (retest ? !state.previous_occlusion || state.current_retest : state.previous_occlusion))
         return GraphFailure("Cluster occlusion has an invalid frame/HZB/phase input.");
     if (retest) state.current_retest = true;
     else state.previous_occlusion = true;
@@ -489,44 +418,38 @@ Result D3D12Renderer::Impl::AddClusterOcclusionPass(OwnedView &owner, std::uint3
         return GraphFailure("Cluster occlusion has no compatible pipeline/HZB resource.");
 
     const auto id=retest?53u:52u;
-    auto pass=retained?graph.BindPass(retest?retained->retest_pass:retained->previous_occlusion_pass,id):
-        std::optional<PassBuilder>(graph.AddPass(id,
+    auto pass=graph.AddPass(id,
             retest?"ClusterCurrentDepthRetest":"ClusterPreviousHzbOcclusion",
-            QueueHint::Direct));
-    if(!pass) return GraphFailure("Cluster occlusion pass differs from retained plan.");
-    if(!retained)
+            QueueHint::Direct);
+    pass.Read(hzb, Access::ComputeRead);
+    pass.Read(state.refs.version, Access::UnorderedRead);
+    pass.Read(state.geometry_records, Access::UnorderedRead);
+    for (auto &cut : state.cuts)
     {
-        if(capture) (retest?capture->retest_pass:capture->previous_occlusion_pass)=graph.PassCount()-1u;
-        pass->Read(hzb, Access::ComputeRead);
-        pass->Read(state.refs.version, Access::UnorderedRead);
-        pass->Read(state.geometry_records, Access::UnorderedRead);
-        for (auto &cut : state.cuts)
+        if (!cut.active) continue;
+        pass.Read(cut.status.version, Access::UnorderedRead);
+        pass.Read(cut.selected_bounds.version, Access::UnorderedRead);
+        if (retest)
         {
-            if (!cut.active) continue;
-            pass->Read(cut.status.version, Access::UnorderedRead);
-            pass->Read(cut.selected_bounds.version, Access::UnorderedRead);
-            if (retest)
-            {
-                pass->Read(cut.previous_rejected.version, Access::UnorderedRead);
-                auto &commands = cut.retest_mesh_commands.native ? cut.retest_mesh_commands : cut.retest_draw_commands;
-                commands.version = pass->Write(commands.version, Access::UnorderedWrite);
-                cut.command_counts.version = pass->ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
-                graph.SetFinalAccess(commands.version, Access::UnorderedWrite);
-                graph.SetFinalAccess(cut.command_counts.version, Access::UnorderedWrite);
-            }
-            else
-            {
-                cut.previous_rejected.version = pass->Write(cut.previous_rejected.version, Access::UnorderedWrite);
-                auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
-                commands.version = pass->ReadWrite(commands.version, Access::UnorderedWrite);
-                cut.command_counts.version = pass->ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
-                graph.SetFinalAccess(cut.previous_rejected.version, Access::UnorderedWrite);
-                graph.SetFinalAccess(commands.version, Access::UnorderedWrite);
-                graph.SetFinalAccess(cut.command_counts.version, Access::UnorderedWrite);
-            }
+            pass.Read(cut.previous_rejected.version, Access::UnorderedRead);
+            auto &commands = cut.retest_mesh_commands.native ? cut.retest_mesh_commands : cut.retest_draw_commands;
+            commands.version = pass.Write(commands.version, Access::UnorderedWrite);
+            cut.command_counts.version = pass.ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
+            graph.SetFinalAccess(commands.version, Access::UnorderedWrite);
+            graph.SetFinalAccess(cut.command_counts.version, Access::UnorderedWrite);
+        }
+        else
+        {
+            cut.previous_rejected.version = pass.Write(cut.previous_rejected.version, Access::UnorderedWrite);
+            auto &commands = cut.mesh_commands.native ? cut.mesh_commands : cut.draw_commands;
+            commands.version = pass.ReadWrite(commands.version, Access::UnorderedWrite);
+            cut.command_counts.version = pass.ReadWrite(cut.command_counts.version, Access::UnorderedWrite);
+            graph.SetFinalAccess(cut.previous_rejected.version, Access::UnorderedWrite);
+            graph.SetFinalAccess(commands.version, Access::UnorderedWrite);
+            graph.SetFinalAccess(cut.command_counts.version, Access::UnorderedWrite);
         }
     }
-    pass->SetExecute([this, frame_slot, &state, retest](RenderPassContext &context) {
+    pass.SetExecute([this, frame_slot, &state, retest](RenderPassContext &context) {
         auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         auto &runtime = *cluster_runtime;
         ID3D12DescriptorHeap *heap[]{runtime.descriptors.Get()};

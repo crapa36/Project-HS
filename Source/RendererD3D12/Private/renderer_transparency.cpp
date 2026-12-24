@@ -1,6 +1,5 @@
 #include "renderer_transparency_targets.hpp"
 
-#include <algorithm>
 #include <utility>
 
 namespace hs
@@ -35,64 +34,7 @@ bool FitsDepth(const LayeredTranslucencyGuide &guide, ViewExtent active)
 }
 
 Result TranslucencySystem::RegisterLayers(RenderGraphBuilder &graph,
-    const LayeredTranslucencyInputs &inputs, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout &layout)
-{
-    return RegisterLayersImpl(graph, inputs, outputs, &layout, nullptr);
-}
-
-Result TranslucencySystem::BindRetainedLayers(RenderGraphBuilder &graph,
-    const LayeredTranslucencyInputs &inputs, const LayeredTranslucencyLayout &layout,
-    LayeredTranslucencyOutputs &outputs)
-{
-    return RegisterLayersImpl(graph, inputs, outputs, nullptr, &layout);
-}
-
-Result TranslucencySystem::RegisterComposition(RenderGraphBuilder &graph,
-    const LayeredTranslucencyGuide &background, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout &layout)
-{
-    return RegisterCompositionImpl(graph, background, outputs, &layout, nullptr);
-}
-
-Result TranslucencySystem::BindRetainedComposition(RenderGraphBuilder &graph,
-    const LayeredTranslucencyGuide &background, const LayeredTranslucencyLayout &layout,
-    LayeredTranslucencyOutputs &outputs)
-{
-    return RegisterCompositionImpl(graph, background, outputs, nullptr, &layout);
-}
-
-bool TranslucencySystem::MatchesShape(const LayeredTranslucencyLayout &layout,
-    bool has_water, bool has_slimes, std::size_t diagnostic_contributor_count) const noexcept
-{
-    const auto storage = impl_->targets;
-#if defined(HS_DEVELOPMENT_TOOLS)
-    const bool capture_work = storage && static_cast<bool>(storage->work);
-#else
-    constexpr bool capture_work = false;
-#endif
-    if (!storage || !storage->enabled || !storage->usable ||
-        !layout.target_generation || layout.target_generation != storage->generation ||
-        layout.layer_count != storage->layer_count ||
-        layout.capture_work != capture_work ||
-        layout.has_water != has_water ||
-        layout.has_slimes != has_slimes)
-        return false;
-#if defined(HS_DEVELOPMENT_TOOLS)
-    if (storage->work)
-    {
-        if (diagnostic_contributor_count != layout.work.contributor_count ||
-            diagnostic_contributor_count > layout.work.argument_versions.size()) return false;
-    }
-#else
-    (void)diagnostic_contributor_count;
-#endif
-    return true;
-}
-
-Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
-    const LayeredTranslucencyInputs &inputs, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout *layout, const LayeredTranslucencyLayout *retained)
+    const LayeredTranslucencyInputs &inputs, LayeredTranslucencyOutputs &outputs)
 {
     outputs = {};
     auto storage = impl_->targets;
@@ -101,26 +43,6 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
     if (impl_->pending.graph || !storage->usable)
         return Failure(ErrorCode::InvalidState, "Translucency is pending or its previous graph failed.");
     const auto active = inputs.render_active;
-#if defined(HS_DEVELOPMENT_TOOLS)
-    const bool capture_work = static_cast<bool>(storage->work);
-#else
-    constexpr bool capture_work = false;
-#endif
-    if (retained)
-    {
-        const std::array current{inputs.opaque_depth.version, inputs.hdr.version};
-        if (retained->target_generation != storage->generation ||
-            retained->layer_count != storage->layer_count ||
-            retained->capture_work != capture_work ||
-            retained->has_water != inputs.has_water ||
-            retained->has_slimes != inputs.has_slimes ||
-            inputs.previous_instances != retained->previous_instances ||
-            inputs.previous_skin != retained->previous_skin ||
-            !std::ranges::equal(inputs.scene_reads, retained->scene_reads))
-            return Failure(ErrorCode::InvalidState, "Translucency retained topology variant changed.");
-        if (current != retained->inputs)
-            return Failure(ErrorCode::InvalidState, "Translucency retained input version changed.");
-    }
     if (!ValidExtent(active) || active.width > storage->capacity.width || active.height > storage->capacity.height ||
         inputs.frame_slot >= storage->frame_slot_count || !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed) ||
         !FitsDepth(inputs.opaque_depth, active) || !Fits(inputs.hdr, active, kColor) ||
@@ -145,20 +67,6 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
     pending.will_init_guides = (inputs.has_water || inputs.has_slimes) && !storage->guides_initialized;
     pending.will_init_color = (inputs.has_water || inputs.has_slimes) && !storage->color_initialized;
 
-    if (layout)
-    {
-        *layout = {};
-        layout->target_generation = storage->generation;
-        layout->layer_count = storage->layer_count;
-        layout->capture_work = capture_work;
-        layout->has_water = inputs.has_water;
-        layout->has_slimes = inputs.has_slimes;
-        layout->inputs = {inputs.opaque_depth.version, inputs.hdr.version};
-        layout->scene_reads.assign(inputs.scene_reads.begin(), inputs.scene_reads.end());
-        layout->previous_instances = inputs.previous_instances;
-        layout->previous_skin = inputs.previous_skin;
-    }
-
     const auto certify = [&](AllocationResource &resource) {
         return resource.EnsureNativeContract(storage->device.Get());
     };
@@ -173,20 +81,15 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
     if (storage->work)
     {
         if (auto collected = storage->work->Collect(inputs.completed, impl_->completed_work); !collected) return collected;
-        const auto begun = retained
-            ? storage->work->BindRetainedBegin(graph, inputs, retained->work)
-            : storage->work->Begin(graph, inputs, layout ? &layout->work : nullptr);
+        const auto begun = storage->work->Begin(graph, inputs);
         if (!begun) return begun;
     }
 #endif
 
-    bool imports_valid = true;
-    auto import = [&](AllocationResource &resource, std::string_view name, TextureHandle saved = {}) {
+    auto import = [&](AllocationResource &resource, std::string_view name) {
         const auto external = ExternalTexture{resource.resource.Get(), resource.graph_completion,
             resource.graph_queue, {}, resource.NativeContract()};
-        const auto handle = retained ? saved : graph.ImportTexture(external, resource.graph_access, name);
-        if (retained && !graph.BindTexture(handle, external, resource.graph_access))
-            imports_valid = false;
+        const auto handle = graph.ImportTexture(external, resource.graph_access, name);
         pending.imports.push_back({&resource, handle});
         return graph.Version(handle);
     };
@@ -197,26 +100,17 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
         "Translucency.GuideClass", "Translucency.GuideMetadata", "Translucency.GuideTransport"};
     for (std::uint32_t i = 0; i < 6; ++i)
     {
-        guide_versions[i] = import(storage->guides[i], kGuideNames[i], retained ? retained->guides[i] : TextureHandle{});
-        if (layout) layout->guides[i] = guide_versions[i].resource;
+        guide_versions[i] = import(storage->guides[i], kGuideNames[i]);
     }
 
-    auto color_version = import(storage->color, "Translucency.Color", retained ? retained->color : TextureHandle{});
-    if (layout) layout->color = color_version.resource;
+    auto color_version = import(storage->color, "Translucency.Color");
 
     ResourceVersion mlab_nodes_v, mlab_count_v;
     if (inputs.has_slimes)
     {
-        mlab_nodes_v = import(storage->mlab_nodes, "Translucency.MlabNodes", retained ? retained->mlab_nodes : TextureHandle{});
-        mlab_count_v = import(storage->mlab_count, "Translucency.MlabCount", retained ? retained->mlab_count : TextureHandle{});
-        if (layout)
-        {
-            layout->mlab_nodes = mlab_nodes_v.resource;
-            layout->mlab_count = mlab_count_v.resource;
-        }
+        mlab_nodes_v = import(storage->mlab_nodes, "Translucency.MlabNodes");
+        mlab_count_v = import(storage->mlab_count, "Translucency.MlabCount");
     }
-    if (!imports_valid)
-        return Failure(ErrorCode::InvalidState, "Translucency retained import bindings changed.");
 
     auto *dev = storage->device.Get();
     if (inputs.has_water)
@@ -224,17 +118,10 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
         WriteTextureSrv(dev, inputs.hdr.resource, kColor,
             storage->Cpu(kWaterPhase, 1 + HS_TRANSLUCENCY_SRV_BACKGROUND));
 
-        if (layout) layout->copy_pass = graph.PassCount();
-        auto copy_pass = retained ? graph.BindPass(retained->copy_pass, 90)
-            : graph.AddPass(90, "Translucency.CopyBackground", QueueHint::Direct);
-        if (!copy_pass) return Failure(ErrorCode::InvalidState, "Translucency retained copy pass changed.");
-        if (!retained)
-        {
-            copy_pass->Read(inputs.hdr.version, Access::CopySource);
-            color_version = copy_pass->Write(color_version, Access::CopyDest);
-        }
-        else color_version = {color_version.resource, 1};
-        copy_pass->SetExecute([storage, hdr = inputs.hdr.resource, active](RenderPassContext &context) {
+        auto copy_pass = graph.AddPass(90, "Translucency.CopyBackground", QueueHint::Direct);
+        copy_pass.Read(inputs.hdr.version, Access::CopySource);
+        color_version = copy_pass.Write(color_version, Access::CopyDest);
+        copy_pass.SetExecute([storage, hdr = inputs.hdr.resource, active](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
             dst.pResource = storage->color.resource.Get();
@@ -245,38 +132,22 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
             commands->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
         });
 
-        if (layout) layout->water_pass = graph.PassCount();
-        auto water_pass = retained ? graph.BindPass(retained->water_pass, 91)
-            : graph.AddPass(91, "Translucency.Water", QueueHint::Direct);
-        if (!water_pass) return Failure(ErrorCode::InvalidState, "Translucency retained water pass changed.");
-        if (!retained)
-        {
-            water_pass->Read(inputs.opaque_depth.version, Access::DepthShaderRead);
-            water_pass->Read(inputs.hdr.version, Access::ShaderRead);
-            ReadMotion(*water_pass, inputs);
-            for (const auto &read : inputs.scene_reads)
-                water_pass->Read(read.version, read.access);
-            color_version = water_pass->ReadWrite(color_version, Access::RenderTarget);
-            for (std::uint32_t i = 0; i < 6; ++i)
-                guide_versions[i] = water_pass->Write(guide_versions[i], Access::RenderTarget);
-        }
-        else
-        {
-            color_version = {color_version.resource, 2};
-            for (std::uint32_t i = 0; i < 6; ++i) guide_versions[i] = {guide_versions[i].resource, 1};
-        }
+        auto water_pass = graph.AddPass(91, "Translucency.Water", QueueHint::Direct);
+        water_pass.Read(inputs.opaque_depth.version, Access::DepthShaderRead);
+        water_pass.Read(inputs.hdr.version, Access::ShaderRead);
+        ReadMotion(water_pass, inputs);
+        for (const auto &read : inputs.scene_reads)
+            water_pass.Read(read.version, read.access);
+        color_version = water_pass.ReadWrite(color_version, Access::RenderTarget);
+        for (std::uint32_t i = 0; i < 6; ++i)
+            guide_versions[i] = water_pass.Write(guide_versions[i], Access::RenderTarget);
 #if defined(HS_DEVELOPMENT_TOOLS)
         if (storage->work)
         {
-            const auto bound = retained
-                ? storage->work->BindRetainedPhase(graph, inputs.frame_slot, kWaterPhase, retained->work)
-                : Result::Success();
-            if (!bound) return bound;
-            if (!retained) storage->work->DeclarePhase(graph, *water_pass, inputs.frame_slot, kWaterPhase,
-                layout ? &layout->work : nullptr);
+            storage->work->DeclarePhase(graph, water_pass, inputs.frame_slot, kWaterPhase);
         }
 #endif
-        water_pass->SetExecute([storage, inputs](RenderPassContext &context) {
+        water_pass.SetExecute([storage, inputs](RenderPassContext &context) {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             constexpr float zero[]{0, 0, 0, 0};
             commands->ClearRenderTargetView(storage->GuideRtv(0), zero, 0, nullptr);
@@ -323,9 +194,8 @@ Result TranslucencySystem::RegisterLayersImpl(RenderGraphBuilder &graph,
     return Result::Success();
 }
 
-Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
-    const LayeredTranslucencyGuide &background, LayeredTranslucencyOutputs &outputs,
-    LayeredTranslucencyLayout *layout, const LayeredTranslucencyLayout *retained)
+Result TranslucencySystem::RegisterComposition(RenderGraphBuilder &graph,
+    const LayeredTranslucencyGuide &background, LayeredTranslucencyOutputs &outputs)
 {
     auto &pending = impl_->pending;
     if (pending.graph != &graph || pending.composition_registered)
@@ -336,16 +206,6 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
         return Failure(ErrorCode::InvalidState, "Translucency composition requires slime contributors.");
     if (!Fits(background, inputs.render_active, kColor))
         return Failure(ErrorCode::InvalidArgument, "Translucency composition background is invalid.");
-    if (retained)
-    {
-        if (retained->target_generation != storage->generation ||
-            retained->composition_background != background.version)
-            return Failure(ErrorCode::InvalidState, "Translucency retained composition background changed.");
-    }
-    else if (layout)
-    {
-        layout->composition_background = background.version;
-    }
 
     auto *dev = storage->device.Get();
     WriteTextureSrv(dev, background.resource, kColor,
@@ -356,36 +216,20 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
     auto &mlab_nodes_v = pending.mlab_nodes_v;
     auto &mlab_count_v = pending.mlab_count_v;
 
-    if (layout) layout->mlab_raster_pass = graph.PassCount();
-    auto raster_pass = retained ? graph.BindPass(retained->mlab_raster_pass, 92)
-        : graph.AddPass(92, "Translucency.MlabRaster", QueueHint::Direct);
-    if (!raster_pass) return Failure(ErrorCode::InvalidState, "Translucency retained MLAB raster pass changed.");
-    if (!retained)
-    {
-        raster_pass->Read(inputs.opaque_depth.version, Access::DepthShaderRead);
-        for (const auto &read : inputs.scene_reads)
-            raster_pass->Read(read.version, read.access);
-        mlab_nodes_v = raster_pass->Write(mlab_nodes_v, Access::UnorderedWrite);
-        mlab_count_v = raster_pass->Write(mlab_count_v, Access::UnorderedWrite);
-    }
-    else
-    {
-        mlab_nodes_v = {mlab_nodes_v.resource, 1};
-        mlab_count_v = {mlab_count_v.resource, 1};
-    }
+    auto raster_pass = graph.AddPass(92, "Translucency.MlabRaster", QueueHint::Direct);
+    raster_pass.Read(inputs.opaque_depth.version, Access::DepthShaderRead);
+    for (const auto &read : inputs.scene_reads)
+        raster_pass.Read(read.version, read.access);
+    mlab_nodes_v = raster_pass.Write(mlab_nodes_v, Access::UnorderedWrite);
+    mlab_count_v = raster_pass.Write(mlab_count_v, Access::UnorderedWrite);
 #if defined(HS_DEVELOPMENT_TOOLS)
     if (storage->work)
     {
-        const auto bound = retained
-            ? storage->work->BindRetainedPhase(graph, inputs.frame_slot, kMlabRasterPhase, retained->work)
-            : Result::Success();
-        if (!bound) return bound;
-        if (!retained) storage->work->DeclarePhase(graph, *raster_pass, inputs.frame_slot, kMlabRasterPhase,
-            layout ? &layout->work : nullptr);
+        storage->work->DeclarePhase(graph, raster_pass, inputs.frame_slot, kMlabRasterPhase);
     }
 #endif
     const auto mlab_count_handle = mlab_count_v.resource;
-    raster_pass->SetExecute([storage, inputs, mlab_count_handle](RenderPassContext &context) {
+    raster_pass.SetExecute([storage, inputs, mlab_count_handle](RenderPassContext &context) {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         if (!storage->mlab_count_initialized)
         {
@@ -408,38 +252,25 @@ Result TranslucencySystem::RegisterCompositionImpl(RenderGraphBuilder &graph,
                 0, storage->Gpu(inputs, kMlabRasterPhase));
     });
 
-    if (layout) layout->mlab_resolve_pass = graph.PassCount();
-    auto resolve_pass = retained ? graph.BindPass(retained->mlab_resolve_pass, 93)
-        : graph.AddPass(93, "Translucency.MlabResolve", QueueHint::Direct);
-    if (!resolve_pass) return Failure(ErrorCode::InvalidState, "Translucency retained MLAB resolve pass changed.");
-    if (!retained)
-    {
-        resolve_pass->Read(mlab_nodes_v, Access::ComputeRead);
-        resolve_pass->Read(background.version, Access::ComputeRead);
-        resolve_pass->Read(inputs.opaque_depth.version, Access::DepthShaderRead);
-        ReadMotion(*resolve_pass, inputs);
-        for (const auto &read : inputs.scene_reads)
-            if (read.access != Access::IndirectArgs)
-                resolve_pass->Read(read.version, read.access == Access::ShaderRead ? Access::AllShaderRead : read.access);
-        mlab_count_v = resolve_pass->ReadWrite(mlab_count_v, Access::UnorderedWrite);
-        for (std::uint32_t i = 0; i < 6; ++i)
-            guide_versions[i] = inputs.has_water
-                ? resolve_pass->ReadWrite(guide_versions[i], Access::UnorderedWrite)
-                : resolve_pass->Write(guide_versions[i], Access::UnorderedWrite);
-        color_version = resolve_pass->Write(color_version, Access::UnorderedWrite);
-    }
-    else
-    {
-        mlab_count_v = {mlab_count_v.resource, 2};
-        for (std::uint32_t i = 0; i < 6; ++i)
-            guide_versions[i] = {guide_versions[i].resource, inputs.has_water ? 2u : 1u};
-        color_version = {color_version.resource, inputs.has_water ? 3u : 1u};
-    }
+    auto resolve_pass = graph.AddPass(93, "Translucency.MlabResolve", QueueHint::Direct);
+    resolve_pass.Read(mlab_nodes_v, Access::ComputeRead);
+    resolve_pass.Read(background.version, Access::ComputeRead);
+    resolve_pass.Read(inputs.opaque_depth.version, Access::DepthShaderRead);
+    ReadMotion(resolve_pass, inputs);
+    for (const auto &read : inputs.scene_reads)
+        if (read.access != Access::IndirectArgs)
+            resolve_pass.Read(read.version, read.access == Access::ShaderRead ? Access::AllShaderRead : read.access);
+    mlab_count_v = resolve_pass.ReadWrite(mlab_count_v, Access::UnorderedWrite);
+    for (std::uint32_t i = 0; i < 6; ++i)
+        guide_versions[i] = inputs.has_water
+            ? resolve_pass.ReadWrite(guide_versions[i], Access::UnorderedWrite)
+            : resolve_pass.Write(guide_versions[i], Access::UnorderedWrite);
+    color_version = resolve_pass.Write(color_version, Access::UnorderedWrite);
     const auto target_color_handle = color_version.resource;
     const std::array<ResourceHandle, 6> guide_handles{
         guide_versions[0].resource, guide_versions[1].resource, guide_versions[2].resource,
         guide_versions[3].resource, guide_versions[4].resource, guide_versions[5].resource};
-    resolve_pass->SetExecute([storage, inputs, target_color_handle, guide_handles](RenderPassContext &context) {
+    resolve_pass.SetExecute([storage, inputs, target_color_handle, guide_handles](RenderPassContext &context) {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         if (!inputs.has_water)
         {

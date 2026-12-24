@@ -17,12 +17,8 @@ namespace hs
 {
 [[nodiscard]] std::uint64_t ResourceWidth(const AllocationResource &owner) noexcept;
 
-std::optional<PassBuilder> FramePass(RenderGraphBuilder &graph, bool restore,
-    std::uint32_t &ordinal, std::uint32_t id, std::string_view name, QueueHint queue);
-
 [[nodiscard]] Result BuildFinalGraph(RenderGraphBuilder &graph, ResourceVersion back_buffer,
-    bool output_dependency_interval, bool output_ready, bool presentation,
-    FinalGraphLayout &layout, bool restore);
+    bool output_dependency_interval, bool output_ready, bool presentation);
 
 struct CpuStageClock
 {
@@ -64,12 +60,9 @@ struct FrameGraphImports
 {
     RenderGraphBuilder &graph;
     ID3D12Device *device{};
-    std::vector<FrameGraphLayout::ImportSlot> &slots;
     const std::pmr::unordered_map<ID3D12Resource *, ResourceHandle> &canonical_textures;
     std::pmr::unordered_map<AllocationResource *, ResourceHandle> imported;
-    bool restored{};
-    std::size_t cursor{};
-    bool binding_failed{};
+    bool certification_failed{};
 
     ResourceHandle Import(AllocationResource &resource, Access initial, std::string_view name, ResourceKind kind);
     BufferHandle Buffer(AllocationResource &resource, Access initial, std::string_view name)
@@ -79,10 +72,6 @@ struct FrameGraphImports
     TextureHandle Texture(AllocationResource &resource, Access initial, std::string_view name)
     {
         return Import(resource, initial, name, ResourceKind::Texture);
-    }
-    [[nodiscard]] bool Matched() const noexcept
-    {
-        return !binding_failed && (!restored || cursor == slots.size());
     }
 };
 

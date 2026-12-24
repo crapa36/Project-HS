@@ -6,7 +6,6 @@
 #include <D3D12MemAlloc.h>
 #include <wrl/client.h>
 #include <algorithm>
-#include <cassert>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -195,16 +194,6 @@ struct VolumetricStorage
 };
 namespace
 {
-std::array<ResourceVersion,14> InputVersions(const VolumetricInputs &in)
-{
-    return {in.depth.version,in.hdr.version,
-        in.lights.lights,in.lights.grid,
-        in.shadows.metadata,in.shadows.page_table,in.shadows.dynamic_bank,
-        in.local_shadows.metadata,in.local_shadows.records,
-        in.local_shadows.static_bank,in.local_shadows.dynamic_bank,
-        in.compact_shadow.atlas.version,
-        in.probe_sh.version,in.probe_records.version};
-}
 bool HistoryEligible(const VolumetricStorage &s,const VolumetricShapeInput &in,
     bool probe_ready) noexcept
 {
@@ -231,18 +220,10 @@ struct VolumetricSystem::Impl
         bool history{},registered{},probe_ready{};
     } pending;
     ResourceVersion ImportResource(RenderGraphBuilder &graph,AllocationResource &r,
-        std::string_view name,ResourceHandle saved,bool retained,bool &valid)
+        std::string_view name)
     {
         const bool buffer=r.NativeContract()->description.Dimension==D3D12_RESOURCE_DIMENSION_BUFFER;
-        ResourceHandle h{};
-        if(retained)
-        {
-            h=saved;
-            valid&=buffer?
-                graph.BindBuffer(h,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access):
-                graph.BindTexture(h,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access);
-        }
-        else h=buffer?
+        const ResourceHandle h=buffer?
             ResourceHandle(graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name)):
             ResourceHandle(graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name));
         pending.imports.push_back({&r,h});return graph.Version(h);
@@ -318,30 +299,8 @@ Result VolumetricSystem::Commit(VolumetricCandidate &&candidate,const Completion
     candidate.storage_->generation=++impl_->next_generation;
     impl_->storage=std::move(candidate.storage_);return Result::Success();
 }
-bool VolumetricSystem::MatchesShape(const VolumetricShapeInput &in,
-    const VolumetricLayout &layout,bool probe_ready) const noexcept
-{
-    const auto s=impl_->storage;
-    if(!s||!s->enabled||!s->usable||!layout.storage_generation||
-        layout.storage_generation!=s->generation||in.frame_slot>=s->slots.size()||
-        in.volume_count>s->max_volumes||
-        layout.shadows!=in.shadows||
-        layout.local_shadows!=in.local_shadows||
-        layout.compact_shadow!=in.compact_shadow||
-        layout.probe_ready!=probe_ready||
-        layout.history!=HistoryEligible(*s,in,probe_ready))return false;
-    return true;
-}
 Result VolumetricSystem::Register(RenderGraphBuilder &graph,const VolumetricInputs &in,
-    VolumetricOutputs &out,VolumetricLayout *layout)
-{return RegisterImpl(graph,in,out,layout,nullptr);}
-Result VolumetricSystem::BindRetained(RenderGraphBuilder &graph,const VolumetricInputs &in,
-    const VolumetricLayout &layout,VolumetricOutputs &out)
-{
-    return RegisterImpl(graph,in,out,nullptr,&layout);
-}
-Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const VolumetricInputs &in,
-    VolumetricOutputs &out,VolumetricLayout *layout,const VolumetricLayout *retained)
+    VolumetricOutputs &out)
 {
     out={};auto s=impl_->storage;
     if(!s)return Fail(ErrorCode::InvalidState,"Volumetric service has not been committed.");
@@ -351,7 +310,6 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         in.reset_history,in.frame_index,in.revisions,&in.previous_camera,
         in.shadows.resources[0]!=nullptr,in.local_shadows.resources[0]!=nullptr,
         bool(in.compact_shadow.identity.w)};
-    assert(!retained||(MatchesShape(shape,*retained,in.probe_ready)&&InputVersions(in)==retained->input_versions));
     if(!Extent(in.render_active)||in.render_active.width>s->render_capacity.width||in.render_active.height>s->render_capacity.height||
        in.frame_slot>=s->slots.size()||!s->slots[in.frame_slot].completion.IsSatisfiedBy(in.completed)||!in.bind_shaders||
        !in.depth.resource||!in.hdr.resource||
@@ -394,53 +352,25 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
     next.probe_ready=in.probe_ready;
     next.revisions=in.revisions;next.active=in.render_active;next.froxel=FroxelExtent(next.active,s->budget.stride);
     next.write=1-s->read_index;next.reset_epoch=s->reset_epoch;
-    next.history=retained?retained->history:HistoryEligible(*s,shape,in.probe_ready);
-    if(layout)
-    {
-        *layout={};layout->storage_generation=s->generation;
-        layout->input_versions=InputVersions(in);
-        layout->history=next.history;
-        layout->shadows=shadows;layout->local_shadows=localShadows;
-        layout->compact_shadow=bool(in.compact_shadow.identity.w);
-        layout->probe_ready=in.probe_ready;
-    }
+    next.history=HistoryEligible(*s,shape,in.probe_ready);
     for(auto *resource:s->Resources())if(resource->resource)
         if(auto certified=resource->EnsureNativeContract(s->device.Get());!certified)return certified;
-    std::optional<std::uint32_t> next_pass;
-    if (retained) next_pass = retained->first_pass;
-    else if (layout) layout->first_pass = graph.PassCount();
-    auto column_depth_pass = graph.AddOrBindNextPass(next_pass, 170, "VolumetricColumnDepth");
-    auto lighting_pass = graph.AddOrBindNextPass(next_pass, 171, "VolumetricLighting");
-    auto temporal_pass = graph.AddOrBindNextPass(next_pass, 172, "VolumetricTemporal");
-    auto spatial_pass = graph.AddOrBindNextPass(next_pass, 173, "VolumetricSpatial");
-    auto integrate_pass = graph.AddOrBindNextPass(next_pass, 174, "VolumetricIntegrate");
-    auto resolve_pass = graph.AddOrBindNextPass(next_pass, 175, "VolumetricResolve");
-    if (!column_depth_pass || !lighting_pass ||
-        !temporal_pass || !spatial_pass || !integrate_pass || !resolve_pass)
-        return Fail(ErrorCode::InvalidState, "Volumetric retained pass changed.");
     auto &lease=s->slots[next.slot];lease.reads.clear();impl_->pending=std::move(next);auto &p=impl_->pending;
-    bool imports_valid=true;
-    auto import=[&](AllocationResource &resource,std::string_view name,UINT index)
-    {
-        const auto version=impl_->ImportResource(graph,resource,name,
-            retained?retained->imports[index]:ResourceHandle{},retained!=nullptr,imports_valid);
-        if(layout)layout->imports[index]=version.resource;
-        return version;
-    };
-    p.constants=import(s->constants,"Volumetric.Constants",kVolumetricImportConstants);
-    p.volumes=import(s->volumes,"Volumetric.VolumeRecords",kVolumetricImportVolumes);
-    p.raw=import(s->raw,"Volumetric.RawScattering",kVolumetricImportRaw);
-    p.current=import(s->history[p.write],"Volumetric.CurrentScattering",kVolumetricImportCurrent);
-    p.current_depth=import(s->depth_history[p.write],"Volumetric.CurrentColumnDepth",kVolumetricImportCurrentDepth);
-    p.filtered=import(s->filtered,"Volumetric.FilteredScattering",kVolumetricImportFiltered);
-    p.cumulative_transport=import(s->cumulative_transport,"Volumetric.CumulativeTransport",kVolumetricImportCumulativeTransport);
-    p.resolved=import(s->resolved,"Volumetric.ResolvedOpaqueHDR",kVolumetricImportResolved);
+    auto import=[&](AllocationResource &resource,std::string_view name)
+    {return impl_->ImportResource(graph,resource,name);};
+    p.constants=import(s->constants,"Volumetric.Constants");
+    p.volumes=import(s->volumes,"Volumetric.VolumeRecords");
+    p.raw=import(s->raw,"Volumetric.RawScattering");
+    p.current=import(s->history[p.write],"Volumetric.CurrentScattering");
+    p.current_depth=import(s->depth_history[p.write],"Volumetric.CurrentColumnDepth");
+    p.filtered=import(s->filtered,"Volumetric.FilteredScattering");
+    p.cumulative_transport=import(s->cumulative_transport,"Volumetric.CumulativeTransport");
+    p.resolved=import(s->resolved,"Volumetric.ResolvedOpaqueHDR");
     if(p.history)
     {
-        p.previous=import(s->history[s->read_index],"Volumetric.PreviousScattering",kVolumetricImportPrevious);
-        p.previous_depth=import(s->depth_history[s->read_index],"Volumetric.PreviousColumnDepth",kVolumetricImportPreviousDepth);
+        p.previous=import(s->history[s->read_index],"Volumetric.PreviousScattering");
+        p.previous_depth=import(s->depth_history[s->read_index],"Volumetric.PreviousColumnDepth");
     }
-    if(!imports_valid)return Fail(ErrorCode::InvalidState,"Volumetric retained resource binding changed.");
     const auto &previous=p.history?s->previous_camera:in.camera;VolumetricConstants c;
     c.inverse_view_projection=in.camera.inverse_view_projection;c.world_to_view=in.camera.world_to_view;
     c.previous_view_projection=previous.view_projection;c.previous_world_to_view=previous.world_to_view;
@@ -519,94 +449,63 @@ Result VolumetricSystem::RegisterImpl(RenderGraphBuilder &graph,const Volumetric
         };
     };
     auto constants=[&](PassBuilder &pass){pass.Read(p.constants,Access::ComputeRead);};
-    auto &column_depth = *column_depth_pass;
-    if(!retained)
-    {
-        constants(column_depth);
-        column_depth.Read(*srv_versions[VmSrvDepth],Access::ComputeRead);
-        *uav_versions[VmUavColumnDepth]=column_depth.Write(*uav_versions[VmUavColumnDepth],Access::UnorderedWrite);
-    }
+    auto column_depth = graph.AddPass(170, "VolumetricColumnDepth", QueueHint::Direct);
+    constants(column_depth);
+    column_depth.Read(*srv_versions[VmSrvDepth],Access::ComputeRead);
+    *uav_versions[VmUavColumnDepth]=column_depth.Write(*uav_versions[VmUavColumnDepth],Access::UnorderedWrite);
     column_depth.SetExecuteChecked(execute(0));
-    auto &lighting = *lighting_pass;
-    if(!retained)
-    {
-        constants(lighting);
-        lighting.Read(*srv_versions[VmSrvVolumes],Access::ComputeRead);
+    auto lighting = graph.AddPass(171, "VolumetricLighting", QueueHint::Direct);
+    constants(lighting);
+    lighting.Read(*srv_versions[VmSrvVolumes],Access::ComputeRead);
 #define HS_VM_EXTERNAL_Lights for(auto version:lightVersions)lighting.Read(version,Access::ComputeRead);
 #define HS_VM_EXTERNAL_Probes if(in.probe_ready){lighting.Read(in.probe_sh.version,Access::ComputeRead);lighting.Read(in.probe_records.version,Access::ComputeRead);}
 #define HS_VM_EXTERNAL_Shadows if(shadows)for(const auto &read:shadowReads)if(read.resource)lighting.Read(read.version,read.access);
 #define HS_VM_EXTERNAL_LocalShadows if(localShadows)for(auto version:localShadowVersions)lighting.Read(version,Access::AllShaderRead);
 #define HS_VM_EXTERNAL_CompactShadow if(in.compact_shadow.identity.w)lighting.Read(*srv_versions[VmSrvCompactShadow],Access::ComputeRead);
 #define HS_VM_EXTERNAL(name) HS_VM_EXTERNAL_##name
-        HS_VM_EXTERNAL_LIGHTING_READS(HS_VM_EXTERNAL)
+    HS_VM_EXTERNAL_LIGHTING_READS(HS_VM_EXTERNAL)
 #undef HS_VM_EXTERNAL
 #undef HS_VM_EXTERNAL_Lights
 #undef HS_VM_EXTERNAL_Probes
 #undef HS_VM_EXTERNAL_Shadows
 #undef HS_VM_EXTERNAL_LocalShadows
 #undef HS_VM_EXTERNAL_CompactShadow
-        *uav_versions[VmUavRaw]=lighting.Write(*uav_versions[VmUavRaw],Access::UnorderedWrite);
-    }
+    *uav_versions[VmUavRaw]=lighting.Write(*uav_versions[VmUavRaw],Access::UnorderedWrite);
     lighting.SetExecuteChecked(execute(1));
-    auto &temporal = *temporal_pass;
-    if(!retained)
-    {
-        constants(temporal);
+    auto temporal = graph.AddPass(172, "VolumetricTemporal", QueueHint::Direct);
+    constants(temporal);
 #define HS_VM_READ(name) temporal.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-        HS_VM_TEMPORAL_READS(HS_VM_READ)
-        if(p.history){HS_VM_HISTORY_READS(HS_VM_READ)}
+    HS_VM_TEMPORAL_READS(HS_VM_READ)
+    if(p.history){HS_VM_HISTORY_READS(HS_VM_READ)}
 #undef HS_VM_READ
-        *uav_versions[VmUavCurrent]=temporal.Write(*uav_versions[VmUavCurrent],Access::UnorderedWrite);
-    }
+    *uav_versions[VmUavCurrent]=temporal.Write(*uav_versions[VmUavCurrent],Access::UnorderedWrite);
     temporal.SetExecuteChecked(execute(2));
-    auto &spatial = *spatial_pass;
-    if(!retained)
-    {
-        constants(spatial);
+    auto spatial = graph.AddPass(173, "VolumetricSpatial", QueueHint::Direct);
+    constants(spatial);
 #define HS_VM_READ(name) spatial.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-        HS_VM_SPATIAL_READS(HS_VM_READ)
+    HS_VM_SPATIAL_READS(HS_VM_READ)
 #undef HS_VM_READ
-        *uav_versions[VmUavFiltered]=spatial.Write(*uav_versions[VmUavFiltered],Access::UnorderedWrite);
-    }
+    *uav_versions[VmUavFiltered]=spatial.Write(*uav_versions[VmUavFiltered],Access::UnorderedWrite);
     spatial.SetExecuteChecked(execute(3));
-    auto &integrate = *integrate_pass;
-    if(!retained)
-    {
-        constants(integrate);
+    auto integrate = graph.AddPass(174, "VolumetricIntegrate", QueueHint::Direct);
+    constants(integrate);
 #define HS_VM_READ(name) integrate.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
 #define HS_VM_WRITE(name) *uav_versions[VmUav##name]=integrate.Write(*uav_versions[VmUav##name],Access::UnorderedWrite);
-        HS_VM_INTEGRATE_READS(HS_VM_READ) HS_VM_INTEGRATE_WRITES(HS_VM_WRITE)
+    HS_VM_INTEGRATE_READS(HS_VM_READ) HS_VM_INTEGRATE_WRITES(HS_VM_WRITE)
 #undef HS_VM_READ
 #undef HS_VM_WRITE
-    }
     integrate.SetExecuteChecked(execute(4));
-    auto &resolve = *resolve_pass;
-    if(!retained)
-    {
-        constants(resolve);
+    auto resolve = graph.AddPass(175, "VolumetricResolve", QueueHint::Direct);
+    constants(resolve);
 #define HS_VM_READ(name) resolve.Read(*srv_versions[VmSrv##name],Access::ComputeRead);
-        HS_VM_RESOLVE_READS(HS_VM_READ)
+    HS_VM_RESOLVE_READS(HS_VM_READ)
 #undef HS_VM_READ
-        *uav_versions[VmUavResolved]=resolve.Write(*uav_versions[VmUavResolved],Access::UnorderedWrite);
-    }
+    *uav_versions[VmUavResolved]=resolve.Write(*uav_versions[VmUavResolved],Access::UnorderedWrite);
     resolve.SetExecuteChecked(execute(5));
-    if(!retained)
-    {
-        for(auto version:{p.filtered,p.current_depth,p.cumulative_transport,p.constants})
-            graph.SetFinalAccess(version,Access::AllShaderRead);
-        graph.SetFinalAccess(p.current,Access::ComputeRead);
-        graph.SetFinalAccess(p.resolved,Access::ComputeRead);
-    }
-    else
-    {
-        p.cumulative_transport=retained->output_versions[0];
-        p.resolved=retained->output_versions[1];
-        p.filtered=retained->output_versions[2];
-        p.current_depth=retained->output_versions[3];
-        p.constants=retained->output_versions[4];
-    }
-    if(layout)layout->output_versions={p.cumulative_transport,p.resolved,
-        p.filtered,p.current_depth,p.constants};
+    for(auto version:{p.filtered,p.current_depth,p.cumulative_transport,p.constants})
+        graph.SetFinalAccess(version,Access::AllShaderRead);
+    graph.SetFinalAccess(p.current,Access::ComputeRead);
+    graph.SetFinalAccess(p.resolved,Access::ComputeRead);
     out.cumulative_transport={p.cumulative_transport,s->cumulative_transport.resource.Get(),s->Cpu(p.slot,VmSrvDescriptorCumulativeTransport)};
     out.resolved={p.resolved,s->resolved.resource.Get(),s->Export(p.slot)};
     out.filtered_scattering={p.filtered,s->filtered.resource.Get(),s->Cpu(p.slot,VmSrvDescriptorFiltered)};

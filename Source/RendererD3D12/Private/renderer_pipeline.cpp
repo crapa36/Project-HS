@@ -447,7 +447,8 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     std::vector<std::byte> shadow_vertex;
     std::vector<std::byte> shadow_pixel;
     std::vector<std::byte> environment_opaque_shadow_pixel;
-    std::vector<std::byte> vfx_emitter_vertex, vfx_emitter_pixel;
+    std::vector<std::byte> vfx_emitter_geometry, vfx_smoke_geometry;
+    std::array<std::vector<std::byte>, kVfxLayerCount> vfx_pixels;
     std::vector<std::byte> slime_pixel;
     std::vector<std::byte> static_visibility_compute;
     std::vector<std::byte> static_visibility_write_compute;
@@ -480,8 +481,15 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
              std::pair{"shadow_vs.dxil", &shadow_vertex},
              std::pair{"shadow_ps.dxil", &shadow_pixel},
              std::pair{"environment_opaque_shadow_ps.dxil", &environment_opaque_shadow_pixel},
-             std::pair{"vfx_emitter_vs.dxil", &vfx_emitter_vertex},
-             std::pair{"vfx_emitter_ps.dxil", &vfx_emitter_pixel},
+             std::pair{mesh_shader_enabled ? "vfx_emitter_ms.dxil" : "vfx_emitter_vs.dxil", &vfx_emitter_geometry},
+             std::pair{mesh_shader_enabled ? "vfx_smoke_ms.dxil" : "vfx_smoke_vs.dxil", &vfx_smoke_geometry},
+             std::pair{"vfx_scorch_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Scorch)]},
+             std::pair{"vfx_ground_mark_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::GroundMark)]},
+             std::pair{"vfx_smoke_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Smoke)]},
+             std::pair{"vfx_solid_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Solid)]},
+             std::pair{"vfx_flame_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Flame)]},
+             std::pair{"vfx_halo_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Halo)]},
+             std::pair{"vfx_light_ps.dxil", &vfx_pixels[std::to_underlying(VfxLayer::Light)]},
              std::pair{"slime_ps.dxil", &slime_pixel},
              std::pair{"static_visibility_count_cs.dxil", &static_visibility_compute},
              std::pair{"static_visibility_write_cs.dxil", &static_visibility_write_compute},
@@ -833,7 +841,7 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
         enqueue_shadow_graphics(cluster_shadow, cluster_shadow_pipelines[i], "Create cluster shadow PSO");
     }
     auto hero_shadow = environment_shadow;
-    hero_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    hero_shadow.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
     hero_shadow.PS = {hero_shadow_pixel.data(), hero_shadow_pixel.size()};
     {
         const auto s_idx = enqueue_shadow_graphics(hero_shadow, hero_shadow_pipeline, "Create hero shadow PSO");
@@ -959,13 +967,9 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     }
 
     auto vfx_emitter = scene;
-    vfx_emitter.VS = {vfx_emitter_vertex.data(), vfx_emitter_vertex.size()};
-    vfx_emitter.PS = {vfx_emitter_pixel.data(), vfx_emitter_pixel.size()};
     vfx_emitter.InputLayout = {};
     vfx_emitter.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    vfx_emitter.DepthStencilState.DepthEnable = FALSE;
     vfx_emitter.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-    vfx_emitter.DSVFormat = DXGI_FORMAT_UNKNOWN;
     auto &emitter_blend = vfx_emitter.BlendState.RenderTarget[0];
     emitter_blend.BlendEnable = TRUE;
     emitter_blend.SrcBlend = D3D12_BLEND_ONE;
@@ -979,7 +983,23 @@ Result D3D12Renderer::Impl::CreatePipeline(const RendererConfig &pipeline_config
     vfx_emitter.NumRenderTargets = 1;
     std::fill(std::begin(vfx_emitter.RTVFormats), std::end(vfx_emitter.RTVFormats), DXGI_FORMAT_UNKNOWN);
     vfx_emitter.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    enqueue_graphics(pso_jobs, vfx_emitter, vfx_emitter_pipeline, "Create VFX emitter PSO");
+    for (std::size_t layer = 0; layer < kVfxLayerCount; ++layer)
+    {
+        const auto &geometry = layer == std::to_underlying(VfxLayer::Smoke) ? vfx_smoke_geometry : vfx_emitter_geometry;
+        const D3D12_SHADER_BYTECODE geometry_shader{geometry.data(), geometry.size()};
+        vfx_emitter.VS = mesh_shader_enabled ? D3D12_SHADER_BYTECODE{} : geometry_shader;
+        vfx_emitter.PS = {vfx_pixels[layer].data(), vfx_pixels[layer].size()};
+        if (!mesh_shader_enabled)
+        {
+            enqueue_graphics(pso_jobs, vfx_emitter, vfx_pipelines[layer], "Create VFX emitter PSO");
+            continue;
+        }
+        pso_jobs.push_back([&, vfx_emitter, geometry_shader, layer]() -> Result {
+            const auto created = pipeline_cache.CreateMesh(mesh_device.Get(), vfx_emitter, geometry_shader,
+                vfx_pipelines[layer].ReleaseAndGetAddressOf());
+            return FAILED(created) ? HResultFailure("Create VFX emitter mesh PSO", created) : Result::Success();
+        });
+    }
 
     auto slime = scene;
     slime.PS = {slime_pixel.data(), slime_pixel.size()};

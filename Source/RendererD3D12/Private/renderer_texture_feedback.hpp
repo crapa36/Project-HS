@@ -16,12 +16,6 @@ namespace texture_feedback_detail
 inline constexpr std::uint32_t kNoMipDemand = ~std::uint32_t{};
 [[nodiscard]] std::array<std::uint32_t, 2> DecodeTerrainMipRequests(std::uint32_t word) noexcept;
 }
-struct TextureFeedbackLayout
-{
-    BufferHandle requests{};
-    ResourceVersion metadata_version{};
-    std::uint32_t clear_pass_index{}, decode_pass_index{};
-};
 class RendererTextureFeedback
 {
   public:
@@ -37,15 +31,11 @@ class RendererTextureFeedback
     [[nodiscard]] Result WriteDescriptors(std::uint32_t, ID3D12DescriptorHeap *,
         D3D12_CPU_DESCRIPTOR_HANDLE first, D3D12_GPU_DESCRIPTOR_HANDLE gpu_first,
         D3D12_CPU_DESCRIPTOR_HANDLE terrain_cpu, UINT stride);
-    [[nodiscard]] Result ImportMetadata(RenderGraphBuilder &, std::uint32_t frame,
-        TextureFeedbackLayout &, bool restore, ResourceVersion &) const;
-    [[nodiscard]] Result AddClearPass(RenderGraphBuilder &, std::uint32_t frame,
-        TextureFeedbackLayout &, bool restore, ResourceVersion &requests);
+    [[nodiscard]] Result ImportMetadata(RenderGraphBuilder &, std::uint32_t frame, ResourceVersion &) const;
+    [[nodiscard]] Result AddClearPass(RenderGraphBuilder &, std::uint32_t frame, ResourceVersion &requests);
     static void DeclareSampling(PassBuilder &pass, ResourceVersion &requests)
     { if (requests.resource) requests = pass.ReadWrite(requests, Access::UnorderedWrite); }
-    [[nodiscard]] Result AddDecodePass(RenderGraphBuilder &, std::uint32_t frame,
-        TextureFeedbackLayout &, bool restore, ResourceVersion requests);
-    [[nodiscard]] bool MatchesLayout(std::uint32_t frame, const TextureFeedbackLayout &) const noexcept;
+    [[nodiscard]] Result AddDecodePass(RenderGraphBuilder &, std::uint32_t frame, ResourceVersion requests);
     void MarkSubmitted(std::uint32_t frame, const CompletionSet &) noexcept;
     [[nodiscard]] Result Consume(std::uint32_t frame, const CompletionSet &completed,
         std::uint64_t demand_frame, RendererTextureStreaming &);

@@ -184,16 +184,18 @@ void HsShadowCommit(float2 pixel, float depth, uint pass)
     const int4 window = HsShadowWindow(draw.view);
     const uint columns = uint(HsShadowFloat4(HS_VSM_OFFSET_Bank).z);
     const int2 texel = HsVirtualShadowLevelTexel(pixel);
-    const int2 base = texel >> 7;
-    [unroll] for (int y = -1; y <= 1; ++y)
-    [unroll] for (int x = -1; x <= 1; ++x)
+    const int2 base = texel >> 7, inner = texel & 127;
+    // A page repeats two texels of each neighbour, so only a texel by an edge belongs to more than its own page.
+    const int2 beside = int2(inner >= 126) - int2(inner < 2);
+    [loop] for (uint corner = 0u; corner < 4u; ++corner)
     {
-        const int2 page = base + int2(x, y);
-        const int2 local = texel - page * 128;
-        if (any(local < -2) || any(local >= 130) || any(page < 0) || any(page >= window.z)) continue;
+        const int2 toward = int2(corner & 1u, corner >> 1u);
+        if (any(toward > abs(beside))) continue;
+        const int2 page = base + toward * beside;
+        if (any(page < 0) || any(page >= window.z)) continue;
         const HsShadowPageEntry entry = HsShadowPageTable[uint(window.w + (window.z - 1 - page.y) * window.z + page.x)];
         if (entry.physical == 0xffffffffu || (entry.flags & (HsShadowPageDrawable | HS_VSM_PAGE_OVERFLOW)) != HsShadowPageDrawable) continue;
-        const uint2 target = uint2(int2(entry.physical % columns, entry.physical / columns) * 132 + 2 + local);
+        const uint2 target = uint2(int2(entry.physical % columns, entry.physical / columns) * 132 + 2 + texel - page * 128);
         InterlockedMax(HsShadowDynamicBankUav[target], asuint(depth));
     }
 }

@@ -53,24 +53,6 @@ struct HdrPostOutputs
     ID3D12Resource *hdr_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE hdr_srv{};
 };
-struct HdrPostMotionLayout
-{
-    std::uint64_t target_generation{};
-    std::array<ResourceHandle, 9> imports{};
-    std::array<ResourceVersion, 9> versions{};
-    std::array<ResourceVersion, 9> inputs{};
-    ResourceVersion output{};
-    std::uint32_t first_pass{};
-    bool enabled{}, motion{}, dof{}, transparent_guides{};
-};
-struct HdrPostGradeLayout
-{
-    std::uint64_t target_generation{};
-    std::array<ResourceHandle, 9> imports{};
-    ResourceVersion input{}, lut{}, output{};
-    std::uint32_t first_pass{};
-    bool enabled{}, imports_in_grade{}, initialize_lut{};
-};
 struct HdrPostTargets;
 class HdrPostCandidate
 {
@@ -94,27 +76,12 @@ class HdrPostSystem
     [[nodiscard]] Result Commit(HdrPostCandidate &&, const CompletionSet &completed);
     [[nodiscard]] bool HasActiveGrade() const noexcept;
     [[nodiscard]] Result RegisterMotionAndDoF(RenderGraphBuilder &, const HdrPostInputs &,
-        HdrPostConstants, HdrPostOutputs &, HdrPostMotionLayout *layout = nullptr);
-    [[nodiscard]] bool MatchesMotionShape(const HdrPostMotionLayout &, bool transparent_guides) const noexcept;
-    [[nodiscard]] bool MatchesMotionLayout(const HdrPostInputs &, const HdrPostMotionLayout &) const noexcept;
-    [[nodiscard]] Result BindRetainedMotionAndDoF(RenderGraphBuilder &, const HdrPostInputs &,
-        HdrPostConstants, const HdrPostMotionLayout &, HdrPostOutputs &);
-    [[nodiscard]] Result RegisterGrade(RenderGraphBuilder &, const HdrPostInputs &, HdrPostOutputs &,
-        HdrPostGradeLayout *layout = nullptr);
-    [[nodiscard]] bool MatchesGradeShape(const HdrPostGradeLayout &,
-        bool geometry_registered_before_grade) const noexcept;
-    [[nodiscard]] bool MatchesGradeLayout(const HdrPostInputs &, const HdrPostGradeLayout &,
-        bool geometry_registered_before_grade) const noexcept;
-    [[nodiscard]] Result BindRetainedGrade(RenderGraphBuilder &, const HdrPostInputs &,
-        const HdrPostGradeLayout &, HdrPostOutputs &);
+        HdrPostConstants, HdrPostOutputs &);
+    [[nodiscard]] Result RegisterGrade(RenderGraphBuilder &, const HdrPostInputs &, HdrPostOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterMotionImpl(RenderGraphBuilder &, const HdrPostInputs &,
-        HdrPostConstants, HdrPostOutputs &, HdrPostMotionLayout *, const HdrPostMotionLayout *);
-    [[nodiscard]] Result RegisterGradeImpl(RenderGraphBuilder &, const HdrPostInputs &,
-        HdrPostOutputs &, HdrPostGradeLayout *, const HdrPostGradeLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

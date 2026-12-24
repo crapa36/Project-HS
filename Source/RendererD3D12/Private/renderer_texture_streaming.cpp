@@ -1,8 +1,11 @@
 #include "renderer_texture_streaming.hpp"
 #include "view_state.hpp"
 
+#include <hs/jobs/task_system.hpp>
+
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <bit>
 #include <cstring>
@@ -100,6 +103,37 @@ struct UploadBatch
     std::size_t transaction_chunk_end{};
     CompletionSet completion;
     bool reserved{}, software_upload_window{}, software_final_chunk{}, software_copy{}, scheduled{}, started{}, submitted{};
+    AssetReadBuffer copy_source;
+    ResidencyTicket copy_source_ticket;
+    std::atomic<bool> copy_finished{true};
+    std::optional<TaskGroup> copy_task;
+
+    ~UploadBatch()
+    {
+        if (copy_task) static_cast<void>(copy_task->Wait());
+    }
+    [[nodiscard]] bool ReadyToSubmit() const noexcept
+    {
+        return !submitted && copy_finished.load(std::memory_order_acquire);
+    }
+};
+struct UploadRowCopy
+{
+    std::byte *destination;
+    const std::byte *source;
+    SIZE_T destination_pitch, row_size;
+    UINT rows;
+
+    void operator()() const noexcept
+    {
+        if (destination_pitch == row_size)
+        {
+            std::memcpy(destination, source, rows * row_size);
+            return;
+        }
+        for (UINT row = 0; row < rows; ++row)
+            std::memcpy(destination + row * destination_pitch, source + row * row_size, row_size);
+    }
 };
 struct SoftwareUploadFootprint
 {
@@ -317,6 +351,8 @@ struct RendererTextureStreaming::Impl
     std::uint64_t budget{};
     std::vector<TextureOwner> textures;
     std::uint32_t pending_uploads{};
+    TaskSystem *task_system{};
+    bool copy_on_caller{};
     std::size_t next_read_owner{};
     std::vector<TextureStreamId> preferred_working_set;
     bool settled_preferred{};
@@ -431,6 +467,7 @@ struct RendererTextureStreaming::Impl
         return mip < texture.mip_costs.size() ? texture.mip_costs[mip] : UINT64_MAX;
     }
     Result Prepare(TextureOwner &, std::uint32_t, ResidencyManager &, StreamingManager &);
+    void StartUploadCopy(TextureOwner &, std::vector<UploadRowCopy>);
     Result PrepareSoftwareCopy(TextureOwner &, ResidencyManager &, StreamingManager &);
     Result EnsureSoftwareUploadWindow(TextureOwner &, ResidencyManager &, bool &ready);
     std::uint64_t PhysicalBytes(bool include_uploads) const noexcept;
@@ -439,12 +476,13 @@ RendererTextureStreaming::RendererTextureStreaming() : impl_(std::make_unique<Im
 RendererTextureStreaming::~RendererTextureStreaming() = default;
 Result RendererTextureStreaming::Initialize(ID3D12Device *device, D3D12MA::Allocator *allocator,
     GraphicsQuality quality, std::uint32_t finest_mip, std::uint32_t budget_mib, TextureStreamingCapabilities capabilities,
-    std::uint32_t frame_count)
+    std::uint32_t frame_count, TaskSystem *task_system)
 {
     if (!device || !allocator || impl_->device || !frame_count)
         return Failure("Texture streaming initialization requires one device, allocator and budget.");
     impl_->device = device; impl_->allocator = allocator; impl_->capabilities = capabilities;
     impl_->frame_count = frame_count;
+    impl_->task_system = task_system;
     return Configure(quality, finest_mip, budget_mib);
 }
 Result RendererTextureStreaming::ValidateConfiguration(GraphicsQuality quality, std::uint32_t budget_mib) const
@@ -1049,6 +1087,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
             batch->resource = texture.software_candidate.resource;
         }
         HRESULT hr{};
+        std::vector<UploadRowCopy> copies;
         if (upload_needed)
         {
             if (use_software_upload_window)
@@ -1066,22 +1105,11 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
             std::byte *mapped{}; D3D12_RANGE no_read{};
             hr = batch->upload.resource->Map(0, &no_read, reinterpret_cast<void **>(&mapped));
             if (FAILED(hr)) { rollback(); return NativeFailure("Map streamed texture upload", hr); }
+            copies.reserve(footprints.size());
             for (std::size_t index = 0; index < footprints.size(); ++index)
-            {
-                const auto &source = package.subresources[source_indices[index]].bytes;
-                auto *destination = mapped + footprints[index].Offset;
-                const auto pitch = footprints[index].Footprint.RowPitch;
-                const auto row_size = static_cast<SIZE_T>(row_bytes[index]);
-                if (pitch == row_size)
-                {
-                    std::memcpy(destination, source.data(), source.size());
-                    continue;
-                }
-                for (UINT row = 0; row < rows[index]; ++row)
-                    std::memcpy(destination + static_cast<SIZE_T>(row) * pitch,
-                        source.data() + static_cast<SIZE_T>(row) * row_size, row_size);
-            }
-            batch->upload.resource->Unmap(0, nullptr);
+                copies.push_back({mapped + footprints[index].Offset,
+                    package.subresources[source_indices[index]].bytes.data(),
+                    footprints[index].Footprint.RowPitch, static_cast<SIZE_T>(row_bytes[index]), rows[index]});
         }
         batch->footprints = std::move(footprints);
         batch->destinations = std::move(destinations);
@@ -1098,6 +1126,7 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         ++pending_uploads;
         if (texture.software_transaction)
             texture.pending->candidate_owner = std::move(texture.software_candidate);
+        if (!copies.empty()) StartUploadCopy(texture, std::move(copies));
         if (texture.read_ticket) static_cast<void>(residency.ReleaseNow(texture.read_ticket));
         texture.read_ticket = {};
         if (!texture.software_transaction)
@@ -1109,6 +1138,28 @@ Result RendererTextureStreaming::Impl::Prepare(TextureOwner &texture, std::uint3
         admission.Complete(); return Result::Success();
     }
     catch (...) { rollback(); throw; }
+}
+
+void RendererTextureStreaming::Impl::StartUploadCopy(TextureOwner &texture, std::vector<UploadRowCopy> copies)
+{
+    auto &batch = *texture.pending;
+    const auto copy_and_unmap = [copies = std::move(copies), &batch](std::stop_token) {
+        for (const auto &copy : copies) copy();
+        batch.upload.resource->Unmap(0, nullptr);
+        batch.copy_finished.store(true, std::memory_order_release);
+    };
+    if (!copy_on_caller)
+    {
+        batch.copy_finished.store(false, std::memory_order_relaxed);
+        batch.copy_task.emplace(task_system->CreateTaskGroup());
+        if (batch.copy_task->Submit(copy_and_unmap))
+        {
+            batch.copy_source = std::move(texture.bytes);
+            batch.copy_source_ticket = std::exchange(texture.read_ticket, {});
+            return;
+        }
+    }
+    copy_and_unmap({});
 }
 
 Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture,
@@ -1233,6 +1284,7 @@ Result RendererTextureStreaming::Impl::PrepareSoftwareCopy(TextureOwner &texture
 Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &completed,
     RendererAssetIo &io, StreamingManager &streaming, ResidencyManager &residency)
 {
+    impl_->copy_on_caller = !impl_->task_system || io.WaitsForReads();
     if (impl_->settled_preferred)
     {
         const auto pressure = residency.GpuPressureFacts();
@@ -1269,6 +1321,11 @@ Result RendererTextureStreaming::Pump(std::uint64_t frame, const CompletionSet &
     for (auto &texture : impl_->textures)
     {
         const auto batch = texture.pending;
+        if (batch && batch->copy_source_ticket && batch->copy_finished.load(std::memory_order_acquire))
+        {
+            batch->copy_source.Reset();
+            static_cast<void>(residency.ReleaseNow(std::exchange(batch->copy_source_ticket, {})));
+        }
         if (!batch || !batch->submitted || !batch->completion.IsSatisfiedBy(completed)) continue;
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>{}.swap(batch->footprints);
         std::vector<UINT>{}.swap(batch->destinations);
@@ -1921,40 +1978,14 @@ bool RendererTextureStreaming::NeedsCpuDemand(TextureStreamId id) const noexcept
 }
 bool RendererTextureStreaming::HasPendingUploads() const noexcept
 {
-    return impl_->pending_uploads != 0;
-}
-
-bool RendererTextureStreaming::MatchesLayout(const TextureStreamingLayout &layout) const noexcept
-{
-    if (layout.entries.size() != impl_->textures.size()) return false;
-    for (std::size_t index = 0; index < impl_->textures.size(); ++index)
-    {
-        const auto view = View({static_cast<std::uint32_t>(index + 1u)});
-        const auto &entry = layout.entries[index];
-        if (bool(view.resource) != bool(entry.sampled) ||
-            !Same(entry.description, view.logical_description) || entry.first_mip != view.first_mip ||
-            entry.opacity_sampling != view.opacity_sampling) return false;
-    }
-    return true;
+    return impl_->pending_uploads != 0 && std::ranges::any_of(impl_->textures, [](const auto &texture) {
+        return texture.pending && texture.pending->ReadyToSubmit();
+    });
 }
 
 Result RendererTextureStreaming::ImportViews(RenderGraphBuilder &graph,
-    std::vector<TextureStreamingGraphBinding> &bindings, TextureStreamingLayout *layout)
+    std::vector<TextureStreamingGraphBinding> &bindings)
 {
-    return ImportViewsImpl(graph, bindings, layout, nullptr);
-}
-Result RendererTextureStreaming::BindRetained(RenderGraphBuilder &graph,
-    const TextureStreamingLayout &layout, std::vector<TextureStreamingGraphBinding> &bindings)
-{
-    return ImportViewsImpl(graph, bindings, nullptr, &layout);
-}
-Result RendererTextureStreaming::ImportViewsImpl(RenderGraphBuilder &graph,
-    std::vector<TextureStreamingGraphBinding> &bindings,
-    TextureStreamingLayout *layout, const TextureStreamingLayout *retained)
-{
-    if (retained && retained->entries.size() != impl_->textures.size())
-        return Failure("Texture sampled import count changed.");
-    if (layout) layout->entries.resize(impl_->textures.size());
     bindings.clear(); bindings.reserve(impl_->textures.size());
     for (std::size_t index = 0; index < impl_->textures.size(); ++index)
     {
@@ -1964,13 +1995,9 @@ Result RendererTextureStreaming::ImportViewsImpl(RenderGraphBuilder &graph,
         if (auto certified = TextureContract(texture, view.resource, impl_->device.Get(), contract); !certified)
             return certified;
         const ExternalTexture external{view.resource, view.completion, view.queue, {}, contract};
-        const auto handle = !view.resource ? TextureHandle{} : retained ? retained->entries[index].sampled :
-            graph.ImportTexture(external, view.access, texture.registration.logical_id);
-        if (view.resource && retained && !graph.BindTexture(handle, external, view.access))
-            return Failure("Texture streaming sampled import changed.");
+        const auto handle = !view.resource ? TextureHandle{} : graph.ImportTexture(external, view.access, texture.registration.logical_id);
         const ResourceVersion version{handle, 0};
-        if (!retained && handle) graph.SetFinalAccess(version, Access::AllShaderRead);
-        if (layout) layout->entries[index] = {handle, view.logical_description, view.first_mip, view.opacity_sampling};
+        if (handle) graph.SetFinalAccess(version, Access::AllShaderRead);
         const auto required_mip = std::min(texture.tail_mip, impl_->finest_mip);
         bindings.push_back({{static_cast<std::uint32_t>(index + 1u)}, version,
             texture.registration.logical_id, view.resident_min_mip, required_mip, texture.desired_mip,
@@ -1994,7 +2021,7 @@ Result RendererTextureStreaming::AddUploadPass(RenderGraphBuilder &graph,
     for (std::size_t index = 0; index < impl_->textures.size(); ++index)
     {
         const auto &texture = impl_->textures[index];
-        if (texture.pending && !texture.pending->submitted) copies->uploads.push_back({index, texture.pending});
+        if (texture.pending && texture.pending->ReadyToSubmit()) copies->uploads.push_back({index, texture.pending});
     }
     const auto has_mapping = [](const auto &batch) { return !batch->maps.empty() || !batch->unmaps.empty(); };
     const auto has_copy = [](const auto &batch) { return batch->software_copy || !batch->footprints.empty(); };

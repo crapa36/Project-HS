@@ -16,10 +16,11 @@ struct OpticalMaterialProfile
     std::uint32_t compatibility_group{};
     bool solid_transmission{};
 };
+// The closest point of a target surface to one source vertex.
 struct SurfaceWitness
 {
     std::uint32_t target_triangle{};
-    std::array<std::array<double, 3>, 3> target_barycentric{};
+    std::array<double, 3> target_barycentric{};
 };
 [[nodiscard]] std::vector<SurfaceWitness> BuildSurfaceWitnesses(
     std::span<const render_data::ExpandedVertex> source,
@@ -31,7 +32,7 @@ void IndexVertices(std::span<const render_data::ExpandedVertex> expanded,
     std::span<const render_data::ExpandedVertex> expanded, std::uint32_t flags,
     std::span<const OpticalMaterialProfile> optical_profiles = {});
 [[nodiscard]] std::vector<render_data::ExpandedVertex> SimplifySkinnedGeometry(
-    const render_data::GeometryData &fine, float absolute_error);
+    const render_data::GeometryData &fine, double triangle_ratio);
 [[nodiscard]] GeometryErrorBounds MeasureGeometryError(
     std::span<const render_data::ExpandedVertex> fine,
     std::span<const render_data::ExpandedVertex> coarse,

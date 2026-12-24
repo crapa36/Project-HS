@@ -266,10 +266,20 @@ float3 HsLightListEvaluate(HsSurfaceClosure closure, float3 world, float3 camera
 }
 #endif
 
-float3 HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward,
-    float3 positive_response, float3 negative_response, uint type_mask, bool world_query)
+// Light arriving along each half axis of a frame. A six-way response is linear in it, so vertices can carry it.
+struct HsSixWayLight
 {
-    float3 result = 0.0;
+    float3 positive[3] : SIXWAY0;
+    float3 negative[3] : SIXWAY3;
+};
+float3 HsSixWayResponse(HsSixWayLight light, float3 positive_response, float3 negative_response)
+{
+    return light.positive[0] * positive_response.x + light.positive[1] * positive_response.y + light.positive[2] * positive_response.z +
+        light.negative[0] * negative_response.x + light.negative[1] * negative_response.y + light.negative[2] * negative_response.z;
+}
+HsSixWayLight HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward, uint type_mask, bool world_query)
+{
+    HsSixWayLight result = (HsSixWayLight)0;
     HsLightQuery query = HsBeginLightQuery(world, type_mask, world_query);
     uint index;
     [loop] while (HsNextLight(query, index))
@@ -279,8 +289,12 @@ float3 HsLightListSixWay(float3 world, float3 right, float3 up, float3 forward,
         if (!HsLightIncident(record, world, direction, incident)) continue;
         const float3 local = float3(dot(direction, right), dot(direction, up), dot(direction, forward));
         const float3 positive = max(local, 0.0), negative = max(-local, 0.0);
-        const float response = dot(positive_response, positive * positive) + dot(negative_response, negative * negative);
-        result += incident * response * HsLocalShadowVisibility(record,world,0.0);
+        const float3 arriving = incident * HsLocalShadowVisibility(record,world,0.0);
+        [unroll] for (uint axis = 0u; axis < 3u; ++axis)
+        {
+            result.positive[axis] += arriving * positive[axis] * positive[axis];
+            result.negative[axis] += arriving * negative[axis] * negative[axis];
+        }
     }
     return result;
 }

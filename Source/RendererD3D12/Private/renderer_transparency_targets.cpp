@@ -453,7 +453,7 @@ Result TranslucencySystem::ConsumeCompletedWork(const CompletionSet &completed, 
     if (&output != &impl_->completed_work)
     {
         if (output.size() + impl_->completed_work.size() >
-            240 * TranslucencyDiagnosticsRetainedLayout::kMaxContributors * kLayeredTranslucencyPhaseCount)
+            240 * kTranslucencyDiagnosticsContributors * kLayeredTranslucencyPhaseCount)
         {
             impl_->retired_work.overflowed = true;
             return Failure(ErrorCode::InvalidState, "Translucency contributor output exceeded its bounded pending rows; preserved rows require capture drain.");

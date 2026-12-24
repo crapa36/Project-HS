@@ -333,30 +333,9 @@ Result LightListSystem::Commit(LightListCandidate &&candidate, const CompletionS
     return Result::Success();
 }
 
-Result LightListSystem::Register(RenderGraphBuilder &graph, const LightListInputs &inputs, LightListOutputs &outputs,LightListLayout *layout)
-{
-    return RegisterFrame(graph,inputs,outputs,layout,nullptr);
-}
-bool LightListSystem::MatchesLayout(const LightListLayout &layout, std::uint32_t frame_slot,
-    std::size_t light_count, bool clustered)const noexcept
-{
-    const auto &s=impl_->targets;
-    if (!layout.valid || !s || frame_slot >= s->frames.size() || light_count > s->max_lights) return false;
-    const auto range = LightUploadRange(frame_slot, s->upload_stride, light_count);
-    return layout.capacity.width==s->capacity.width&&layout.capacity.height==s->capacity.height&&
-        layout.max_lights==s->max_lights&&layout.clustered==clustered&&
-        layout.upload_range.offset==range.offset&&layout.upload_range.size==range.size;
-}
-Result LightListSystem::BindRetained(RenderGraphBuilder &graph,const LightListInputs &inputs,
-    const LightListLayout &layout,LightListOutputs &outputs)
-{
-    return RegisterFrame(graph,inputs,outputs,nullptr,&layout);
-}
-Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListInputs &inputs,LightListOutputs &outputs,
-    LightListLayout *capture,const LightListLayout *retained)
+Result LightListSystem::Register(RenderGraphBuilder &graph,const LightListInputs &inputs,LightListOutputs &outputs)
 {
     outputs = {};
-    if(capture)*capture={};
     auto storage = impl_->targets;
     if (!storage || impl_->pending.graph || !storage->usable)
         return LightFailure(ErrorCode::InvalidState, "Light-list targets are absent, pending or a previous graph failed.");
@@ -427,7 +406,6 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     }
     assert(recordIndex == sorted.size());
     const bool clustered = directionalCount != sorted.size();
-    assert(!retained || MatchesLayout(*retained, inputs.frame_slot, inputs.lights.size(), clustered));
     LightListConstants constants{};
     DirectX::XMStoreFloat4x4(&constants.world_to_view, DirectX::XMMatrixTranspose(DirectX::XMLoadFloat4x4(&rotation)));
     DirectX::XMStoreFloat4x4(&constants.projection, DirectX::XMMatrixTranspose(projectionMatrix));
@@ -453,32 +431,17 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     for (std::uint32_t index = 0; index < kLightListResourceCount; ++index)
     {
         auto &resource = frame.buffers[index];
-        const auto handle = retained?retained->resources[index]:
-            graph.ImportBuffer({resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access, names[index]);
-        if(retained&&!graph.BindBuffer(handle,{resource.resource.Get(),resource.graph_completion,resource.graph_queue,{},resource.NativeContract()},resource.graph_access))
-            return LightFailure(ErrorCode::InvalidState,"Light-list retained buffer binding failed.");
-        if(capture)capture->resources[index]=handle;
+        const auto handle = graph.ImportBuffer({resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access, names[index]);
         pending.imports[index] = {&resource, handle}; versions[index] = graph.Version(handle);
     }
-    const auto uploadHandle=retained?retained->upload:
-        graph.ImportBuffer({storage->upload.resource.Get(), storage->upload.graph_completion,
+    const auto uploadHandle=graph.ImportBuffer({storage->upload.resource.Get(), storage->upload.graph_completion,
             storage->upload.graph_queue, {}, storage->upload.NativeContract()}, storage->upload.graph_access, "LightList.Upload");
-    if(retained&&!graph.BindBuffer(uploadHandle,{storage->upload.resource.Get(), storage->upload.graph_completion,
-        storage->upload.graph_queue, {}, storage->upload.NativeContract()},storage->upload.graph_access))
-        return LightFailure(ErrorCode::InvalidState,"Light-list retained upload binding failed.");
-    if(capture){capture->upload=uploadHandle;capture->upload_range=upload_range;}
     pending.imports[kLightListResourceCount]={&storage->upload,uploadHandle};
     const auto uploadVersion=graph.Version(uploadHandle);
-    if(capture)capture->passes[0]=graph.PassCount();
-    auto uploadBinding=retained?graph.BindPass(retained->passes[0],130):
-        std::optional<PassBuilder>{graph.AddPass(130,"LightListUpload",QueueHint::Direct)};
-    if(!uploadBinding)return LightFailure(ErrorCode::InvalidState,"Light-list retained upload pass is missing.");
-    auto &upload=*uploadBinding;
-    if(retained){versions[0]=retained->uploaded[0];versions[1]=retained->uploaded[1];}
-    else{versions[0]=upload.Write(versions[0],Access::CopyDest);versions[1]=upload.Write(versions[1],Access::CopyDest);}
-    if(!retained)upload.Read(uploadVersion,Access::CopySource,
+    auto upload=graph.AddPass(130,"LightListUpload",QueueHint::Direct);
+    versions[0]=upload.Write(versions[0],Access::CopyDest);versions[1]=upload.Write(versions[1],Access::CopyDest);
+    upload.Read(uploadVersion,Access::CopySource,
         upload_range);
-    if(capture)capture->uploaded={versions[0],versions[1]};
     auto *storage_ptr = storage.get();
     upload.SetExecuteChecked([storage_ptr, slot, uploadOffset, recordBytes = upload_range.size - kHeaderBytes](RenderPassContext &context) -> Result {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
@@ -489,18 +452,10 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     });
     if (clustered)
     {
-        if(capture)capture->passes[1]=graph.PassCount();
-        auto clusterBinding=retained?graph.BindPass(retained->passes[1],131):
-            std::optional<PassBuilder>{graph.AddPass(131,"LightListClusters",QueueHint::Direct)};
-        if(!clusterBinding)return LightFailure(ErrorCode::InvalidState,"Light-list retained cluster pass is missing.");
-        auto &cluster=*clusterBinding;
-        if(retained)versions=retained->outputs;
-        else
-        {
-            cluster.Read(versions[0],Access::ComputeRead);
-            versions[1]=cluster.ReadWrite(versions[1],Access::UnorderedWrite);
-            cluster.Read(uploadVersion,Access::ConstantBuffer,BufferRange{uploadOffset,kHeaderBytes});
-        }
+        auto cluster=graph.AddPass(131,"LightListClusters",QueueHint::Direct);
+        cluster.Read(versions[0],Access::ComputeRead);
+        versions[1]=cluster.ReadWrite(versions[1],Access::UnorderedWrite);
+        cluster.Read(uploadVersion,Access::ConstantBuffer,BufferRange{uploadOffset,kHeaderBytes});
         cluster.SetExecuteChecked([storage_ptr, slot, uploadOffset, cells = constants.limits.w](RenderPassContext &context) -> Result {
             auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
             ID3D12DescriptorHeap *heaps[]{storage_ptr->descriptors.Get()}; commands->SetDescriptorHeaps(1, heaps);
@@ -515,18 +470,12 @@ Result LightListSystem::RegisterFrame(RenderGraphBuilder &graph,const LightListI
     for (std::uint32_t index = 0; index < kLightListResourceCount; ++index)
     {
         outputs.resources[index] = frame.buffers[index].resource.Get(); outputs.srvs[index] = storage->Cpu(slot, index, true);
-        if(!retained)graph.SetFinalAccess(versions[index], Access::AllShaderRead);
+        graph.SetFinalAccess(versions[index], Access::AllShaderRead);
     }
-    if(!retained)graph.SetFinalAccess(uploadVersion,Access::CopySource);
+    graph.SetFinalAccess(uploadVersion,Access::CopySource);
     outputs.lights = versions[0]; outputs.grid = versions[1];
     outputs.light_count = UINT(sorted.size()); outputs.directional_count = directionalCount;
     impl_->pending = std::move(pending);
-    if(capture)
-    {
-        capture->capacity=storage->capacity;capture->max_lights=storage->max_lights;
-        capture->clustered=clustered;
-        capture->outputs=versions;capture->valid=true;
-    }
     return Result::Success();
 }
 

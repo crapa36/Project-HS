@@ -179,6 +179,7 @@ Result D3D12Renderer::Impl::CreatePresentationChain(const RendererConfig &candid
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     if (sdk_presentation.PresentationOwner() == SdkPresentationOwner::None)
     {
+        desc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         BOOL allow_tearing = FALSE;
         if (SUCCEEDED(factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
                 &allow_tearing, sizeof(allow_tearing))) && allow_tearing)
@@ -221,6 +222,9 @@ Result D3D12Renderer::Impl::CreatePresentationChain(const RendererConfig &candid
     if (const auto hr = swap_chain->GetDesc1(&actual_desc); FAILED(hr))
         return HResultFailure("Query created swap chain", hr);
     swap_chain_flags = actual_desc.Flags;
+    if (swap_chain_flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+        if (const auto hr = frame_latency.Bind(*swap_chain.Get()); FAILED(hr))
+            return HResultFailure("Limit queued presentation frames", hr);
     if (const auto hr = factory->MakeWindowAssociation(static_cast<HWND>(candidate.window), DXGI_MWA_NO_ALT_ENTER); FAILED(hr))
         return HResultFailure("Associate presentation window", hr);
     return ApplyDisplayState(swap_chain.Get(), display);
@@ -247,6 +251,7 @@ Result D3D12Renderer::Impl::RecreatePresentation(const RendererConfig &candidate
         if (auto released = graph_queue_executor.ReleaseRecordersAfterCompletion(); !released) return released;
         graph.Reset();
         for (auto &buffer : back_buffers) buffer.Reset();
+        frame_latency.Reset();
         swap_chain.Reset();
         return sdk_presentation.DestroyAfterGpuCompletion(true);
     };
@@ -357,6 +362,7 @@ Result D3D12Renderer::Impl::CreateSwapChainAndTargets(OwnedView &view)
         // PRESENT support is known only after creating a swap chain. Negotiate
         // its SDR buffer format before any back buffer, RTV, or PSO is published.
         if (auto drained = sdk_presentation.DrainBeforeSwapChainMutation(); !drained) return drained;
+        frame_latency.Reset();
         swap_chain.Reset();
         if (auto destroyed = sdk_presentation.DestroyAfterGpuCompletion(true); !destroyed) return destroyed;
         if (auto resolved = ResolvePresentation(config, {view.width, view.height}, view.state.render_capacity, candidate_display); !resolved) return resolved;
@@ -1564,7 +1570,7 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
         !uploaded) return uploaded;
     vfx_gradient.graph_access = enhanced ? Access::Common : Access::AllShaderRead;
     if (auto uploaded = upload_vfx_package(vfx_noise_basis, "vfx_noise_basis_2d.dds",
-            256, 256, 9, 1, DXGI_FORMAT_R8G8B8A8_UNORM,
+            256, 256, 9, 1, DXGI_FORMAT_R8_UNORM,
             kAllShaderRead); !uploaded) return uploaded;
     if (auto uploaded = upload_vfx_package(vfx_stbn_scalar, "vfx_stbn_scalar.dds",
             64, 64, 1, 64, DXGI_FORMAT_R8_UNORM,
@@ -1627,7 +1633,7 @@ Result D3D12Renderer::Impl::CreateCharacterTextures()
              kPostTextureDescriptorCount + kCharacterDescriptorCount +
              kMonsterPbrDescriptorCount + kEnvironmentDescriptorCount) * srv_stride;
         create_shared_view(vfx_gradient.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-        create_shared_view(vfx_noise_basis.resource.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+        create_shared_view(vfx_noise_basis.resource.Get(), DXGI_FORMAT_R8_UNORM);
         D3D12_SHADER_RESOURCE_VIEW_DESC stbn_view{};
         stbn_view.Format = DXGI_FORMAT_R8_UNORM;
         stbn_view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;

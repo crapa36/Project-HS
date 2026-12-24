@@ -326,8 +326,6 @@ class PassBuilder
 class RenderGraphBuilder
 {
   public:
-    using PlanHandle = std::uint64_t;
-    static constexpr std::size_t RetainedPlanCapacity = 24;
     RenderGraphBuilder();
     ~RenderGraphBuilder();
 
@@ -335,15 +333,6 @@ class RenderGraphBuilder
     RenderGraphBuilder &operator=(const RenderGraphBuilder &) = delete;
 
     void Reset();
-    [[nodiscard]] bool RestorePlan(PlanHandle handle);
-    [[nodiscard]] PlanHandle PreparedPlan() const noexcept;
-    [[nodiscard]] bool AllImportsCertified() const noexcept;
-    [[nodiscard]] bool BindTexture(TextureHandle slot, const ExternalTexture &texture, Access initial);
-    [[nodiscard]] bool BindBuffer(BufferHandle slot, const ExternalBuffer &buffer, Access initial);
-    [[nodiscard]] std::optional<PassBuilder> AddOrBindNextPass(std::optional<std::uint32_t> &retained_index,
-        std::uint32_t id, std::string_view name, QueueHint queue = QueueHint::Direct);
-    [[nodiscard]] std::optional<PassBuilder> BindPass(std::uint32_t declaration_index,
-                                                       std::uint32_t expected_pass_id);
     [[nodiscard]] std::uint32_t ResourceCount() const noexcept;
     [[nodiscard]] TextureHandle CreateTexture(const TextureDesc &description,
                                               std::string_view name);

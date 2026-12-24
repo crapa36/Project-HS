@@ -172,7 +172,7 @@ Result D3D12Renderer::Impl::PrepareHardwareTextureStreaming()
             "Hardware asset streaming requires the actual resident Generation lease.");
     UpdateResidencyBudget();
     if (auto result = texture_streaming.Initialize(device.Get(), allocator, config.texture_quality,
-        QualityProfileFor(config.texture_quality).texture_finest_mip, config.texture_budget_mib, texture_streaming_capabilities, kFrameCount); !result) return result;
+        QualityProfileFor(config.texture_quality).texture_finest_mip, config.texture_budget_mib, texture_streaming_capabilities, kFrameCount, config.task_system); !result) return result;
     if (auto result = texture_feedback.Initialize(device.Get(), allocator, kFrameCount); !result) return result;
     std::vector<ShadowOpacityTexture> textures(kEnvironmentTextureCount + environment_material_textures.size());
     for (std::size_t material = 0; material < environment_material_bindings.size(); ++material)
@@ -1205,6 +1205,7 @@ Result D3D12Renderer::BeginInputFrame(std::uint64_t &identity)
         }
     }
     else impl_->auto_fg_cadence_suppressed = false;
+    impl_->frame_latency.AcquireSlot();
     if (impl_->sdk_presentation.LatencyOwner() == SdkLatencyOwner::None) return Result::Success();
     main_view.sdk_frame_identity = {impl_->render_package_id + 1, impl_->render_package_id + 1, 0};
     if (auto slept = impl_->sdk_presentation.InputSleep(main_view.sdk_frame_identity); !slept) return slept;
@@ -1425,6 +1426,7 @@ Result D3D12Renderer::Shutdown()
     impl_->instance_history_frames.clear();
     if (auto drained = impl_->sdk_presentation.DrainBeforeSwapChainMutation(true); !drained) return drained;
     for (auto &buffer : impl_->back_buffers) buffer.Reset();
+    impl_->frame_latency.Reset();
     impl_->swap_chain.Reset();
     if (auto destroyed = impl_->sdk_presentation.DestroyAfterGpuCompletion(true); !destroyed) return destroyed;
     if (auto cleared = impl_->presentation_guides.ResetAfterCompletion(

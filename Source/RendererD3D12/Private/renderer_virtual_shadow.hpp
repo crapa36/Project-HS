@@ -258,17 +258,6 @@ struct VirtualShadowFramePlan
     bool prepared{};
     friend class VirtualShadowSystem;
 };
-struct VirtualShadowLayout
-{
-    struct Pass { std::uint32_t declaration_index{}, id{}; };
-    std::uint64_t target_generation{};
-    std::array<ResourceHandle,14> imports{};
-    std::array<Pass,11> passes{};
-    std::uint32_t pass_count{};
-    ResourceVersion depth{};
-    std::vector<VirtualShadowNativeRead> native_reads;
-    bool reset{}, material_sampling{};
-};
 class VirtualShadowCandidate
 {
   public:
@@ -291,11 +280,7 @@ class VirtualShadowSystem
     void BeginFramePolicy() noexcept;
     [[nodiscard]] Result PrepareFrame(const VirtualShadowInputs &, VirtualShadowFramePlan &);
     [[nodiscard]] Result Register(RenderGraphBuilder &,const VirtualShadowInputs &,
-        const VirtualShadowFramePlan &,VirtualShadowOutputs &,VirtualShadowLayout *layout=nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const VirtualShadowInputs &,
-        const VirtualShadowFramePlan &,const VirtualShadowLayout &,VirtualShadowOutputs &);
-    [[nodiscard]] bool MatchesShape(const VirtualShadowFramePlan &,bool material_sampling,
-        const VirtualShadowLayout &) const noexcept;
+        const VirtualShadowFramePlan &,VirtualShadowOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &,const CompletionSet &,bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] VirtualShadowCacheStatus CacheStatus() const noexcept;
@@ -303,11 +288,6 @@ class VirtualShadowSystem
     [[nodiscard]] std::uint32_t ActiveVirtualSide() const noexcept;
     [[nodiscard]] std::array<const AllocationResource *, 7> DiagnosticResources() const noexcept;
   private:
-    [[nodiscard]] bool MatchesLayout(const VirtualShadowInputs &,
-        const VirtualShadowFramePlan &,const VirtualShadowLayout &) const noexcept;
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const VirtualShadowInputs &,
-        const VirtualShadowFramePlan &,VirtualShadowOutputs &,VirtualShadowLayout *,
-        const VirtualShadowLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

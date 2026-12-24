@@ -27,16 +27,6 @@
 namespace hs
 {
 #if defined(HS_OFFLINE_PROBE_BAKER)
-struct LocalProbeRuntimeCaptureLayout
-{
-    ResourceHandle private_constants{},private_shadow{};
-    ResourceVersion shadow_output{};
-    std::uint32_t shadow_pass_index{};
-    std::vector<LocalProbeSceneRead> scene_reads;
-    std::vector<LocalProbeSceneRead> shadow_reads;
-    bool capture{},shadow{},shadow_sampling{};
-};
-
 Result D3D12Renderer::Impl::CreateWorldTransportBakeGeometry()
 {
     auto &frame = frames[0];
@@ -1249,65 +1239,7 @@ Result LocalProbeRuntime::PrepareFrameRecordData(const LocalProbeRuntimeFrameInp
 #endif
 }
 Result LocalProbeRuntime::Register(RenderGraphBuilder &graph,const LocalProbeRuntimeFrameInputs &in,
-    const LocalProbeRuntimeFramePlan &plan,LocalProbeOutputs &out,LocalProbeRuntimeLayout *layout)
-{return RegisterImpl(graph,in,plan,out,layout,nullptr);}
-Result LocalProbeRuntime::BindRetained(RenderGraphBuilder &graph,const LocalProbeRuntimeFrameInputs &in,
-    const LocalProbeRuntimeFramePlan &plan,const LocalProbeRuntimeLayout &layout,LocalProbeOutputs &out)
-{return RegisterImpl(graph,in,plan,out,nullptr,&layout);}
-bool LocalProbeRuntime::MatchesLayout(const LocalProbeRuntimeFrameInputs &in,
-    const LocalProbeRuntimeFramePlan &plan,const LocalProbeRuntimeLayout &layout) const
-{
-#if defined(HS_OFFLINE_PROBE_BAKER)
-    if(!layout.capture||plan.source!=&in||plan.scene!=in.scene||plan.active!=layout.active||
-        plan.capture!=layout.capture->capture||plan.shadow!=layout.capture->shadow||
-        plan.static_instance_generation!=in.static_instance_generation||
-        plan.light_count!=in.lights.size()||
-        plan.page_count!=in.pages.size()||plan.scene_read_count!=in.scene_reads.size()||
-        plan.capture_identity_valid!=in.texture_facts_valid||
-        (plan.capture_identity_valid&&(plan.capture_identity!=CaptureBindingIdentity(in.texture_facts,in.page_revisions,in.pages)||
-            plan.capture_sources_ready!=CaptureTexturesReady(in.texture_facts)))||
-        plan.max_cube_views!=in.max_cube_views||layout.capture->scene_reads.size()!=in.scene_reads.size()||
-        layout.capture->shadow_sampling!=(plan.shadow&&bool(in.declare_shadow_sampling)))return false;
-    for(std::size_t i=0;i<in.scene_reads.size();++i)
-        if(layout.capture->scene_reads[i].version!=in.scene_reads[i].version||
-            layout.capture->scene_reads[i].access!=in.scene_reads[i].access)return false;
-    if(!plan.active)return true;
-    if(!plan.capture)
-    {
-        const LocalProbeInputs service_input{in.scene,plan.revisions,{},{},in.completed,0,{},plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
-        LocalProbeFramePlan service_plan;
-        return bool(impl_->service.PrepareFrameRecordData(service_input,service_plan))&&
-            impl_->service.MatchesLayout(service_input,service_plan,layout.service);
-    }
-    if(!layout.capture->private_constants||layout.capture->private_constants.kind!=ResourceKind::Buffer||
-        (plan.shadow&&(!layout.capture->private_shadow||layout.capture->private_shadow.kind!=ResourceKind::Texture)))return false;
-    std::vector<LocalProbeSceneRead> reads(in.scene_reads.begin(),in.scene_reads.end());
-    reads.push_back({{layout.capture->private_constants,0},Access::AllShaderRead});
-    reads.push_back({in.static_version,Access::VertexShaderRead});
-    for(const auto &page:in.pages)reads.push_back({page.vertex_version,Access::VertexShaderRead});
-    if(reads.size()!=layout.capture->shadow_reads.size())return false;
-    for(std::size_t i=0;i<reads.size();++i)
-        if(reads[i].version!=layout.capture->shadow_reads[i].version||
-            reads[i].access!=layout.capture->shadow_reads[i].access)return false;
-    if(plan.shadow)reads.push_back({layout.capture->shadow_output,Access::ShaderRead});
-    const LocalProbeInputs service_input{in.scene,plan.revisions,reads,
-        [](RenderPassContext &,const LocalProbeCaptureView &){return Result::Success();},
-        in.completed,in.max_cube_views,in.declare_material_sampling,plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
-    LocalProbeFramePlan service_plan;
-    return bool(impl_->service.PrepareFrameRecordData(service_input,service_plan))&&
-        impl_->service.MatchesLayout(service_input,service_plan,layout.service);
-#else
-    if(plan.source!=&in || plan.scene!=in.scene || plan.active!=layout.active) return false;
-    if(!plan.active) return true;
-    const LocalProbeInputs input{in.scene,plan.revisions,{},{},in.completed,0};
-    LocalProbeFramePlan service_plan;
-    return impl_->service.PrepareFrameRecordData(input,service_plan) &&
-        impl_->service.MatchesLayout(input,service_plan,layout.service);
-#endif
-}
-Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProbeRuntimeFrameInputs &in,
-    const LocalProbeRuntimeFramePlan &plan,LocalProbeOutputs &out,LocalProbeRuntimeLayout *layout,
-    const LocalProbeRuntimeLayout *retained)
+    const LocalProbeRuntimeFramePlan &plan,LocalProbeOutputs &out)
 {
 #if defined(HS_OFFLINE_PROBE_BAKER)
     out={};if(!plan.source||plan.source!=&in||plan.scene!=in.scene||
@@ -1319,11 +1251,6 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
             plan.capture_sources_ready!=CaptureTexturesReady(in.texture_facts)))||
         plan.max_cube_views!=in.max_cube_views)
         return Failure("Local-probe frame record input changed before graph registration");
-    if(layout){*layout={};layout->active=plan.active;layout->capture=std::make_shared<LocalProbeRuntimeCaptureLayout>();
-        layout->capture->capture=plan.capture;layout->capture->shadow=plan.shadow;
-        layout->capture->shadow_sampling=plan.shadow&&bool(in.declare_shadow_sampling);
-        layout->capture->scene_reads.assign(in.scene_reads.begin(),in.scene_reads.end());}
-    if(retained&&!MatchesLayout(in,plan,*retained))return Failure("Local-probe retained topology changed");
     if(!impl_->capture)return Result::Success();
     if(impl_->pending_graph)return Failure("Local-probe runtime already has pending graph work");
     if(!in.scene)
@@ -1331,8 +1258,7 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
         const LocalProbeInputs absent{nullptr,{}, {},{},in.completed,0,{},plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
         LocalProbeFramePlan service_plan;
         if(auto prepared=impl_->service.PrepareFrameRecordData(absent,service_plan);!prepared)return prepared;
-        const auto registered=retained?impl_->service.BindRetained(graph,absent,service_plan,retained->service,out):
-            impl_->service.Register(graph,absent,service_plan,out,layout?&layout->service:nullptr);
+        const auto registered=impl_->service.Register(graph,absent,service_plan,out);
         if(!registered)return registered;
         impl_->pending_graph=&graph; return Result::Success();
     }
@@ -1342,8 +1268,7 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
         const LocalProbeInputs publication{in.scene,revisions,{}, {},in.completed,0,{},plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
         LocalProbeFramePlan service_plan;
         if(auto prepared=impl_->service.PrepareFrameRecordData(publication,service_plan);!prepared)return prepared;
-        const auto registered=retained?impl_->service.BindRetained(graph,publication,service_plan,retained->service,out):
-            impl_->service.Register(graph,publication,service_plan,out,layout?&layout->service:nullptr);
+        const auto registered=impl_->service.Register(graph,publication,service_plan,out);
         if(!registered)return registered;
         impl_->pending_graph=&graph; return Result::Success();
     }
@@ -1450,57 +1375,29 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
         if(auto certified=frame->constants.EnsureNativeContract(device);!certified)return certified;
         if(frame->shadow.enabled)
             if(auto certified=frame->shadow_map.EnsureNativeContract(device);!certified)return certified;
-        if(retained)
-        {
-            if(!retained->capture||!retained->capture->private_constants||retained->capture->private_constants.kind!=ResourceKind::Buffer||
-                retained->capture->private_constants.value>graph.ResourceCount()||
-                (plan.shadow&&(!retained->capture->private_shadow||
-                    retained->capture->private_shadow.kind!=ResourceKind::Texture||
-                    retained->capture->private_shadow.value>graph.ResourceCount()||
-                    !graph.BindPass(retained->capture->shadow_pass_index,177))))
-                return Failure("Local probe retained private import or shadow pass changed");
-        }
-        frame->constants_handle=retained?retained->capture->private_constants:
-            graph.ImportBuffer({frame->constants.resource.Get(),{},QueueHint::Direct,{},frame->constants.NativeContract()},
+        frame->constants_handle=graph.ImportBuffer({frame->constants.resource.Get(),{},QueueHint::Direct,{},frame->constants.NativeContract()},
                 Access::AllShaderRead,"LocalProbe.PrivateFaceConstants");
-        if(retained&&!graph.BindBuffer(frame->constants_handle,
-                {frame->constants.resource.Get(),{},QueueHint::Direct,{},frame->constants.NativeContract()},
-                Access::AllShaderRead))return Failure("Local probe retained face constants binding changed");
-        if(layout)layout->capture->private_constants=frame->constants_handle;
         std::vector<LocalProbeSceneRead> reads(in.scene_reads.begin(),in.scene_reads.end());
         reads.push_back({graph.Version(frame->constants_handle),Access::AllShaderRead}); reads.push_back({in.static_version,Access::VertexShaderRead});
         for(const auto &page:frame->pages) { reads.push_back({page.vertex_version,Access::VertexShaderRead}); }
-        if(layout)layout->capture->shadow_reads=reads;
         if(frame->shadow.enabled)
         {
-            frame->shadow_handle=retained?retained->capture->private_shadow:
-                graph.ImportTexture({frame->shadow_map.resource.Get(),{},QueueHint::Direct,{},frame->shadow_map.NativeContract()},
+            frame->shadow_handle=graph.ImportTexture({frame->shadow_map.resource.Get(),{},QueueHint::Direct,{},frame->shadow_map.NativeContract()},
                     Access::Common,"LocalProbe.PrivateStaticShadow");
-            if(retained&&!graph.BindTexture(frame->shadow_handle,
-                    {frame->shadow_map.resource.Get(),{},QueueHint::Direct,{},frame->shadow_map.NativeContract()},
-                    Access::Common))return Failure("Local probe retained private shadow binding changed");
-            if(layout){layout->capture->private_shadow=frame->shadow_handle;layout->capture->shadow_pass_index=graph.PassCount();}
-            auto shadow_pass=retained?*graph.BindPass(retained->capture->shadow_pass_index,177):
-                graph.AddPass(177,"LocalProbeStaticDirectionalShadow",QueueHint::Direct);
-            if(!retained)
-            {
-                for(const auto &read:reads)shadow_pass.Read(read.version,read.access);
-                if(in.declare_shadow_sampling)in.declare_shadow_sampling(shadow_pass);
-            }
-            const auto shadow_version=retained?retained->capture->shadow_output:
-                shadow_pass.Write(graph.Version(frame->shadow_handle),Access::DepthWrite);
-            if(layout)layout->capture->shadow_output=shadow_version;
+            auto shadow_pass=graph.AddPass(177,"LocalProbeStaticDirectionalShadow",QueueHint::Direct);
+            for(const auto &read:reads)shadow_pass.Read(read.version,read.access);
+            if(in.declare_shadow_sampling)in.declare_shadow_sampling(shadow_pass);
+            const auto shadow_version=shadow_pass.Write(graph.Version(frame->shadow_handle),Access::DepthWrite);
             shadow_pass.SetExecuteChecked([frame](RenderPassContext &context) { return frame->DrawShadow(context); });
             reads.push_back({shadow_version,Access::ShaderRead});
-            if(!retained)graph.SetFinalAccess(shadow_version,Access::ShaderRead);
+            graph.SetFinalAccess(shadow_version,Access::ShaderRead);
         }
         const LocalProbeInputs input{in.scene,revisions,reads,[frame](RenderPassContext &context,const LocalProbeCaptureView &view) {
             return frame->Draw(context,view);
         },in.completed,in.max_cube_views,in.declare_material_sampling,plan.capture_identity,plan.capture_identity_valid,plan.capture_sources_ready};
         LocalProbeFramePlan service_plan;
         if(auto prepared=impl_->service.PrepareFrameRecordData(input,service_plan);!prepared)return prepared;
-        const auto registered=retained?impl_->service.BindRetained(graph,input,service_plan,retained->service,out):
-            impl_->service.Register(graph,input,service_plan,out,layout?&layout->service:nullptr);
+        const auto registered=impl_->service.Register(graph,input,service_plan,out);
         if(!registered)return registered;
         impl_->pending_graph=&graph; impl_->pending_frame=std::move(frame); return Result::Success();
     }
@@ -1509,14 +1406,12 @@ Result LocalProbeRuntime::RegisterImpl(RenderGraphBuilder &graph,const LocalProb
     out={};
     if(plan.source!=&in || plan.scene!=in.scene || plan.static_instance_generation!=in.static_instance_generation)
         return Failure("Baked lighting publication inputs changed before recording.");
-    if(layout){*layout={};layout->active=plan.active;}
     if(!plan.active)return Result::Success();
     if(impl_->pending_graph)return Failure("Baked lighting already has pending graph work.");
     const LocalProbeInputs input{in.scene,plan.revisions,{},{},in.completed,0};
     LocalProbeFramePlan service_plan;
     if(auto ready=impl_->service.PrepareFrameRecordData(input,service_plan);!ready)return ready;
-    const auto registered=retained?impl_->service.BindRetained(graph,input,service_plan,retained->service,out):
-        impl_->service.Register(graph,input,service_plan,out,layout?&layout->service:nullptr);
+    const auto registered=impl_->service.Register(graph,input,service_plan,out);
     if(registered)impl_->pending_graph=&graph;
     return registered;
 #endif
@@ -1947,7 +1842,7 @@ Result D3D12Renderer::BakeSceneProbePackage(RendererConfig configuration,
             input.scene_reads = reads;
             if (auto prepared = renderer.local_probes.PrepareFrameRecordData(input, plan); !prepared) return prepared;
             LocalProbeOutputs output;
-            if (auto registered = renderer.local_probes.Register(renderer.graph, input, plan, output, nullptr); !registered) return registered;
+            if (auto registered = renderer.local_probes.Register(renderer.graph, input, plan, output); !registered) return registered;
             pending.local = true;
             if (auto prepared = renderer.graph.Prepare(pool); !prepared) return prepared;
             pending.prepared = true;

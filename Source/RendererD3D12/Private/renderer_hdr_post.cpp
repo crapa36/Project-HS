@@ -216,9 +216,7 @@ struct HdrPostSystem::Impl
         std::uint32_t slot{};
         bool geometry_registered{}, grade_registered{}, initializing_lut{};
     } pending;
-    Result Begin(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
-        std::array<ResourceHandle, TargetCount> *captured,
-        const std::array<ResourceHandle, TargetCount> *retained)
+    Result Begin(RenderGraphBuilder &graph, const HdrPostInputs &inputs)
     {
         auto storage = targets;
         if (!storage) return Failure(ErrorCode::InvalidState, "Prepare and commit HDR post before registration.");
@@ -247,11 +245,7 @@ struct HdrPostSystem::Impl
             if (!allocation.resource) continue;
             const auto current = ExternalTexture{allocation.resource.Get(), allocation.graph_completion,
                 allocation.graph_queue, {}, allocation.NativeContract()};
-            const auto handle = retained ? (*retained)[index] :
-                graph.ImportTexture(current, allocation.graph_access, "HdrPost.PersistentTarget");
-            if (retained && !graph.BindTexture(handle, current, allocation.graph_access))
-                return Failure(ErrorCode::InvalidState, "HDR post retained target binding changed.");
-            if (captured) (*captured)[index] = handle;
+            const auto handle = graph.ImportTexture(current, allocation.graph_access, "HdrPost.PersistentTarget");
             pending.imports.push_back({&allocation, handle}); pending.versions[index] = graph.Version(handle);
         }
         return Result::Success();
@@ -358,56 +352,12 @@ Result HdrPostSystem::Commit(HdrPostCandidate &&candidate, const CompletionSet &
     candidate.targets_->generation = g_hdr_post_target_generation.fetch_add(1,std::memory_order_relaxed)+1;
     impl_->targets = std::move(candidate.targets_); return Result::Success();
 }
-bool HdrPostSystem::MatchesMotionShape(const HdrPostMotionLayout &layout,
-    bool transparent_guides) const noexcept
-{
-    const auto storage=impl_->targets;
-    if(!storage||!storage->usable||storage->generation!=layout.target_generation||
-        layout.enabled!=GeometryEffects(storage->settings)||
-        layout.motion!=(storage->settings.motion_blur!=GraphicsMotionBlur::Off)||
-        layout.dof!=storage->settings.depth_of_field||
-        (layout.enabled&&layout.transparent_guides!=transparent_guides))return false;
-    return true;
-}
-bool HdrPostSystem::MatchesMotionLayout(const HdrPostInputs &in,
-    const HdrPostMotionLayout &layout) const noexcept
-{
-    if(!MatchesMotionShape(layout,in.transparent_guides_enabled))return false;
-    if(!layout.enabled)return true;
-    const std::array<ResourceVersion,9> versions{in.hdr.version,in.depth.version,in.motion.version,
-        in.surface_history.version,in.normal.version,in.transparent_depth.version,
-        in.transparent_motion.version,in.transparent_history.version,
-        in.transparent_classification.version};
-    for(std::size_t i=0;i<versions.size();++i)
-        if((i<4||(i==4&&layout.motion)||(i>=5&&layout.transparent_guides))&&
-            layout.inputs[i]!=versions[i])return false;
-    return true;
-}
 Result HdrPostSystem::RegisterMotionAndDoF(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
-    HdrPostConstants constants, HdrPostOutputs &outputs,HdrPostMotionLayout *layout)
-{return RegisterMotionImpl(graph,inputs,constants,outputs,layout,nullptr);}
-Result HdrPostSystem::BindRetainedMotionAndDoF(RenderGraphBuilder &graph,const HdrPostInputs &inputs,
-    HdrPostConstants constants,const HdrPostMotionLayout &layout,HdrPostOutputs &outputs)
-{
-    assert(MatchesMotionLayout(inputs, layout));
-    return RegisterMotionImpl(graph,inputs,constants,outputs,nullptr,&layout);
-}
-Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
-    HdrPostConstants constants, HdrPostOutputs &outputs,HdrPostMotionLayout *layout,
-    const HdrPostMotionLayout *retained)
+    HdrPostConstants constants, HdrPostOutputs &outputs)
 {
     outputs = {inputs.hdr.version, inputs.hdr.resource, {}};
     const auto storage = impl_->targets;
     if (!storage) return Failure(ErrorCode::InvalidState, "Prepare and commit HDR post before registration.");
-    if(layout){*layout={};layout->target_generation=storage->generation;
-        layout->enabled=GeometryEffects(storage->settings);
-        layout->motion=storage->settings.motion_blur!=GraphicsMotionBlur::Off;
-        layout->dof=storage->settings.depth_of_field;
-        layout->transparent_guides=inputs.transparent_guides_enabled;
-        layout->inputs={inputs.hdr.version,inputs.depth.version,inputs.motion.version,
-            inputs.surface_history.version,inputs.normal.version,inputs.transparent_depth.version,
-            inputs.transparent_motion.version,inputs.transparent_history.version,
-            inputs.transparent_classification.version};}
     if (!GeometryEffects(storage->settings)) return Result::Success();
     if (impl_->pending.geometry_registered || impl_->pending.grade_registered)
         return Failure(ErrorCode::InvalidState, "Register HDR motion/DoF once, before grading.");
@@ -421,44 +371,31 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
         constants.lens.x <= storage->settings.focal_length_m))
         return Failure(ErrorCode::InvalidArgument, "HDR post focus must lie beyond the lens focal length.");
     constants.camera_forward.x /= forwardLength; constants.camera_forward.y /= forwardLength; constants.camera_forward.z /= forwardLength;
-    std::optional<std::uint32_t> next_pass;
-    if (retained) next_pass = retained->first_pass;
-    else if (layout) layout->first_pass = graph.PassCount();
-    const bool motion_enabled = storage->settings.motion_blur != GraphicsMotionBlur::Off;
-    const bool dof_enabled = storage->settings.depth_of_field;
-    auto guide_pass = graph.AddOrBindNextPass(next_pass, 110, "HdrPostNearestGuides");
-    auto motion_pass = motion_enabled ? graph.AddOrBindNextPass(next_pass, 111, "HdrPostMotionBlur") : std::nullopt;
-    auto tile_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 112, "HdrPostCoCTileMax") : std::nullopt;
-    auto dilation_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 113, "HdrPostForegroundDilation") : std::nullopt;
-    auto dof_pass = dof_enabled ? graph.AddOrBindNextPass(next_pass, 114, "HdrPostDepthOfField") : std::nullopt;
-    if (!guide_pass || (motion_enabled && !motion_pass) || (dof_enabled && (!tile_pass || !dilation_pass || !dof_pass)))
-        return Failure(ErrorCode::InvalidState, "HDR motion retained pass changed.");
-    if (auto started = impl_->Begin(graph, inputs,layout?&layout->imports:nullptr,
-            retained?&retained->imports:nullptr); !started) return started;
+    if (auto started = impl_->Begin(graph, inputs); !started) return started;
     auto &pending = impl_->pending; pending.geometry_registered = true;
     PopulateConstants(constants, storage->settings, inputs); pending.constants = constants;
     storage->Table(inputs, constants, 0, inputs.hdr.resource, nullptr);
-    auto &guide = *guide_pass;
-    if(!retained)for (const auto version : {inputs.depth.version, inputs.motion.version, inputs.surface_history.version}) guide.Read(version, Access::ComputeRead);
-    if (!retained && storage->settings.motion_blur != GraphicsMotionBlur::Off) guide.Read(inputs.normal.version, Access::ComputeRead);
-    if (!retained && inputs.transparent_guides_enabled)
+    auto guide = graph.AddPass(110, "HdrPostNearestGuides", QueueHint::Direct);
+    for (const auto version : {inputs.depth.version, inputs.motion.version, inputs.surface_history.version}) guide.Read(version, Access::ComputeRead);
+    if (storage->settings.motion_blur != GraphicsMotionBlur::Off) guide.Read(inputs.normal.version, Access::ComputeRead);
+    if (inputs.transparent_guides_enabled)
         for (const auto version : {inputs.transparent_depth.version, inputs.transparent_motion.version, inputs.transparent_history.version,
                                   inputs.transparent_classification.version}) guide.Read(version, Access::ComputeRead);
-    pending.versions[Guide] = retained?retained->versions[Guide]:guide.Write(pending.versions[Guide], Access::UnorderedWrite);
+    pending.versions[Guide] = guide.Write(pending.versions[Guide], Access::UnorderedWrite);
     if (storage->settings.motion_blur != GraphicsMotionBlur::Off)
-        pending.versions[Normal] = retained?retained->versions[Normal]:guide.Write(pending.versions[Normal], Access::UnorderedWrite);
+        pending.versions[Normal] = guide.Write(pending.versions[Normal], Access::UnorderedWrite);
     if (storage->settings.depth_of_field)
-        pending.versions[CoC] = retained?retained->versions[CoC]:guide.Write(pending.versions[CoC], Access::UnorderedWrite);
+        pending.versions[CoC] = guide.Write(pending.versions[CoC], Access::UnorderedWrite);
     auto *storage_ptr = storage.get();
     guide.SetExecute(storage->Execute(inputs.frame_slot, 0, inputs.output_active, storage_ptr));
     auto source = inputs.hdr.version; auto *sourceNative = inputs.hdr.resource;
     if (storage->settings.motion_blur != GraphicsMotionBlur::Off)
     {
         storage->Table(inputs, constants, 1, sourceNative, storage->textures[Motion].resource.Get());
-        auto &pass = *motion_pass;
-        if(!retained){pass.Read(source, Access::ComputeRead); pass.Read(pending.versions[Guide], Access::ComputeRead);
-            pass.Read(pending.versions[Normal], Access::ComputeRead);}
-        pending.versions[Motion] = retained?retained->versions[Motion]:pass.Write(pending.versions[Motion], Access::UnorderedWrite);
+        auto pass = graph.AddPass(111, "HdrPostMotionBlur", QueueHint::Direct);
+        pass.Read(source, Access::ComputeRead); pass.Read(pending.versions[Guide], Access::ComputeRead);
+                    pass.Read(pending.versions[Normal], Access::ComputeRead);
+        pending.versions[Motion] = pass.Write(pending.versions[Motion], Access::UnorderedWrite);
         pass.SetExecute(storage->Execute(inputs.frame_slot, 1, inputs.output_active, storage_ptr));
         source = pending.versions[Motion]; sourceNative = storage->textures[Motion].resource.Get();
         outputs = {source, sourceNative, storage->Export(0)};
@@ -466,75 +403,34 @@ Result HdrPostSystem::RegisterMotionImpl(RenderGraphBuilder &graph, const HdrPos
     if (storage->settings.depth_of_field)
     {
         storage->Table(inputs, constants, 6, sourceNative, nullptr);
-        auto &tiles = *tile_pass;
-        if(!retained)tiles.Read(pending.versions[CoC], Access::ComputeRead);
-        pending.versions[CoCTiles] = retained?retained->versions[CoCTiles]:tiles.Write(pending.versions[CoCTiles], Access::UnorderedWrite);
+        auto tiles = graph.AddPass(112, "HdrPostCoCTileMax", QueueHint::Direct);
+        tiles.Read(pending.versions[CoC], Access::ComputeRead);
+        pending.versions[CoCTiles] = tiles.Write(pending.versions[CoCTiles], Access::UnorderedWrite);
         tiles.SetExecute(storage->Execute(inputs.frame_slot, 6, inputs.output_active, storage_ptr));
         storage->Table(inputs, constants, 2, sourceNative, nullptr);
-        auto &dilate = *dilation_pass;
-        if(!retained){dilate.Read(pending.versions[CoC], Access::ComputeRead);
-            dilate.Read(pending.versions[CoCTiles], Access::ComputeRead);}
-        pending.versions[Dilated] = retained?retained->versions[Dilated]:dilate.Write(pending.versions[Dilated], Access::UnorderedWrite);
+        auto dilate = graph.AddPass(113, "HdrPostForegroundDilation", QueueHint::Direct);
+        dilate.Read(pending.versions[CoC], Access::ComputeRead);
+                    dilate.Read(pending.versions[CoCTiles], Access::ComputeRead);
+        pending.versions[Dilated] = dilate.Write(pending.versions[Dilated], Access::UnorderedWrite);
         dilate.SetExecute(storage->Execute(inputs.frame_slot, 2, inputs.output_active, storage_ptr));
         storage->Table(inputs, constants, 3, sourceNative, storage->textures[DoF].resource.Get());
-        auto &pass = *dof_pass;
-        if(!retained)for (const auto version : {source, pending.versions[Guide], pending.versions[CoC], pending.versions[Dilated]}) pass.Read(version, Access::ComputeRead);
-        pending.versions[DoF] = retained?retained->versions[DoF]:pass.Write(pending.versions[DoF], Access::UnorderedWrite);
+        auto pass = graph.AddPass(114, "HdrPostDepthOfField", QueueHint::Direct);
+        for (const auto version : {source, pending.versions[Guide], pending.versions[CoC], pending.versions[Dilated]}) pass.Read(version, Access::ComputeRead);
+        pending.versions[DoF] = pass.Write(pending.versions[DoF], Access::UnorderedWrite);
         pass.SetExecute(storage->Execute(inputs.frame_slot, 3, inputs.output_active, storage_ptr));
         outputs = {pending.versions[DoF], storage->textures[DoF].resource.Get(), storage->Export(1)};
     }
-    if(layout){layout->versions=pending.versions;layout->output=outputs.hdr;}
     return Result::Success();
 }
-bool HdrPostSystem::MatchesGradeShape(const HdrPostGradeLayout &layout,
-    bool geometry_registered_before_grade) const noexcept
-{
-    const auto storage=impl_->targets;
-    return storage&&storage->usable&&storage->generation==layout.target_generation&&
-        layout.enabled==IsActiveColorGrade(storage->settings)&&
-        (!layout.enabled||(layout.initialize_lut==!storage->lut_initialized&&
-            layout.imports_in_grade==!geometry_registered_before_grade));
-}
-bool HdrPostSystem::MatchesGradeLayout(const HdrPostInputs &in,
-    const HdrPostGradeLayout &layout,bool geometry_registered_before_grade) const noexcept
-{
-    return MatchesGradeShape(layout,geometry_registered_before_grade)&&
-        (!layout.enabled||layout.input==in.hdr.version);
-}
-Result HdrPostSystem::RegisterGrade(RenderGraphBuilder &graph,const HdrPostInputs &inputs,
-    HdrPostOutputs &outputs,HdrPostGradeLayout *layout)
-{return RegisterGradeImpl(graph,inputs,outputs,layout,nullptr);}
-Result HdrPostSystem::BindRetainedGrade(RenderGraphBuilder &graph,const HdrPostInputs &inputs,
-    const HdrPostGradeLayout &layout,HdrPostOutputs &outputs)
-{
-    assert(MatchesGradeLayout(inputs, layout, impl_->pending.geometry_registered));
-    return RegisterGradeImpl(graph,inputs,outputs,nullptr,&layout);
-}
-Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
-    HdrPostOutputs &outputs,HdrPostGradeLayout *layout,const HdrPostGradeLayout *retained)
+Result HdrPostSystem::RegisterGrade(RenderGraphBuilder &graph, const HdrPostInputs &inputs,
+    HdrPostOutputs &outputs)
 {
     outputs = {inputs.hdr.version, inputs.hdr.resource, {}};
     const auto storage = impl_->targets;
     if (!storage) return Failure(ErrorCode::InvalidState, "Prepare and commit HDR post before registration.");
-    if(layout){*layout={};layout->target_generation=storage->generation;
-        layout->enabled=IsActiveColorGrade(storage->settings);
-        layout->input=inputs.hdr.version;
-        layout->initialize_lut=!storage->lut_initialized;
-        layout->imports_in_grade=!impl_->pending.graph;}
     if (!IsActiveColorGrade(storage->settings)) return Result::Success();
-    if(retained && retained->imports_in_grade!=!impl_->pending.graph)
-        return Failure(ErrorCode::InvalidState,"HDR grade retained phase branch changed.");
     if (impl_->pending.grade_registered) return Failure(ErrorCode::InvalidState, "Register HDR grading once per graph.");
-    std::optional<std::uint32_t> next_pass;
-    if (retained) next_pass = retained->first_pass;
-    else if (layout) layout->first_pass = graph.PassCount();
-    auto init_pass = storage->lut_initialized ? std::nullopt : graph.AddOrBindNextPass(next_pass, 115, "HdrPostLutInitialize");
-    auto grade_pass = graph.AddOrBindNextPass(next_pass, 116, "HdrPostColorGrade");
-    if ((!storage->lut_initialized && !init_pass) || !grade_pass)
-        return Failure(ErrorCode::InvalidState, "HDR grade retained pass changed.");
-    if (auto started = impl_->Begin(graph, inputs,
-            layout&&layout->imports_in_grade?&layout->imports:nullptr,
-            retained&&retained->imports_in_grade?&retained->imports:nullptr); !started) return started;
+    if (auto started = impl_->Begin(graph, inputs); !started) return started;
     auto &pending = impl_->pending; pending.grade_registered = true;
     auto constants = pending.constants;
     PopulateConstants(constants, storage->settings, inputs);
@@ -542,17 +438,16 @@ Result HdrPostSystem::RegisterGradeImpl(RenderGraphBuilder &graph, const HdrPost
     if (!storage->lut_initialized)
     {
         storage->Table(inputs, constants, 4, inputs.hdr.resource, nullptr);
-        auto &init = *init_pass;
-        pending.versions[Lut] = retained?retained->lut:init.Write(pending.versions[Lut], Access::UnorderedWrite);
+        auto init = graph.AddPass(115, "HdrPostLutInitialize", QueueHint::Direct);
+        pending.versions[Lut] = init.Write(pending.versions[Lut], Access::UnorderedWrite);
         init.SetExecute(storage->Execute(inputs.frame_slot, 4, inputs.output_active, storage_ptr)); pending.initializing_lut = true;
     }
     storage->Table(inputs, constants, 5, inputs.hdr.resource, storage->textures[Grade].resource.Get());
-    auto &grade = *grade_pass;
-    if(!retained){grade.Read(inputs.hdr.version, Access::ComputeRead); grade.Read(pending.versions[Lut], Access::ComputeRead);}
-    pending.versions[Grade] = retained?retained->output:grade.Write(pending.versions[Grade], Access::UnorderedWrite);
+    auto grade = graph.AddPass(116, "HdrPostColorGrade", QueueHint::Direct);
+    grade.Read(inputs.hdr.version, Access::ComputeRead); grade.Read(pending.versions[Lut], Access::ComputeRead);
+    pending.versions[Grade] = grade.Write(pending.versions[Grade], Access::UnorderedWrite);
     grade.SetExecute(storage->Execute(inputs.frame_slot, 5, inputs.output_active, storage_ptr));
     outputs = {pending.versions[Grade], storage->textures[Grade].resource.Get(), storage->Export(2)};
-    if(layout){layout->lut=pending.versions[Lut];layout->output=outputs.hdr;}
     return Result::Success();
 }
 Result HdrPostSystem::CompleteSubmission(const RenderGraphBuilder &graph, const CompletionSet &completion, bool success)

@@ -52,17 +52,6 @@ struct AmbientOcclusionOutputs
     D3D12_CPU_DESCRIPTOR_HANDLE ao_srv{}, contact_srv{};
     bool adaptive_density_used{};
 };
-struct AmbientOcclusionLayout
-{
-    bool valid{}, ao{}, contact{}, adaptive{}, history{}, prepared_inverse_w{};
-    ViewExtent render_capacity{},ao_capacity{};
-    QueueHint queue{};
-    std::array<ResourceVersion, 6> guides{};
-    std::array<TextureHandle, 8> textures{};
-    std::array<std::uint32_t, 5> passes{};
-    ResourceVersion resolved, contact_output;
-};
-
 struct AmbientOcclusionTargets;
 class AmbientOcclusionCandidate
 {
@@ -89,15 +78,7 @@ class AmbientOcclusionSystem
     [[nodiscard]] Result Commit(AmbientOcclusionCandidate &&candidate,
                                 const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
-        AmbientOcclusionConstants constants, AmbientOcclusionOutputs &outputs,
-        AmbientOcclusionLayout *layout = nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &, const AmbientOcclusionInputs &,
-        AmbientOcclusionConstants, const AmbientOcclusionLayout &, AmbientOcclusionOutputs &);
-    [[nodiscard]] bool MatchesLayout(const AmbientOcclusionInputs &, const AmbientOcclusionConstants &,
-        const AmbientOcclusionLayout &) const noexcept;
-    [[nodiscard]] bool MatchesShape(const AmbientOcclusionLayout &, bool reset_history, QueueHint) const noexcept;
-    [[nodiscard]] bool MatchesShape(const AmbientOcclusionLayout &, bool reset_history, QueueHint,
-        ViewExtent active, const DirectX::XMFLOAT4 &view_depth) const noexcept;
+        AmbientOcclusionConstants constants, AmbientOcclusionOutputs &outputs);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     void ResetHistory() noexcept;
@@ -107,9 +88,6 @@ class AmbientOcclusionSystem
     [[nodiscard]] std::array<const AllocationResource *, 5> DiagnosticResources() const noexcept;
 
   private:
-    [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &, const AmbientOcclusionInputs &,
-        AmbientOcclusionConstants, AmbientOcclusionOutputs &,
-        AmbientOcclusionLayout *, const AmbientOcclusionLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

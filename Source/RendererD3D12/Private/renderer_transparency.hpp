@@ -91,32 +91,6 @@ struct LayeredTranslucencyOutputs
     D3D12_CPU_DESCRIPTOR_HANDLE descriptors{};
 };
 void InitializeNullTranslucencyDescriptors(ID3D12Device *, D3D12_CPU_DESCRIPTOR_HANDLE, UINT stride);
-struct TranslucencyDiagnosticsRetainedLayout
-{
-    static constexpr std::size_t kMaxContributors = kTranslucencyDiagnosticsContributors;
-    std::uint32_t contributor_count{}, argument_copy_pass{};
-    BufferHandle zero_upload{}, arguments_readback{};
-    std::array<ResourceVersion, kMaxContributors> argument_versions{};
-    std::array<BufferHandle, kLayeredTranslucencyPhaseCount> native_readback{},
-        shader_gpu{}, shader_readback{};
-    std::array<std::uint32_t, kLayeredTranslucencyPhaseCount> shader_initialize_pass{},
-        shader_copy_pass{};
-};
-struct LayeredTranslucencyLayout
-{
-    std::uint64_t target_generation{};
-    std::uint32_t layer_count{};
-    bool capture_work{}, has_water{}, has_slimes{};
-    std::array<ResourceVersion, 2> inputs{};
-    ResourceVersion composition_background{};
-    std::vector<LayeredTranslucencySceneRead> scene_reads;
-    ResourceVersion previous_instances{}, previous_skin{};
-    TextureHandle mlab_nodes{}, mlab_count{};
-    TextureHandle color{};
-    std::array<TextureHandle, 6> guides{};
-    std::uint32_t copy_pass{}, water_pass{}, mlab_raster_pass{}, mlab_resolve_pass{};
-    TranslucencyDiagnosticsRetainedLayout work{};
-};
 struct LayeredTranslucencyTargets;
 class LayeredTranslucencyCandidate
 {
@@ -140,15 +114,9 @@ class TranslucencySystem
         bool capture_translucency_diagnostics = false, TranslucencyDiagnosticsMode mode = TranslucencyDiagnosticsMode::Full) const;
     [[nodiscard]] Result Commit(LayeredTranslucencyCandidate &&, const CompletionSet &completed);
     [[nodiscard]] Result RegisterLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
-    [[nodiscard]] Result BindRetainedLayers(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
+        LayeredTranslucencyOutputs &);
     [[nodiscard]] Result RegisterComposition(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout &);
-    [[nodiscard]] Result BindRetainedComposition(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
-        const LayeredTranslucencyLayout &, LayeredTranslucencyOutputs &);
-    [[nodiscard]] bool MatchesShape(const LayeredTranslucencyLayout &, bool has_water, bool has_slimes,
-        std::size_t diagnostic_contributor_count) const noexcept;
+        LayeredTranslucencyOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
@@ -158,12 +126,6 @@ class TranslucencySystem
     [[nodiscard]] std::array<const AllocationResource *, 13> DiagnosticResources() const noexcept;
 #endif
   private:
-    [[nodiscard]] Result RegisterLayersImpl(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *capture,
-        const LayeredTranslucencyLayout *retained);
-    [[nodiscard]] Result RegisterCompositionImpl(RenderGraphBuilder &, const LayeredTranslucencyGuide &background,
-        LayeredTranslucencyOutputs &, LayeredTranslucencyLayout *capture,
-        const LayeredTranslucencyLayout *retained);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

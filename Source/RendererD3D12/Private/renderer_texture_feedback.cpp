@@ -171,34 +171,18 @@ Result RendererTextureFeedback::WriteDescriptors(std::uint32_t slot, ID3D12Descr
     frame.terrain_cpu = terrain_cpu; frame.written_stride = stride;
     return Result::Success();
 }
-bool RendererTextureFeedback::MatchesLayout(std::uint32_t slot, const TextureFeedbackLayout &) const noexcept
-{
-    return slot < frames_.size() && frames_[slot] && frames_[slot]->heap;
-}
-Result RendererTextureFeedback::AddClearPass(RenderGraphBuilder &graph, std::uint32_t slot,
-    TextureFeedbackLayout &layout, bool restore, ResourceVersion &requests)
+Result RendererTextureFeedback::AddClearPass(RenderGraphBuilder &graph, std::uint32_t slot, ResourceVersion &requests)
 {
     if (slot >= frames_.size() || !frames_[slot] || !frames_[slot]->heap)
         return FeedbackFailure("Texture feedback GPU descriptors were not written.");
     const auto frame = frames_[slot];
-    if (!restore) layout.clear_pass_index = graph.PassCount();
-    auto pass = restore ? graph.BindPass(layout.clear_pass_index, 1200) :
-        graph.AddPass(1200, "Clear texture mip requests", QueueHint::Direct);
-    if (!pass) return FeedbackFailure("Texture feedback retained clear pass changed.");
+    auto pass = graph.AddPass(1200, "Clear texture mip requests", QueueHint::Direct);
     if (auto certified = frame->requests.EnsureNativeContract(device_.Get()); !certified) return certified;
     const ExternalBuffer external{frame->requests.resource.Get(), frame->completion,
         QueueHint::Direct, {}, frame->requests.NativeContract()};
-    if (restore)
-    {
-        if (!graph.BindBuffer(layout.requests, external, Access::Common))
-            return FeedbackFailure("Texture mip request retained buffer import changed.");
-    }
-    else
-    {
-        layout.requests = graph.ImportBuffer(external, Access::Common, "texture mip requests");
-        requests = pass->Write(graph.Version(layout.requests), Access::UnorderedWrite);
-    }
-    pass->SetExecuteChecked([frame](RenderPassContext &context) {
+    const auto handle = graph.ImportBuffer(external, Access::Common, "texture mip requests");
+    requests = pass.Write(graph.Version(handle), Access::UnorderedWrite);
+    pass.SetExecuteChecked([frame](RenderPassContext &context) {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         ID3D12DescriptorHeap *heaps[]{frame->heap}; commands->SetDescriptorHeaps(1, heaps);
         auto cpu = frame->written_cpu; cpu.ptr += frame->written_stride;
@@ -209,8 +193,7 @@ Result RendererTextureFeedback::AddClearPass(RenderGraphBuilder &graph, std::uin
     });
     return Result::Success();
 }
-Result RendererTextureFeedback::ImportMetadata(RenderGraphBuilder &graph, std::uint32_t slot,
-    TextureFeedbackLayout &layout, bool restore, ResourceVersion &out) const
+Result RendererTextureFeedback::ImportMetadata(RenderGraphBuilder &graph, std::uint32_t slot, ResourceVersion &out) const
 {
     if (slot >= frames_.size() || !frames_[slot])
         return FeedbackFailure("Texture feedback metadata frame is missing.");
@@ -218,34 +201,18 @@ Result RendererTextureFeedback::ImportMetadata(RenderGraphBuilder &graph, std::u
     if (auto certified = frame.metadata.EnsureNativeContract(device_.Get()); !certified) return certified;
     const ExternalBuffer external{frame.metadata.resource.Get(), frame.completion,
         QueueHint::Direct, {}, frame.metadata.NativeContract()};
-    if (restore)
-    {
-        if (!graph.BindBuffer(layout.metadata_version.resource, external, Access::AllShaderRead))
-            return FeedbackFailure("Texture feedback retained metadata import changed.");
-    }
-    else
-    {
-        layout.metadata_version = graph.Version(graph.ImportBuffer(external, Access::AllShaderRead,
-            "Material resident mip metadata"));
-    }
-    out = layout.metadata_version;
+    out = graph.Version(graph.ImportBuffer(external, Access::AllShaderRead,
+        "Material resident mip metadata"));
     return Result::Success();
 }
-Result RendererTextureFeedback::AddDecodePass(RenderGraphBuilder &graph, std::uint32_t slot,
-    TextureFeedbackLayout &layout, bool restore, ResourceVersion requests)
+Result RendererTextureFeedback::AddDecodePass(RenderGraphBuilder &graph, std::uint32_t slot, ResourceVersion requests)
 {
     if (slot >= frames_.size() || !frames_[slot]) return FeedbackFailure("Texture feedback frame is missing.");
     const auto frame = frames_[slot];
-    if (!restore) layout.decode_pass_index = graph.PassCount();
-    auto pass = restore ? graph.BindPass(layout.decode_pass_index, 1201) :
-        graph.AddPass(1201, "Read back texture mip requests", QueueHint::Direct);
-    if (!pass) return FeedbackFailure("Texture feedback retained readback pass changed.");
-    if (!restore)
-    {
-        pass->Read(requests, Access::CopySource);
-        graph.SetFinalAccess(requests, Access::Common);
-    }
-    pass->SetExecuteChecked([frame](RenderPassContext &context) {
+    auto pass = graph.AddPass(1201, "Read back texture mip requests", QueueHint::Direct);
+    pass.Read(requests, Access::CopySource);
+    graph.SetFinalAccess(requests, Access::Common);
+    pass.SetExecuteChecked([frame](RenderPassContext &context) {
         auto *commands = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         commands->CopyBufferRegion(frame->readback.resource.Get(), 0, frame->requests.resource.Get(), 0, kRequestBytes);
         return Result::Success();

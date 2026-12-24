@@ -34,10 +34,6 @@ float3 HsFogSurface(float3 raw, float3 world, float2 pixel)
 {
     return HsApplyVolumetricTransport(raw, HsFogPrefix(world, pixel));
 }
-float3 HsFogEmission(float3 raw, float3 world, float2 pixel)
-{
-    return HsFogPrefix(world, pixel).transmittance * raw;
-}
 
 #define HS_MATERIAL_POM_STEPS uint(MaterialQualityOptions.x)
 #define HS_MATERIAL_POM_REFINEMENT_STEPS uint(MaterialQualityOptions.y)

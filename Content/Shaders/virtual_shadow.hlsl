@@ -26,6 +26,7 @@ struct DrawRecord
 };
 HS_VSM_DECLARE_COMPUTE_BINDINGS
 groupshared uint AdmissionFirstFailure, AdmissionImpossible;
+groupshared uint AdmissionOverCapacity;
 groupshared uint ResMissMask[256];
 groupshared uint ResMissPrefix[256];
 groupshared uint ResFreeBits[64];
@@ -68,6 +69,8 @@ uint PageWordMask(uint word, uint first, uint last)
     return left & right;
 }
 uint DynamicRequestWord(uint word) { return Frame.z + word; }
+uint StaticRedrawWord(uint word) { return 2u * Frame.z + word; }
+uint StaticRedrawLevels() { return 3u * Frame.z; }
 groupshared uint FeedbackRequests[128];
 void BeginFeedbackRequests(uint lane)
 {
@@ -162,14 +165,16 @@ uint PageDrawCountOffset(uint entry, uint segment)
 {
     return (entry * Frame.w + segment) * 4u;
 }
+uint SegmentDrawTotalOffset(uint segment) { return PageDrawCountOffset(Counts.z, segment); }
 [numthreads(64, 1, 1)]
 void InitCS(uint3 tid : SV_DispatchThreadID)
 {
     const uint id = tid.x;
-    if (id < 2u * Frame.z) Requests.Store(id * 4u, 0u);
+    if (id <= StaticRedrawLevels()) Requests.Store(id * 4u, 0u);
     if (id < Frame.w + 2u) CommandCounts.Store(id * 4u, 0u);
     if (id < Frame.w)
     {
+        PageDrawCounts.Store(SegmentDrawTotalOffset(id), 0u);
         const uint segment_offset = id * 32u;
         const uint first = CommandSegments.Load(segment_offset);
         const uint capacity = CommandSegments.Load(segment_offset + 4u);
@@ -253,6 +258,13 @@ void FeedbackCS(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     }
     FlushFeedbackRequests(lane);
 }
+void RedrawStaticPage(uint entry, uint level)
+{
+    PageTable[entry].flags = PageFullRedraw;
+    uint ignored;
+    Requests.InterlockedOr(StaticRedrawWord(entry >> 5u) * 4u, 1u << (entry & 31u), ignored);
+    Requests.InterlockedOr(StaticRedrawLevels() * 4u, 1u << level, ignored);
+}
 [numthreads(64, 1, 1)]
 void ResidentCS(uint3 tid : SV_DispatchThreadID)
 {
@@ -288,7 +300,10 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
         {
             PageTable[entry].physical = p;
             if (Requested(entry))
-                PageTable[entry].flags = (resident.state & ResidentKindMask) == ResidentValid ? PageStaticCurrent : PageFullRedraw;
+            {
+                if ((resident.state & ResidentKindMask) == ResidentValid) PageTable[entry].flags = PageStaticCurrent;
+                else RedrawStaticPage(entry, resident.level);
+            }
         }
         return;
     }
@@ -401,7 +416,7 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
             ResidentPage fresh = {int2(page.x, page.y), page.level, ResidentDirty};
             Residents[slot] = fresh;
             PageTable[entry].physical = slot;
-            PageTable[entry].flags = PageFullRedraw;
+            RedrawStaticPage(entry, page.level);
         }
         return;
     }
@@ -435,7 +450,7 @@ void ResidentCS(uint3 tid : SV_DispatchThreadID)
             ResidentPage fresh = {int2(page.x, page.y), page.level, ResidentDirty};
             Residents[free_cursor] = fresh;
             PageTable[entry].physical = free_cursor++;
-            PageTable[entry].flags = PageFullRedraw;
+            RedrawStaticPage(entry, page.level);
         }
     }
 }
@@ -481,17 +496,6 @@ void EmitDraw(uint entry, Caster caster, uint layer, uint segment, uint level)
     else MeshCommands.Store4(record_index * 16u,
         uint4(0x80000000u | record_index, CommandSegments.Load(segment_offset + 20u), 1u, 1u));
 }
-void CullPageCaster(uint entry, Caster caster, uint layer, uint segment)
-{
-    if (!PageTakesCaster(entry, caster, layer)) return;
-    if (Phase == HS_VSM_CULL_COUNT)
-    {
-        uint ignored;
-        PageDrawCounts.InterlockedAdd(PageDrawCountOffset(entry, segment), 1u, ignored);
-        return;
-    }
-    EmitDraw(entry, caster, layer, segment, 0u);
-}
 bool CasterSways(Caster caster)
 {
     const uint flags = caster.properties.x;
@@ -516,10 +520,13 @@ void CullCasterCandidates(uint caster_index)
         const float3 extent = float3(uint3(packed, packed >> 10u, packed >> 20u) & 1023u) * (radius / 1023.0);
         span = min(span, float2(dot(abs(LightRight.xyz), extent), dot(abs(LightUp.xyz), extent)) + projection_pad);
     }
+    const uint static_levels = Requests.Load(StaticRedrawLevels() * 4u);
+    uint static_draws = 0u, dynamic_draws = 0u;
     [unroll] for (uint level = 0u; level < HS_VSM_LEVELS; ++level)
     {
         if (!LevelTakesRadius(radius, level)) continue;
         const uint layer = (caster.properties.x & HS_VSM_CASTER_STATIC) != 0u && !(level == 0u && sways) ? 0u : 1u;
+        if (layer == 0u && (static_levels & (1u << level)) == 0u) continue;
         const uint segment = layer * (Frame.w / 2u) + caster.properties.y;
         const bool level_draw = layer == 1u && Phase == HS_VSM_CULL_EMIT;
         const int side = Windows[level].z;
@@ -539,7 +546,7 @@ void CullCasterCandidates(uint caster_index)
             const uint first_word = first_entry >> 5u, last_word = last_entry >> 5u;
             for (uint word = first_word; word <= last_word; ++word)
             {
-                uint mask = Requests.Load((layer == 0u ? word : DynamicRequestWord(word)) * 4u) &
+                uint mask = Requests.Load((layer == 0u ? StaticRedrawWord(word) : DynamicRequestWord(word)) * 4u) &
                     PageWordMask(word, first_entry, last_entry);
                 while (mask != 0u)
                 {
@@ -548,19 +555,33 @@ void CullCasterCandidates(uint caster_index)
                     const float2 column = PageAxisBounds(x, page_side, guard);
                     const float dx = max(max(column.x - light.x, light.x - column.y), 0.0);
                     if (dx * dx + dy * dy > padded_radius * padded_radius) continue;
-                    if (!level_draw) CullPageCaster(entry, caster, layer, segment);
-                    else if (PageTakesCaster(entry, caster, layer)) { level_entry = entry; break; }
+                    if (!PageTakesCaster(entry, caster, layer)) continue;
+                    if (level_draw) { level_entry = entry; break; }
+                    if (Phase == HS_VSM_CULL_EMIT) { EmitDraw(entry, caster, layer, segment, 0u); continue; }
+                    uint ignored;
+                    PageDrawCounts.InterlockedAdd(PageDrawCountOffset(entry, segment), 1u, ignored);
+                    if (layer == 0u) ++static_draws; else ++dynamic_draws;
                 }
                 if (level_entry != 0xffffffffu) break;
             }
         }
         if (level_entry != 0xffffffffu) EmitDraw(level_entry, caster, layer, segment, level);
     }
+    uint previous;
+    if (static_draws != 0u)
+        PageDrawCounts.InterlockedAdd(SegmentDrawTotalOffset(caster.properties.y), static_draws, previous);
+    if (dynamic_draws != 0u)
+        PageDrawCounts.InterlockedAdd(SegmentDrawTotalOffset(Frame.w / 2u + caster.properties.y), dynamic_draws, previous);
 }
 [numthreads(256, 1, 1)]
 void AdmitCS(uint segment : SV_GroupIndex)
 {
     uint remaining = segment < Frame.w ? CommandSegments.Load(segment * 32u + 4u) : 0u;
+    if (segment == 0u) AdmissionOverCapacity = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if (segment < Frame.w && PageDrawCounts.Load(SegmentDrawTotalOffset(segment)) > remaining) InterlockedOr(AdmissionOverCapacity, 1u);
+    GroupMemoryBarrierWithGroupSync();
+    if (AdmissionOverCapacity == 0u) return;
     for (uint rank = 0; rank < Frame.z; ++rank)
     {
         const uint word = RequestWord(rank);

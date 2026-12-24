@@ -156,7 +156,6 @@ using render_graph::ResourceUse;
 struct LogicalResource
 {
     std::string name;
-    [[nodiscard]] const std::string &Name() const noexcept { return cached_name ? *cached_name : name; }
     ResourceKind kind{};
     void *native{};
     Access initial{};
@@ -177,7 +176,6 @@ struct LogicalResource
     ExternalQueueCompletion imported_external_completion;
     D3D12_HEAP_TYPE fixed_buffer_heap{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC native_description{};
-    const std::string *cached_name{};
     NativeResourceContract native_contract{};
     bool certified{};
 };
@@ -222,17 +220,6 @@ struct Pass
     std::string name;
     QueueHint queue{};
     std::vector<ResourceUse> uses;
-    [[nodiscard]] const std::string &Name() const noexcept { return cached_name ? *cached_name : name; }
-    [[nodiscard]] const std::vector<ResourceUse> &Uses() const noexcept { return cached_uses ? *cached_uses : uses; }
-    std::vector<ResourceUse> &MutableUses()
-    {
-        if (cached_uses)
-        {
-            uses = *cached_uses;
-            cached_uses = nullptr;
-        }
-        return uses;
-    }
     using VoidRecord = std::move_only_function<void(RenderPassContext &)>;
     using CheckedRecord = std::move_only_function<Result(RenderPassContext &)>;
     struct OwnerRecord { CheckedRecord execute; };
@@ -268,8 +255,6 @@ struct Pass
                                         "RenderGraph pass has no execute callback.");
         }
     }
-    const std::string *cached_name{};
-    const std::vector<ResourceUse> *cached_uses{};
 };
 
 bool SameVersion(ResourceVersion a, ResourceVersion b) noexcept
@@ -314,7 +299,6 @@ struct TopologyValues
 {
     struct Resource
     {
-        std::string name;
         ResourceKind kind{};
         bool imported{}, final_set{};
         TextureDesc texture{};
@@ -326,21 +310,20 @@ struct TopologyValues
         std::uint32_t first_use{UINT32_MAX};
         bool excludes_shared_reads{};
 
-        const char *BindingMismatch(const LogicalResource &current) const noexcept
+        bool SameBinding(const LogicalResource &current) const noexcept
         {
             if (final_set != current.final_set || final != (current.final_set ? current.final : Access::Undefined))
-                return "final access";
-            if (!SameVersion(final_version, current.final_version)) return "final version";
-            if (current.imported && fixed_heap != current.fixed_buffer_heap) return "fixed heap";
-            if (current.imported && !SameDescriptor(descriptor, current.native_description)) return "descriptor";
-            return nullptr;
+                return false;
+            if (!SameVersion(final_version, current.final_version)) return false;
+            if (current.imported && fixed_heap != current.fixed_buffer_heap) return false;
+            if (current.imported && !SameDescriptor(descriptor, current.native_description)) return false;
+            return true;
         }
     };
     struct PassValues
     {
         struct ExecutionUse { Access incoming{}, outgoing{}; };
         std::uint32_t id{};
-        std::string name;
         QueueHint queue{};
         unsigned execution_kind{};
         std::uint32_t recording_successor{UINT32_MAX};
@@ -350,23 +333,22 @@ struct TopologyValues
         QueueHint external_queue{};
         std::vector<ExternalResourceAccess> boundaries;
 
-        const char *BindingMismatch(const Pass &current) const noexcept
+        bool SameBinding(const Pass &current) const noexcept
         {
-            if (execution_kind != ExecutionKind(current)) return "execution binding";
+            if (execution_kind != ExecutionKind(current)) return false;
             if (const auto *external = current.External())
             {
-                if (external_queue != external->binding.queue_type) return "external queue";
+                if (external_queue != external->binding.queue_type) return false;
                 if (!std::equal(boundaries.begin(), boundaries.end(), external->accesses.begin(), external->accesses.end(),
                         [](const auto &a, const auto &b) {
                             return a.resource.value == b.resource.value && a.resource.kind == b.resource.kind &&
                                    a.incoming == b.incoming && a.outgoing == b.outgoing;
-                        })) return "external boundaries";
+                        })) return false;
             }
-            return nullptr;
+            return true;
         }
     };
     bool valid{};
-    std::uint64_t handle{};
     std::vector<Resource> resources;
     std::vector<PassValues> passes;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ordering;
@@ -380,7 +362,7 @@ struct TopologyValues
         {
             const auto &saved = resources[i];
             const auto &current = current_resources[i];
-            if (saved.kind != current.kind || saved.imported != current.imported || saved.BindingMismatch(current))
+            if (saved.kind != current.kind || saved.imported != current.imported || !saved.SameBinding(current))
                 return false;
             if (!current.imported && (saved.fixed_heap != current.fixed_buffer_heap ||
                 !SameDescriptor(saved.descriptor, NativeDesc(current.kind, current.texture, current.buffer)))) return false;
@@ -389,14 +371,14 @@ struct TopologyValues
         {
             const auto &saved = passes[i];
             const auto &current = current_passes[i];
-            if (saved.id != current.id || saved.queue != current.queue || saved.BindingMismatch(current) ||
-                !std::equal(saved.uses.begin(), saved.uses.end(), current.Uses().begin(), current.Uses().end(), SameUse))
+            if (saved.id != current.id || saved.queue != current.queue || !saved.SameBinding(current) ||
+                !std::equal(saved.uses.begin(), saved.uses.end(), current.uses.begin(), current.uses.end(), SameUse))
                 return false;
         }
         return true;
     }
 
-    void Capture(std::span<LogicalResource> current_resources, std::span<Pass> current_passes,
+    void Capture(std::span<const LogicalResource> current_resources, std::span<const Pass> current_passes,
                  const std::vector<std::pair<std::uint32_t, std::uint32_t>> &current_ordering,
                  const render_graph::CompiledSchedule &schedule)
     {
@@ -405,7 +387,6 @@ struct TopologyValues
         for (const auto &r : current_resources)
         {
             auto &stored = resources.emplace_back();
-            if (r.cached_name) stored.name = r.Name();
             stored.kind = r.kind; stored.imported = r.imported; stored.final_set = r.final_set;
             stored.texture = r.texture; stored.buffer = r.buffer;
             stored.descriptor = r.imported ? r.native_description : NativeDesc(r.kind, r.texture, r.buffer);
@@ -418,13 +399,13 @@ struct TopologyValues
             const auto index = schedule.execution_order[position];
             const auto &p = current_passes[index];
             auto &stored = passes[index];
-            stored.id = p.id; if (p.cached_name) stored.name = p.Name(); stored.queue = p.queue;
+            stored.id = p.id; stored.queue = p.queue;
             stored.execution_kind = ExecutionKind(p);
-            if (p.cached_uses) stored.uses = p.Uses();
+            stored.uses = p.uses;
             if (p.External()) { stored.external_queue = p.External()->binding.queue_type; stored.boundaries = p.External()->accesses; }
-            stored.execution_resources.reserve(p.Uses().size());
-            if (p.External()) stored.execution_uses.reserve(p.Uses().size());
-            for (const auto &use : p.Uses())
+            stored.execution_resources.reserve(p.uses.size());
+            if (p.External()) stored.execution_uses.reserve(p.uses.size());
+            for (const auto &use : p.uses)
             {
                 const auto resource_index = use.predecessor.resource.value - 1;
                 stored.execution_resources.push_back(resource_index);
@@ -450,20 +431,6 @@ struct TopologyValues
                 passes[next].execution_kind < 3) previous.recording_successor = next;
         }
         ordering = current_ordering;
-        for (std::size_t i = 0; i < current_resources.size(); ++i)
-        {
-            auto &current = current_resources[i];
-            if (!current.cached_name) resources[i].name = std::move(current.name);
-            current.cached_name = &resources[i].name;
-        }
-        for (std::size_t i = 0; i < current_passes.size(); ++i)
-        {
-            auto &current = current_passes[i];
-            if (!current.cached_name) passes[i].name = std::move(current.name);
-            current.cached_name = &passes[i].name;
-            if (!current.cached_uses) passes[i].uses = std::move(current.uses);
-            current.cached_uses = &passes[i].uses;
-        }
         valid = true;
     }
 };
@@ -1066,6 +1033,8 @@ void TransientResourcePool::Swap(TransientResourcePool &other) noexcept
     impl_.swap(other.impl_);
 }
 
+constexpr std::size_t kCompiledPlanCapacity = 24;
+
 struct RenderGraphBuilder::Impl
 {
     [[nodiscard]] LogicalResource *Find(ResourceHandle handle) noexcept
@@ -1103,10 +1072,7 @@ struct RenderGraphBuilder::Impl
         render_graph::CompiledSchedule schedule;
         render_graph::AliasPlan aliases;
     };
-    std::array<PreviousPlan, RenderGraphBuilder::RetainedPlanCapacity - 1> previous_plans;
-    std::uint64_t next_plan_handle{1};
-    bool restored_plan{};
-    bool binding_failed{};
+    std::array<PreviousPlan, kCompiledPlanCapacity - 1> previous_plans;
     bool invalid_final{};
 };
 
@@ -1701,7 +1667,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
         batch_storage[index].position = position;
         const auto &execution = g.topology.passes[index];
         batch_storage[index].pass_resources = execution.execution_resources;
-        const auto &uses = pass.Uses();
+        const auto &uses = pass.uses;
         for (std::size_t use_index = 0; use_index < uses.size(); ++use_index)
         {
             const auto &use = uses[use_index];
@@ -1778,7 +1744,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
             batch_storage[tail_index].position = position;
             batch_storage[tail_index].external_finish = index;
             depend(tail_index, index);
-            for (const auto &use : pass.Uses())
+            for (const auto &use : pass.uses)
             {
                 const auto resource = use.predecessor.resource.value - 1;
                 include_resource(tail_index, resource);
@@ -2077,7 +2043,7 @@ Result RenderGraphQueueExecutor::Execute(RenderGraphBuilder &graph, std::uint32_
                         commands->EndQuery(queries, D3D12_QUERY_TYPE_TIMESTAMP, query);
     #if defined(HS_DEVELOPMENT_TOOLS)
                     if (AcceptsPixEvents(batch.queue))
-                        PIXBeginEvent(commands, PIX_COLOR_DEFAULT, "%s", pass.Name().c_str());
+                        PIXBeginEvent(commands, PIX_COLOR_DEFAULT, "%s", pass.name.c_str());
     #endif
                     RenderPassContext context(commands, enhanced, barriers, &g, batch.queue);
                     record_results[index] = pass.Record(context);
@@ -2605,7 +2571,7 @@ PassBuilder::PassBuilder(void *graph, std::uint32_t pass) noexcept : graph_(grap
 void PassBuilder::Read(ResourceVersion version, Access access)
 {
     static_cast<RenderGraphBuilder::Impl *>(graph_)->state = Preparation::Building;
-    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].MutableUses().push_back(
+    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].uses.push_back(
         {version, version, access, false, true, {}});
 }
 
@@ -2613,7 +2579,7 @@ ResourceVersion PassBuilder::Write(ResourceVersion predecessor, Access access)
 {
     static_cast<RenderGraphBuilder::Impl *>(graph_)->state = Preparation::Building;
     const ResourceVersion successor{predecessor.resource, predecessor.ordinal + 1};
-    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].MutableUses().push_back(
+    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].uses.push_back(
         {predecessor, successor, access, true, false, {}});
     return successor;
 }
@@ -2622,7 +2588,7 @@ ResourceVersion PassBuilder::ReadWrite(ResourceVersion predecessor, Access acces
 {
     static_cast<RenderGraphBuilder::Impl *>(graph_)->state = Preparation::Building;
     const ResourceVersion successor{predecessor.resource, predecessor.ordinal + 1};
-    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].MutableUses().push_back(
+    static_cast<RenderGraphBuilder::Impl *>(graph_)->passes[pass_].uses.push_back(
         {predecessor, successor, access, true, true, {}});
     return successor;
 }
@@ -2716,8 +2682,6 @@ RenderGraphBuilder::~RenderGraphBuilder() = default;
 void RenderGraphBuilder::Reset()
 {
     impl_->state = Preparation::Building;
-    impl_->restored_plan = false;
-    impl_->binding_failed = false;
     impl_->pool = nullptr;
     impl_->resources.clear();
     if (impl_->reusable_pass_uses.size() < impl_->passes.size())
@@ -2732,111 +2696,6 @@ void RenderGraphBuilder::Reset()
     impl_->passes.clear();
     impl_->ordering_dependencies.clear();
     impl_->invalid_final = false;
-}
-
-bool RenderGraphBuilder::RestorePlan(PlanHandle handle)
-{
-    Reset();
-    if (!handle) return false;
-    if (impl_->topology.handle != handle)
-    {
-        const auto found = std::find_if(impl_->previous_plans.begin(), impl_->previous_plans.end(),
-            [handle](const auto &entry) { return entry.topology.valid && entry.topology.handle == handle; });
-        if (found == impl_->previous_plans.end()) return false;
-        std::swap(impl_->topology, found->topology);
-        std::swap(impl_->schedule, found->schedule);
-        std::swap(impl_->alias_plan, found->aliases);
-        std::rotate(impl_->previous_plans.begin(), found, std::next(found));
-    }
-    const auto &plan = impl_->topology;
-    if (!plan.valid) return false;
-    impl_->resources.reserve(plan.resources.size());
-    for (const auto &saved : plan.resources)
-    {
-        auto &resource = impl_->resources.emplace_back();
-        resource.cached_name = &saved.name;
-        resource.kind = saved.kind;
-        resource.imported = saved.imported;
-        resource.texture = saved.texture;
-        resource.buffer = saved.buffer;
-        resource.final_set = saved.final_set;
-        resource.final = saved.final;
-        resource.final_version = saved.final_version;
-    }
-    impl_->passes.reserve(plan.passes.size());
-    for (const auto &saved : plan.passes)
-    {
-        auto &pass = impl_->passes.emplace_back();
-        pass.id = saved.id;
-        pass.cached_name = &saved.name;
-        pass.queue = saved.queue;
-        pass.cached_uses = &saved.uses;
-        if (saved.execution_kind == 4)
-        {
-            pass.execution.emplace<4>(std::make_shared<ExternalOperation>());
-            pass.External()->binding.queue_type = saved.external_queue;
-            pass.External()->accesses = saved.boundaries;
-        }
-    }
-    impl_->restored_plan = true;
-    return true;
-}
-
-RenderGraphBuilder::PlanHandle RenderGraphBuilder::PreparedPlan() const noexcept
-{
-    return impl_->state == Preparation::Ready ? impl_->topology.handle : 0;
-}
-
-bool RenderGraphBuilder::AllImportsCertified() const noexcept
-{
-    return std::all_of(impl_->resources.begin(), impl_->resources.end(),
-        [](const LogicalResource &resource) {
-            return !resource.imported || (resource.certified &&
-                resource.native_contract.backing != NativeBackingKind::Unknown);
-        });
-}
-
-bool RenderGraphBuilder::BindTexture(TextureHandle slot, const ExternalTexture &texture, Access initial)
-{
-    auto *resource = impl_->restored_plan && impl_->state == Preparation::Building ? impl_->Find(slot) : nullptr;
-    if (!resource || !resource->imported || resource->kind != ResourceKind::Texture || resource->native)
-    {
-        impl_->binding_failed = true;
-        return false;
-    }
-    AdoptExternal(*resource, texture, initial);
-    return true;
-}
-
-bool RenderGraphBuilder::BindBuffer(BufferHandle slot, const ExternalBuffer &buffer, Access initial)
-{
-    auto *resource = impl_->restored_plan && impl_->state == Preparation::Building ? impl_->Find(slot) : nullptr;
-    if (!resource || !resource->imported || resource->kind != ResourceKind::Buffer || resource->native)
-    {
-        impl_->binding_failed = true;
-        return false;
-    }
-    AdoptExternal(*resource, buffer, initial);
-    return true;
-}
-
-std::optional<PassBuilder> RenderGraphBuilder::AddOrBindNextPass(std::optional<std::uint32_t> &retained_index,
-    std::uint32_t id, std::string_view name, QueueHint queue)
-{
-    if (retained_index) return BindPass((*retained_index)++, id);
-    return AddPass(id, name, queue);
-}
-
-std::optional<PassBuilder> RenderGraphBuilder::BindPass(std::uint32_t declaration_index,
-                                                       std::uint32_t expected_pass_id)
-{
-    if (!impl_->restored_plan || impl_->state != Preparation::Building ||
-        declaration_index >= impl_->passes.size() ||
-        impl_->passes[declaration_index].id != expected_pass_id) return std::nullopt;
-    const auto &pass = impl_->passes[declaration_index];
-    if (pass.HasRecord() || (pass.External() && pass.External()->execute))
-        return std::nullopt;
-    return PassBuilder(impl_.get(), declaration_index);
 }
 
 std::uint32_t RenderGraphBuilder::ResourceCount() const noexcept
@@ -2900,11 +2759,6 @@ PassBuilder RenderGraphBuilder::AddPass(std::uint32_t pass_id, std::string_view 
 void RenderGraphBuilder::AddOrderingDependency(std::uint32_t producer_id, std::uint32_t consumer_id)
 {
     impl_->state = Preparation::Building;
-    if (impl_->restored_plan)
-    {
-        impl_->binding_failed = true;
-        return;
-    }
     impl_->ordering_dependencies.emplace_back(producer_id, consumer_id);
 }
 
@@ -2972,34 +2826,14 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
     impl_->state = Preparation::Failed;
     auto fail = [](std::string message) { return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", std::move(message)); };
     if (impl_->invalid_final) return fail("RenderGraph final access names a nonexistent resource.");
-    if (impl_->binding_failed) return fail("RenderGraph current frame binding does not match the restored plan.");
     if (!pool.impl_->allocator || !pool.impl_->device)
         return fail("RenderGraph transient pool has no allocator or device.");
     if (impl_->plan_device.Get() != pool.impl_->device.Get())
     {
-        for (auto &resource : impl_->resources)
-            if (resource.cached_name)
-            {
-                resource.name = *resource.cached_name;
-                resource.cached_name = nullptr;
-            }
-        for (auto &pass : impl_->passes)
-        {
-            if (pass.cached_name)
-            {
-                pass.name = *pass.cached_name;
-                pass.cached_name = nullptr;
-            }
-            if (pass.cached_uses) (void)pass.MutableUses();
-        }
         impl_->topology = {};
         for (auto &previous : impl_->previous_plans) previous = {};
         impl_->plan_device = pool.impl_->device;
     }
-    const auto *retained = impl_->restored_plan ? &impl_->topology : nullptr;
-    if (retained && (!retained->valid || retained->resources.size() != impl_->resources.size() ||
-                     retained->passes.size() != impl_->passes.size()))
-        return fail("RenderGraph restored resource or pass declarations changed.");
     const auto compatible = [](const LogicalResource &r, Access access) {
         const auto fixed_heap = FixedBufferHeap(r);
         if (fixed_heap == D3D12_HEAP_TYPE_READBACK) return access == Access::CopyDest;
@@ -3054,8 +2888,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         }
         if (resource.imported)
         {
-            if (impl_->restored_plan && !resource.certified)
-                return fail("RenderGraph restored import lacks an owner alias certificate.");
             if (!resource.native || resource.initial == Access::Undefined)
                 return fail("RenderGraph import requires a native resource and known initial access.");
             if (resource.certified)
@@ -3117,10 +2949,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
                 placed_imports.push_back({contract.heap_identity, contract.heap_offset, end});
             }
         }
-        if (retained)
-            if (const auto *change = retained->resources[i].BindingMismatch(resource))
-                return fail("RenderGraph restored resource[" + std::to_string(i) + "] " +
-                            std::string(resource.Name()) + " changed " + change + ".");
     }
     capture_stage(captured_cpu.cpu_prepare_validation_us);
     std::sort(imported_identities.begin(), imported_identities.end());
@@ -3136,13 +2964,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
     for (std::size_t i = 0; i < impl_->passes.size(); ++i)
     {
         const auto &pass = impl_->passes[i];
-        if (retained)
-        {
-            if (!pass.uses.empty()) return fail("RenderGraph restored passes cannot change their declared resource uses.");
-            if (const auto *change = retained->passes[i].BindingMismatch(pass))
-                return fail("RenderGraph restored pass[" + std::to_string(i) + "] " +
-                            std::string(pass.Name()) + " changed " + change + ".");
-        }
         if (pass.External())
         {
             const auto &external = *pass.External();
@@ -3156,7 +2977,7 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
     const auto matches = [&](const TopologyValues &values) {
         return values.Matches(impl_->resources, impl_->passes, impl_->ordering_dependencies);
     };
-    bool reused = retained || matches(impl_->topology);
+    bool reused = matches(impl_->topology);
     if (!reused)
         if (const auto previous = std::find_if(impl_->previous_plans.begin(), impl_->previous_plans.end(),
                 [&](const auto &entry) { return matches(entry.topology); }); previous != impl_->previous_plans.end())
@@ -3242,12 +3063,12 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             if (pass.External())
             {
                 const auto &external = *pass.External();
-                if (external.accesses.size() != pass.Uses().size())
+                if (external.accesses.size() != pass.uses.size())
                     return fail("RenderGraph external operation requires one boundary for every whole-resource use.");
                 if (external_uses.empty()) external_uses.resize(impl_->resources.size());
-                for (std::size_t index = 0; index < pass.Uses().size(); ++index)
+                for (std::size_t index = 0; index < pass.uses.size(); ++index)
                 {
-                    const auto handle = pass.Uses()[index].predecessor.resource;
+                    const auto handle = pass.uses[index].predecessor.resource;
                     if (impl_->Find(handle))
                     {
                         auto &entry = external_uses[handle.value - 1];
@@ -3278,16 +3099,16 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
                     if (entry.seen) return fail("RenderGraph external resource boundary is duplicated.");
                     entry.seen = true;
                     if (entry.use == std::numeric_limits<std::size_t>::max() ||
-                        !std::holds_alternative<std::monostate>(pass.Uses()[entry.use].range))
+                        !std::holds_alternative<std::monostate>(pass.uses[entry.use].range))
                         return fail("RenderGraph external boundaries require declared whole-resource uses.");
-                    if (!pass.Uses()[entry.use].writes && (boundary.incoming == Access::RenderTarget ||
+                    if (!pass.uses[entry.use].writes && (boundary.incoming == Access::RenderTarget ||
                         boundary.incoming == Access::UnorderedWrite || boundary.incoming == Access::CopyDest))
                         return fail("RenderGraph external writable entry requires a declared resource write.");
                 }
                 for (const auto &boundary : external.accesses)
                     external_uses[boundary.resource.value - 1] = {};
             }
-            for (const auto &use : pass.Uses())
+            for (const auto &use : pass.uses)
             {
                 const auto *resource = impl_->Find(use.predecessor.resource);
                 if (!resource || !compatible(*resource, use.access))
@@ -3299,7 +3120,7 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
         {
             const auto &resource = impl_->resources[index];
             auto &info = resource_infos[index];
-            info.name = resource.Name();
+            info.name = resource.name;
             if (resource.imported) continue;
             const auto desc = NativeDesc(resource.kind, resource.texture, resource.buffer);
             const auto allocation = pool.impl_->device->GetResourceAllocationInfo(0, 1, &desc);
@@ -3317,7 +3138,7 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             const auto &pass = impl_->passes[index];
             pass_infos.push_back({pass.id, pass.queue,
                 pass.HasRecord() || static_cast<bool>(pass.External()),
-                pass.Uses()});
+                pass.uses});
         }
         render_graph::CompiledSchedule schedule;
         render_graph::AliasPlan aliases;
@@ -3333,7 +3154,6 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
             impl_->reusable_pass_uses.resize(scratch_passes);
         TopologyValues compiled_topology;
         compiled_topology.Capture(impl_->resources, impl_->passes, impl_->ordering_dependencies, schedule);
-        compiled_topology.handle = impl_->next_plan_handle++;
         if (impl_->topology.valid)
         {
             auto &retired = impl_->previous_plans.back().topology;
@@ -3452,7 +3272,7 @@ Result RenderGraphBuilder::Prepare(TransientResourcePool &pool, GraphExecutionSt
                 const auto hr = pool.impl_->allocator->CreateAliasingResource(
                     found->allocation.allocation, 0, &descriptor, D3D12_RESOURCE_STATE_COMMON,
                     nullptr, IID_PPV_ARGS(&view));
-                if (FAILED(hr)) return allocation_failure("RenderGraph alias view creation failed for " + r.Name() + " (HRESULT " + std::to_string(hr) + ").");
+                if (FAILED(hr)) return allocation_failure("RenderGraph alias view creation failed for " + r.name + " (HRESULT " + std::to_string(hr) + ").");
                 found->active_view_descs.push_back(descriptor);
                 found->active_view_states.push_back(Access::Common);
                 found->active_view_queues.push_back(QueueHint::Direct);
@@ -3502,7 +3322,7 @@ std::string_view RenderGraphBuilder::CompiledPassName(std::uint32_t execution_in
 {
     return impl_->state == Preparation::Ready &&
         execution_index < impl_->schedule.execution_order.size()
-        ? impl_->passes[impl_->schedule.execution_order[execution_index]].Name() : std::string_view{};
+        ? impl_->passes[impl_->schedule.execution_order[execution_index]].name : std::string_view{};
 }
 
 QueueHint RenderGraphBuilder::CompiledPassQueue(std::uint32_t execution_index) const noexcept
@@ -3549,7 +3369,7 @@ bool RenderGraphBuilder::OutputClosureImportsReady(
     {
         if (slot >= impl_->schedule.execution_order.size()) return false;
         const auto &pass = impl_->passes[impl_->schedule.execution_order[slot]];
-        for (const auto &use : pass.Uses())
+        for (const auto &use : pass.uses)
         {
             const auto *resource = impl_->Find(use.predecessor.resource);
             if (!resource || (resource->imported && !resource->imported_completion.IsSatisfiedBy(completed)))

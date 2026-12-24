@@ -97,18 +97,6 @@ struct LocalProbeFramePlan
     bool bake_submitted{},published{},current{},upload{},import_cubes{};
     bool integrate{},finished_bake{},material_sampling{},valid{};
 };
-struct LocalProbeLayout
-{
-    struct Pass { std::uint32_t index{},id{}; };
-    std::uint64_t storage_generation{};
-    std::array<ResourceHandle,8> imports{};
-    std::array<ResourceVersion,7> outputs{};
-    std::array<Pass,9> passes{};
-    std::vector<LocalProbeSceneRead> scene_reads;
-    std::uint32_t pass_count{},capture_first{},capture_count{};
-    bool upload{},package_baked{},import_cubes{},integrate{},material_sampling{},published{},finished_bake{};
-};
-
 struct LocalProbeStorage;
 class LocalProbeCandidate
 {
@@ -141,11 +129,7 @@ class LocalProbeSystem
     [[nodiscard]] Result Register(RenderGraphBuilder &, const LocalProbeInputs &, LocalProbeOutputs &);
     [[nodiscard]] Result PrepareFrameRecordData(const LocalProbeInputs &,LocalProbeFramePlan &) const;
     [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalProbeInputs &,
-        const LocalProbeFramePlan &,LocalProbeOutputs &,LocalProbeLayout *);
-    [[nodiscard]] bool MatchesLayout(const LocalProbeInputs &,const LocalProbeFramePlan &,
-        const LocalProbeLayout &) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalProbeInputs &,
-        const LocalProbeFramePlan &,const LocalProbeLayout &,LocalProbeOutputs &);
+        const LocalProbeFramePlan &,LocalProbeOutputs &);
 #if defined(HS_OFFLINE_PROBE_BAKER)
     [[nodiscard]] bool NativeCaptureRequired(const std::shared_ptr<const StaticRenderScene> &,
         render_data::SceneProbeRevisions, const CompletionSet &completed) const noexcept;
@@ -158,8 +142,6 @@ class LocalProbeSystem
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const LocalProbeInputs &,
-        const LocalProbeFramePlan &,LocalProbeOutputs &,LocalProbeLayout *,const LocalProbeLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

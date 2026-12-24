@@ -288,39 +288,13 @@ void BindCompute(ID3D12GraphicsCommandList *list, const VirtualShadowTargets &t,
     list->SetComputeRootShaderResourceView(4,f.metadata.resource->GetGPUVirtualAddress()+kSegmentMetadataOffset);
 }
 ResourceVersion Import(RenderGraphBuilder &graph, AllocationResource &r,
-    std::string_view name,bool texture,ResourceHandle saved,bool retained,bool &valid)
+    std::string_view name,bool texture)
 {
-    ResourceHandle handle{};
-    if(retained)
-    {
-        handle=saved;
-        valid&=texture?graph.BindTexture(handle,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access):
-            graph.BindBuffer(handle,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access);
-    }
-    else handle=texture?
-        graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name):
-        graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name);
+    const ResourceHandle handle=texture?
+        ResourceHandle(graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name)):
+        ResourceHandle(graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name));
     return graph.Version(handle);
 }
-class ShadowPlanPass
-{
-  public:
-    ShadowPlanPass(PassBuilder pass,bool retained):pass_(std::move(pass)),retained_(retained){}
-    void Read(ResourceVersion version,Access access)
-    {if(!retained_)pass_.Read(version,access);}
-    ResourceVersion Write(ResourceVersion version,Access access)
-    {return retained_?ResourceVersion{version.resource,version.ordinal+1}:pass_.Write(version,access);}
-    ResourceVersion ReadWrite(ResourceVersion version,Access access)
-    {return retained_?ResourceVersion{version.resource,version.ordinal+1}:pass_.ReadWrite(version,access);}
-    void SetExecute(std::move_only_function<void(RenderPassContext &)> callback)
-    {pass_.SetExecute(std::move(callback));}
-    void SetExecuteChecked(std::move_only_function<Result(RenderPassContext &)> callback)
-    {pass_.SetExecuteChecked(std::move(callback));}
-    PassBuilder &Native() noexcept{return pass_;}
-  private:
-    PassBuilder pass_;
-    bool retained_{};
-};
 }
 
 struct VirtualShadowSystem::Impl
@@ -447,13 +421,13 @@ Result VirtualShadowSystem::Prepare(ID3D12Device *device, D3D12MA::Allocator *al
         if (auto result = Allocate(*t, f.casters, Buffer(UINT64(profile.max_casters)*sizeof(GpuCaster))); !result) return result;
         if (auto result = Allocate(*t, f.receivers, Buffer(UINT64(profile.max_receivers)*sizeof(VirtualShadowReceiver))); !result) return result;
         const std::array<std::pair<AllocationResource *, std::uint64_t>, 8> buffers{{
-            {&f.pages, UINT64(t->entries)*32}, {&f.requests, UINT64(t->words)*8},
+            {&f.pages, UINT64(t->entries)*32}, {&f.requests, (UINT64(t->words)*3+1)*4},
             {&f.draws, UINT64(profile.command_capacity)*32},
             {&f.indexed, UINT64(profile.command_capacity)*kIndexedStride},
             {&f.mesh, UINT64(profile.command_capacity)*kMeshStride},
             {&f.counts, (UINT64(kVirtualShadowMaxDrawGroups)*2+2)*4},
             {&f.clear, UINT64(profile.physical_pages)*2*kClearStride},
-            {&f.page_draw_counts, UINT64(t->entries)*kVirtualShadowMaxDrawGroups*2*sizeof(std::uint32_t)}}};
+            {&f.page_draw_counts, (UINT64(t->entries)+1)*kVirtualShadowMaxDrawGroups*2*sizeof(std::uint32_t)}}};
         for (auto [resource, bytes] : buffers)
             if (auto result = Allocate(*t, *resource, Buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)); !result) return result;
         f.batches.reserve(kVirtualShadowMaxDrawGroups*2);
@@ -681,36 +655,8 @@ Result VirtualShadowSystem::PrepareFrame(const VirtualShadowInputs &in, VirtualS
     impl_->cpu_plan_prepared = true;
     return Result::Success();
 }
-bool VirtualShadowSystem::MatchesShape(const VirtualShadowFramePlan &plan,bool material_sampling,
-    const VirtualShadowLayout &layout) const noexcept
-{
-    const auto &t=impl_->active;
-    if(!t||!plan.prepared||plan.targets!=t||impl_->faulted||
-        !layout.target_generation||layout.target_generation!=t->generation||
-        layout.reset!=bool(plan.constants.options.x)||
-        layout.material_sampling!=(!plan.groups.empty()&&material_sampling))return false;
-    return true;
-}
-bool VirtualShadowSystem::MatchesLayout(const VirtualShadowInputs &in,
-    const VirtualShadowFramePlan &plan,const VirtualShadowLayout &layout) const noexcept
-{
-    if(!MatchesShape(plan,bool(in.declare_material_sampling),layout)||
-        layout.depth!=in.depth||
-        layout.native_reads.size()!=in.native_reads.size())return false;
-    for(std::size_t index=0;index<in.native_reads.size();++index)
-        if(layout.native_reads[index].version!=in.native_reads[index].version||
-            layout.native_reads[index].access!=in.native_reads[index].access)return false;
-    return true;
-}
-Result VirtualShadowSystem::Register(RenderGraphBuilder &graph,const VirtualShadowInputs &in,
-    const VirtualShadowFramePlan &plan,VirtualShadowOutputs &out,VirtualShadowLayout *layout)
-{return RegisterImpl(graph,in,plan,out,layout,nullptr);}
-Result VirtualShadowSystem::BindRetained(RenderGraphBuilder &graph,const VirtualShadowInputs &in,
-    const VirtualShadowFramePlan &plan,const VirtualShadowLayout &layout,VirtualShadowOutputs &out)
-{return RegisterImpl(graph,in,plan,out,nullptr,&layout);}
-Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const VirtualShadowInputs &in,
-    const VirtualShadowFramePlan &plan, VirtualShadowOutputs &out,
-    VirtualShadowLayout *layout,const VirtualShadowLayout *retained)
+Result VirtualShadowSystem::Register(RenderGraphBuilder &graph, const VirtualShadowInputs &in,
+    const VirtualShadowFramePlan &plan, VirtualShadowOutputs &out)
 {
     out = {};
     if (!impl_->active && !plan.targets) return Result::Success();
@@ -737,24 +683,6 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     if (!depth || !in.draw)
         return Invalid("Virtual shadow registration lacks current graph/native bindings.");
     const auto t = plan.targets;
-    if(retained)
-    {
-        if(!MatchesLayout(in,plan,*retained))return Invalid("Virtual shadow retained topology changed.");
-        constexpr std::array<std::uint32_t,11> expected{147,148,149,150,224,225,151,152,153,154,155};
-        if(expected.size()!=retained->pass_count)return Invalid("Virtual shadow retained pass count changed.");
-        for(UINT index=0;index<expected.size();++index)
-            if(retained->passes[index].id!=expected[index])
-                return Invalid("Virtual shadow retained pass order changed.");
-    }
-    if(layout)
-    {
-        *layout={};layout->target_generation=t->generation;
-        layout->depth=in.depth;
-        layout->native_reads.assign(in.native_reads.begin(),in.native_reads.end());
-        layout->reset=bool(plan.constants.options.x);
-        layout->material_sampling=bool(in.draw)&&!in.draw_groups.empty()&&
-            bool(in.declare_material_sampling);
-    }
     auto &f = t->frames[in.frame_slot];
     if (!f.completion.IsSatisfiedBy(in.completed)) return Invalid("Virtual shadow frame slot still has GPU readers.");
     auto constants = plan.constants;
@@ -844,40 +772,29 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
             &f.page_draw_counts,&t->static_bank,&t->dynamic_bank})
         if(resource->resource)
             if(auto certified=resource->EnsureNativeContract(t->device.Get());!certified)return certified;
-    impl_->tracked.clear();bool imports_valid=true;
+    impl_->tracked.clear();
     const auto import = [&](AllocationResource &resource, std::string_view name,
-            UINT index,bool texture = false)
+            bool texture = false)
     {
-        const auto version=Import(graph,resource,name,texture,
-            retained?retained->imports[index]:ResourceHandle{},retained!=nullptr,imports_valid);
-        if(layout)layout->imports[index]=version.resource;
+        const auto version=Import(graph,resource,name,texture);
         impl_->tracked.push_back({&resource, version.resource}); return version;
     };
-    auto metadata = import(f.metadata, "VirtualShadow.Metadata",0);
-    auto casters = import(f.casters, "VirtualShadow.CasterSnapshot",1);
-    auto receivers = import(f.receivers, "VirtualShadow.ReceiverBounds",2);
-    auto pages = import(f.pages, "VirtualShadow.FramePageTable",3);
-    auto requests = import(f.requests, "VirtualShadow.RequestBitset",4);
-    auto residents = import(t->residents, "VirtualShadow.PersistentResidents",5);
-    auto draws = import(f.draws, "VirtualShadow.DrawRecords",6);
-    auto indexed = import(f.indexed, "VirtualShadow.IndexedCommands",7);
-    auto mesh = import(f.mesh, "VirtualShadow.MeshCommands",8);
-    auto counts = import(f.counts, "VirtualShadow.CommandCounts",9);
-    auto clear = import(f.clear, "VirtualShadow.ClearCommands",10);
-    auto page_draw_counts = import(f.page_draw_counts, "VirtualShadow.PageDrawCounts",11);
-    UINT pass_cursor{};
-    const auto make_pass=[&](std::uint32_t id,std::string_view name,QueueHint queue) -> ShadowPlanPass
+    auto metadata = import(f.metadata, "VirtualShadow.Metadata");
+    auto casters = import(f.casters, "VirtualShadow.CasterSnapshot");
+    auto receivers = import(f.receivers, "VirtualShadow.ReceiverBounds");
+    auto pages = import(f.pages, "VirtualShadow.FramePageTable");
+    auto requests = import(f.requests, "VirtualShadow.RequestBitset");
+    auto residents = import(t->residents, "VirtualShadow.PersistentResidents");
+    auto draws = import(f.draws, "VirtualShadow.DrawRecords");
+    auto indexed = import(f.indexed, "VirtualShadow.IndexedCommands");
+    auto mesh = import(f.mesh, "VirtualShadow.MeshCommands");
+    auto counts = import(f.counts, "VirtualShadow.CommandCounts");
+    auto clear = import(f.clear, "VirtualShadow.ClearCommands");
+    auto page_draw_counts = import(f.page_draw_counts, "VirtualShadow.PageDrawCounts");
+    auto static_bank = import(t->static_bank, "VirtualShadow.StaticDepth",true);
+    auto dynamic_bank = import(t->dynamic_bank, "VirtualShadow.DynamicDepth",true);
     {
-        const UINT index=pass_cursor++;
-        if(layout)layout->passes[index]={graph.PassCount(),id};
-        return {retained?*graph.BindPass(retained->passes[index].declaration_index,id):
-            graph.AddPass(id,name,queue),retained!=nullptr};
-    };
-    auto static_bank = import(t->static_bank, "VirtualShadow.StaticDepth",12,true);
-    auto dynamic_bank = import(t->dynamic_bank, "VirtualShadow.DynamicDepth",13,true);
-    if(!imports_valid)return Invalid("Virtual shadow retained resource binding changed.");
-    {
-        auto pass = make_pass(147, "VirtualShadow.SnapshotUpload", QueueHint::Direct);
+        auto pass = graph.AddPass(147, "VirtualShadow.SnapshotUpload", QueueHint::Direct);
         metadata = pass.Write(metadata, Access::CopyDest);
         casters = pass.Write(casters, Access::CopyDest);
         receivers = pass.Write(receivers, Access::CopyDest);
@@ -893,7 +810,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(148, "VirtualShadow.InitializeFeedback", QueueHint::Direct);
+        auto pass = graph.AddPass(148, "VirtualShadow.InitializeFeedback", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pages = pass.Write(pages, Access::UnorderedWrite); requests = pass.Write(requests, Access::UnorderedWrite);
         counts = pass.Write(counts, Access::UnorderedWrite);
@@ -904,12 +821,12 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         {
             auto *list=static_cast<ID3D12GraphicsCommandList *>(ctx.NativeCommandList());
             BindCompute(list, *t, t->frames[slot], slot, 0);
-            const auto work = std::max({t->entries, t->profile.physical_pages, t->words*2, kVirtualShadowMaxDrawGroups*2+2});
+            const auto work = std::max({t->entries, t->profile.physical_pages, t->words*3+1, kVirtualShadowMaxDrawGroups*2+2});
             list->Dispatch((work+63)/64, 1, 1);
         });
     }
     {
-        auto pass = make_pass(149, "VirtualShadow.ReceiverFeedback", QueueHint::Direct);
+        auto pass = graph.AddPass(149, "VirtualShadow.ReceiverFeedback", QueueHint::Direct);
         pass.Read(in.depth, Access::ComputeRead); pass.Read(receivers, Access::ComputeRead);
         requests = pass.ReadWrite(requests, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot, width=in.render_active.width, rows=std::uint32_t(feedback_rows)](RenderPassContext &ctx)
@@ -919,8 +836,8 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(150, "VirtualShadow.ResidentAndDirty", QueueHint::Direct);
-        pass.Read(casters, Access::ComputeRead); pass.Read(requests, Access::UnorderedRead);
+        auto pass = graph.AddPass(150, "VirtualShadow.ResidentAndDirty", QueueHint::Direct);
+        pass.Read(casters, Access::ComputeRead); requests = pass.ReadWrite(requests, Access::UnorderedWrite);
         residents = pass.ReadWrite(residents, Access::UnorderedWrite); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot, resident_handle=residents.resource, page_handle=pages.resource](RenderPassContext &ctx)
         {
@@ -931,7 +848,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(224, "VirtualShadow.CountPageDraws", QueueHint::Direct);
+        auto pass = graph.AddPass(224, "VirtualShadow.CountPageDraws", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pass.Read(pages, Access::UnorderedRead);
@@ -944,7 +861,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(225, "VirtualShadow.AdmitCompletePages", QueueHint::Direct);
+        auto pass = graph.AddPass(225, "VirtualShadow.AdmitCompletePages", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(page_draw_counts, Access::UnorderedRead);
@@ -957,7 +874,7 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(151, "VirtualShadow.CullAndCommands", QueueHint::Direct);
+        auto pass = graph.AddPass(151, "VirtualShadow.CullAndCommands", QueueHint::Direct);
         pass.Read(metadata,Access::ComputeRead);
         pass.Read(requests, Access::UnorderedRead);
         pass.Read(casters, Access::ComputeRead); pages = pass.ReadWrite(pages, Access::UnorderedWrite);
@@ -984,13 +901,13 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
     out.indexed_arguments = f.indexed.resource.Get(); out.mesh_arguments = f.mesh.resource.Get(); out.counts_resource = f.counts.resource.Get();
     for (std::uint32_t layer=0; layer<2; ++layer)
     {
-        auto pass = make_pass(152+layer, layer ? "VirtualShadow.DynamicBank" : "VirtualShadow.StaticBank", QueueHint::Direct);
+        auto pass = graph.AddPass(152+layer, layer ? "VirtualShadow.DynamicBank" : "VirtualShadow.StaticBank", QueueHint::Direct);
         pass.Read(metadata, Access::ShaderRead); pass.Read(pages, Access::ShaderRead); pass.Read(draws, Access::ShaderRead);
         pass.Read(indexed, Access::IndirectArgs); pass.Read(mesh, Access::IndirectArgs);
         pass.Read(counts, Access::IndirectArgs); pass.Read(clear, Access::IndirectArgs);
         for (const auto &read : in.native_reads) if (read.version.resource) pass.Read(read.version, read.access);
         if (in.draw && !in.draw_groups.empty() && in.declare_material_sampling)
-            if(!retained)in.declare_material_sampling(pass.Native());
+            in.declare_material_sampling(pass);
         if (layer)
         {
             pass.Read(static_bank, Access::ShaderRead);
@@ -1047,11 +964,8 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(154, "VirtualShadow.Publish", QueueHint::Direct);
-        if(!retained)
-        {
-            graph.AddOrderingDependency(152, 154); graph.AddOrderingDependency(153, 154);
-        }
+        auto pass = graph.AddPass(154, "VirtualShadow.Publish", QueueHint::Direct);
+        graph.AddOrderingDependency(152, 154); graph.AddOrderingDependency(153, 154);
         pages = pass.ReadWrite(pages, Access::UnorderedWrite); residents = pass.ReadWrite(residents, Access::UnorderedWrite);
         pass.SetExecute([t, slot=in.frame_slot](RenderPassContext &ctx)
         {
@@ -1060,13 +974,12 @@ Result VirtualShadowSystem::RegisterImpl(RenderGraphBuilder &graph, const Virtua
         });
     }
     {
-        auto pass = make_pass(155, "VirtualShadow.ShadowDataReady", QueueHint::Direct);
+        auto pass = graph.AddPass(155, "VirtualShadow.ShadowDataReady", QueueHint::Direct);
         for (const auto version : {metadata, pages, static_bank, dynamic_bank, draws}) pass.Read(version, Access::ShaderRead);
         pass.SetExecute([](RenderPassContext &) {});
     }
     out.metadata=metadata; out.page_table=pages; out.static_bank=static_bank;
     out.dynamic_bank=dynamic_bank; out.draw_records=draws;
-    if(layout) layout->pass_count=pass_cursor;
     impl_->pending_graph = &graph; impl_->pending_slot = in.frame_slot; impl_->pending = constants;
     return Result::Success();
 }

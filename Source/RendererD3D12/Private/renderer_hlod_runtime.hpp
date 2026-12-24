@@ -70,13 +70,6 @@ struct HlodFrameGraph
     BufferHandle refs{}, readback{};
     bool registered{};
 };
-struct HlodRuntimeFrameLayout
-{
-    bool valid{},active{};
-    BufferHandle refs,readback;
-    std::uint32_t copy_pass{};
-    HlodLayout selection;
-};
 struct HlodRuntimeFrameRecordData
 {
     HlodViewRuntime *view{};

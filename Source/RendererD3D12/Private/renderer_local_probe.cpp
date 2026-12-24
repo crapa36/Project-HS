@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#include <cassert>
 #include <cmath>
 #if defined(HS_OFFLINE_PROBE_BAKER)
 #include <hs/render_data/scene_probe_grid_bake.hpp>
@@ -745,43 +744,10 @@ Result LocalProbeSystem::Register(RenderGraphBuilder &graph,const LocalProbeInpu
 {
     LocalProbeFramePlan plan;
     if(auto prepared=PrepareFrameRecordData(in,plan);!prepared)return prepared;
-    return RegisterImpl(graph,in,plan,out,nullptr,nullptr);
+    return Register(graph,in,plan,out);
 }
 Result LocalProbeSystem::Register(RenderGraphBuilder &graph,const LocalProbeInputs &in,
-    const LocalProbeFramePlan &plan,LocalProbeOutputs &out,LocalProbeLayout *layout)
-{return RegisterImpl(graph,in,plan,out,layout,nullptr);}
-bool LocalProbeSystem::MatchesLayout(const LocalProbeInputs &in,const LocalProbeFramePlan &plan,
-    const LocalProbeLayout &layout) const noexcept
-{
-    const auto s=impl_->storage;
-    if(!s||!s->usable||!plan.valid||plan.source!=&in||plan.storage_generation!=s->generation||
-        plan.requested_scene!=in.scene||plan.requested_revisions!=in.revisions||
-        plan.max_cube_views!=in.max_cube_views||plan.scene_reads!=in.scene_reads.data()||
-        plan.scene_read_count!=in.scene_reads.size()||
-        plan.draw_requested!=bool(in.draw_static)||
-        plan.sampling_requested!=bool(in.declare_material_sampling)||
-        plan.completed.direct!=in.completed.direct||plan.completed.compute!=in.completed.compute||
-        plan.completed.copy!=in.completed.copy||
-        layout.storage_generation!=s->generation||layout.upload!=plan.upload||
-        layout.package_baked!=s->package_baked||layout.import_cubes!=plan.import_cubes||
-        layout.integrate!=plan.integrate||layout.material_sampling!=plan.material_sampling||
-        layout.published!=(plan.published&&plan.current)||layout.finished_bake!=plan.finished_bake||
-        layout.capture_first!=plan.capture_first||layout.capture_count!=plan.capture_count||
-        layout.scene_reads.size()!=in.scene_reads.size())return false;
-    for(std::size_t i=0;i<in.scene_reads.size();++i)
-        if(layout.scene_reads[i].version!=in.scene_reads[i].version||
-            layout.scene_reads[i].access!=in.scene_reads[i].access)return false;
-    return true;
-}
-Result LocalProbeSystem::BindRetained(RenderGraphBuilder &graph,const LocalProbeInputs &in,
-    const LocalProbeFramePlan &plan,const LocalProbeLayout &layout,LocalProbeOutputs &out)
-{
-    assert(MatchesLayout(in, plan, layout));
-    return RegisterImpl(graph,in,plan,out,nullptr,&layout);
-}
-Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbeInputs &in,
-    const LocalProbeFramePlan &plan,LocalProbeOutputs &out,LocalProbeLayout *layout,
-    const LocalProbeLayout *retained)
+    const LocalProbeFramePlan &plan,LocalProbeOutputs &out)
 {
     out={}; auto s=impl_->storage;
     if(!s || impl_->pending.graph || !s->usable) return Failure(ErrorCode::InvalidState,"Local probes are unprepared, pending or require reset after failed submission.");
@@ -800,8 +766,8 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
 #endif
         s->uploaded!=plan.before_uploaded)
         return Failure(ErrorCode::InvalidState,"Local probe prepared frame record changed before registration.");
-    bool integrate_sh{},integrate_ggx{};
 #if defined(HS_OFFLINE_PROBE_BAKER)
+    bool integrate_sh{},integrate_ggx{};
     if(plan.integrate)
     {
         const auto finished_probe=(plan.capture_first+plan.capture_count)/6-1;
@@ -809,46 +775,6 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
         integrate_sh=!integrate_ggx||!s->description.grid.NodeCount();
     }
 #endif
-    if(retained)
-    {
-        std::array<UINT,9> ids{};UINT count{};
-        if(plan.upload)ids[count++]=186;
-        for(UINT i=0;i<plan.capture_count;++i)ids[count++]=180+i;
-        if(integrate_sh)ids[count++]=187;
-        if(integrate_ggx)ids[count++]=188;
-        if(count!=retained->pass_count)return Failure(ErrorCode::InvalidState,"Local probe retained pass count changed.");
-        for(UINT i=0;i<count;++i)
-            if(retained->passes[i].id!=ids[i]||!graph.BindPass(retained->passes[i].index,ids[i]))
-                return Failure(ErrorCode::InvalidState,"Local probe retained pass sequence changed.");
-        const UINT imports=1+(plan.import_cubes?(4u+bool(s->distance.resource)):0)+(plan.upload?1:0)+(plan.capture_count?1:0);
-        for(UINT i=0;i<imports;++i)
-            if(!retained->imports[i]||retained->imports[i].value>graph.ResourceCount())
-                return Failure(ErrorCode::InvalidState,"Local probe retained import slot changed.");
-        UINT import_cursor=1;
-        if(retained->imports[0].kind!=ResourceKind::Buffer)
-            return Failure(ErrorCode::InvalidState,"Local probe metadata import type changed.");
-        if(plan.import_cubes)
-        {
-            for(auto kind:{ResourceKind::Texture,ResourceKind::Texture,ResourceKind::Buffer})
-                if(retained->imports[import_cursor++].kind!=kind)
-                    return Failure(ErrorCode::InvalidState,"Local probe cube import type changed.");
-            if((s->distance.resource && retained->imports[import_cursor++].kind!=ResourceKind::Texture) ||
-                retained->imports[import_cursor++].kind!=ResourceKind::Buffer)
-                return Failure(ErrorCode::InvalidState,"Local probe metadata import type changed.");
-        }
-        if(plan.upload&&retained->imports[import_cursor++].kind!=ResourceKind::Buffer)
-            return Failure(ErrorCode::InvalidState,"Local probe staging import type changed.");
-        if(plan.capture_count&&retained->imports[import_cursor].kind!=ResourceKind::Texture)
-            return Failure(ErrorCode::InvalidState,"Local probe depth import type changed.");
-    }
-    if(layout){*layout={};layout->storage_generation=s->generation;
-        layout->capture_first=plan.capture_first;layout->capture_count=plan.capture_count;
-        layout->upload=plan.upload;layout->package_baked=s->package_baked;
-        layout->import_cubes=plan.import_cubes;layout->integrate=plan.integrate;
-        layout->material_sampling=plan.material_sampling;
-        layout->published=plan.published&&plan.current;
-        layout->finished_bake=plan.finished_bake;
-        layout->scene_reads.assign(in.scene_reads.begin(),in.scene_reads.end());}
     Impl::Pending pending;pending.graph=&graph;pending.storage=s;pending.upload=plan.upload;
 #if defined(HS_OFFLINE_PROBE_BAKER)
     pending.finished_bake=plan.finished_bake;
@@ -861,32 +787,22 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             &s->records,&s->upload})
         if(resource->resource)
             if(auto certified=resource->EnsureNativeContract(s->device.Get());!certified)return certified;
-    UINT import_index{},pass_index{};bool imports_valid=true;
     auto import=[&](AllocationResource &r,std::string_view name,bool buffer) {
-        const UINT index=import_index++;
-        const auto h=retained?retained->imports[index]:
-            (buffer?graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name):
+        const auto h=(buffer?graph.ImportBuffer({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name):
                 graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name));
-        if(retained)imports_valid&=buffer?
-            graph.BindBuffer(h,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access):
-            graph.BindTexture(h,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access);
-        if(layout)layout->imports[index]=h;
         pending.imports.push_back({&r,h}); return graph.Version(h);
     };
     const auto make_pass=[&](UINT id,std::string_view name)
     {
-        const UINT index=pass_index++;
-        if(layout)layout->passes[index]={graph.PassCount(),id};
-        return retained?*graph.BindPass(retained->passes[index].index,id):
-            graph.AddPass(id,name,QueueHint::Direct);
+        return graph.AddPass(id,name,QueueHint::Direct);
     };
     const auto write=[&](PassBuilder &pass,ResourceVersion v,Access access)
-    {return retained?ResourceVersion{v.resource,v.ordinal+1}:pass.Write(v,access);};
+    {return pass.Write(v,access);};
 #if defined(HS_OFFLINE_PROBE_BAKER)
     const auto writeTexture=[&](PassBuilder &pass,ResourceVersion v,Access access,TextureSubresourceRange range)
-    {return retained?ResourceVersion{v.resource,v.ordinal+1}:pass.Write(v,access,range);};
+    {return pass.Write(v,access,range);};
     const auto writeBuffer=[&](PassBuilder &pass,ResourceVersion v,Access access,BufferRange range)
-    {return retained?ResourceVersion{v.resource,v.ordinal+1}:pass.Write(v,access,range);};
+    {return pass.Write(v,access,range);};
 #endif
     auto disabled=import(s->disabled_records,"LocalProbe.ZeroCountMetadata",true);
     ResourceVersion raw{},ggx{},sh{},distance{},records{},depth{};
@@ -900,7 +816,7 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
     if(plan.upload)
     {
         importCubes();const auto upload=import(s->upload,"LocalProbe.ImmutableStaging",true);
-        auto pass=make_pass(186,"LocalProbePackageUpload");if(!retained)pass.Read(upload,Access::CopySource);
+        auto pass=make_pass(186,"LocalProbePackageUpload");pass.Read(upload,Access::CopySource);
         records=write(pass,records,Access::CopyDest);disabled=write(pass,disabled,Access::CopyDest);
         if(s->package_baked){raw=write(pass,raw,Access::CopyDest);ggx=write(pass,ggx,Access::CopyDest);
             sh=write(pass,sh,Access::CopyDest);if(distance.resource)distance=write(pass,distance,Access::CopyDest);}
@@ -949,12 +865,9 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             view.radiance_rtv=s->Cpu(s->rtvs.Get(),flat*2,s->rtv_stride); view.distance_rtv=s->Cpu(s->rtvs.Get(),flat*2+1,s->rtv_stride);
             view.depth_dsv=s->dsv->GetCPUDescriptorHandleForHeapStart();
             auto pass=make_pass(180+i,"LocalProbeStaticCubeCapture");
-            if(!retained)
-            {
-                for(const auto &read:in.scene_reads)pass.Read(read.version,read.access);
-                if(plan.material_sampling)in.declare_material_sampling(pass);
-                pass.Read(disabled,Access::AllShaderRead);
-            }
+            for(const auto &read:in.scene_reads)pass.Read(read.version,read.access);
+            if(plan.material_sampling)in.declare_material_sampling(pass);
+            pass.Read(disabled,Access::AllShaderRead);
             const TextureSubresourceRange range{0,1,flat,1,0,1};
             raw=writeTexture(pass,raw,Access::RenderTarget,range);
             distance=writeTexture(pass,distance,Access::RenderTarget,range);
@@ -978,7 +891,7 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             if(integrate_sh)
             {
                 auto shPass=make_pass(187,"LocalProbeCosineShIntegration");
-                if(!retained)shPass.Read(raw,Access::ComputeRead,rawRange);
+                shPass.Read(raw,Access::ComputeRead,rawRange);
                 sh=writeBuffer(shPass,sh,Access::UnorderedWrite,BufferRange{UINT64(finishedProbe)*9*16,9*16});
                 shPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
                     auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe SH integration requires native commands.");
@@ -990,7 +903,7 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
             if(integrate_ggx)
             {
                 auto ggxPass=make_pass(188,"LocalProbeGgxPrefilter");
-                if(!retained)ggxPass.Read(raw,Access::ComputeRead,rawRange);
+                ggxPass.Read(raw,Access::ComputeRead,rawRange);
                 ggx=writeTexture(ggxPass,ggx,Access::UnorderedWrite,ggxRange);
                 ggxPass.SetExecuteChecked([s,constantBase](RenderPassContext &context) {
                     auto *c=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()); if(!c) return Failure(ErrorCode::InvalidState,"Local probe GGX integration requires native commands.");
@@ -1008,7 +921,7 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
         }
     }
 #endif
-    if(!retained)graph.SetFinalAccess(disabled,Access::AllShaderRead);
+    graph.SetFinalAccess(disabled,Access::AllShaderRead);
     for(std::uint32_t i=0;i<kLocalProbeSrvCount;++i) out.srvs[i]=s->Export(kLocalProbeSrvCount+i);
     out.records=disabled; out.record_resource=s->disabled_records.resource.Get(); out.revisions=in.revisions;
     out.edge=s->description.edge; out.mip_count=s->mip_count; out.total_cube_views=static_cast<std::uint32_t>(s->probes.size()*6);
@@ -1029,16 +942,12 @@ Result LocalProbeSystem::RegisterImpl(RenderGraphBuilder &graph,const LocalProbe
     {
         if(plan.finished_bake || plan.published || (s->package_baked && plan.upload))
         {
-            if(!retained){graph.SetFinalAccess(raw,Access::AllShaderRead);graph.SetFinalAccess(ggx,Access::AllShaderRead);
-                graph.SetFinalAccess(sh,Access::AllShaderRead);if(distance.resource)graph.SetFinalAccess(distance,Access::AllShaderRead);}
+            graph.SetFinalAccess(raw,Access::AllShaderRead);graph.SetFinalAccess(ggx,Access::AllShaderRead);
+                            graph.SetFinalAccess(sh,Access::AllShaderRead);if(distance.resource)graph.SetFinalAccess(distance,Access::AllShaderRead);
         }
-        if(!retained)graph.SetFinalAccess(records,Access::AllShaderRead);
+        graph.SetFinalAccess(records,Access::AllShaderRead);
     }
-    if(!imports_valid)return Failure(ErrorCode::InvalidState,"Local probe retained binding changed.");
     const std::array<ResourceVersion,7> final_versions{raw,ggx,sh,distance,records,disabled,depth};
-    if(retained&&retained->outputs!=final_versions)
-        return Failure(ErrorCode::InvalidState,"Local probe retained output versions changed.");
-    if(layout){layout->pass_count=pass_index;layout->outputs=final_versions;}
 #if defined(HS_OFFLINE_PROBE_BAKER)
     s->scene=plan.scene;s->revisions=plan.revisions;s->capture_identity=plan.capture_identity;s->captured_views=plan.capture_first;
     if(in.capture_identity_valid)s->capture_sources_ready=in.capture_sources_ready;

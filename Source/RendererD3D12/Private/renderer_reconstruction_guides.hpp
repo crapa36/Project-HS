@@ -51,16 +51,6 @@ struct ReconstructionGuidesOutputs
     ID3D12Resource *depth_resource{}, *motion_resource{};
     std::shared_ptr<const void> owner;
 };
-struct ReconstructionGuidesLayout
-{
-    std::uint64_t target_generation{};
-    std::array<ResourceHandle,6> imports{};
-    std::array<ResourceVersion,6> outputs{};
-    std::array<ResourceVersion,15> inputs{};
-    std::uint32_t first_pass{};
-    std::string provider_name;
-    bool transparent_guides{}, screen_overlay{}, composition{};
-};
 struct ReconstructionGuidesTargets;
 class ReconstructionGuidesCandidate
 {
@@ -85,21 +75,11 @@ class ReconstructionGuidesSystem
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const ReconstructionGuidesInputs &inputs,
         ReconstructionGuidesConstants constants, SdkReconstructionFrame frame,
         ExecuteReconstruction execute, std::string_view provider_name,
-        ReconstructionGuidesOutputs &outputs, ReconstructionGuidesLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesShape(const ReconstructionGuidesLayout &, std::string_view provider_name,
-        bool transparent_guides, bool screen_overlay) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const ReconstructionGuidesInputs &,
-        ReconstructionGuidesConstants,SdkReconstructionFrame,ExecuteReconstruction,
-        std::string_view provider_name,ReconstructionGuidesOutputs &,
-        const ReconstructionGuidesLayout &);
+        ReconstructionGuidesOutputs &outputs);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
   private:
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const ReconstructionGuidesInputs &,
-        ReconstructionGuidesConstants,SdkReconstructionFrame,ExecuteReconstruction,
-        std::string_view,ReconstructionGuidesOutputs &,
-        ReconstructionGuidesLayout *,const ReconstructionGuidesLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

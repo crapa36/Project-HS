@@ -190,8 +190,6 @@ std::vector<SurfaceWitness> BuildSurfaceWitnesses(
     std::span<const render_data::ExpandedVertex> target)
 {
     const auto a=Surface(source,{}),b=Surface(target,{});
-    Box extent;for(const auto &triangle:b) for(const auto point:triangle.p) extent.Add(point);
-    const double scale=std::max(1e-6,std::sqrt(Norm2(extent.hi-extent.lo)));
     std::map<unsigned,std::vector<T>> groups;
     for(const auto &triangle:b) groups[triangle.material].push_back(triangle);
     std::map<unsigned,Bvh> surfaces;
@@ -223,45 +221,15 @@ std::vector<SurfaceWitness> BuildSurfaceWitnesses(
         }
         return best;
     };
-    std::vector<SurfaceWitness> result;result.reserve(a.size());
+    std::vector<SurfaceWitness> result;result.reserve(source.size());
     for(const auto &triangle:a) {
         const auto surface=surfaces.find(triangle.material);
         Require(surface!=surfaces.end(),"skinned LOD removes a material surface");
-        std::array<const T*,4> candidates{};
-        candidates[0]=surface->second.Closest((triangle.p[0]+triangle.p[1]+triangle.p[2])*(1.0/3)).triangle;
-        for(unsigned corner=0;corner<3;++corner) candidates[corner+1]=surface->second.Closest(triangle.p[corner]).triangle;
-        double best=INFINITY; SurfaceWitness witness{};
-        for(const T *candidate:candidates) {
-            SurfaceWitness choice;choice.target_triangle=candidate->source_triangle;
-            double error=0;
-            for(unsigned corner=0;corner<3;++corner) {
-                choice.target_barycentric[corner]=barycentric(triangle.p[corner],*candidate);
-                auto &q=choice.target_barycentric[corner];
-                for(auto &value:q) value=std::clamp(value,0.0,1.0);
-                const double sum=q[0]+q[1]+q[2];
-                Require(sum>0 && std::isfinite(sum),"invalid surface witness barycentric");
-                for(auto &value:q) value/=sum;
-                V point{}; for(unsigned lane=0;lane<3;++lane) point=point+candidate->p[lane]*choice.target_barycentric[corner][lane];
-                const auto &src=source[triangle.source_triangle*3+corner];
-                const auto *dst=target.data()+candidate->source_triangle*3;
-                double uv{},normal{},tangent{};
-                for(unsigned axis=0;axis<2;++axis) {
-                    double value{};for(unsigned lane=0;lane<3;++lane) value+=q[lane]*dst[lane].uv[axis];
-                    const double delta=double(src.uv[axis])-value;uv+=delta*delta;
-                }
-                for(unsigned axis=0;axis<4;++axis) {
-                    double n{},t{};for(unsigned lane=0;lane<3;++lane) {
-                        if(axis<3) n+=q[lane]*dst[lane].normal[axis];
-                        t+=q[lane]*dst[lane].tangent[axis];}
-                    if(axis<3) {const double delta=double(src.normal[axis])-n;normal+=delta*delta;}
-                    const double delta=double(src.tangent[axis])-t;tangent+=delta*delta;
-                }
-                error=std::max(error,Norm2(triangle.p[corner]-point)+
-                    scale*scale*(uv+0.05*normal+0.02*tangent));
-            }
-            if(error<best) { best=error;witness=choice; }
+        for(const V point:triangle.p)
+        {
+            const T &closest=*surface->second.Closest(point).triangle;
+            result.push_back({closest.source_triangle,barycentric(point,closest)});
         }
-        result.push_back(witness);
     }
     return result;
 }

@@ -1,5 +1,6 @@
 #include "renderer_frame_scene.hpp"
 
+#include "renderer_frame_stages.hpp"
 #include "renderer_frame_visibility.hpp"
 #include "renderer_geometry_demand.hpp"
 #include "renderer_grass_benders.hpp"
@@ -7,6 +8,7 @@
 #include "renderer_quality.hpp"
 #include "renderer_scene_sample.hpp"
 #include "renderer_skin_ranges.hpp"
+#include "renderer_vfx_upload.hpp"
 #include "visibility_encoding.hpp"
 
 #include <algorithm>
@@ -677,22 +679,59 @@ Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws
     return Result::Success();
 }
 
+VfxLayerBatches PackVfxBatches(std::span<const VfxEmitterInput> emitters, VfxElementBatch *batches)
+{
+    VfxLayerBatches layers{};
+    std::uint32_t written{};
+    std::size_t emitter{};
+    for (std::size_t layer = 0; layer < kVfxLayerCount; ++layer)
+    {
+        VfxElementBatch open;
+        for (; emitter < emitters.size() && std::to_underlying(LayerOf(emitters[emitter].material)) == layer; ++emitter)
+        {
+            for (std::uint32_t element = 0; element < emitters[emitter].count;)
+            {
+                if (open.count == 0) open = {static_cast<std::uint32_t>(emitter), element, 0};
+                const auto taken = std::min(HS_VFX_BATCH_ELEMENTS - open.count, emitters[emitter].count - element);
+                open.count += taken;
+                element += taken;
+                if (open.count < HS_VFX_BATCH_ELEMENTS) continue;
+                if (batches) batches[written] = open;
+                ++written;
+                open = {};
+            }
+        }
+        if (open.count != 0)
+        {
+            if (batches) batches[written] = open;
+            ++written;
+        }
+        layers[layer + 1] = written;
+    }
+    return layers;
+}
+
 Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layout)
 {
     constexpr auto kSizeMax = std::numeric_limits<std::size_t>::max();
-    if (inputs.instance_count >
+    // Reconciling the scene can append one slot per instance to those already allocated.
+    const auto scene_slots = inputs.instance_count + inputs.dynamic_slot_count;
+    if (scene_slots >
         (kSizeMax - kInstanceDataOffset - sizeof(GpuSceneTableHeader) - 255u - inputs.entity_surface_bytes) /
             kGpuSceneSlotPayloadBytes)
         return Result::Failure(
             ErrorCode::InvalidArgument, "hs_renderer_d3d12",
             "Dynamic split GPU scene staging size overflow.");
     layout.dynamic_scene_staging_capacity =
-        sizeof(GpuSceneTableHeader) + kGpuSceneSlotPayloadBytes * inputs.instance_count + inputs.entity_surface_bytes;
+        sizeof(GpuSceneTableHeader) + kGpuSceneSlotPayloadBytes * scene_slots + inputs.entity_surface_bytes;
     layout.emitter_data_offset = AlignUpload(kInstanceDataOffset + layout.dynamic_scene_staging_capacity);
-    if (inputs.emitter_count > (kSizeMax - layout.emitter_data_offset) / sizeof(VfxEmitterInput))
+    if (inputs.emitters.size() > (kSizeMax - layout.emitter_data_offset) / sizeof(VfxEmitterInput))
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12", "Too many VFX emitters.");
-    layout.dynamic_ref_data_offset = AlignUpload(layout.emitter_data_offset +
-        sizeof(VfxEmitterInput) * std::max<std::size_t>(inputs.emitter_count, 1));
+    layout.vfx_layer_batches = PackVfxBatches(inputs.emitters, nullptr);
+    layout.vfx_batch_offset = AlignUpload(layout.emitter_data_offset +
+        sizeof(VfxEmitterInput) * std::max<std::size_t>(inputs.emitters.size(), 1));
+    layout.dynamic_ref_data_offset = AlignUpload(layout.vfx_batch_offset +
+        sizeof(VfxElementBatch) * std::max<std::size_t>(layout.vfx_layer_batches.back(), 1));
     if (inputs.instance_count > std::numeric_limits<UINT>::max() ||
         inputs.instance_count > (kSizeMax - layout.dynamic_ref_data_offset) / sizeof(GpuStaticDrawRef))
         return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
@@ -729,6 +768,566 @@ Result PlanFrameUpload(const FrameUploadInputs &inputs, FrameUploadLayout &layou
                                "View skin upload range exceeds its byte-address ABI.");
     layout.required_upload_size =
         layout.view_skin_data_offset + layout.view_skin_slot_capacity * sizeof(GpuSceneSkinEntry);
+    return Result::Success();
+}
+
+namespace
+{
+std::size_t EnvironmentMeshIndex(const RenderInstance &source)
+{
+    return render_data::EnvironmentGeometryOrdinal(source.mesh, source.environment_variant);
+}
+
+bool UsesAuthoredMaterial(const RenderInstance &source)
+{
+    return render_data::IsEnvironmentMesh(source.mesh) || source.mesh == RenderMesh::Ground ||
+        source.mesh == RenderMesh::DirtPatch;
+}
+
+bool UsesMaskedMaterial(const RendererImpl &renderer, const RenderInstance &source)
+{
+    return render_data::IsEnvironmentMesh(source.mesh) &&
+        renderer.environment_material_variants[render_data::EnvironmentGeometryMaterialOrdinal(
+            static_cast<std::uint32_t>(EnvironmentMeshIndex(source)))] ==
+            render_data::EnvironmentMaterialVariant::MaskedTwoSided;
+}
+}
+
+Result PrepareFrameSources(const FrameSetup &setup, FrameTimings &timings, FrameLights &lights)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto &view_input = setup.view_input;
+    const auto &vfx = setup.input.vfx;
+    const auto &primary_sun = lights.primary_sun;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    auto &prepared_instances = prepared_scene.instances;
+    prepared_scene.poses_by_source.assign(prepared_instances.size(), nullptr);
+    for (const auto &pose : setup.input.snapshots.current.poses)
+        if (pose.instance_index < setup.input.snapshots.current.instances.size())
+            prepared_scene.poses_by_source[pose.instance_index] = &pose;
+    const auto retained_vfx_start = timings.clock.Now();
+    for (std::size_t index = setup.input.snapshots.current.instances.size(); index < prepared_instances.size(); ++index)
+    {
+        const auto found = std::ranges::find_if(vfx.entity_surfaces, [&](const auto &command) {
+            return command.has_retained_instance &&
+                command.render_instance_id == prepared_instances[index].stable_id;
+        });
+        if (found != vfx.entity_surfaces.end() && found->has_retained_animation_pose)
+            prepared_scene.poses_by_source[index] = &found->retained_animation_pose;
+    }
+    timings.cpu.retained_vfx_us = timings.clock.Since(retained_vfx_start);
+    auto &original_ordinals = prepared_scene.original_source_ordinals;
+    original_ordinals.resize(prepared_instances.size());
+    for (std::size_t index = 0; index < original_ordinals.size(); ++index)
+        original_ordinals[index] = static_cast<std::uint32_t>(index);
+    prepared_scene.dynamic_terrain.clear();
+    for (std::size_t index = 0; index < prepared_instances.size(); ++index)
+    {
+        auto &source = prepared_instances[index];
+        PopulateRenderInstanceIdentity(source);
+        if (UsesTerrainSection(source.mesh))
+            if (auto r = renderer.AppendDynamicTerrainSection(index, source); !r) return r;
+    }
+    prepared_scene.view_lights.clear();
+    lights.scene = setup.input.snapshots.current.lights;
+    prepared_scene.transient_light_ids.clear();
+    for (const auto &candidate : lights.scene)
+        if (candidate.type == LightType::Directional && (candidate.shadow_flags & kLightShadowRequested) != 0 &&
+            (!lights.primary_sun || candidate.stable_id < lights.primary_sun->stable_id)) lights.primary_sun = candidate;
+    const double lod_shadow_distance = renderer.config.shadow_distance_m;
+    const std::array<double, 3> lod_cascade_extents{
+        lod_shadow_distance * double(kShadowCascadeExtentRatios[0]),
+        lod_shadow_distance * double(kShadowCascadeExtentRatios[1]),
+        lod_shadow_distance * double(kShadowCascadeExtentRatios[2])};
+    const double lod_shadow_resolution = CsmShadowResolution(renderer.config.shadow_resolution);
+    const auto vsm_extents = VirtualShadowClipmapExtents(renderer.config.shadow_distance_m, view_input.far_plane);
+    const double vsm_half_texels = 0.5 * kVirtualShadowInner * std::max(owned_view.virtual_shadows.ActiveVirtualSide(), 1u);
+    const bool vsm_active = owned_view.virtual_shadows.AllocatedBytes() != 0;
+    const bool local_shadows_active = owned_view.local_shadows.AllocatedBytes() != 0;
+    auto &vsm_windows = prepared_scene.vsm_windows;
+    auto &csm_windows = prepared_scene.csm_windows;
+    vsm_windows.clear();
+    csm_windows.clear();
+    if (primary_sun)
+    {
+        const DirectX::XMFLOAT3 sun_direction{primary_sun->direction.x, primary_sun->direction.y,
+            primary_sun->direction.z};
+        if (vsm_active)
+            CollectVsmLodWindows(setup.views, sun_direction, renderer.config.shadow_distance_m,
+                [&](ViewId id) -> const VirtualShadowSystem & { return renderer.owned_views.at(id.value)->virtual_shadows; },
+                vsm_windows);
+        else
+            CollectCsmLodWindows(setup.views, sun_direction, renderer.config.shadow_distance_m,
+                CsmShadowResolution(renderer.config.shadow_resolution), csm_windows);
+    }
+    const MonsterLodProjectionInputs monster_projection_inputs{
+        setup.views,
+        lights.scene,
+        {lod_cascade_extents[0] / lod_shadow_resolution,
+         lod_cascade_extents[1] / lod_shadow_resolution,
+         lod_cascade_extents[2] / lod_shadow_resolution},
+        {vsm_extents[0] / vsm_half_texels, vsm_extents[1] / vsm_half_texels, vsm_extents[2] / vsm_half_texels},
+        renderer.QualityProfileFor(renderer.config.geometry_quality).geometry_screen_error_px,
+        renderer.QualityProfileFor(renderer.config.shadow_quality).local_shadow_resolution,
+        primary_sun && !vsm_active, primary_sun && vsm_active, local_shadows_active,
+        true, true, vsm_windows, csm_windows};
+    const auto monster_consumers = PrepareMonsterLodConsumers(monster_projection_inputs,
+        [&](ViewId id) { return renderer.owned_views.at(id.value)->state.output_extent; });
+    prepared_scene.monster_lod_consumers_valid = monster_consumers.baseline.valid;
+    prepared_scene.vsm_skin_consumer = vsm_active;
+    prepared_scene.local_shadow_consumers = monster_consumers.local_lights;
+    CollectMonsterProjections({.instances = prepared_scene.instances, .poses_by_source = prepared_scene.poses_by_source,
+        .original_source_ordinals = prepared_scene.original_source_ordinals, .assets = renderer.monster_assets,
+        .consumers = monster_consumers}, prepared_scene.monster_projections);
+    timings.early_scene_prepare_us = timings.clock.Stage();
+    return Result::Success();
+}
+
+Result OrderFrameInstances(const FrameSetup &setup, FrameHistory &history, FrameCamera &camera)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto &view_input = setup.view_input;
+    const auto &snapshot = setup.input.snapshots.current;
+    const auto &vfx = setup.input.vfx;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto foliage_density = renderer.QualityProfileFor(renderer.config.foliage_quality).foliage_density;
+    history.scene_new_session = snapshot.header.session_id != renderer.render_session_id;
+    history.new_session = history.scene_new_session || snapshot.header.session_id != owned_view.view_session_id;
+    const auto *last_sample = owned_view.previous_instances.get();
+    const bool clock_discontinuity = last_sample &&
+        (last_sample->clock_epoch != snapshot.header.clock.epoch ||
+         last_sample->clock_mode != snapshot.header.clock.mode ||
+         snapshot.header.simulation_time < last_sample->simulation_time);
+    history.motion_reset = history.new_session || clock_discontinuity;
+    if (history.motion_reset)
+    {
+        owned_view.temporal_history_valid = false;
+        owned_view.hzb_history_valid = false;
+        owned_view.previous_submission_valid = false;
+    }
+    if (!prepared_scene.entity_surfaces.Bytes().empty() &&
+        (renderer.material_surface_layouts[kAuthoredMaterialNames.size() + 6].varying_mask & 16u) == 0)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Boss surface effects require the actual monster emission sidecar.");
+    const auto camera_vector = [](Float3 p) {
+        return DirectX::XMVectorSet(p.x, p.y, p.z, 1);
+    };
+    camera.eye = camera_vector(view_input.camera.position);
+    camera.target = camera_vector(view_input.camera.target);
+    camera.distance = DirectX::XMVectorGetX(
+        DirectX::XMVector3Length(DirectX::XMVectorSubtract(camera.target, camera.eye)));
+    camera.direction = DirectX::XMVector3Normalize(DirectX::XMVectorSubtract(camera.target, camera.eye));
+    camera.up = DirectX::XMVectorSet(view_input.camera.up.x, view_input.camera.up.y, view_input.camera.up.z, 0);
+    DirectX::XMStoreFloat3(&camera.position, camera.eye);
+    const auto &canonical_instances = prepared_scene.instances;
+    auto &selected_monster_lods = prepared_scene.selected_lods;
+    selected_monster_lods.assign(canonical_instances.size(), 0);
+    SelectMonsterLods({.projections = prepared_scene.monster_projections, .instances = canonical_instances,
+        .original_source_ordinals = prepared_scene.original_source_ordinals, .assets = renderer.monster_assets,
+        .reduced_geometry = renderer.monster_reduced_geometry, .residency = renderer.residency,
+        .previous_skin = renderer.canonical_skin_current ? &renderer.canonical_skin_current->vertex_ranges : nullptr},
+        selected_monster_lods);
+    auto &ordered_instances = prepared_scene.ordered_instances;
+    ordered_instances.clear();
+    ordered_instances.reserve(canonical_instances.size());
+    prepared_scene.ordered_source_indices.reserve(canonical_instances.size());
+    auto &lod_order = prepared_scene.order;
+    lod_order = BuildRenderInstanceOrderWithMonsterLods(
+        canonical_instances, selected_monster_lods, foliage_density, prepared_scene.ordered_source_indices,
+        prepared_scene.order_scratch, prepared_scene.original_source_ordinals);
+    if (!lod_order) return Result::Failure(ErrorCode::InvalidState,
+        "hs_renderer_d3d12", "Monster LOD draw order is invalid.");
+    prepared_scene.ordered_lods.clear();
+    prepared_scene.ordered_lods.reserve(prepared_scene.ordered_source_indices.size());
+    for (const auto source_index : prepared_scene.ordered_source_indices)
+    {
+        ordered_instances.push_back(canonical_instances[source_index]);
+        prepared_scene.ordered_lods.push_back(selected_monster_lods[source_index]);
+    }
+    auto &attachment_ids = prepared_scene.skin_attachment_ids;
+    attachment_ids.clear();
+    attachment_ids.reserve(vfx.entity_surfaces.size());
+    for (const auto &effect : vfx.entity_surfaces)
+        if (effect.render_instance_id) attachment_ids.push_back(effect.render_instance_id);
+    std::ranges::sort(attachment_ids);
+    attachment_ids.erase(std::unique(attachment_ids.begin(), attachment_ids.end()), attachment_ids.end());
+    return Result::Success();
+}
+
+Result PrepareStaticScene(const FrameSetup &setup, FrameHistory &history, FrameScene &scene)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    const auto &snapshot = setup.input.snapshots.current;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto &render_instances = prepared_scene.ordered_instances;
+    const auto foliage_density = renderer.QualityProfileFor(renderer.config.foliage_quality).foliage_density;
+    const auto &static_scene = scene.static_scene;
+    scene.static_scene = snapshot.static_scene;
+    if (auto prepared = renderer.PrepareTerrainPages(static_scene, frame_slot); !prepared) return prepared;
+    if (auto prepared = renderer.PrepareHlodStaticScene(static_scene, scene.hlod_instances); !prepared) return prepared;
+    history.scene_lease_changed = owned_view.scene_lease != static_scene;
+    history.view_scene_changed = owned_view.frame_number != 0 && history.scene_lease_changed;
+    if (history.view_scene_changed)
+    {
+        owned_view.hzb_history_valid = false; owned_view.temporal_history_valid = false;
+        owned_view.ambient_occlusion.ResetHistory(); owned_view.screen_reflections.ResetHistory();
+        owned_view.volumetrics.ResetHistory();
+    }
+    if (static_scene)
+    {
+        const bool replace_static_scene = !renderer.static_gpu_scene || renderer.static_gpu_scene->source != static_scene;
+        if (replace_static_scene && renderer.next_static_instance_generation == UINT32_MAX)
+            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12", "Static instance generation exhausted.");
+        const auto static_generation = replace_static_scene ? renderer.next_static_instance_generation++
+            : renderer.static_gpu_scene->instance_generation;
+        if (static_scene->instances.size() > std::numeric_limits<std::uint32_t>::max())
+            return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                                   "Static scene instance index overflow.");
+        const bool rebuild_draws = replace_static_scene || !renderer.static_gpu_scene->draws.valid ||
+            renderer.static_gpu_scene->draws.foliage_density != foliage_density;
+        std::optional<StaticDrawData> rebuilt_draws;
+        if (rebuild_draws)
+            if (auto built = BuildStaticDrawData({.instances = static_scene->instances,
+                    .generation = static_generation, .foliage_density = foliage_density},
+                    rebuilt_draws.emplace()); !built)
+                return built;
+        if (!renderer.static_gpu_scene || renderer.static_gpu_scene->source != static_scene)
+        {
+            if (renderer.static_gpu_scene)
+            {
+                owned_view.hzb_history_valid = false;
+                owned_view.temporal_history_valid = false;
+            }
+            auto next = std::make_shared<RendererImpl::StaticGpuScene>();
+            next->source = static_scene;
+            next->instance_generation = static_generation;
+            const auto static_slot_count = static_scene->instances.size() + scene.hlod_instances.size();
+            if (!BuildGpuSceneTableLayout(
+                    std::max<std::size_t>(static_slot_count, 1),
+                    static_slot_count, next->layout))
+                return Result::Failure(
+                    ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                    "Static split GPU scene table size overflow.");
+            const auto bytes = next->layout.total_bytes;
+            D3D12MA::ALLOCATION_DESC allocation{};
+            allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+            if (auto created = renderer.CreateAllocation(next->instances, allocation,
+                    BufferDescription(bytes), D3D12_RESOURCE_STATE_COPY_DEST); !created)
+                return created;
+            allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+            if (auto created = renderer.CreateAllocation(next->upload, allocation,
+                    BufferDescription(bytes), D3D12_RESOURCE_STATE_GENERIC_READ); !created)
+                return created;
+            std::byte *mapped{};
+            D3D12_RANGE no_read{};
+            const auto map_result = next->upload.resource->Map(
+                0, &no_read, reinterpret_cast<void **>(&mapped));
+            if (FAILED(map_result)) return HResultFailure("Map static scene upload", map_result);
+            std::memcpy(mapped, &next->layout.header, sizeof(next->layout.header));
+            for (std::size_t index = 0; index < static_slot_count; ++index)
+            {
+                const auto &source = index < static_scene->instances.size() ? static_scene->instances[index]
+                    : scene.hlod_instances[index - static_scene->instances.size()];
+                if (index < static_scene->instances.size())
+                {
+                    next->has_authored_material |= UsesAuthoredMaterial(source);
+                    next->has_masked_material |= UsesMaskedMaterial(renderer, source);
+                }
+                const auto environment = render_data::IsEnvironmentMesh(source.mesh);
+                const float vertical_offset = environment ? 0.0f : source.scale.y * 0.5f;
+                const auto mesh = PackGpuInstanceMesh(source.mesh, source.environment_variant);
+                const auto seed = UsesTerrainSection(source.mesh)
+                    ? std::bit_cast<float>(renderer.StaticTerrainSectionIndex(index, source))
+                    : (source.mesh == RenderMesh::Grass || source.mesh == RenderMesh::GroundDetail
+                          ? PackSurfaceSlope(source.surface_slope) : 0.0f);
+                const float radius = environment
+                    ? renderer.environment_variant_radii[EnvironmentMeshIndex(source)] *
+                        std::max({std::abs(source.scale.x), std::abs(source.scale.y),
+                                  std::abs(source.scale.z)})
+                    : 0.0f;
+                const GpuInstance gpu_instance{
+                    {source.position.x, source.position.y + vertical_offset,
+                     source.position.z, radius},
+                    {source.scale.x, source.scale.y, source.scale.z, 1.0f},
+                    source.color_rgba, mesh, source.yaw, seed};
+                const auto slot = static_cast<std::uint32_t>(index);
+                const auto serialized = SerializeGpuSceneSlot(
+                    slot, gpu_instance,
+                    {source.asset_id.value, source.material_id.value,
+                     std::numeric_limits<std::uint32_t>::max(), 0u, static_generation, 0u});
+                const auto &header = next->layout.header;
+                std::memcpy(mapped + header.instance_offset +
+                                index * sizeof(GpuSceneInstanceEntry),
+                            &serialized.instance, sizeof(serialized.instance));
+                std::memcpy(mapped + header.transform_offset +
+                                index * sizeof(GpuSceneTransformEntry),
+                            &serialized.transform, sizeof(serialized.transform));
+                std::memcpy(mapped + header.mesh_offset +
+                                index * sizeof(GpuSceneMeshEntry),
+                            &serialized.mesh, sizeof(serialized.mesh));
+                std::memcpy(mapped + header.material_offset +
+                                index * sizeof(GpuSceneMaterialEntry),
+                            &serialized.material, sizeof(serialized.material));
+                std::memcpy(mapped + header.bounds_offset +
+                                index * sizeof(GpuSceneBoundsEntry),
+                            &serialized.bounds, sizeof(serialized.bounds));
+                std::memcpy(mapped + header.skin_offset +
+                                index * sizeof(GpuSceneSkinEntry),
+                            &serialized.skin, sizeof(serialized.skin));
+            }
+            next->upload.resource->Unmap(0, nullptr);
+            if (renderer.static_gpu_scene)
+                renderer.retired_static_gpu_scenes.push_back(std::move(renderer.static_gpu_scene));
+            renderer.static_gpu_scene = std::move(next);
+        }
+        if (rebuild_draws)
+        {
+            renderer.static_gpu_scene->draws = std::move(*rebuilt_draws);
+            renderer.static_gpu_scene->refs_dirty = true;
+        }
+    }
+    if (static_scene && renderer.static_gpu_scene)
+        if (auto prepared = renderer.PrepareLodStateBuffer(renderer.static_gpu_scene->lod_states,
+                renderer.static_gpu_scene->layout.header.capacity); !prepared) return prepared;
+    scene.static_draws = static_scene ? &renderer.static_gpu_scene->draws : &scene.empty_static_draws.emplace();
+    scene.authored_materials = (static_scene && renderer.static_gpu_scene->has_authored_material) ||
+        std::ranges::any_of(render_instances, UsesAuthoredMaterial);
+    scene.masked_materials = (static_scene && renderer.static_gpu_scene->has_masked_material) ||
+        std::ranges::any_of(render_instances, [&](const auto &source) { return UsesMaskedMaterial(renderer, source); });
+    return Result::Success();
+}
+
+Result PlanSceneRanges(const FrameSetup &setup, FrameScene &scene, FrameGeometry &geometry)
+{
+    auto &renderer = setup.renderer;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto &instance_ranges = prepared_scene.order->ranges;
+    auto &static_draws = *scene.static_draws;
+    for (std::size_t asset = 0; asset < static_draws.ranges.size(); asset += 3)
+    {
+        const auto [begin, count] = static_draws.ranges[asset];
+        const auto ordinal = EnvironmentBucketOrdinal(asset);
+        scene.cluster_active[ordinal] = !renderer.geometry_material_domains[asset].translucent &&
+            ordinal < render_data::kMeadowGeometryBegin && renderer.ClusterHierarchyReady(static_cast<std::uint32_t>(ordinal));
+        if (!scene.cluster_active[ordinal]) continue;
+        const auto &catalog = renderer.cluster_runtime->catalogs[ordinal];
+        const std::array<std::uint32_t, 3> catalog_key{catalog.group_base, catalog.group_count, catalog.first_root};
+        auto &candidates = static_draws.candidates[ordinal];
+        if (!static_draws.candidates_valid[ordinal] || static_draws.candidate_catalogs[ordinal] != catalog_key)
+        {
+            auto next_candidates = std::make_shared<std::vector<GpuClusterCandidate>>();
+            next_candidates->reserve(count);
+            const auto mesh = static_cast<std::uint32_t>(render_data::EnvironmentMeshForOrdinal(static_cast<std::uint32_t>(ordinal)));
+            for (std::size_t index = begin; index < begin + count; ++index)
+            {
+                const auto &reference = static_draws.refs[index];
+                next_candidates->push_back({reference.instance_index, reference.instance_generation,
+                    static_cast<std::uint32_t>(ordinal), 15u, catalog.group_base, catalog.group_count,
+                    mesh, 0u, 0.0f, reference.mesh_flags, catalog.first_root, 0u});
+            }
+            candidates = std::move(next_candidates);
+            static_draws.candidate_catalogs[ordinal] = catalog_key;
+            static_draws.candidates_valid[ordinal] = true;
+        }
+        scene.cluster_inputs[ordinal].candidates = candidates;
+        scene.cluster_inputs[ordinal].max_instance_count = static_cast<std::uint32_t>(candidates->size());
+        scene.cluster_inputs[ordinal].constants.raster_record_base = UINT32_MAX;
+    }
+    if (static_draws.refs.size() > std::numeric_limits<std::uint32_t>::max())
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+                               "Static draw reference index overflow.");
+    for (std::size_t asset = 0; asset < scene.environment_ranges.size(); asset += 3)
+    {
+        for (std::size_t lod = 0; lod < 3; ++lod)
+            scene.environment_ranges[asset + lod] =
+                instance_ranges[kInstanceEnvironmentBucketBegin + EnvironmentBucketOrdinal(asset)];
+    }
+    const auto &monster_lod_ranges = prepared_scene.order->monster_lod_ranges;
+    const auto actor_range = [&](std::size_t bucket) {
+        return instance_ranges[bucket].second != 0 ? instance_ranges[bucket]
+            : std::pair<std::size_t, std::size_t>{};
+    };
+    scene.archer_range = actor_range(kInstanceArcherBucket);
+    scene.projectile_range = actor_range(kInstanceProjectileBucket);
+    for (std::size_t asset = 0; asset < 6; ++asset)
+    {
+        scene.monster_ranges[asset] = monster_lod_ranges[asset * 3];
+        scene.monster_ranges[6 + asset * 2] = monster_lod_ranges[asset * 3 + 1];
+        scene.monster_ranges[7 + asset * 2] = monster_lod_ranges[asset * 3 + 2];
+    }
+    if (auto built = BuildVisibilityRanges({.static_environment = static_draws.ranges,
+            .cluster_active = scene.cluster_active, .dynamic_environment = scene.environment_ranges,
+            .archer = scene.archer_range, .archer_index_count = renderer.archer_geometry.index_count,
+            .monster_buckets = scene.monster_ranges, .monster_assets = renderer.monster_assets,
+            .monster_reduced_geometry = renderer.monster_reduced_geometry,
+            .material_domains = renderer.geometry_material_domains}, geometry.visibility); !built)
+        return built;
+    return Result::Success();
+}
+
+Result PrepareStaticDrawRefs(const FrameSetup &setup, const FrameScene &scene)
+{
+    auto &renderer = setup.renderer;
+    const auto frame_slot = setup.frame_slot;
+    const auto &static_scene = scene.static_scene;
+    auto &static_draws = *scene.static_draws;
+    bool hlod_refs_changed{};
+    const auto prepared_hlod_refs = renderer.PrepareHlodFrame(frame_slot,
+        static_draws.refs, hlod_refs_changed);
+    if (static_scene && renderer.static_gpu_scene && hlod_refs_changed)
+        renderer.static_gpu_scene->refs_dirty = true;
+    if (!prepared_hlod_refs) return prepared_hlod_refs;
+    if (static_draws.refs.size() > std::numeric_limits<UINT>::max() ||
+        static_draws.refs.size() > std::numeric_limits<std::size_t>::max() /
+            sizeof(GpuStaticDrawRef))
+        return Result::Failure(ErrorCode::InvalidArgument, "hs_renderer_d3d12",
+            "Static draw reference overflow.");
+    if (static_scene && renderer.static_gpu_scene &&
+        (renderer.static_gpu_scene->refs_dirty || !renderer.static_gpu_scene->refs))
+    {
+        using RefTable = RendererImpl::StaticGpuScene::RefTable;
+        auto next = std::make_shared<RefTable>();
+        next->cpu = std::make_shared<const std::vector<GpuStaticDrawRef>>(static_draws.refs);
+        const auto bytes = std::max<std::size_t>(sizeof(GpuStaticDrawRef),
+            static_draws.refs.size() * sizeof(GpuStaticDrawRef));
+        D3D12MA::ALLOCATION_DESC allocation{};
+        allocation.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+        if (auto created = renderer.CreateAllocation(next->storage, allocation,
+                BufferDescription(bytes), D3D12_RESOURCE_STATE_COPY_DEST); !created) return created;
+        allocation.HeapType = D3D12_HEAP_TYPE_UPLOAD;
+        if (auto created = renderer.CreateAllocation(next->upload, allocation,
+                BufferDescription(bytes), D3D12_RESOURCE_STATE_GENERIC_READ); !created) return created;
+        void *mapped{};
+        const D3D12_RANGE no_read{};
+        const auto result = next->upload.resource->Map(0, &no_read, &mapped);
+        if (FAILED(result)) return HResultFailure("Map static draw refs", result);
+        std::memset(mapped, 0, bytes);
+        if (!static_draws.refs.empty())
+            std::memcpy(mapped, static_draws.refs.data(),
+                static_draws.refs.size() * sizeof(GpuStaticDrawRef));
+        next->upload.resource->Unmap(0, nullptr);
+        if (renderer.static_gpu_scene->refs)
+            renderer.static_gpu_scene->retired_refs.push_back(std::move(renderer.static_gpu_scene->refs));
+        renderer.static_gpu_scene->refs = std::move(next);
+        renderer.static_gpu_scene->refs_dirty = false;
+    }
+    if (static_scene && renderer.static_gpu_scene && renderer.static_gpu_scene->refs)
+        if (auto certified = renderer.static_gpu_scene->refs->storage.EnsureNativeContract(
+                renderer.device.Get()); !certified) return certified;
+    return Result::Success();
+}
+
+Result PrepareFrameSkins(const FrameSetup &setup, FrameTimings &timings, const FrameLights &lights,
+    FrameHistory &history, FrameConstants &constants, FrameInstances &instances)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    auto &frame = setup.frame;
+    const auto &view_input = setup.view_input;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto &render_instances = prepared_scene.ordered_instances;
+    const auto shadow_distance = renderer.config.shadow_distance_m;
+    const auto skin_prepare_start = timings.clock.Now();
+    constants.skin_cache_options = {};
+    history.skin = !history.motion_reset && !view_input.camera_cut
+        ? owned_view.previous_skin_deformation.get() : nullptr;
+    history.skin_valid = history.skin && history.skin->skin_cache_valid &&
+        history.skin->skin_cache_vertices.resource;
+    const auto previous_skin_vertex_stride = history.skin_valid
+        ? history.skin->vertex_stride : SkinVertexRanges::kVertexBytes;
+    frame.next_draw_instances_scratch.resize(render_instances.size());
+    const SkinCullInputs skin_cull{.views = setup.views, .sun_direction = lights.sun.direction,
+        .shadow_distance = shadow_distance,
+        .csm_resolution = CsmShadowResolution(renderer.config.shadow_resolution),
+        .local_shadow_consumers = prepared_scene.local_shadow_consumers};
+    if (auto prepared = PrepareDynamicSkins({
+            .instances = render_instances, .ordered_source_indices = prepared_scene.ordered_source_indices,
+            .original_source_ordinals = prepared_scene.original_source_ordinals,
+            .ordered_lods = prepared_scene.ordered_lods, .attachment_ids = prepared_scene.skin_attachment_ids,
+            .poses_by_source = prepared_scene.poses_by_source, .archer_pose = instances.archer_pose,
+            .terrain_sections = prepared_scene.dynamic_terrain,
+            .static_terrain_section_count = renderer.static_terrain_source_indices.size(),
+            .monster_assets = renderer.monster_assets, .monster_reduced_geometry = renderer.monster_reduced_geometry,
+            .archer_geometry = renderer.archer_geometry,
+            .environment_variant_radii = renderer.environment_variant_radii,
+            .archer_ground_offset = renderer.archer_ground_offset,
+            .previous_ranges = history.skin_valid ? &history.skin->vertex_ranges : nullptr,
+            .previous_vertex_stride = previous_skin_vertex_stride,
+            .previous_vertex_bytes = history.skin_valid
+                ? ResourceWidth(history.skin->skin_cache_vertices) : 0u,
+            .history_reset = history.motion_reset,
+            .non_view_consumer = !prepared_scene.monster_lod_consumers_valid || prepared_scene.vsm_skin_consumer,
+            .cull = skin_cull},
+            owned_view.skin_history, frame.dynamic_skin_scratch, frame.next_draw_instances_scratch,
+            instances.skin_ranges); !prepared)
+        return prepared;
+    timings.cpu.skin_prepare_us = timings.clock.Since(skin_prepare_start);
+    return Result::Success();
+}
+
+Result ReconcileFrameInstances(const FrameSetup &setup, FrameTimings &timings, const FrameHistory &history,
+    const FrameScene &scene, FrameInstances &instances, const FrameUploadLayout &frame_upload)
+{
+    auto &renderer = setup.renderer;
+    auto &frame = setup.frame;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto &render_instances = prepared_scene.ordered_instances;
+    const auto &static_scene = scene.static_scene;
+    auto &static_draws = *scene.static_draws;
+    const auto previous_skin_vertex_stride = history.skin_valid
+        ? history.skin->vertex_stride : SkinVertexRanges::kVertexBytes;
+    const auto scene_reconcile_start = timings.clock.Now();
+    frame.dynamic_draw_refs_scratch.resize(render_instances.size());
+    frame.static_input_refs = static_scene && renderer.static_gpu_scene && renderer.static_gpu_scene->refs
+        ? renderer.static_gpu_scene->refs->cpu : nullptr;
+    frame.dynamic_input_ref_offset = frame_upload.dynamic_ref_data_offset;
+    frame.static_input_ref_count = static_cast<std::uint32_t>(static_draws.refs.size());
+    frame.dynamic_input_ref_count = static_cast<std::uint32_t>(frame.dynamic_draw_refs_scratch.size());
+    DynamicSceneReconcile reconcile;
+    if (auto reconciled = ReconcileDynamicScene({
+            .instances = render_instances, .gpu_instances = frame.next_draw_instances_scratch,
+            .ordered_source_indices = prepared_scene.ordered_source_indices,
+            .original_source_ordinals = prepared_scene.original_source_ordinals,
+            .entity_surfaces = prepared_scene.entity_surfaces,
+            .previous_identities = history.instances
+                ? std::span<const InstanceHistory>(history.instances->identities)
+                : std::span<const InstanceHistory>{},
+            .previous_skin_vertex_stride = previous_skin_vertex_stride,
+            .view_skins = frame.mapped + frame_upload.view_skin_data_offset,
+            .new_session = history.scene_new_session},
+            renderer.dynamic_scene_slots, frame.dynamic_skin_scratch, frame.dynamic_draw_refs_scratch, reconcile); !reconciled)
+        return reconciled;
+    instances.skinned = reconcile.have_skinned_instances;
+    instances.reads_previous_scene = reconcile.reads_previous_instance_scene;
+    const auto current_scene_instances = renderer.dynamic_scene_slots.Instances();
+    const auto current_scene_metadata = renderer.dynamic_scene_slots.Metadata();
+    const auto completed_instances = renderer.graph_queue_executor.Completed();
+    auto reusable = std::ranges::find_if(renderer.instance_history_frames,
+        [&](const auto &owner) {
+            return owner.use_count() == 1 &&
+                (!owner->device || owner->device == renderer.device.Get()) &&
+                owner->scene.graph_completion.IsSatisfiedBy(completed_instances);
+        });
+    if (reusable == renderer.instance_history_frames.end())
+    {
+        instances.current = std::make_shared<RendererImpl::SubmittedInstanceFrame>();
+        renderer.instance_history_frames.push_back(instances.current);
+    }
+    else instances.current = *reusable;
+    auto &identities = instances.current->identities;
+    identities.resize(current_scene_metadata.size());
+    for (std::size_t slot = 0; slot < identities.size(); ++slot)
+        identities[slot] = {current_scene_metadata[slot].generation,
+            slot < current_scene_instances.size() ? current_scene_instances[slot].mesh : 0u, 0};
+    for (std::size_t index = 0; index < frame.dynamic_draw_refs_scratch.size(); ++index)
+        identities[frame.dynamic_draw_refs_scratch[index].instance_index].motion_epoch = render_instances[index].motion_epoch;
+    instances.separate_previous_scene = instances.reads_previous_scene &&
+        history.instances != instances.current;
+    timings.cpu.scene_reconcile_us = timings.clock.Since(scene_reconcile_start);
     return Result::Success();
 }
 }

@@ -7,20 +7,6 @@ namespace hs
 {
 namespace
 {
-std::array<ResourceVersion, 29> PostVersions(const PostSubgraphInputs &in,
-    const PostSubgraphTargets &target)
-{
-    return {in.scene_hdr, in.composite_hdr, in.depth, in.normal, in.metadata,
-        in.motion, in.surface_history, in.temporal_history, in.ui,
-        in.exposure,
-        in.external_temporal, in.transparent_guides[0], in.transparent_guides[1],
-        in.transparent_guides[2], in.transparent_guides[3], in.transparent_guides[4],
-        in.transparent_guides[5], in.transparent_guides[6], in.screen_overlay_alpha,
-        in.screen_overlay_upload, in.screen_overlay_gradient,
-        target.temporal, target.bloom_half,
-        target.bloom_quarter, target.bloom_half_combined, target.post_a,
-        target.post_b, target.back_buffer, target.display_linear};
-}
 bool SameVersion(ResourceVersion a, ResourceVersion b)
 {
     return a.resource.value == b.resource.value && a.resource.kind == b.resource.kind &&
@@ -31,16 +17,8 @@ Result BuildPostSubgraphs(RenderGraphBuilder &graph,
                          const PostSubgraphInputs &inputs,
                          const PostSubgraphTargets &targets,
                          PostPassCallbacks callbacks,
-                         PostSubgraphOutputs &outputs, PostSubgraphLayout *layout)
+                         PostSubgraphOutputs &outputs)
 {
-    PostSubgraphLayout next{};
-    next.inputs = PostVersions(inputs, targets);
-    next.bloom = inputs.bloom;
-    next.fxaa_identity = inputs.fxaa_identity;
-    next.initialize_post_targets = inputs.initialize_post_targets;
-    next.pre_bloom = static_cast<bool>(inputs.pre_bloom);
-    next.pre_tone_map = static_cast<bool>(inputs.pre_tone_map);
-    next.devtools_ui = static_cast<bool>(inputs.devtools_ui);
     PostSubgraphPlan plan;
     if (auto compiled = CompilePostSubgraphs(inputs, targets, plan); !compiled) return compiled;
     for (const auto &pass : plan.passes)
@@ -85,10 +63,6 @@ Result BuildPostSubgraphs(RenderGraphBuilder &graph,
             pass.reads.push_back({encoded, Access::ShaderRead});
             plan.outputs.post_a = encoded;
         }
-        if (next.pass_count == next.passes.size())
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_features",
-                "Post subgraph pass count exceeds retained layout capacity.");
-        next.passes[next.pass_count++] = {graph.PassCount(), pass.id};
         auto builder = graph.AddPass(pass.id, pass.name, QueueHint::Direct);
         if (pass.id == 9 && inputs.screen_overlay_alpha.resource)
             builder.Read(inputs.screen_overlay_alpha, Access::ShaderRead);
@@ -115,54 +89,6 @@ Result BuildPostSubgraphs(RenderGraphBuilder &graph,
         builder.SetExecute(std::move(callbacks[pass.id - 9]));
     }
     outputs = plan.outputs;
-    next.outputs = outputs;
-    if (layout) *layout = next;
-    return Result::Success();
-}
-
-bool MatchesPostSubgraphLayout(const PostSubgraphInputs &inputs,
-    const PostSubgraphTargets &targets, const PostSubgraphLayout &layout) noexcept
-{
-    if (!MatchesPostSubgraphShape(inputs.bloom, inputs.fxaa_identity,
-            inputs.initialize_post_targets, static_cast<bool>(inputs.pre_bloom),
-            static_cast<bool>(inputs.pre_tone_map), static_cast<bool>(inputs.devtools_ui), layout))
-        return false;
-    const auto current = PostVersions(inputs, targets);
-    for (std::size_t index = 0; index < current.size(); ++index)
-        if (!SameVersion(current[index], layout.inputs[index])) return false;
-    return true;
-}
-
-bool MatchesPostSubgraphShape(bool bloom, bool fxaa_identity,
-    bool initialize_post_targets, bool pre_bloom, bool pre_tone_map, bool devtools_ui,
-    const PostSubgraphLayout &layout) noexcept
-{
-    return layout.pass_count && layout.pass_count <= layout.passes.size() &&
-        layout.bloom == bloom &&
-        layout.fxaa_identity == fxaa_identity &&
-        layout.initialize_post_targets == initialize_post_targets &&
-        layout.pre_bloom == pre_bloom && layout.pre_tone_map == pre_tone_map &&
-        layout.devtools_ui == devtools_ui;
-}
-
-Result BindRetainedPostSubgraphs(RenderGraphBuilder &graph,
-    const PostSubgraphInputs &inputs, const PostSubgraphTargets &targets,
-    const PostSubgraphLayout &layout, PostPassCallbacks callbacks,
-    PostSubgraphOutputs &outputs)
-{
-    if (!MatchesPostSubgraphLayout(inputs, targets, layout))
-        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_features",
-            "Post retained layout variant changed.");
-    for (std::uint32_t index = 0; index < layout.pass_count; ++index)
-    {
-        const auto [ordinal, id] = layout.passes[index];
-        auto pass = graph.BindPass(ordinal, id);
-        if (id < 9 || id > 17 || !callbacks[id - 9] || !pass)
-            return Result::Failure(ErrorCode::InvalidState, "hs_renderer_features",
-                "Post retained pass or callback changed.");
-        pass->SetExecute(std::move(callbacks[id - 9]));
-    }
-    outputs = layout.outputs;
     return Result::Success();
 }
 }

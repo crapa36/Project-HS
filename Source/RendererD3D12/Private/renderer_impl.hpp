@@ -19,6 +19,7 @@
 #include <hs/render_data/quality_profiles.hpp>
 #include <hs/renderer/renderer.hpp>
 #include <hs/render_data/ui_draw_content.hpp>
+#include <hs/render_data/vfx_emitter_input.hpp>
 
 #include "renderer_options.hpp"
 #include "renderer_caster_storage.hpp"
@@ -50,6 +51,7 @@
 #include "reconstruction_plan.hpp"
 #include "renderer_reconstruction_provider.hpp"
 #include "renderer_display.hpp"
+#include "renderer_frame_latency.hpp"
 #include "renderer_cluster_catalog.hpp"
 #include "renderer_cluster_runtime.hpp"
 #include "renderer_cluster_graph.hpp"
@@ -287,6 +289,16 @@ constexpr GeometryPageRange GeometryPageRangeOf(std::uint32_t page_slot) noexcep
 }
 static_assert(render_data::kMaterialTextureSlots == 6);
 static_assert(kVisibilityVariantCount == 24);
+constexpr std::uint32_t kGBufferBaseRtv = 0;
+constexpr std::uint32_t kGBufferNormalRtv = 1;
+constexpr std::uint32_t kGBufferMetadataRtv = 2;
+constexpr std::uint32_t kHdrRtv = 3;
+constexpr std::uint32_t kOitAccumulationRtv = 4;
+constexpr std::uint32_t kOitRevealageRtv = 5;
+constexpr std::uint32_t kPostARtv = 6;
+constexpr std::uint32_t kPostBRtv = 7;
+constexpr std::uint32_t kGBufferMaterialRtv = 8;
+constexpr std::uint32_t kGBufferMotionRtv = 9;
 constexpr std::uint32_t kBloomRtvOffset = 13;
 constexpr std::uint32_t kTemporalRtvOffset = kBloomRtvOffset + 3 * kFrameCount;
 constexpr std::uint32_t kSurfaceHistoryRtvOffset = kTemporalRtvOffset + 2;
@@ -747,179 +759,6 @@ constexpr std::array<Vertex, 36> kCubeVertices = {
 
 using namespace renderer_detail;
 
-
-struct FinalGraphLayout
-{
-    bool output_dependency_interval{}, output_ready{}, presentation{};
-    std::array<std::uint32_t, 2> pass_indices{};
-    ResourceVersion back_buffer{};
-};
-
-struct FrameUploadGraphLayout
-{
-    std::uint32_t pass_index{};
-    ResourceVersion dynamic_lod{}, static_lod{}, geometry_records{}, dynamic_instances{};
-    ResourceVersion static_instances{}, static_refs{};
-    std::vector<ResourceVersion> geometry_streams;
-    std::uint32_t geometry_pass_index{UINT32_MAX};
-};
-
-struct SingleOutputGraphLayout
-{
-    std::uint32_t pass_index{};
-    ResourceVersion output{};
-};
-
-struct DoubleOutputGraphLayout
-{
-    std::uint32_t pass_index{};
-    ResourceVersion first{}, second{};
-};
-
-struct SkinGraphLayout
-{
-    std::uint32_t pass_index{};
-    ResourceVersion vertices{}, bounds{}, contact_map{};
-};
-
-struct InitialGraphLayout
-{
-    SingleOutputGraphLayout exposure;
-    SingleOutputGraphLayout ui;
-    std::uint32_t temporal_pass_index{};
-    std::array<ResourceVersion, 2> temporal{};
-};
-
-struct VisibilityGraphLayout
-{
-    struct Outputs
-    {
-        ResourceVersion dynamic_lod{}, static_lod{}, geometry_records{};
-        ResourceVersion static_visible_refs{}, static_draw_args{}, dynamic_visible_refs{}, dynamic_draw_args{};
-        ResourceVersion static_rejected_refs{}, static_rejected_args{};
-    };
-    std::uint32_t pass_index{};
-    Outputs outputs;
-};
-
-struct RetestGraphLayout
-{
-    std::uint32_t pass_index{};
-    ResourceVersion records{}, refs{}, args{};
-};
-
-struct LightingGraphLayout
-{
-    std::uint32_t pass_index{};
-    std::array<ResourceVersion, 3> outputs{};
-};
-
-struct SurfacePassGraphLayout
-{
-    std::uint32_t pass_index{};
-    std::array<ResourceVersion, 10> versions{};
-    std::array<ResourceVersion, 2> sidecars{};
-    std::uint32_t sidecar_count{};
-};
-
-struct FrameGraphLayout
-{
-    struct ResourceShape
-    {
-        D3D12_RESOURCE_DIMENSION dimension{D3D12_RESOURCE_DIMENSION_UNKNOWN};
-        DXGI_FORMAT format{DXGI_FORMAT_UNKNOWN};
-        std::uint64_t width{};
-        std::uint32_t height{}, sample_count{}, sample_quality{};
-        std::uint16_t depth_or_array{}, mip_levels{};
-        D3D12_TEXTURE_LAYOUT layout{D3D12_TEXTURE_LAYOUT_UNKNOWN};
-        D3D12_RESOURCE_FLAGS flags{D3D12_RESOURCE_FLAG_NONE};
-        D3D12_HEAP_TYPE buffer_heap{D3D12_HEAP_TYPE_DEFAULT};
-        std::uint32_t alias_group{};
-        [[nodiscard]] bool operator==(const ResourceShape &) const noexcept = default;
-    };
-    struct ImportSlot
-    {
-        std::uint64_t name_hash{};
-        ResourceHandle handle;
-    };
-    struct EarlyKey
-    {
-        std::uint32_t frame_slot{}, render_width{}, render_height{}, output_width{}, output_height{};
-        DXGI_FORMAT output_format{};
-        std::uint32_t material_sidecar_planes{};
-        bool visibility{}, enhanced{}, skinned{}, previous_skin{}, static_scene_present{};
-        bool exposure_initialization{}, ui_draw{}, temporal_initialization{};
-        bool static_scene_upload{}, static_refs_upload{}, dynamic_scene_upload{}, geometry_upload{};
-        bool separate_previous_instance_scene{};
-        bool geometry_draw_upload{}, has_water_contributors{}, has_slime_contributors{}, hero_capture{};
-        bool dynamic_lod_initialized{}, static_lod_initialized{}, dynamic_lod_prefix{}, static_lod_prefix{};
-        bool visibility_target_initialization{}, csm{}, authored_material{}, masked_material{};
-        bool static_authored_material{}, static_masked_material{}, native_reconstruction{};
-        bool bloom{}, fxaa_identity{}, post_target_initialization{};
-        bool screen_overlay_requested{}, entity_surface{};
-        bool hdr_motion{}, hdr_dof{}, hdr_grade{}, sdk_presentation{}, devtools_ui{};
-        bool output_dependency_interval{}, output_ready{};
-        bool contact_shadows{}, adaptive_raster{}, adaptive_compute{}, overlap_ao_csm{};
-        GraphicsAoMode ao_mode{};
-        GraphicsGiMode gi_mode{};
-        GraphicsReflectionMode reflection_mode{};
-        GraphicsShadowMode shadow_mode{};
-        bool share_ssr_hierarchy{};
-        std::uint32_t geometry_upload_count{};
-        std::array<std::uint64_t, (kGpuVisibilityBucketCount * 2 + 63) / 64> translucency_diagnostics_sources{};
-        std::bitset<kTerrainPagePlaneCapacity> terrain_sampling;
-        [[nodiscard]] bool operator==(const EarlyKey &) const noexcept = default;
-    } early;
-    RenderGraphBuilder::PlanHandle handle{};
-    std::uint64_t last_used{};
-    bool certified_imports{true};
-    std::vector<std::uint32_t> geometry_page_slots;
-    std::vector<ResourceShape> direct_import_shapes;
-    std::vector<ImportSlot> imports;
-    bool output_closure_cached{};
-    std::vector<std::uint32_t> output_closure_slots;
-    TextureStreamingLayout texture_streaming;
-    TextureFeedbackLayout texture_feedback;
-    TextureHandle bloom_half{}, bloom_quarter{}, bloom_combined{}, back_buffer{};
-    InitialGraphLayout initial;
-    FinalGraphLayout final;
-    FrameUploadGraphLayout upload;
-    SkinGraphLayout skin;
-    VisibilityGraphLayout visibility;
-    SurfacePassGraphLayout visibility_discard, visibility_clear, gbuffer;
-    SingleOutputGraphLayout depth_pyramid;
-    DoubleOutputGraphLayout final_depth_pyramid;
-    RetestGraphLayout retest;
-    SurfacePassGraphLayout gbuffer_retest, surface_resolve, material_scatter_surface;
-    SingleOutputGraphLayout raster_records, material_count;
-    DoubleOutputGraphLayout material_prefix, material_scatter;
-    LightingGraphLayout lighting;
-    SingleOutputGraphLayout cascaded_shadow;
-    SingleOutputGraphLayout devtools_ui, sdk_copy;
-    DoubleOutputGraphLayout transparent_pass;
-    SingleOutputGraphLayout composite_pass;
-    AdaptiveShadingLayout adaptive;
-    AmbientOcclusionLayout ambient;
-    SubsurfaceLayout subsurface;
-    ScreenReflectionsLayout reflections;
-    ScreenOverlayLayout screen_overlay;
-    VolumetricLayout volumetrics;
-    LayeredTranslucencyLayout hero;
-    PostSubgraphLayout post;
-    LightListLayout light_list;
-    VirtualShadowLayout virtual_shadows;
-    LocalShadowLayout local_shadows;
-    HdrPostMotionLayout hdr_motion;
-    HdrPostGradeLayout hdr_grade;
-    ClusterGraphLayout cluster;
-    HlodRuntimeFrameLayout hlod;
-    ResourceVersion hlod_input_geometry_records{}, hlod_input_static_instances{};
-    LightingProbeLayout probe;
-    LocalProbeRuntimeLayout local_probe;
-    ReconstructionGuidesLayout reconstruction_guides;
-    PresentationGuidesLayout presentation_guides;
-    PresentationTagLayout presentation_tag;
-};
 
 struct NativeGraphicsCapabilitySnapshot
 {
@@ -1471,16 +1310,10 @@ struct D3D12Renderer::Impl
     [[nodiscard]] Result PrepareHlodStaticScene(const std::shared_ptr<const StaticRenderScene> &, std::span<const RenderInstance> &);
     [[nodiscard]] Result PrepareHlodFrame(std::uint32_t, std::vector<GpuStaticDrawRef> &, bool &);
     [[nodiscard]] Result PrepareHlodFrameRecordData(const RenderViewSample &, std::uint32_t frame_slot,
-        std::uint32_t active_view_mask, ResourceVersion geometry_records,
-        ResourceVersion static_scene, ResourceVersion proxy_refs,
-        HlodRuntimeFrameRecordData &);
-    [[nodiscard]] bool MatchesHlodFrameLayout(const HlodRuntimeFrameRecordData &,
-        const HlodRuntimeFrameLayout &) const noexcept;
+        std::uint32_t active_view_mask, HlodRuntimeFrameRecordData &);
     [[nodiscard]] Result AddHlodFramePasses(std::uint32_t, std::uint32_t,
         ResourceVersion, ResourceVersion, ResourceVersion, HlodFrameGraph &,
-        HlodRuntimeFrameLayout *capture,
-        HlodRuntimeFrameRecordData &prepared,
-        const HlodRuntimeFrameLayout *retained = nullptr);
+        HlodRuntimeFrameRecordData &prepared);
     void ReadHlodFrame(PassBuilder &, const HlodFrameGraph &, bool) const;
     [[nodiscard]] Result DrawHlodGeometry(ID3D12GraphicsCommandList *, std::uint32_t, std::uint32_t);
     [[nodiscard]] Result CommitHlodFrameGraph(std::uint32_t, HlodFrameGraph &, const CompletionSet &);
@@ -1524,11 +1357,9 @@ struct D3D12Renderer::Impl
     [[nodiscard]] Result AddClusterFramePasses(std::uint32_t frame_slot,
         ResourceVersion &geometry_records, ResourceVersion *raster_records,
         ResourceVersion static_scene, ClusterFrameGraph &state,
-        const ClusterFrameRecordData &, ClusterGraphLayout *capture = nullptr,
-        const ClusterGraphLayout *retained = nullptr);
+        const ClusterFrameRecordData &);
     [[nodiscard]] Result AddClusterOcclusionPass(OwnedView &, std::uint32_t frame_slot,
-        ClusterFrameGraph &, ResourceVersion hzb, bool retest,
-        ClusterGraphLayout *capture = nullptr, const ClusterGraphLayout *retained = nullptr);
+        ClusterFrameGraph &, ResourceVersion hzb, bool retest);
     void ReadClusterFrame(PassBuilder &, const ClusterFrameGraph &, bool draw, bool retest = false) const;
     [[nodiscard]] Result DrawClusterGeometry(ID3D12GraphicsCommandList *,
         std::uint32_t frame_slot, std::uint32_t view, bool retest = false);
@@ -1669,6 +1500,7 @@ struct D3D12Renderer::Impl
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<IDXGISwapChain4> swap_chain;
     UINT swap_chain_flags{};
+    FrameLatencyLimiter frame_latency;
     ComPtr<ID3D12DescriptorHeap> rtv_heap;
     ComPtr<ID3D12DescriptorHeap> srv_gpu_heap;
     ComPtr<ID3D12DescriptorHeap> srv_cpu_heap;
@@ -1971,7 +1803,7 @@ struct D3D12Renderer::Impl
         environment_material_scene_pipelines;
     std::array<ComPtr<ID3D12PipelineState>, kAuthoredMaterialNames.size()>
         environment_material_shadow_pipelines;
-    ComPtr<ID3D12PipelineState> vfx_emitter_pipeline;
+    std::array<ComPtr<ID3D12PipelineState>, kVfxLayerCount> vfx_pipelines;
     ComPtr<ID3D12PipelineState> slime_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_pipeline;
     ComPtr<ID3D12PipelineState> static_visibility_write_pipeline;
@@ -2042,10 +1874,6 @@ struct D3D12Renderer::Impl
 #if defined(HS_DEVELOPMENT_TOOLS)
     GraphExecutionStats last_frame_graph_stats{};
 #endif
-    std::array<FrameGraphLayout, RenderGraphBuilder::RetainedPlanCapacity> graph_layouts{};
-    std::vector<FrameGraphLayout::ResourceShape> graph_direct_shapes_scratch;
-    std::vector<render_graph::ResourceAlias> graph_alias_scratch;
-    std::uint64_t graph_layout_use_serial{};
     RenderGraphQueueExecutor graph_queue_executor;
     bool copy_queue_timestamp_queries_supported{};
     UINT rtv_stride{};

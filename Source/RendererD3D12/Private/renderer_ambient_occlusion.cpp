@@ -313,65 +313,14 @@ Result AmbientOcclusionSystem::Commit(AmbientOcclusionCandidate &&candidate, con
 }
 
 Result AmbientOcclusionSystem::Register(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
-    AmbientOcclusionConstants constants, AmbientOcclusionOutputs &outputs, AmbientOcclusionLayout *layout)
-{
-    return RegisterFrame(graph, inputs, constants, outputs, layout, nullptr);
-}
-bool AmbientOcclusionSystem::MatchesShape(const AmbientOcclusionLayout &layout,
-    bool reset_history, QueueHint queue) const noexcept
-{
-    const auto &s=impl_->targets;
-    if(!layout.valid||!s||layout.ao!=s->ao_enabled||layout.contact!=s->contact_enabled||
-        layout.adaptive!=s->adaptive_compute)return false;
-    return (!s->ao_enabled&&!s->contact_enabled)||
-        (layout.history==(s->history_valid&&!reset_history)&&layout.queue==queue&&
-         layout.render_capacity.width==s->render_capacity.width&&layout.render_capacity.height==s->render_capacity.height&&
-         layout.ao_capacity.width==s->ao_capacity.width&&layout.ao_capacity.height==s->ao_capacity.height);
-}
-bool AmbientOcclusionSystem::MatchesShape(const AmbientOcclusionLayout &layout,
-    bool reset_history, QueueHint queue, ViewExtent active,
-    const DirectX::XMFLOAT4 &view_depth) const noexcept
-{
-    const auto &s = impl_->targets;
-    if (!MatchesShape(layout, reset_history, queue)) return false;
-    const bool prepared = s->ao_enabled && ValidExtent(active) &&
-        SupportsPreparedInverseW(view_depth);
-    return layout.prepared_inverse_w == prepared;
-}
-bool AmbientOcclusionSystem::MatchesLayout(const AmbientOcclusionInputs &inputs,
-    const AmbientOcclusionConstants &constants, const AmbientOcclusionLayout &layout) const noexcept
-{
-    return MatchesShape(layout, inputs.reset_history, inputs.queue, inputs.render_active,
-        constants.view_depth) &&
-        ((!impl_->targets->ao_enabled && !impl_->targets->contact_enabled) ||
-         layout.guides == std::array{inputs.depth.version, inputs.normal.version, inputs.metadata.version,
-             inputs.motion.version, inputs.surface_history.version, inputs.adaptive_density.version});
-}
-Result AmbientOcclusionSystem::BindRetained(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
-    AmbientOcclusionConstants constants, const AmbientOcclusionLayout &layout, AmbientOcclusionOutputs &outputs)
-{
-    assert(MatchesLayout(inputs, constants, layout));
-    return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
-}
-Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const AmbientOcclusionInputs &inputs,
-    AmbientOcclusionConstants constants, AmbientOcclusionOutputs &outputs,
-    AmbientOcclusionLayout *capture, const AmbientOcclusionLayout *retained)
+    AmbientOcclusionConstants constants, AmbientOcclusionOutputs &outputs)
 {
     outputs = {};
-    if (capture) *capture = {};
     auto storage = impl_->targets;
     if (!storage) return AoFailure(ErrorCode::InvalidState, "Prepare and commit AO targets before registration.");
     const bool historyValid = storage->history_valid && !inputs.reset_history;
-    if (capture)
-    {
-        capture->ao = storage->ao_enabled; capture->contact = storage->contact_enabled;
-        capture->adaptive = storage->adaptive_compute; capture->history = historyValid;
-        capture->queue = inputs.queue;
-        capture->render_capacity = storage->render_capacity; capture->ao_capacity = storage->ao_capacity;
-    }
     if (!storage->ao_enabled && !storage->contact_enabled)
     {
-        if (capture) capture->valid = true;
         return Result::Success();
     }
     if (impl_->pending.graph || !storage->usable)
@@ -384,11 +333,9 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
     assert(inputs.depth.resource && inputs.normal.resource && inputs.metadata.resource);
     const std::array guides{inputs.depth.version, inputs.normal.version, inputs.metadata.version,
         inputs.motion.version, inputs.surface_history.version, inputs.adaptive_density.version};
-    if (capture) capture->guides = guides;
     const auto aoActive = AoExtent(active, storage->profile);
     const bool preparedDepth = storage->ao_enabled && SupportsPreparedInverseW(constants.view_depth);
     constants.gtao_parameters.w = preparedDepth ? 2.0f : 1.0f;
-    if (capture) capture->prepared_inverse_w = preparedDepth;
     const auto writeIndex = 1u - storage->read_index;
     constants.render_size = SizeConstants(active); constants.ao_size = SizeConstants(aoActive);
     constants.history_size = SizeConstants(historyValid ? storage->previous_active : aoActive);
@@ -412,19 +359,12 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
     pending.graph = &graph; pending.targets = storage; pending.active = aoActive;
     pending.slot = inputs.frame_slot; pending.write_index = writeIndex;
     pending.adaptive = storage->adaptive_compute;
-    std::size_t import_index{};
-    bool bound = true;
     Result binding_result = Result::Success();
     auto import = [&](AllocationResource &allocation, std::string_view name) {
         if (auto checked = allocation.EnsureNativeContract(storage->device.Get()); !checked)
         { binding_result = checked; return ResourceVersion{}; }
-        const auto handle = retained ? retained->textures[import_index] :
-            graph.ImportTexture({allocation.resource.Get(), allocation.graph_completion, allocation.graph_queue, {}, allocation.NativeContract()},
+        const auto handle = graph.ImportTexture({allocation.resource.Get(), allocation.graph_completion, allocation.graph_queue, {}, allocation.NativeContract()},
                 allocation.graph_access, name);
-        if (retained) bound &= graph.BindTexture(handle, {allocation.resource.Get(),
-            allocation.graph_completion, allocation.graph_queue, {}, allocation.NativeContract()}, allocation.graph_access);
-        if (capture) capture->textures[import_index] = handle;
-        ++import_index;
         pending.imports.push_back({&allocation, handle});
         return graph.Version(handle);
     };
@@ -448,12 +388,6 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         HS_AO_GUIDES(HS_AO_READ)
 #undef HS_AO_READ
     };
-    const auto pass_binding = [&](std::size_t index, std::uint32_t id,
-        std::string_view name, QueueHint queue) -> std::optional<PassBuilder> {
-        if (retained) return graph.BindPass(retained->passes[index], id);
-        if (capture) capture->passes[index] = graph.PassCount();
-        return graph.AddPass(id, name, queue);
-    };
     ResourceVersion workingDepth;
     if (storage->ao_enabled)
     {
@@ -465,71 +399,48 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
         auto resolved = import(storage->resolved, "AO.Resolved");
         if (preparedDepth) workingDepth = import(storage->working_depth, "AO.WorkingDepth");
         if (!binding_result) return binding_result;
-        if (!bound) return AoFailure(ErrorCode::InvalidState, "AO retained texture binding failed.");
-        const std::size_t passOffset = preparedDepth ? 1u : 0u;
         if (preparedDepth)
         {
-            auto prepareBinding = pass_binding(0, 0x414f0001u, "GTAOPrefilterDepths", inputs.queue);
-            if (!prepareBinding) return AoFailure(ErrorCode::InvalidState, "AO depth prefilter pass is missing.");
-            auto &prepare = *prepareBinding;
-            if (!retained)
-            {
+            auto prepare = graph.AddPass(0x414f0001u, "GTAOPrefilterDepths", inputs.queue);
 #define HS_AO_READ(name) prepare.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = prepare.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-                HS_AO_PREPARE_READS(HS_AO_READ)
-                HS_AO_PREPARE_WRITES(HS_AO_WRITE)
+            HS_AO_PREPARE_READS(HS_AO_READ)
+            HS_AO_PREPARE_WRITES(HS_AO_WRITE)
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-            }
             prepare.SetExecute(execute(5, {(active.width + 1u) / 2u, (active.height + 1u) / 2u}));
         }
-        auto horizonBinding = pass_binding(passOffset, 45, storage->adaptive_compute?"AdaptiveGTAO":"GTAOHorizon", inputs.queue);
-        if (!horizonBinding) return AoFailure(ErrorCode::InvalidState, "AO horizon pass is missing.");
-        auto &horizon = *horizonBinding;
-        if (!retained) readGuides(horizon);
+        auto horizon = graph.AddPass(45, storage->adaptive_compute?"AdaptiveGTAO":"GTAOHorizon", inputs.queue);
+        readGuides(horizon);
 #define HS_AO_READ(name) horizon.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = horizon.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-        if (preparedDepth && !retained) { HS_AO_HORIZON_PREPARED(HS_AO_READ) }
+        if (preparedDepth) { HS_AO_HORIZON_PREPARED(HS_AO_READ) }
         if(storage->adaptive_compute)
         {
-            if (!retained) { HS_AO_HORIZON_ADAPTIVE(HS_AO_READ) HS_AO_HORIZON_WRITES(HS_AO_WRITE) }
+            HS_AO_HORIZON_ADAPTIVE(HS_AO_READ) HS_AO_HORIZON_WRITES(HS_AO_WRITE)
             horizon.SetExecute(execute(4,aoActive)); outputs.adaptive_density_used=true;
         }
-        else { if (!retained) { HS_AO_HORIZON_WRITES(HS_AO_WRITE) } horizon.SetExecute(execute(0,aoActive)); }
+        else { HS_AO_HORIZON_WRITES(HS_AO_WRITE) horizon.SetExecute(execute(0,aoActive)); }
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-        auto temporalBinding = pass_binding(passOffset+1,46,"GTAOTemporal",inputs.queue);
-        if (!temporalBinding) return AoFailure(ErrorCode::InvalidState, "AO retained temporal pass is missing.");
-        auto &temporal = *temporalBinding;
-        if (!retained)
-        {
+        auto temporal = graph.AddPass(46,"GTAOTemporal",inputs.queue);
 #define HS_AO_READ(name) temporal.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = temporal.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-            readGuides(temporal); HS_AO_TEMPORAL_READS(HS_AO_READ)
-            if (historyValid) { HS_AO_HISTORY_READS(HS_AO_READ) }
-            HS_AO_TEMPORAL_WRITES(HS_AO_WRITE)
+        readGuides(temporal); HS_AO_TEMPORAL_READS(HS_AO_READ)
+        if (historyValid) { HS_AO_HISTORY_READS(HS_AO_READ) }
+        HS_AO_TEMPORAL_WRITES(HS_AO_WRITE)
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-        }
         temporal.SetExecute(execute(1, aoActive));
-        auto bilateralBinding = pass_binding(passOffset+2,47,"GTAOBilateral",inputs.queue);
-        if (!bilateralBinding) return AoFailure(ErrorCode::InvalidState, "AO retained bilateral pass is missing.");
-        auto &bilateral = *bilateralBinding;
-        if (retained) resolved = retained->resolved;
-        else {
+        auto bilateral = graph.AddPass(47,"GTAOBilateral",inputs.queue);
 #define HS_AO_READ(name) bilateral.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = bilateral.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-            readGuides(bilateral); HS_AO_BILATERAL_READS(HS_AO_READ) HS_AO_BILATERAL_WRITES(HS_AO_WRITE)
+        readGuides(bilateral); HS_AO_BILATERAL_READS(HS_AO_READ) HS_AO_BILATERAL_WRITES(HS_AO_WRITE)
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-        }
-        if (capture) capture->resolved = resolved;
         bilateral.SetExecute(execute(2, active));
-        if (!retained)
-        {
-            graph.SetFinalAccess(history, Access::ComputeRead);
-            graph.SetFinalAccess(metadata, Access::ComputeRead);
-        }
+        graph.SetFinalAccess(history, Access::ComputeRead);
+        graph.SetFinalAccess(metadata, Access::ComputeRead);
         outputs.ao = resolved; outputs.ao_resource = storage->resolved.resource.Get();
         outputs.ao_srv = storage->export_descriptors->GetCPUDescriptorHandleForHeapStart();
     }
@@ -537,28 +448,19 @@ Result AmbientOcclusionSystem::RegisterFrame(RenderGraphBuilder &graph, const Am
     {
         auto contact = import(storage->contact, "AO.ContactVisibility");
         if (!binding_result) return binding_result;
-        if (!bound) return AoFailure(ErrorCode::InvalidState, "AO retained contact binding failed.");
-        auto contactBinding = pass_binding(storage->ao_enabled && preparedDepth ? 4u : 3u,
-            48,"ContactShadows",QueueHint::Direct);
-        if (!contactBinding) return AoFailure(ErrorCode::InvalidState, "AO retained contact pass is missing.");
-        auto &pass = *contactBinding;
-        if (retained) contact = retained->contact_output;
-        else {
+        auto pass = graph.AddPass(48,"ContactShadows",QueueHint::Direct);
 #define HS_AO_READ(name) pass.Read(HS_AO_GRAPH_##name, Access::ComputeRead);
 #define HS_AO_WRITE(name) HS_AO_GRAPH_##name = pass.Write(HS_AO_GRAPH_##name, Access::UnorderedWrite);
-            readGuides(pass);
-            if (preparedDepth) { HS_AO_CONTACT_PREPARED(HS_AO_READ) }
-            HS_AO_CONTACT_WRITES(HS_AO_WRITE)
+        readGuides(pass);
+        if (preparedDepth) { HS_AO_CONTACT_PREPARED(HS_AO_READ) }
+        HS_AO_CONTACT_WRITES(HS_AO_WRITE)
 #undef HS_AO_READ
 #undef HS_AO_WRITE
-        }
-        if (capture) capture->contact_output = contact;
         pass.SetExecute(execute(3, active));
         outputs.contact = contact; outputs.contact_resource = storage->contact.resource.Get();
         outputs.contact_srv = storage->export_descriptors->GetCPUDescriptorHandleForHeapStart();
         outputs.contact_srv.ptr += storage->descriptor_stride;
     }
-    if (capture) capture->valid = true;
     return Result::Success();
 }
 

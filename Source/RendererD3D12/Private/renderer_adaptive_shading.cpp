@@ -4,7 +4,6 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -28,12 +27,6 @@ bool Guide(const RenderGraphBuilder &graph,AmbientOcclusionGuide g,ViewExtent e,
     if(!g.resource||!g.version.resource||g.version.resource.kind!=ResourceKind::Texture||graph.Resolve(g.version.resource)!=g.resource)return false;
     const auto d=graph.ResourceDescription(g.version.resource);return d&&d->Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D&&
         d->DepthOrArraySize==1&&d->MipLevels==1&&d->SampleDesc.Count==1&&d->Width>=e.width&&d->Height>=e.height&&d->Format==format;
-}
-std::array<ResourceVersion,AdSrvGuideCount> GuideVersions(const AdaptiveShadingInputs &in)noexcept
-{
-#define HS_AD_VERSION(name,slot,type,shader,input,format) in.input.version,
-    return {HS_AD_GUIDE_SRVS(HS_AD_VERSION)};
-#undef HS_AD_VERSION
 }
 bool DepthGuide(const RenderGraphBuilder &graph,AmbientOcclusionGuide g,ViewExtent e)
 {
@@ -196,36 +189,10 @@ Result AdaptiveShadingSystem::Commit(AdaptiveShadingCandidate &&candidate,const 
     impl_->storage=std::move(candidate.storage_);impl_->status=std::move(candidate.status_);candidate.prepared_=false;return Result::Success();
 }
 Result AdaptiveShadingSystem::Register(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
-    AdaptiveShadingOutputs &out,AdaptiveShadingLayout *layout)
+    AdaptiveShadingOutputs &out)
 {
-    return RegisterFrame(graph,in,out,layout,nullptr);
-}
-bool AdaptiveShadingSystem::MatchesShape(const AdaptiveShadingLayout &layout) const noexcept
-{
-    const auto &s=impl_->storage;
-    return layout.valid&&layout.active==bool(s)&&(!s||
-        (layout.raster==s->profile.raster_enabled&&layout.compute==s->profile.compute_enabled&&
-         layout.capacity.width==s->profile.render_capacity.width&&layout.capacity.height==s->profile.render_capacity.height&&
-         layout.native_tile_size==s->hardware.vrs_tile_size));
-}
-bool AdaptiveShadingSystem::MatchesLayout(const AdaptiveShadingInputs &in,const AdaptiveShadingLayout &layout)const noexcept
-{
-    return MatchesShape(layout) && (!impl_->storage ||
-        layout.guides==GuideVersions(in));
-}
-Result AdaptiveShadingSystem::BindRetained(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
-    const AdaptiveShadingLayout &layout,AdaptiveShadingOutputs &out)
-{
-    assert(MatchesLayout(in, layout));
-    return RegisterFrame(graph,in,out,nullptr,&layout);
-}
-Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const AdaptiveShadingInputs &in,
-    AdaptiveShadingOutputs &out,AdaptiveShadingLayout *capture,const AdaptiveShadingLayout *retained)
-{
-    out={};if(capture)*capture={};auto s=impl_->storage;
-    if(capture){capture->active=bool(s);if(s){capture->raster=s->profile.raster_enabled;capture->compute=s->profile.compute_enabled;
-        capture->capacity=s->profile.render_capacity;capture->native_tile_size=s->hardware.vrs_tile_size;}}
-    if(!s){if(capture)capture->valid=true;return Result::Success();}
+    out={};auto s=impl_->storage;
+    if(!s)return Result::Success();
     if(!s->usable||impl_->pending.graph)return Failure(ErrorCode::InvalidState,"Adaptive graph failed or remains pending.");
     if(!Extent(in.render_active)||in.render_active.width>s->profile.render_capacity.width||in.render_active.height>s->profile.render_capacity.height||
         in.frame_slot>=s->frames.size()||!s->frames[in.frame_slot].completion.IsSatisfiedBy(in.completed)||in.material_policy.size()>s->profile.maximum_materials)
@@ -240,38 +207,24 @@ Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const Adap
         in.depth_parameters,{UINT(in.material_policy.size()),s->profile.raster_enabled?1u:0u,s->profile.compute_enabled?1u:0u,in.force_full_rate?1u:0u}};
     std::memcpy(frame.mapped,&constants,sizeof(constants));if(!in.material_policy.empty())
         std::memcpy(frame.mapped+kAdPolicyOffset,in.material_policy.data(),in.material_policy.size_bytes());
-    if(capture)capture->guides=GuideVersions(in);
 #define HS_AD_WRITE_SRV(name,slot,type,shader,input,format) s->Srv(in.frame_slot,AdSrv##name,in.input.resource,format);
     HS_AD_GUIDE_SRVS(HS_AD_WRITE_SRV)
 #undef HS_AD_WRITE_SRV
     Impl::Pending pending;pending.graph=&graph;pending.slot=in.frame_slot;
-    std::size_t import_index{};bool bound=true;Result binding_result=Result::Success();
+    Result binding_result=Result::Success();
     auto import=[&](AllocationResource &r,std::string_view name)
     {
         if(auto checked=r.EnsureNativeContract(s->device.Get());!checked){binding_result=checked;return ResourceVersion{};}
-        const auto h=retained?retained->textures[import_index]:
-            graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name);
-        if(retained)bound&=graph.BindTexture(h,{r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access);
-        if(capture)capture->textures[import_index]=h;
-        ++import_index;pending.imports.push_back({&r,h});return graph.Version(h);
+        const auto h=graph.ImportTexture({r.resource.Get(),r.graph_completion,r.graph_queue,{},r.NativeContract()},r.graph_access,name);
+        pending.imports.push_back({&r,h});return graph.Version(h);
     };
     auto density=import(frame.density,"Adaptive.ComputeDensity");
     if(!binding_result)return binding_result;
-    if(!bound)return Failure(ErrorCode::InvalidState,"Adaptive retained density binding failed.");
-    if(capture)capture->passes[0]=graph.PassCount();
-    auto classifyBinding=retained?graph.BindPass(retained->passes[0],280):
-        std::optional<PassBuilder>{graph.AddPass(280,"Adaptive.ClassifyActualGuides",QueueHint::Direct)};
-    if(!classifyBinding)return Failure(ErrorCode::InvalidState,"Adaptive retained classify pass is missing.");
-    auto &classify=*classifyBinding;
-    if(retained)density=retained->written[0];
-    else
-    {
+    auto classify=graph.AddPass(280,"Adaptive.ClassifyActualGuides",QueueHint::Direct);
 #define HS_AD_READ(name,slot,type,shader,input,format) classify.Read(in.input.version,Access::ComputeRead);
-        HS_AD_GUIDE_SRVS(HS_AD_READ)
+    HS_AD_GUIDE_SRVS(HS_AD_READ)
 #undef HS_AD_READ
-        density=classify.Write(density,Access::UnorderedWrite);
-    }
-    if(capture)capture->written[0]=density;
+    density=classify.Write(density,Access::UnorderedWrite);
     auto execute=[s,slot=in.frame_slot](UINT pipeline,ViewExtent groups)
     {return [s,slot,pipeline,groups](RenderPassContext &context)
         {auto *cmd=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());ID3D12DescriptorHeap *heaps[]{s->descriptors.Get()};
@@ -284,20 +237,13 @@ Result AdaptiveShadingSystem::RegisterFrame(RenderGraphBuilder &graph,const Adap
     {
         auto rate=import(frame.rate,"Adaptive.NativeRateImage");
         if(!binding_result)return binding_result;
-        if(!bound)return Failure(ErrorCode::InvalidState,"Adaptive retained VRS binding failed.");
-        if(capture)capture->passes[1]=graph.PassCount();
-        auto reduceBinding=retained?graph.BindPass(retained->passes[1],281):
-            std::optional<PassBuilder>{graph.AddPass(281,"Adaptive.ReduceNativeVrsTiles",QueueHint::Direct)};
-        if(!reduceBinding)return Failure(ErrorCode::InvalidState,"Adaptive retained reduce pass is missing.");
-        auto &reduce=*reduceBinding;
-        if(retained)rate=retained->written[1];
-        else{reduce.Read(density,Access::ComputeRead);rate=reduce.Write(rate,Access::UnorderedWrite);}
-        if(capture)capture->written[1]=rate;
+        auto reduce=graph.AddPass(281,"Adaptive.ReduceNativeVrsTiles",QueueHint::Direct);
+        reduce.Read(density,Access::ComputeRead);rate=reduce.Write(rate,Access::UnorderedWrite);
         reduce.SetExecute(execute(1,Tiles(Tiles(s->profile.render_capacity,s->hardware.vrs_tile_size),8)));
         out.rate={rate,frame.rate.resource.Get()};out.raster_ready=true;
     }
     frame.owners=in.owners;impl_->pending=std::move(pending);
-    if(capture)capture->valid=true;return Result::Success();
+    return Result::Success();
 }
 Result AdaptiveShadingSystem::BeginRaster(RenderPassContext &context,const AdaptiveShadingOutputs &out,AdaptiveShadingRasterScope &scope)
 {

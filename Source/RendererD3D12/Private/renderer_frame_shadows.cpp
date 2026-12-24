@@ -1,7 +1,9 @@
 #include "renderer_frame_shadows.hpp"
 
 #include "renderer_caster_storage.hpp"
+#include "renderer_frame_draw.hpp"
 #include "renderer_frame_scene.hpp"
+#include "renderer_frame_stages.hpp"
 #include "renderer_shadow_demand.hpp"
 #include "renderer_view_bindings.hpp"
 #include "visibility_encoding.hpp"
@@ -516,6 +518,523 @@ Result CollectDynamicShadowCasters(const DynamicShadowCasterInputs &inputs, Shad
         AdvanceShadowCasterHistory(caster);
         caster.present = false;
     }
+    return Result::Success();
+}
+
+Result PrepareFrameShadows(const FrameSetup &setup, const FrameLights &lights, const FrameHistory &history,
+    const FrameCamera &camera, const FrameScene &scene, const FrameInstances &instances,
+    const FrameGeometry &geometry, FrameShadows &shadows)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    auto &frame = setup.frame;
+    const auto &view_input = setup.view_input;
+    const auto frame_slot = setup.frame_slot;
+    const auto far_plane = setup.view_input.far_plane;
+    auto &prepared_scene = renderer.prepared_scene_package;
+    const auto &render_instances = prepared_scene.ordered_instances;
+    const auto &static_scene = scene.static_scene;
+    auto &static_draws = *scene.static_draws;
+    const auto shadow_distance = renderer.config.shadow_distance_m;
+    const auto persistent_instances = renderer.dynamic_scene_slots.Instances();
+    auto &static_shadow_batch = shadows.static_batch;
+    auto &virtual_shadow_inputs = shadows.virtual_inputs;
+    const auto &primary_sun = lights.primary_sun;
+    const auto &grass_contact = instances.grass_contact;
+    auto &bucket_pages = geometry.pages;
+    owned_view.virtual_shadows.BeginFramePolicy();
+    auto &bindings = owned_view.scratch_shadow_bindings;
+    bindings.clear();
+    auto &groups = owned_view.scratch_shadow_groups;
+    auto &casters = owned_view.scratch_shadow_caster_rows;
+    auto &receivers = owned_view.scratch_shadow_receivers;
+    auto &dynamic_surface_receivers = owned_view.scratch_shadow_surface_receivers;
+    auto &reads = owned_view.scratch_shadow_reads;
+    groups.clear(); casters.clear(); receivers.clear();
+    dynamic_surface_receivers.clear(); reads.clear();
+    shadows.csm_required = primary_sun.has_value();
+    if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
+    {
+        const auto caster_preparation_epoch = BeginShadowCasterPreparation(
+            owned_view.scratch_shadow_casters, owned_view.shadow_caster_preparation_epoch);
+        shadows.current_casters = std::move(owned_view.scratch_shadow_casters);
+        const auto static_caster_generation = renderer.static_gpu_scene ? renderer.static_gpu_scene->instance_generation : 0u;
+        ShadowGroupTable shadow_groups{.groups = groups, .bindings = bindings};
+        for (auto &indices : shadow_groups.indices) indices.fill(UINT32_MAX);
+        shadows.current_casters.reserve(frame.dynamic_draw_refs_scratch.size());
+        casters.reserve(frame.dynamic_draw_refs_scratch.size());
+        if (owned_view.volumetrics.AllocatedBytes() != 0)
+        {
+            DirectX::XMFLOAT3 minimum{FLT_MAX, FLT_MAX, FLT_MAX}, maximum{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+            const auto inverse = DirectX::XMLoadFloat4x4(&camera.relative_inverse_view_projection);
+            for (const float z : {0.0f, 1.0f})
+                for (const float y : {-1.0f, 1.0f})
+                    for (const float x : {-1.0f, 1.0f})
+                    {
+                        DirectX::XMFLOAT3 corner;
+                        DirectX::XMStoreFloat3(&corner, DirectX::XMVector3TransformCoord(
+                            DirectX::XMVectorSet(x, y, z, 1), inverse));
+                        corner.x += camera.position.x; corner.y += camera.position.y; corner.z += camera.position.z;
+                        minimum.x = std::min(minimum.x, corner.x); minimum.y = std::min(minimum.y, corner.y); minimum.z = std::min(minimum.z, corner.z);
+                        maximum.x = std::max(maximum.x, corner.x); maximum.y = std::max(maximum.y, corner.y); maximum.z = std::max(maximum.z, corner.z);
+                    }
+            receivers.push_back(VirtualShadowReceiver::WorldQuery(minimum, maximum));
+            if (setup.volumetric_data)
+                receivers.insert(receivers.end(), setup.volumetric_data->receiver_bounds.begin(), setup.volumetric_data->receiver_bounds.end());
+        }
+        const auto previous_static_batch=owned_view.static_shadow_casters;
+        const auto environment_surface_bounds = MergeEnvironmentSurfaceBounds(renderer.environment_meshes);
+        auto signature = MakeStaticShadowSignature({
+            .scene = static_scene, .generation = static_caster_generation,
+            .receiver_hlod_scene = scene.hlod_instances.empty() ? nullptr : renderer.hlod_runtime->scene,
+            .density = static_draws.foliage_density, .wind_radius = grass_contact.visibility_radius,
+            .mesh_shader = renderer.mesh_shader_enabled,
+            .environment_ranges = static_draws.ranges, .ground_range = static_draws.ground_range,
+            .pages = bucket_pages, .static_passes = geometry.static_passes, .ground_pass = geometry.ground_passes[1],
+            .procedural = renderer.procedural_geometry, .environment_bounds = environment_surface_bounds});
+        const bool static_same_members=!history.new_session && previous_static_batch &&
+            previous_static_batch->source==signature.source && previous_static_batch->generation==signature.generation &&
+            previous_static_batch->density==signature.density;
+        const bool static_same_receiver_bounds=static_same_members &&
+            previous_static_batch->wind_radius==signature.wind_radius &&
+            previous_static_batch->receiver_bounds==signature.receiver_bounds &&
+            previous_static_batch->receiver_hlod_scene==signature.receiver_hlod_scene;
+        const bool static_same_bounds=static_same_receiver_bounds &&
+            previous_static_batch->caster_spheres==signature.caster_spheres;
+        const bool static_warm=static_same_bounds &&
+            previous_static_batch->mesh_shader==signature.mesh_shader &&
+            previous_static_batch->geometry==signature.geometry &&
+            previous_static_batch->passes==signature.passes;
+        const bool static_rebind=static_same_members && !static_warm;
+        if(static_warm) static_shadow_batch=previous_static_batch;
+        else if (static_rebind)
+        {
+#if defined(HS_DEVELOPMENT_TOOLS)
+            shadows.binding_rebind_pending = true;
+#endif
+            static_shadow_batch=std::make_shared<StaticShadowCasterBatch>(*previous_static_batch);
+            static_shadow_batch->mesh_shader=signature.mesh_shader;
+            static_shadow_batch->geometry=signature.geometry;
+            static_shadow_batch->caster_spheres=signature.caster_spheres;
+            static_shadow_batch->receiver_bounds=signature.receiver_bounds;
+            static_shadow_batch->receiver_hlod_scene=signature.receiver_hlod_scene;
+            static_shadow_batch->wind_radius=signature.wind_radius;
+            static_shadow_batch->passes=signature.passes;
+            static_shadow_batch->bindings.clear();
+            static_shadow_batch->settled=false;
+            if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
+            static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
+        }
+        else
+        {
+#if defined(HS_DEVELOPMENT_TOOLS)
+            shadows.membership_build_pending = true;
+#endif
+            static_shadow_batch=std::make_shared<StaticShadowCasterBatch>(std::move(signature));
+            if(owned_view.static_shadow_caster_revision>UINT64_MAX-2) throw std::runtime_error("Static shadow caster revision exhausted");
+            static_shadow_batch->revision=++owned_view.static_shadow_caster_revision;
+        }
+        const bool vsm_use_mesh = renderer.config.geometry_frontend == GeometryFrontend::MeshShader;
+        std::array<ShadowGroupTemplate, kGpuVisibilityBucketCount + 1> shadow_group_templates{};
+        for (std::size_t bucket = 0; bucket < kGpuVisibilityBucketCount; ++bucket)
+            if (const auto *page = bucket_pages[bucket])
+            {
+                auto *pipeline = bucket < kEnvironmentVisibilityBucketCount
+                    ? EnvironmentPipeline(setup, bucket, true) : renderer.hero_shadow_pipeline.Get();
+                shadow_group_templates[bucket] = {pipeline,
+                    vsm_use_mesh && renderer.GeometryUsesMesh(pipeline, *page, 1)
+                        ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
+            }
+        shadow_group_templates.back() = {renderer.shadow_pipeline.Get(),
+            vsm_use_mesh && renderer.GeometryUsesMesh(renderer.shadow_pipeline.Get(), renderer.procedural_geometry, 1)
+                ? VirtualShadowFrontend::Mesh : VirtualShadowFrontend::Indexed};
+        const ShadowCasterGeometryInputs caster_geometry{
+            .pages = bucket_pages, .group_templates = shadow_group_templates,
+            .static_passes = geometry.static_passes, .dynamic_passes = geometry.dynamic_passes,
+            .ground_pass = geometry.ground_passes[1], .dynamic_terrain_pass = geometry.dynamic_terrain_passes[1],
+            .procedural_pass = geometry.procedural_passes[1], .procedural = renderer.procedural_geometry,
+            .item_passes = geometry.item_passes, .items = renderer.item_geometry,
+            .material_parameter_bases = renderer.material_parameter_bases};
+        const ShadowSurfaceInputs shadow_surfaces{
+            .environment_bounds = environment_surface_bounds, .material_domains = renderer.geometry_material_domains,
+            .archer_palettes = instances.archer_palettes, .prepared_archer_palettes = renderer.prepared_archer_palettes,
+            .archer_bounds = renderer.archer_geometry.metadata.bounds, .archer_bone_count = renderer.archer_bone_count,
+            .monster_assets = renderer.monster_assets, .dynamic_skin = frame.dynamic_skin_scratch,
+            .ordered_monster_lods = prepared_scene.ordered_lods,
+            .projectile_bounds = renderer.gel_projectile_geometry.metadata.bounds,
+            .procedural_bounds = renderer.procedural_geometry.metadata.bounds, .items = renderer.item_geometry,
+            .wind_radius = grass_contact.visibility_radius};
+        const auto static_instances = static_scene ? std::span<const RenderInstance>(static_scene->instances)
+            : std::span<const RenderInstance>{};
+        const auto static_leaf_refs = std::span<const GpuStaticDrawRef>(static_draws.refs).first(static_draws.leaf_count);
+        const StaticShadowSurfaceInputs static_surfaces{
+            .surfaces = shadow_surfaces, .instances = static_instances, .leaf_refs = static_leaf_refs,
+            .hlod_instances = scene.hlod_instances,
+            .hlod_proxies = scene.hlod_instances.empty() ? nullptr : &renderer.hlod_runtime->scene->Value().proxies};
+        auto &removed_static_casters = owned_view.scratch_removed_static_casters;
+        removed_static_casters.clear();
+        if(static_warm)
+        {
+            for(const auto &binding:static_shadow_batch->bindings)
+            {
+                groups.push_back({binding.key,binding.frontend,binding.page->index_count,0,0,
+                    binding.page->meshlet_count});
+                bindings.push_back({binding.page,binding.pipeline,binding.material,true,binding.source_material});
+            }
+        }
+        else if (static_rebind)
+        {
+            if (!static_same_receiver_bounds)
+                if (auto prepared = CollectStaticShadowSurfaces(static_surfaces, *static_shadow_batch); !prepared) return prepared;
+            if (auto rebound = RebindStaticShadowCasters({.geometry = caster_geometry, .instances = static_instances,
+                    .refs = static_draws.refs, .previous = *previous_static_batch,
+                    .wind_radius = grass_contact.visibility_radius},
+                    static_draws.shadow_bases, shadow_groups, *static_shadow_batch); !rebound) return rebound;
+        }
+        else
+        {
+            if (auto prepared = CollectStaticShadowSurfaces(static_surfaces, *static_shadow_batch); !prepared) return prepared;
+            if (auto collected = CollectStaticShadowCasters({.geometry = caster_geometry, .instances = static_instances,
+                    .leaf_refs = static_leaf_refs, .keys = static_draws.shadow_keys,
+                    .previous = history.new_session ? nullptr : previous_static_batch.get(),
+                    .wind_radius = grass_contact.visibility_radius},
+                    static_draws.shadow_bases, shadow_groups, *static_shadow_batch, removed_static_casters); !collected)
+                return collected;
+        }
+        if (!static_warm)
+        {
+            for (std::size_t i = 0; i < bindings.size(); ++i)
+                static_shadow_batch->bindings.push_back({bindings[i].page, bindings[i].pipeline, bindings[i].material,
+                    groups[i].frontend, groups[i].binding_key, bindings[i].source_material});
+            auto &sway_casters = static_shadow_batch->sway_casters;
+            sway_casters.clear();
+            for (std::size_t index = 0; index < static_shadow_batch->records.size(); ++index)
+                if (const auto &record = static_shadow_batch->records[index]; record.wind)
+                    sway_casters.push_back({record.current_bounds.x, record.current_bounds.z,
+                        static_cast<std::uint32_t>(index), record.grass});
+            std::ranges::sort(sway_casters, {}, &ShadowSwayCaster::x);
+        }
+        {
+            DirectX::XMFLOAT3 center{};
+            DirectX::XMStoreFloat3(&center, camera.target);
+            const float cover_radius = shadow_distance * kShadowCascadeExtentRatios[0] * 0.375f;
+            const float grass_radius = std::min(cover_radius, 3.75f);
+            const auto &last = owned_view.shadow_sway;
+            const float mx = center.x - last.x, mz = center.z - last.y;
+            const bool moved = mx * mx + mz * mz >= 1.0f || last.z != cover_radius || last.w != grass_radius;
+            virtual_shadow_inputs.sway = moved ? DirectX::XMFLOAT4{center.x, center.z, cover_radius, grass_radius} : last;
+            if (moved || !static_warm)
+            {
+                PrepareShadowSway(static_shadow_batch->sway_casters, last, virtual_shadow_inputs.sway,
+                    owned_view.swaying_casters, owned_view.scratch_sway_changes);
+                virtual_shadow_inputs.sway_changed = owned_view.scratch_sway_changes;
+            }
+            virtual_shadow_inputs.swaying = owned_view.swaying_casters;
+        }
+        receivers.insert(receivers.end(), static_shadow_batch->receivers.begin(), static_shadow_batch->receivers.end());
+        shadows.opacity_materials |= static_shadow_batch->opacity_materials;
+        dynamic_surface_receivers.reserve(frame.dynamic_draw_refs_scratch.size());
+        if (auto collected = CollectDynamicShadowCasters({.geometry = caster_geometry, .surfaces = shadow_surfaces,
+                .instances = render_instances, .refs = frame.dynamic_draw_refs_scratch, .scene_instances = persistent_instances,
+                .scene_slots = renderer.dynamic_scene_slots, .previous = owned_view.previous_shadow_casters,
+                .preparation_epoch = caster_preparation_epoch, .new_session = history.new_session},
+                shadow_groups, {.current = shadows.current_casters, .casters = casters,
+                .surface_receivers = dynamic_surface_receivers, .receivers = receivers,
+                .opacity_materials = shadows.opacity_materials}); !collected)
+            return collected;
+        casters.insert(casters.end(), removed_static_casters.begin(), removed_static_casters.end());
+        virtual_shadow_inputs.view_id = view_input.id;
+        virtual_shadow_inputs.surface_receivers={static_shadow_batch->surface_receivers,dynamic_surface_receivers,
+            static_shadow_batch->surface_aggregate?std::span<const ShadowSurfaceReceiver>(&*static_shadow_batch->surface_aggregate,1):
+                std::span<const ShadowSurfaceReceiver>{}};
+        if (primary_sun) virtual_shadow_inputs.light = *primary_sun;
+        virtual_shadow_inputs.view_origin = camera.position;
+        virtual_shadow_inputs.inverse_view_projection = camera.relative_inverse_view_projection;
+        virtual_shadow_inputs.coverage_extents = VirtualShadowClipmapExtents(shadow_distance, far_plane);
+        virtual_shadow_inputs.depth_span = virtual_shadow_inputs.coverage_extents.back() * 2;
+        virtual_shadow_inputs.render_active = owned_view.state.render_active;
+        virtual_shadow_inputs.frame_slot = frame_slot;
+        virtual_shadow_inputs.rendered_frame_id = owned_view.frame_number;
+        virtual_shadow_inputs.completed = renderer.graph_queue_executor.Completed();
+        virtual_shadow_inputs.casters = ShadowCasterRange{static_shadow_batch->records,casters};
+        virtual_shadow_inputs.stable_caster_revision=StableCasterRevision{static_shadow_batch->revision};
+        virtual_shadow_inputs.stable_draw_group_count=static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
+        virtual_shadow_inputs.receivers = receivers; virtual_shadow_inputs.draw_groups = groups;
+        if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0)
+        {
+            if (auto prepared = owned_view.virtual_shadows.PrepareFrame(virtual_shadow_inputs, shadows.virtual_plan); !prepared) return prepared;
+            shadows.csm_required = false;
+        }
+    }
+    return Result::Success();
+}
+
+void PrepareCascadeConstants(const FrameSetup &setup, const FrameLights &lights, const FrameCamera &camera,
+    FrameConstants &constants)
+{
+    auto &renderer = setup.renderer;
+    const auto shadow_distance = renderer.config.shadow_distance_m;
+    const auto base_shadow = CsmShadowResolution(renderer.config.shadow_resolution);
+    constants.shadow_atlas_texel_size = {1.0f / float(base_shadow * 2u), 1.0f / float(base_shadow * 2u), float(base_shadow * 2u), float(renderer.QualityProfileFor(renderer.config.shadow_quality).shadow_filter_samples)};
+    DirectX::XMFLOAT3 local_target;
+    DirectX::XMStoreFloat3(&local_target,camera.target);
+    CascadedShadowViewFacts facts;
+    (void)PrepareCascadedShadowViewFacts({lights.sun.direction.x,lights.sun.direction.y,lights.sun.direction.z},
+        local_target,shadow_distance,base_shadow,facts);
+    for (std::size_t cascade = 0; cascade < 3; ++cascade)
+    {
+        constants.shadow_view_projection[cascade]=facts.projections[cascade];
+        constants.shadow_atlas_scale_offset[cascade] = {0.5f, 0.5f, cascade == 1 ? 0.5f : 0.0f, cascade == 2 ? 0.5f : 0.0f};
+    }
+}
+
+Result PrepareLocalShadows(const FrameSetup &setup, const FrameLights &lights, const FrameHistory &history,
+    const FrameCamera &camera, FrameShadows &shadows)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    auto &static_shadow_batch = shadows.static_batch;
+    auto &bindings = owned_view.scratch_shadow_bindings;
+    auto &groups = owned_view.scratch_shadow_groups;
+    auto &casters = owned_view.scratch_shadow_caster_rows;
+    LocalShadowInputs local_shadow_input;
+    if (!static_shadow_batch)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Local shadows have no prepared caster batch.");
+    local_shadow_input.lights = lights.scene;
+    local_shadow_input.camera_position = camera.position;
+    local_shadow_input.rendered_frame_id = owned_view.frame_number;
+    local_shadow_input.opacity_owner = renderer.resident_generation_lease;
+    const bool has_local_shadow_request = std::ranges::any_of(lights.scene, [](const auto &light) {
+        return light.type != LightType::Directional && (light.shadow_flags & kLightShadowRequested) != 0;
+    });
+    if (has_local_shadow_request)
+    {
+        for (const auto &texture : renderer.shadow_opacity_textures)
+        {
+            if ((texture.materials & shadows.opacity_materials).none()) continue;
+            const auto opacity_view = renderer.texture_streaming.View(texture.id);
+            local_shadow_input.opacity_bindings.push_back({opacity_view.resource, opacity_view.revision, texture.id.value,
+                opacity_view.first_mip, opacity_view.resident_min_mip});
+        }
+        local_shadow_input.temporal_opacity_groups.reserve(bindings.size());
+        for (const auto &binding : bindings)
+        {
+            const auto material = binding.source_material;
+            local_shadow_input.temporal_opacity_groups.push_back(static_cast<std::uint8_t>(
+                material >= renderer.environment_material_variants.size() ||
+                renderer.environment_material_variants[material] == render_data::EnvironmentMaterialVariant::MaskedTwoSided));
+        }
+    }
+    local_shadow_input.frame_slot = frame_slot;
+    local_shadow_input.completed = renderer.graph_queue_executor.Completed();
+    local_shadow_input.reset_cache = history.new_session;
+    local_shadow_input.casters = ShadowCasterRange{static_shadow_batch->records, casters};
+    local_shadow_input.stable_caster_snapshot = {static_shadow_batch, StableCasterRevision{static_shadow_batch->revision}};
+    local_shadow_input.stable_draw_group_count = static_cast<std::uint32_t>(static_shadow_batch->bindings.size());
+    local_shadow_input.draw_groups = groups;
+    if (auto prepared = owned_view.local_shadows.PrepareFrameRecordData(
+            std::move(local_shadow_input), shadows.local_plan); !prepared) return prepared;
+    return Result::Success();
+}
+
+Result AddShadowMapPasses(const FrameSetup &setup, const FrameLights &lights, const FrameScene &scene,
+    const FrameInstances &instances, const FrameUploadLayout &frame_upload, const FrameDescriptors &descriptors,
+    FrameShadows &shadows, FrameResources &resources, const FrameVersions &versions,
+    PendingFrameEffects &pending_effects)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    auto &frame = setup.frame;
+    const auto &view_bindings = descriptors.bindings;
+    const auto &view_heaps = descriptors.heaps;
+    auto &imports = resources.imports;
+    auto &virtual_shadow_outputs = shadows.virtual_outputs;
+    auto &local_shadow_outputs = shadows.local_outputs;
+    auto &virtual_shadow_inputs = shadows.virtual_inputs;
+    const auto &primary_sun = lights.primary_sun;
+    auto &reads = owned_view.scratch_shadow_reads;
+    auto &bindings = owned_view.scratch_shadow_bindings;
+    if ((primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0) || owned_view.local_shadows.AllocatedBytes() != 0)
+    {
+        reads.push_back({versions.geometry_records, Access::ShaderRead});
+        reads.push_back({versions.dynamic_instances, Access::ShaderRead});
+        reads.push_back({versions.material_parameters, Access::ShaderRead});
+        reads.push_back({versions.mesh_material_bindings, Access::ShaderRead});
+        reads.push_back({renderer.graph.Version(imports.Buffer(frame.upload, Access::ShaderRead, "ShadowFrameInputs")), Access::ShaderRead});
+        if (resources.static_instances) reads.push_back({versions.static_instances, Access::ShaderRead});
+        if (resources.static_refs) reads.push_back({versions.static_refs, Access::ShaderRead});
+        if (instances.skinned) reads.push_back({versions.skin_cache, Access::ShaderRead});
+        reads.push_back({versions.contact_map, Access::ShaderRead});
+        for (const auto &entry : resources.geometry_pages)
+        {
+            reads.push_back({entry.version, Access::VertexShaderRead});
+        }
+        virtual_shadow_inputs.declare_material_sampling = [&scene, &resources](PassBuilder &pass) {
+            DeclareMaterialSampling(pass, resources.material_sampling, scene.masked_materials, MaterialSampling::Opacity);
+        };
+        virtual_shadow_inputs.depth = versions.depth;
+        virtual_shadow_inputs.native_reads = reads;
+        const auto draw_shadows = [&renderer, &view_bindings, &bindings, &instances, &frame_upload, &descriptors](RenderPassContext &context, const auto &outputs,
+                std::span<const VirtualShadowDrawBatch> batches) -> Result {
+            if (batches.empty()) return Result::Success();
+            auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+            BindGraphicsRoots(list, view_bindings);
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ID3D12Resource *mesh_counts{};
+            if constexpr (requires { outputs.counts_resource; })
+                mesh_counts = outputs.counts_resource;
+            BindSceneDeformationRoots(list, view_bindings, true, false);
+            int bound_scene = -1;
+            ID3D12PipelineState *bound_pipeline{};
+            const GeometryPageGpu *bound_page{};
+            for (const auto &batch : batches)
+            {
+                const auto &binding = bindings[batch.group_index];
+                if (static_cast<int>(binding.immutable) != bound_scene)
+                {
+                    list->SetGraphicsRootShaderResourceView(12, binding.immutable
+                        ? renderer.static_gpu_scene->instances.resource->GetGPUVirtualAddress() : instances.scene_address);
+                    list->SetGraphicsRootShaderResourceView(14, binding.immutable
+                        ? descriptors.static_ref_resource->GetGPUVirtualAddress()
+                        : descriptors.upload_address + frame_upload.dynamic_ref_data_offset);
+                    bound_scene = static_cast<int>(binding.immutable);
+                }
+                list->SetGraphicsRoot32BitConstant(6, binding.material, 1);
+                const bool mesh = batch.group.frontend == VirtualShadowFrontend::Mesh;
+                const auto &pipelines = batch.level_draw
+                    ? (mesh ? renderer.virtual_shadow_level_mesh_pipelines : renderer.virtual_shadow_level_indexed_pipelines)
+                    : (mesh ? renderer.virtual_shadow_mesh_pipelines : renderer.virtual_shadow_indexed_pipelines);
+                const auto pipeline = pipelines.find(binding.pipeline);
+                if (pipeline == pipelines.end()) return Result::Failure(ErrorCode::InvalidState,
+                    "hs_renderer_d3d12", "Virtual draw has no zero-bias native shadow pipeline.");
+                if (pipeline->second.Get() != bound_pipeline)
+                {
+                    bound_pipeline = pipeline->second.Get();
+                    list->SetPipelineState(bound_pipeline);
+                }
+                if (!mesh && binding.page != bound_page)
+                {
+                    bound_page = binding.page;
+                    list->IASetVertexBuffers(0, 1, &binding.page->vertex_view);
+                    list->IASetIndexBuffer(&binding.page->index_view);
+                }
+                auto *count_buffer = mesh ? mesh_counts : nullptr;
+                list->ExecuteIndirect(mesh
+                    ? renderer.cluster_mesh_signature.Get() : renderer.indexed_geometry_signature.Get(), batch.maximum_commands,
+                    mesh ? outputs.mesh_arguments : outputs.indexed_arguments,
+                    batch.argument_offset, count_buffer, count_buffer ? batch.count_offset : 0);
+            }
+            return Result::Success();
+        };
+        virtual_shadow_inputs.draw = draw_shadows;
+        if (primary_sun && owned_view.virtual_shadows.AllocatedBytes() != 0)
+        {
+            pending_effects.shadows = true;
+            const auto registered_virtual_shadows = owned_view.virtual_shadows.Register(renderer.graph, virtual_shadow_inputs, shadows.virtual_plan,
+                    virtual_shadow_outputs);
+            if (!registered_virtual_shadows) return registered_virtual_shadows;
+            auto destination = FrameCpuDescriptor(view_heaps, kVirtualShadowDescriptorOffset);
+            for (const auto srv : virtual_shadow_outputs.srvs)
+            {
+                renderer.device->CopyDescriptorsSimple(1, destination, srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                destination.ptr += renderer.srv_stride;
+            }
+        }
+        if (owned_view.local_shadows.AllocatedBytes() != 0)
+        {
+            LocalShadowGraphInputs local_shadow_input;
+            local_shadow_input.declare_material_sampling = virtual_shadow_inputs.declare_material_sampling;
+            local_shadow_input.native_reads = reads;
+            local_shadow_input.draw = draw_shadows;
+            pending_effects.local_shadows = true;
+            const auto registered_local_shadows = owned_view.local_shadows.Register(renderer.graph, local_shadow_input, shadows.local_plan,
+                    local_shadow_outputs);
+            if (!registered_local_shadows) return registered_local_shadows;
+            auto destination = FrameCpuDescriptor(view_heaps, kLocalShadowDescriptorOffset);
+            for (const auto srv : local_shadow_outputs.srvs)
+            {
+                renderer.device->CopyDescriptorsSimple(1, destination, srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                destination.ptr += renderer.srv_stride;
+            }
+        }
+    }
+    return Result::Success();
+}
+
+Result AddCascadedShadowPass(const FrameSetup &setup, FrameTimings &timings, const FrameScene &scene,
+    const FrameInstances &instances, const FrameGeometry &geometry, const FrameUploadLayout &frame_upload,
+    FrameDescriptors &descriptors, const FrameShadows &shadows, FrameResources &resources, FrameVersions &versions)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    const auto &view_bindings = descriptors.bindings;
+    const auto &view_heaps = descriptors.heaps;
+    auto &imports = resources.imports;
+    const SceneDraw scene_draw{setup, scene, instances, geometry, frame_upload, descriptors};
+    auto &hlod_graph = geometry.hlod_graph;
+    auto &cluster_graph = geometry.cluster_graph;
+    if (shadows.csm_required)
+    {
+        const auto shadow_initial = renderer.enhanced && owned_view.shadow_atlas.graph_access == Access::Undefined
+            ? Access::Common : owned_view.TransientImportAccess(Access::DepthWrite);
+        const auto shadow = imports.Texture(owned_view.shadow_atlas, shadow_initial, "Shadow");
+        versions.shadow = renderer.graph.Version(shadow);
+        auto shadow_pass = renderer.graph.AddPass(2, kRenderPassNames[2],
+            QueueHint::Direct);
+        DeclareMaterialSampling(shadow_pass, resources.material_sampling, scene.masked_materials,
+            MaterialSampling::Opacity);
+        DeclareGeometryPageReads(shadow_pass, resources.geometry_pages);
+        renderer.ReadClusterFrame(shadow_pass, cluster_graph, true);
+        renderer.ReadHlodFrame(shadow_pass, hlod_graph, true);
+        DeclareCascadedShadowSceneReads(shadow_pass, {.geometry_records = versions.geometry_records,
+            .material_parameters = versions.material_parameters, .hero_bindings = versions.mesh_material_bindings,
+            .dynamic_instances = versions.dynamic_instances, .skin_cache = versions.skin_cache,
+            .contact_map = versions.contact_map, .static_instances = versions.static_instances,
+            .static_refs = versions.static_refs, .static_visible_refs = versions.static_visible_refs,
+            .static_draw_args = versions.static_draw_args, .dynamic_visible_refs = versions.dynamic_visible_refs,
+            .dynamic_draw_args = versions.dynamic_draw_args, .skinned_instances = instances.skinned,
+            .static_instances_buffer = static_cast<bool>(resources.static_instances),
+            .static_refs_buffer = static_cast<bool>(resources.static_refs)});
+        versions.shadow = shadow_pass.Write(versions.shadow, Access::DepthWrite);
+        shadow_pass.SetExecuteChecked([&renderer, frame_slot, &view_bindings, scene_draw, &descriptors](RenderPassContext &context) -> Result {
+            auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+            BindGraphics(list, view_bindings);
+            BindSceneRoots(scene_draw, list, true, false);
+            const auto shadow_size =
+                static_cast<float>(CsmShadowResolution(renderer.config.shadow_resolution));
+            list->SetPipelineState(renderer.shadow_pipeline.Get());
+            list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            auto handle = descriptors.dsv;
+            handle.ptr += renderer.dsv_stride;
+            list->OMSetRenderTargets(0, nullptr, FALSE, &handle);
+            list->ClearDepthStencilView(handle, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
+            for (std::uint32_t cascade = 0; cascade < 3; ++cascade)
+            {
+                const UINT tile = static_cast<UINT>(shadow_size);
+                const UINT x = cascade == 1 ? tile : 0u;
+                const UINT y = cascade == 2 ? tile : 0u;
+                const D3D12_VIEWPORT tile_view{static_cast<float>(x), static_cast<float>(y), static_cast<float>(tile), static_cast<float>(tile), 0, 1};
+                const D3D12_RECT tile_rect{static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + tile), static_cast<LONG>(y + tile)};
+                list->RSSetViewports(1, &tile_view );
+                list->RSSetScissorRects(1, &tile_rect);
+                list->SetGraphicsRoot32BitConstant(6, cascade, 0);
+                DrawSceneInstances(scene_draw, list, true, cascade);
+                if (auto drawn = renderer.DrawClusterGeometry(list, frame_slot, cascade + 1); !drawn)
+                    return drawn;
+                if (auto drawn = renderer.DrawHlodGeometry(list, frame_slot, cascade + 1); !drawn) return drawn;
+            }
+            list->RSSetViewports(1, &descriptors.viewport);
+            list->RSSetScissorRects(1, &descriptors.scissor);
+            return Result::Success();
+        });
+    }
+    for (const auto offset : {0u,kToneMapInputDescriptorOffset,kFxaaInputDescriptorOffset})
+        WriteTextureDescriptor(view_heaps, offset + 3u, shadows.csm_required ? owned_view.shadow_atlas.resource.Get() : nullptr,
+            DXGI_FORMAT_R32_FLOAT);
+    timings.cpu.graph_shadows_us = timings.clock.Lap(timings.graph_lap);
     return Result::Success();
 }
 }

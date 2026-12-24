@@ -27,6 +27,8 @@ struct MonsterLodWorldSphere
     bool pose_bounds_qualified{};
 };
 inline constexpr double kMonsterLodShadowFilterTexels = 2.0;
+// Crowd monsters are smooth and always moving, so they accept more pixels than static geometry.
+inline constexpr double kMonsterLodPixelErrorScale = 3.5;
 
 struct MonsterLodShadowWindow
 {
@@ -147,7 +149,7 @@ template<class OutputExtentForView>
     const MonsterLodProjectionInputs &inputs, OutputExtentForView &&output_extent_for_view)
 {
     MonsterLodPreparedConsumers prepared;
-    prepared.maximum_error_pixels = inputs.maximum_error_pixels;
+    prepared.maximum_error_pixels = inputs.maximum_error_pixels * kMonsterLodPixelErrorScale;
     auto &projection = prepared.baseline;
     if (!inputs.camera_views_complete ||
         (inputs.local_shadows_active && !inputs.local_lights_complete) ||
@@ -192,7 +194,7 @@ template<class OutputExtentForView>
             if (!std::isfinite(world_texel) || world_texel <= 0)
                 projection.valid = false;
             else projection.Include(1.001/world_texel,
-                inputs.maximum_error_pixels*kMonsterLodShadowFilterTexels);
+                prepared.maximum_error_pixels*kMonsterLodShadowFilterTexels);
     };
     if (inputs.csm_active && !inputs.csm_windows.empty())
         prepared.shadow_windows.assign(inputs.csm_windows.begin(),inputs.csm_windows.end());

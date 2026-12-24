@@ -135,16 +135,6 @@ struct LocalShadowGraphInputs
         std::span<const VirtualShadowDrawBatch>)> draw;
     std::function<void(PassBuilder &)> declare_material_sampling;
 };
-struct LocalShadowLayout
-{
-    std::uint64_t storage_generation{};
-    std::array<ResourceHandle,8> imports{};
-    std::array<ResourceVersion,7> outputs{};
-    std::uint32_t first_pass{};
-    std::vector<VirtualShadowNativeRead> native_reads;
-    bool initialized{}, material_sampling{};
-    std::array<bool,2> sampled_layers{};
-};
 struct LocalShadowFramePlanData;
 struct LocalShadowFramePlan
 {
@@ -174,21 +164,12 @@ class LocalShadowSystem
     [[nodiscard]] Result Commit(LocalShadowCandidate &&,const CompletionSet &completed);
     [[nodiscard]] Result PrepareFrameRecordData(LocalShadowInputs &&,LocalShadowFramePlan &);
     [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalShadowGraphInputs &,
-        LocalShadowFramePlan &,LocalShadowOutputs &,LocalShadowLayout *layout=nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalShadowGraphInputs &,
-        LocalShadowFramePlan &,const LocalShadowLayout &,LocalShadowOutputs &);
-    [[nodiscard]] bool MatchesShape(const LocalShadowFramePlan &,bool material_sampling,
-        const LocalShadowLayout &) const noexcept;
+        LocalShadowFramePlan &,LocalShadowOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &,const CompletionSet &,bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] LocalShadowStatus Status() const;
   private:
-    [[nodiscard]] bool MatchesLayout(const LocalShadowGraphInputs &,
-        const LocalShadowFramePlan &,const LocalShadowLayout &) const noexcept;
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const LocalShadowGraphInputs &,
-        LocalShadowFramePlan &,LocalShadowOutputs &,LocalShadowLayout *,
-        const LocalShadowLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

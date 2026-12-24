@@ -144,11 +144,22 @@ struct StaticDrawInputs
 
 [[nodiscard]] Result BuildStaticDrawData(const StaticDrawInputs &inputs, StaticDrawData &draws);
 
+struct VfxElementBatch
+{
+    std::uint32_t emitter{}, first_element{}, count{};
+};
+// The batches of layer i are [i, i + 1).
+using VfxLayerBatches = std::array<std::uint32_t, kVfxLayerCount + 1>;
+
+// Cuts the elements of each layer into mesh shader groups. Emitters are ordered by layer; without a
+// destination it only counts.
+VfxLayerBatches PackVfxBatches(std::span<const VfxEmitterInput> emitters, VfxElementBatch *batches);
+
 struct FrameUploadInputs
 {
     std::size_t instance_count{};
     std::size_t entity_surface_bytes{};
-    std::size_t emitter_count{};
+    std::span<const VfxEmitterInput> emitters;
     std::size_t archer_instance_count{};
     std::uint32_t archer_bone_count{};
     std::size_t dynamic_slot_count{};
@@ -157,7 +168,8 @@ struct FrameUploadInputs
 struct FrameUploadLayout
 {
     std::size_t dynamic_scene_staging_capacity{};
-    std::size_t emitter_data_offset{};
+    std::size_t emitter_data_offset{}, vfx_batch_offset{};
+    VfxLayerBatches vfx_layer_batches{};
     std::size_t dynamic_ref_data_offset{};
     std::size_t visibility_range_offset{}, dynamic_visibility_range_offset{}, retest_visibility_range_offset{};
     std::size_t archer_palette_data_offset{}, archer_palette_stride{}, archer_palette_bytes{};

@@ -65,7 +65,14 @@ struct VisibilityPassInputs
     bool static_lod_state{}, skinned_instances{}, static_instances_buffer{}, static_refs_buffer{};
 };
 
-VisibilityGraphLayout::Outputs DeclareVisibilityPass(PassBuilder &pass, const VisibilityPassInputs &inputs);
+struct VisibilityVersions
+{
+    ResourceVersion dynamic_lod{}, static_lod{}, geometry_records{};
+    ResourceVersion static_visible_refs{}, static_draw_args{}, dynamic_visible_refs{}, dynamic_draw_args{};
+    ResourceVersion static_rejected_refs{}, static_rejected_args{};
+};
+
+[[nodiscard]] VisibilityVersions DeclareVisibilityPass(PassBuilder &pass, const VisibilityPassInputs &inputs);
 
 struct VisibilityRetestInputs
 {
@@ -88,8 +95,6 @@ struct SurfaceVersionRefs
     std::span<ResourceVersion> sidecars;
 };
 
-void CaptureSurfaceVersions(const SurfaceVersionRefs &surface, SurfacePassGraphLayout &layout);
-[[nodiscard]] bool RestoreSurfaceVersions(const SurfacePassGraphLayout &layout, const SurfaceVersionRefs &surface);
 void DeclareSurfacePlaneWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, Access access,
     bool read_previous);
 void DeclareGBufferTargetWrites(PassBuilder &pass, const SurfaceVersionRefs &surface, bool visibility, bool retest);

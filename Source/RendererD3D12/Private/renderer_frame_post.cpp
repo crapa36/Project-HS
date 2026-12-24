@@ -1,5 +1,8 @@
 #include "renderer_frame_post.hpp"
 
+#include "renderer_frame_stages.hpp"
+#include "renderer_post_subgraphs.hpp"
+
 
 #if defined(HS_DEVELOPMENT_TOOLS)
 #include <imgui.h>
@@ -270,5 +273,345 @@ void DrawBloomStep(ID3D12GraphicsCommandList *list, const ViewRootBindings &bind
     list->RSSetViewports(1, &viewport);
     list->RSSetScissorRects(1, &scissor);
     DrawFullscreen(list, pipeline, target, bindings.tables.texture);
+}
+
+Result AddReconstructionPasses(const FrameSetup &setup, const FrameHistory &history, const FrameCamera &camera,
+    const FrameConstants &constants, const FrameDescriptors &descriptors, const FrameTranslucency &translucency,
+    FramePost &post, const FrameVersions &versions, PendingFrameEffects &pending_effects,
+    const FrameSubmission &submission)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    const auto &view_heaps = descriptors.heaps;
+    const auto &graph_completed = submission.completed;
+    auto &hero_outputs = translucency.outputs;
+    auto &reconstruction_outputs = post.reconstructed;
+    auto &screen_overlay_outputs = post.screen_overlay;
+    const auto reconstruction_guide = [&](ResourceVersion version) {
+        return ReconstructionGuideResource{version, version.resource
+            ? static_cast<ID3D12Resource *>(renderer.graph.Resolve(version.resource)) : nullptr};
+    };
+    if (post.reconstruction)
+    {
+        ReconstructionGuidesConstants guides_constants;
+        guides_constants.inverse_unjittered_view_projection = constants.inverse_unjittered_view_projection;
+        guides_constants.previous_unjittered_view_projection = constants.previous_unjittered_view_projection;
+        guides_constants.camera_origin = {camera.position.x, camera.position.y,
+            camera.position.z, 0};
+        guides_constants.jitter_uv = constants.surface_jitter_uv;
+        guides_constants.frame_info.x = owned_view.temporal_history_valid ? 1u : 0u;
+        ReconstructionGuidesInputs guides_inputs;
+        guides_inputs.depth = reconstruction_guide(versions.depth);
+        guides_inputs.motion = reconstruction_guide(versions.gbuffer_motion);
+        guides_inputs.metadata = reconstruction_guide(versions.gbuffer_metadata);
+        guides_inputs.surface_history = reconstruction_guide(versions.gbuffer_surface_history);
+        guides_inputs.composite_hdr = reconstruction_guide(versions.composite_hdr);
+        guides_inputs.opaque_hdr = reconstruction_guide(versions.hdr);
+        guides_inputs.exposure = reconstruction_guide(versions.exposure);
+        guides_inputs.transparency_revealage = reconstruction_guide(versions.oit_revealage);
+        guides_inputs.render_active = owned_view.state.render_active; guides_inputs.frame_slot = frame_slot;
+        guides_inputs.completed = graph_completed; guides_inputs.reset_history = !owned_view.temporal_history_valid || history.new_session;
+        if (pending_effects.transparency)
+        {
+            guides_inputs.transparent_depth = reconstruction_guide(hero_outputs.depth);
+            guides_inputs.transparent_motion = reconstruction_guide(hero_outputs.motion);
+            guides_inputs.transparent_history = reconstruction_guide(hero_outputs.history);
+            guides_inputs.transparent_classification = reconstruction_guide(hero_outputs.classification);
+            guides_inputs.transparent_metadata = reconstruction_guide(hero_outputs.metadata);
+            guides_inputs.transparent_transport = reconstruction_guide(hero_outputs.transport);
+        }
+        guides_inputs.transparent_guides_enabled = pending_effects.transparency;
+        guides_inputs.screen_overlay_alpha = reconstruction_guide(screen_overlay_outputs.reactive);
+        SdkReconstructionFrame sdk_frame;
+        sdk_frame.identity = owned_view.sdk_frame_identity; sdk_frame.camera = owned_view.sdk_camera;
+        const auto execute_reconstruction = [provider = owned_view.reconstruction_provider.get()](
+                ID3D12GraphicsCommandList *commands, const SdkReconstructionFrame &frame) {
+            return provider->Execute(commands, frame);
+        };
+        const auto registered_reconstruction = owned_view.reconstruction_guides.Register(renderer.graph, guides_inputs,
+                guides_constants, sdk_frame, execute_reconstruction,
+                owned_view.reconstruction_plan.effective_provider.value, reconstruction_outputs);
+        if (!registered_reconstruction) return registered_reconstruction;
+        pending_effects.reconstruction = true;
+    }
+    if (post.reconstruction)
+    {
+        const auto output_descriptor = FrameCpuDescriptor(view_heaps, kTemporalTextureDescriptorOffset + 1);
+        renderer.device->CopyDescriptorsSimple(1, output_descriptor, reconstruction_outputs.pre_exposed_srv,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (!renderer.config.bloom)
+            post.tone_map_input = WriteAlternateTextureTable(view_heaps, kToneMapInputDescriptorOffset,
+                reconstruction_outputs.pre_exposed_resource);
+    }
+    return Result::Success();
+}
+
+Result AddPostPasses(const FrameSetup &setup, const FrameTimings &timings, const FrameHistory &history,
+    const FrameCamera &camera, const FrameConstants &constants, const FrameDescriptors &descriptors,
+    const FrameTranslucency &translucency, FramePost &post, const FrameUi &ui, FrameVersions &versions,
+    PendingFrameEffects &pending_effects, const FrameSubmission &submission)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    const auto &view_bindings = descriptors.bindings;
+    const auto &view_heaps = descriptors.heaps;
+    const auto &graph_completed = submission.completed;
+    auto &hero_outputs = translucency.outputs;
+    auto &reconstruction_outputs = post.reconstructed;
+    auto &screen_overlay_outputs = post.screen_overlay;
+    const auto tone_map_output_rtv = post.fxaa_identity
+        ? descriptors.RenderTarget(kViewRtvOffset + 1) : descriptors.RenderTarget(kPostARtv);
+    auto output_bindings = view_bindings;
+    output_bindings.viewport = descriptors.output_viewport;
+    output_bindings.scissor = descriptors.output_scissor;
+    PostPassCallbacks post_callbacks;
+    post_callbacks[0] = [&renderer, &owned_view, &view_bindings, &descriptors, output_bindings](RenderPassContext &context) {
+        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        BindGraphics(list, output_bindings);
+        if (!owned_view.view_targets_initialized)
+        {
+            constexpr float clear[] = {0, 0, 0, 0};
+            list->ClearRenderTargetView(descriptors.RenderTarget(kTemporalRtvOffset + descriptors.temporal_write_index), clear, 0, nullptr);
+        }
+        DrawFullscreen(list, renderer.temporal_pipeline.Get(), descriptors.RenderTarget(kTemporalRtvOffset + descriptors.temporal_write_index), view_bindings.tables.texture);
+    };
+    post_callbacks[1] = [&renderer, &view_bindings, &descriptors, &post](RenderPassContext &context) {
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            renderer.bloom_extract_pipeline.Get(), descriptors.RenderTarget(kBloomRtvOffset), post.half_width, post.half_height);
+    };
+    post_callbacks[2] = [&renderer, &view_bindings, &descriptors, &post](RenderPassContext &context) {
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            renderer.bloom_downsample_pipeline.Get(), descriptors.RenderTarget(kBloomRtvOffset + 1), post.quarter_width, post.quarter_height);
+    };
+    post_callbacks[3] = [&renderer, &view_bindings, &descriptors, &post](RenderPassContext &context) {
+        DrawBloomStep(static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList()), view_bindings,
+            renderer.bloom_upsample_pipeline.Get(), descriptors.RenderTarget(kBloomRtvOffset + 2), post.half_width, post.half_height);
+    };
+    post_callbacks[4] = [&renderer, &owned_view, &view_bindings, &descriptors, output_bindings](RenderPassContext &context) {
+        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        BindGraphics(list, output_bindings);
+        if (!owned_view.view_targets_initialized)
+        {
+            constexpr float clear[] = {0, 0, 0, 0};
+            list->ClearRenderTargetView(descriptors.RenderTarget(kPostBRtv), clear, 0, nullptr);
+        }
+        DrawFullscreen(list, renderer.bloom_pipeline.Get(), descriptors.RenderTarget(kPostBRtv), view_bindings.tables.texture);
+    };
+    post_callbacks[5] = [&renderer, &owned_view, &view_bindings, &descriptors, &post, output_bindings, tone_map_output_rtv](RenderPassContext &context) {
+        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        BindGraphics(list, output_bindings);
+        if (!owned_view.view_targets_initialized)
+        {
+            constexpr float clear[]{0, 0, 0, 0};
+            list->ClearRenderTargetView(tone_map_output_rtv, clear, 0, nullptr);
+            if (post.fxaa_identity)
+                list->ClearRenderTargetView(descriptors.RenderTarget(kPostARtv), clear, 0, nullptr);
+        }
+        DrawFullscreen(list, renderer.tone_map_pipeline.Get(), tone_map_output_rtv,
+                                   renderer.config.bloom && !post.color_grading ? view_bindings.tables.texture : post.tone_map_input);
+    };
+    post_callbacks[7] = [&renderer, &owned_view, frame_slot, &screen_overlay_outputs, &descriptors, &post, output_bindings](RenderPassContext &context) {
+        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        BindGraphics(list, output_bindings);
+        if (!post.fxaa_identity)
+        {
+            if (!owned_view.view_targets_initialized)
+            {
+                constexpr float clear[]{0, 0, 0, 0};
+                list->ClearRenderTargetView(descriptors.RenderTarget(kViewRtvOffset + 1), clear, 0, nullptr);
+            }
+            DrawFullscreen(list, renderer.fxaa_pipeline.Get(), descriptors.RenderTarget(kViewRtvOffset + 1),
+                                       post.fxaa_input);
+        }
+        if (screen_overlay_outputs.active)
+            owned_view.screen_overlay.Draw(list, frame_slot, descriptors.RenderTarget(kViewRtvOffset + 1));
+    };
+    post_callbacks[8] = [&renderer, &view_bindings, &descriptors, output_bindings](RenderPassContext &context) {
+        if (renderer.sdk_presentation.IsEnabled()) return;
+        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+        BindGraphics(list, output_bindings);
+        DrawFullscreen(list, renderer.ui_pipeline.Get(), descriptors.back_buffer_rtv, view_bindings.tables.texture);
+    };
+
+    PostSubgraphInputs post_inputs{
+        renderer.config.bloom, versions.hdr, versions.composite_hdr,
+        versions.depth, versions.gbuffer_normal, versions.gbuffer_metadata,
+        versions.gbuffer_motion, versions.gbuffer_surface_history, versions.temporal_read, versions.ui,
+        versions.exposure,
+        reconstruction_outputs.pre_exposed,
+        {hero_outputs.depth, hero_outputs.motion, hero_outputs.history,
+         hero_outputs.classification, hero_outputs.metadata, versions.oit_revealage, hero_outputs.transport}};
+    post_inputs.fxaa_identity = post.fxaa_identity;
+    post_inputs.initialize_post_targets = !owned_view.view_targets_initialized;
+#if defined(HS_DEVELOPMENT_TOOLS)
+    if (ui.devtools_draw_data && !renderer.sdk_presentation.IsEnabled())
+    {
+        const auto record_devtools_ui = [&renderer, &descriptors, &ui](RenderPassContext &context) {
+            auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
+            constexpr float clear[]{0, 0, 0, 0};
+            const auto target = descriptors.RenderTarget(kPostARtv);
+            list->ClearRenderTargetView(target, clear, 0, nullptr);
+            list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+            ID3D12DescriptorHeap *heaps[]{renderer.imgui_heap.Get()};
+            list->SetDescriptorHeaps(1, heaps);
+            ImGui_ImplDX12_RenderDrawData(ui.devtools_draw_data, list);
+        };
+        post_inputs.devtools_ui = [&, record_devtools_ui](RenderGraphBuilder &graph, ResourceVersion previous, ResourceVersion &encoded) {
+            auto pass = graph.AddPass(904, "DevTools UI", QueueHint::Direct);
+            encoded = pass.Write(previous, Access::RenderTarget);
+            pass.SetExecute(record_devtools_ui);
+            return Result::Success();
+        };
+    }
+#endif
+    HdrPostOutputs hdr_processed;
+    if (screen_overlay_outputs.active)
+    {
+        post_inputs.screen_overlay_alpha = screen_overlay_outputs.reactive;
+        post_inputs.screen_overlay_upload = screen_overlay_outputs.upload;
+        post_inputs.screen_overlay_gradient = versions.screen_overlay_gradient;
+    }
+    auto reconstructed_hdr_resource = post.reconstruction ? reconstruction_outputs.pre_exposed_resource
+        : owned_view.targets.temporal_history[descriptors.temporal_write_index].resource.Get();
+    const HdrPostInputs hdr_post_guides{
+        .depth = {versions.depth, owned_view.targets.depth.resource.Get()},
+        .motion = {versions.gbuffer_motion, owned_view.targets.gbuffer_motion.resource.Get()},
+        .surface_history = {versions.gbuffer_surface_history, owned_view.targets.gbuffer_surface_history.resource.Get()},
+        .normal = {versions.gbuffer_normal, owned_view.targets.gbuffer_normal.resource.Get()},
+        .transparent_depth = {hero_outputs.depth, hero_outputs.depth_resource},
+        .transparent_motion = {hero_outputs.motion, hero_outputs.motion_resource},
+        .transparent_history = {hero_outputs.history, hero_outputs.history_resource},
+        .transparent_classification = {hero_outputs.classification, hero_outputs.classification_resource},
+        .transparent_guides_enabled = pending_effects.transparency,
+        .render_active = owned_view.state.render_active,
+        .output_active = {owned_view.width, owned_view.height},
+        .frame_slot = frame_slot,
+        .completed = graph_completed,
+    };
+    if (renderer.config.motion_blur != GraphicsMotionBlur::Off || renderer.config.depth_of_field)
+        post_inputs.pre_bloom = [&](RenderGraphBuilder &graph, ResourceVersion hdr, ResourceVersion &processed) -> Result {
+            HdrPostConstants post_constants;
+            post_constants.inverse_jittered_view_projection = camera.relative_inverse_view_projection;
+            post_constants.lens.x = DirectX::XMVectorGetX(DirectX::XMVector3Length(DirectX::XMVectorSubtract(camera.target, camera.eye)));
+            post_constants.previous_unjittered_view_projection = constants.previous_unjittered_view_projection;
+            DirectX::XMStoreFloat4(&post_constants.camera_forward, camera.direction);
+            post_constants.jitter_uv = constants.surface_jitter_uv;
+            const float render_dt = owned_view.render_submission_time.time_since_epoch().count() == 0 ? 0.0f
+                : std::chrono::duration<float>(timings.recording_start - owned_view.render_submission_time).count();
+            post_constants.frame_parameters = {render_dt,
+                history.view_valid && !history.new_session && render_dt > 0.0f ? 1.0f : 0.0f, 0, 0};
+            auto current_inputs = hdr_post_guides;
+            current_inputs.hdr = {hdr, reconstructed_hdr_resource};
+            const auto registered = owned_view.hdr_post.RegisterMotionAndDoF(graph, current_inputs,
+                    post_constants, hdr_processed);
+            if (!registered) return registered;
+            pending_effects.hdr_post = true;
+            processed = hdr_processed.hdr;
+            reconstructed_hdr_resource = hdr_processed.hdr_resource;
+            const auto descriptor = FrameCpuDescriptor(view_heaps, kTemporalTextureDescriptorOffset + 1);
+            renderer.device->CopyDescriptorsSimple(1, descriptor, hdr_processed.hdr_srv,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            return Result::Success();
+        };
+    if (post.color_grading)
+        post_inputs.pre_tone_map = [&](RenderGraphBuilder &graph, ResourceVersion hdr, ResourceVersion &graded) -> Result {
+            auto inputs = hdr_post_guides;
+            inputs.hdr = {hdr, renderer.config.bloom
+                ? owned_view.targets.post_b.resource.Get() : reconstructed_hdr_resource};
+            inputs.sharpening = renderer.config.bloom ? 0.0f : renderer.config.sharpening;
+            HdrPostOutputs output;
+            const auto registered = owned_view.hdr_post.RegisterGrade(graph, inputs, output);
+            if (!registered) return registered;
+            pending_effects.hdr_post = true;
+            graded = output.hdr;
+            post.tone_map_input = WriteAlternateTextureTable(view_heaps, kToneMapInputDescriptorOffset, output.hdr_resource);
+            return Result::Success();
+        };
+    const PostSubgraphTargets post_targets{
+        versions.temporal_write, versions.bloom_half, versions.bloom_quarter,
+        versions.bloom_half_combined, versions.post_a, versions.post_b, versions.back_buffer,
+        versions.display_linear};
+    PostSubgraphOutputs post_outputs;
+    const auto built_post = BuildPostSubgraphs(renderer.graph, post_inputs, post_targets,
+            std::move(post_callbacks), post_outputs);
+    if (!built_post) return built_post;
+    versions.temporal_write = post_outputs.temporal;
+    versions.bloom_half = post_outputs.bloom_half;
+    versions.bloom_quarter = post_outputs.bloom_quarter;
+    versions.bloom_half_combined = post_outputs.bloom_half_combined;
+    versions.post_a = post_outputs.post_a;
+    versions.post_b = post_outputs.post_b;
+    versions.back_buffer = post_outputs.back_buffer;
+    versions.display_linear = post_outputs.display_linear;
+    return Result::Success();
+}
+
+Result AddSdkPresentationPasses(const FrameSetup &setup, const FrameTranslucency &translucency,
+    const FramePost &post, const FrameUi &ui, FrameVersions &versions, PendingFrameEffects &pending_effects,
+    const FrameSubmission &submission)
+{
+    auto &renderer = setup.renderer;
+    auto &owned_view = setup.owned_view;
+    const auto frame_slot = setup.frame_slot;
+    auto &ui_texture = owned_view.ui.textures[frame_slot];
+    const auto &graph_completed = submission.completed;
+    auto &hero_outputs = translucency.outputs;
+    auto &reconstruction_outputs = post.reconstructed;
+    PresentationGuidesInputs input;
+    input.display_linear = {versions.display_linear, owned_view.targets.display_linear.resource.Get()};
+    input.encoded_ui = {versions.ui, ui_texture.resource.Get()};
+    input.depth = post.reconstruction
+        ? PresentationGuideResource{reconstruction_outputs.depth, reconstruction_outputs.depth_resource}
+        : PresentationGuideResource{versions.depth, owned_view.targets.depth.resource.Get()};
+    input.motion = post.reconstruction
+        ? PresentationGuideResource{reconstruction_outputs.motion, reconstruction_outputs.motion_resource}
+        : PresentationGuideResource{versions.gbuffer_motion, owned_view.targets.gbuffer_motion.resource.Get()};
+    input.motion_contains_sky = post.reconstruction;
+    input.transparent_guides_enabled = !post.reconstruction && pending_effects.transparency;
+    input.transparent_depth = {hero_outputs.depth, hero_outputs.depth_resource};
+    input.transparent_motion = {hero_outputs.motion, hero_outputs.motion_resource};
+    input.transparent_classification = {hero_outputs.classification, hero_outputs.classification_resource};
+    input.transparent_metadata = {hero_outputs.metadata, hero_outputs.metadata_resource};
+    input.camera = owned_view.sdk_camera; input.render_active = owned_view.state.render_active;
+    input.frame_slot = frame_slot; input.completed = graph_completed;
+    input.paper_white_nits = owned_view.display_state.paper_white_nits;
+    input.peak_nits = owned_view.display_state.peak_nits;
+#if defined(HS_DEVELOPMENT_TOOLS)
+    if (renderer.config.devtools_visible)
+        input.draw_devtools = [&renderer, &ui](ID3D12GraphicsCommandList *list) -> Result {
+            ID3D12DescriptorHeap *heaps[]{renderer.imgui_heap.Get()}; list->SetDescriptorHeaps(1, heaps);
+            ImGui_ImplDX12_RenderDrawData(ui.devtools_draw_data, list);
+            return Result::Success();
+        };
+#endif
+    if (!submission.presentation_inputs_reusable)
+        return Result::Failure(ErrorCode::InvalidState, "hs_renderer_d3d12",
+            "Presentation inputs were not released by the SDK before guide registration.");
+    PresentationGuidesOutputs output;
+    const auto registered_presentation = renderer.presentation_guides.Register(renderer.graph, *submission.presentation_inputs_reusable, input, output,
+            900, 901, 902);
+    if (!registered_presentation) return registered_presentation;
+    pending_effects.presentation = true;
+    const auto source = renderer.sdk_presentation.PresentationOwner() == SdkPresentationOwner::Fsr
+        ? output.hudless : output.composite;
+    auto copy = renderer.graph.AddPass(903, "SDK Backbuffer Copy",
+        QueueHint::Direct);
+    copy.Read(source.version, Access::CopySource);
+    versions.back_buffer = copy.Write(versions.back_buffer, Access::CopyDest);
+    copy.SetExecute([source, destination = renderer.back_buffers[setup.output_index]](RenderPassContext &context) {
+        static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList())->CopyResource(destination.Get(), source.resource);
+    });
+    SdkPresentationFrame packet;
+    packet.identity = owned_view.sdk_frame_identity; packet.camera = owned_view.sdk_camera;
+    packet.minimum_luminance = owned_view.display_state.min_luminance_nits;
+    if (reconstruction_outputs.owner) packet.backing_allocation_owners.push_back(reconstruction_outputs.owner);
+    const PresentationGuideResource presented_buffer{
+        versions.back_buffer, renderer.back_buffers[setup.output_index].Get()};
+    const auto tagged = renderer.presentation_guides.RegisterTagPass(renderer.graph, output,
+            presented_buffer, packet, renderer.sdk_presentation, 904);
+    if (!tagged) return tagged;
+    return Result::Success();
 }
 }

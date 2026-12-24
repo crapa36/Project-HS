@@ -417,16 +417,35 @@ void ScreenReflectionTemporalCS(uint3 dispatch : SV_DispatchThreadID)
     }
     SsrCurrentRadiance[pixel] = result;
 }
+// Whether the filter can reach a traced sample of this surface; without one the reflection stays empty.
+bool SsrReflectionNear(int2 center, uint packedMetadata, float viewDepth)
+{
+    const int radius = int(SsrBudget.z);
+    const float depthTolerance = max(0.01, viewDepth * SsrFilterParameters.x) * 1.01;
+    [loop] for (int y = -radius; y <= radius; ++y)
+    [loop] for (int x = -radius; x <= radius; ++x)
+    {
+        const int2 p = center + int2(x, y);
+        if (any(p < 0) || any(p >= int2(SsrTraceSize.xy))) continue;
+        const uint4 guide = SsrCurrentValidation[p];
+        if (guide.x != 0u && guide.z == packedMetadata && SsrUnpackRoughness(guide.y) < SsrTraceParameters.w &&
+            abs(asfloat(guide.x) - viewDepth) <= depthTolerance) return true;
+    }
+    return false;
+}
 [numthreads(8, 8, 1)]
 void ScreenReflectionSpatialCS(uint3 dispatch : SV_DispatchThreadID)
 {
     if (any(dispatch.xy >= uint2(SsrRenderSize.xy))) return;
-    SsrGuide g = SsrLoadGuide(int2(dispatch.xy));
+    const float2 samplePixel = ((float2(dispatch.xy) + 0.5) * SsrRenderSize.zw - SsrJitterUv.xy) * SsrTraceSize.xy - 0.5;
+    const int2 center = int2(floor(samplePixel + 0.5));
+    SsrGuide g = SsrLoadGuideHeader(int2(dispatch.xy));
+    if (g.valid) g.valid = SsrReflectionNear(center, HsPackSurfaceMetadata(g.metadata),
+        HsDeviceToViewDepth(g.depth, SsrCurrentDepthParameters()));
+    SsrFinishGuide(g);
     float4 sum = 0.0; float weightSum = 0.0;
     if (g.valid && g.roughness < SsrTraceParameters.w + SsrFilterParameters.w + 1e-3)
     {
-        float2 samplePixel = ((float2(dispatch.xy) + 0.5) * SsrRenderSize.zw - SsrJitterUv.xy) * SsrTraceSize.xy - 0.5;
-        int2 center = int2(floor(samplePixel + 0.5));
         int radius = int(SsrBudget.z);
         const uint packedMetadata = HsPackSurfaceMetadata(g.metadata);
         const float depthTolerance = max(0.01, g.view_depth * SsrFilterParameters.x);

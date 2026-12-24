@@ -202,17 +202,6 @@ struct TextureStreamingGraphBinding
     bool ready{};
     bool opacity_sampling{true};
 };
-struct TextureStreamingLayout
-{
-    struct Entry
-    {
-        TextureHandle sampled{};
-        render_data::TextureDescription description{};
-        std::uint32_t first_mip{};
-        bool opacity_sampling{true};
-    };
-    std::vector<Entry> entries;
-};
 inline constexpr std::uint32_t kTextureFeedbackPixelPhaseCount = 16;
 struct TextureMipMetadata
 {
@@ -230,7 +219,7 @@ class RendererTextureStreaming
     RendererTextureStreaming &operator=(const RendererTextureStreaming &) = delete;
     [[nodiscard]] Result Initialize(ID3D12Device *, D3D12MA::Allocator *,
         GraphicsQuality, std::uint32_t finest_mip, std::uint32_t budget_mib, TextureStreamingCapabilities,
-        std::uint32_t frame_count);
+        std::uint32_t frame_count, TaskSystem *task_system);
     [[nodiscard]] Result Register(TextureStreamRegistration, ResidencyManager &, TextureStreamId &);
     [[nodiscard]] Result RegisterBatch(std::span<TextureStreamRegistration>, ResidencyManager &,
                                        std::span<TextureStreamId>, bool &admitted,
@@ -245,9 +234,6 @@ class RendererTextureStreaming
     [[nodiscard]] bool HasPendingUploads() const noexcept;
     [[nodiscard]] Result AddUploadPass(RenderGraphBuilder &, ID3D12CommandQueue *, std::uint32_t pass_id);
     [[nodiscard]] Result ImportViews(RenderGraphBuilder &,
-        std::vector<TextureStreamingGraphBinding> &, TextureStreamingLayout *layout = nullptr);
-    [[nodiscard]] bool MatchesLayout(const TextureStreamingLayout &) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &, const TextureStreamingLayout &,
         std::vector<TextureStreamingGraphBinding> &);
     void MarkSubmitted(const CompletionSet &, StreamingManager &) noexcept;
     [[nodiscard]] bool HasStartedWork() const noexcept;
@@ -258,8 +244,6 @@ class RendererTextureStreaming
     void SwapState(RendererTextureStreaming &) noexcept;
     [[nodiscard]] std::uint64_t PhysicalBytes() const noexcept;
   private:
-    [[nodiscard]] Result ImportViewsImpl(RenderGraphBuilder &,
-        std::vector<TextureStreamingGraphBinding> &, TextureStreamingLayout *, const TextureStreamingLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

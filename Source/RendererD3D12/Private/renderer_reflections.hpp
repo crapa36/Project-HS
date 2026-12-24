@@ -58,18 +58,6 @@ struct ScreenReflectionsOutputs
     ID3D12Resource *composed_resource{};
     D3D12_CPU_DESCRIPTOR_HANDLE composed_srv{};
 };
-struct ScreenReflectionsLayout
-{
-    bool valid{}, active{}, history{}, ambient{}, precomputed_hierarchy{};
-    ViewExtent render_capacity{},trace_capacity{};
-    std::uint32_t hierarchy_elements{};
-    std::uint32_t sidecars{};
-    std::array<ResourceVersion, SsrSrvCount> guides{};
-    ResourceVersion precomputed_hierarchy_version;
-    std::array<ResourceHandle, 7> resources{};
-    std::array<std::uint32_t, 4> passes{};
-    ResourceVersion composed;
-};
 struct ScreenReflectionsTargets;
 class ScreenReflectionsCandidate
 {
@@ -93,14 +81,7 @@ class ScreenReflectionsSystem
         const ShaderReader &read_shader, ScreenReflectionsCandidate &candidate) const;
     [[nodiscard]] Result Commit(ScreenReflectionsCandidate &&candidate, const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
-        ScreenReflectionsConstants constants, ScreenReflectionsOutputs &outputs,
-        ScreenReflectionsLayout *layout = nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &, const ScreenReflectionsInputs &,
-        ScreenReflectionsConstants, const ScreenReflectionsLayout &, ScreenReflectionsOutputs &);
-    [[nodiscard]] bool MatchesLayout(const ScreenReflectionsInputs &,const ScreenReflectionsLayout &)const noexcept;
-    [[nodiscard]] bool MatchesShape(const ScreenReflectionsLayout &, bool reset_history,
-        std::uint64_t frame_index, bool ambient_visibility, std::uint32_t sidecar_planes,
-        bool precomputed_hierarchy) const noexcept;
+        ScreenReflectionsConstants constants, ScreenReflectionsOutputs &outputs);
     [[nodiscard]] bool CanShareDepthHierarchy(ViewExtent render_active, ViewExtent hzb_extent,
         std::uint32_t hzb_levels) const noexcept;
     [[nodiscard]] AllocationResource *HierarchyAllocation() noexcept;
@@ -112,9 +93,6 @@ class ScreenReflectionsSystem
     [[nodiscard]] std::array<const AllocationResource *, 3> DiagnosticResources(
         std::uint64_t frame_index) const noexcept;
   private:
-    [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &, const ScreenReflectionsInputs &,
-        ScreenReflectionsConstants, ScreenReflectionsOutputs &,
-        ScreenReflectionsLayout *, const ScreenReflectionsLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

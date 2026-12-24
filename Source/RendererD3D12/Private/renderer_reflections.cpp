@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -284,32 +283,6 @@ Result ScreenReflectionsSystem::Commit(ScreenReflectionsCandidate &&candidate, c
     return Result::Success();
 }
 
-Result ScreenReflectionsSystem::Register(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
-    ScreenReflectionsConstants constants, ScreenReflectionsOutputs &outputs, ScreenReflectionsLayout *layout)
-{
-    return RegisterFrame(graph, inputs, constants, outputs, layout, nullptr);
-}
-bool ScreenReflectionsSystem::MatchesShape(const ScreenReflectionsLayout &layout,
-    bool reset_history, std::uint64_t frame_index, bool ambient_visibility,
-    std::uint32_t sidecar_planes, bool precomputed_hierarchy) const noexcept
-{
-    const auto &s=impl_->targets;
-    if(!layout.valid||!s||layout.active!=(s->quality!=GraphicsOptionalQuality::Off))return false;
-    return !layout.active||(layout.history==(s->history_valid&&!reset_history&&frame_index==s->previous_frame+1)&&
-        layout.ambient==ambient_visibility&&layout.sidecars==sidecar_planes&&
-        layout.precomputed_hierarchy==precomputed_hierarchy&&
-        layout.render_capacity.width==s->render_capacity.width&&layout.render_capacity.height==s->render_capacity.height&&
-        layout.trace_capacity.width==s->trace_capacity.width&&layout.trace_capacity.height==s->trace_capacity.height&&
-        layout.hierarchy_elements==s->hierarchy_elements);
-}
-bool ScreenReflectionsSystem::MatchesLayout(const ScreenReflectionsInputs &inputs,const ScreenReflectionsLayout &layout)const noexcept
-{
-    const bool use_precomputed = static_cast<bool>(inputs.precomputed_hierarchy.version.resource);
-    return MatchesShape(layout, inputs.reset_history, inputs.frame_index,
-        inputs.ambient_visibility_enabled, inputs.sidecar_plane_count, use_precomputed) && (!layout.active ||
-        (layout.guides==ReflectionGuides(inputs) &&
-         (!use_precomputed || layout.precomputed_hierarchy_version == inputs.precomputed_hierarchy.version)));
-}
 bool ScreenReflectionsSystem::CanShareDepthHierarchy(ViewExtent render_active, ViewExtent hzb_extent,
     std::uint32_t hzb_levels) const noexcept
 {
@@ -323,34 +296,16 @@ AllocationResource *ScreenReflectionsSystem::HierarchyAllocation() noexcept
 {
     return impl_->targets ? &impl_->targets->hierarchy : nullptr;
 }
-Result ScreenReflectionsSystem::BindRetained(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
-    ScreenReflectionsConstants constants, const ScreenReflectionsLayout &layout, ScreenReflectionsOutputs &outputs)
-{
-    assert(MatchesLayout(inputs, layout));
-    return RegisterFrame(graph, inputs, constants, outputs, nullptr, &layout);
-}
-Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
-    ScreenReflectionsConstants constants, ScreenReflectionsOutputs &outputs,
-    ScreenReflectionsLayout *capture, const ScreenReflectionsLayout *retained)
+Result ScreenReflectionsSystem::Register(RenderGraphBuilder &graph, const ScreenReflectionsInputs &inputs,
+    ScreenReflectionsConstants constants, ScreenReflectionsOutputs &outputs)
 {
     outputs = {};
-    if (capture) *capture = {};
     auto storage = impl_->targets;
     if (!storage) return ReflectionFailure(ErrorCode::InvalidState, "Prepare and commit reflection targets before registration.");
     const bool active_path = storage->quality != GraphicsOptionalQuality::Off;
     const bool historyValid = storage->history_valid && !inputs.reset_history && inputs.frame_index == storage->previous_frame + 1;
     const bool use_precomputed = static_cast<bool>(inputs.precomputed_hierarchy.version.resource);
-    (void)retained;
-    if (capture)
-    {
-        capture->active = active_path; capture->history = historyValid;
-        capture->ambient = inputs.ambient_visibility_enabled; capture->sidecars = inputs.sidecar_plane_count;
-        capture->precomputed_hierarchy = use_precomputed;
-        capture->precomputed_hierarchy_version = inputs.precomputed_hierarchy.version;
-        capture->render_capacity=storage->render_capacity;capture->trace_capacity=storage->trace_capacity;
-        capture->hierarchy_elements=storage->hierarchy_elements;
-    }
-    if (!active_path) { if (capture) capture->valid = true; return Result::Success(); }
+    if (!active_path) return Result::Success();
     if (impl_->pending.graph || !storage->usable)
         return ReflectionFailure(ErrorCode::InvalidState, "Reflection submission is pending or its previous graph failed.");
     const auto active = inputs.render_active;
@@ -360,7 +315,6 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     if (inputs.sidecar_plane_count > inputs.sidecars.size())
         return ReflectionFailure(ErrorCode::InvalidArgument, "Invalid reflection sidecar plane count.");
     const auto guides = ReflectionGuides(inputs);
-    if (capture) capture->guides = guides;
     std::array<DXGI_FORMAT, 2> sidecarFormats{DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32B32A32_UINT};
     for (std::uint32_t index = 0; index < inputs.sidecar_plane_count; ++index)
     {
@@ -419,25 +373,15 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     pending.slot = inputs.frame_slot; pending.write_index = writeIndex; pending.frame = inputs.frame_index;
     pending.jitter = {constants.jitter_uv.x, constants.jitter_uv.y};
     pending.depth_parameters = {constants.projection._33, constants.projection._34, constants.projection._43, constants.projection._44};
-    std::size_t import_index{};
     Result binding_result = Result::Success();
     auto import = [&](AllocationResource &resource, std::string_view name) {
         if (auto checked = resource.EnsureNativeContract(storage->device.Get()); !checked)
         { binding_result = checked; return ResourceVersion{}; }
         const auto &description = resource.NativeContract()->description;
-        ResourceHandle handle = retained ? retained->resources[import_index] : ResourceHandle{};
-        if (retained)
-        {
-            const bool bound = description.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
-                ? graph.BindBuffer(handle, {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access)
-                : graph.BindTexture(handle, {resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access);
-            if (!bound) binding_result = ReflectionFailure(ErrorCode::InvalidState, "Reflection retained resource binding failed.");
-        }
-        else if (description.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+        ResourceHandle handle;
+        if (description.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
             handle = graph.ImportBuffer({resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access, name);
         else handle = graph.ImportTexture({resource.resource.Get(), resource.graph_completion, resource.graph_queue, {}, resource.NativeContract()}, resource.graph_access, name);
-        if (capture) capture->resources[import_index] = handle;
-        ++import_index;
         pending.imports.push_back({&resource, handle});
         return graph.Version(handle);
     };
@@ -447,8 +391,6 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
     if (use_precomputed)
     {
         hierarchy = inputs.precomputed_hierarchy.version;
-        if (capture) capture->resources[import_index] = hierarchy.resource;
-        ++import_index;
         pending.imports.push_back({&storage->hierarchy, hierarchy.resource});
     }
     else
@@ -501,85 +443,55 @@ Result ScreenReflectionsSystem::RegisterFrame(RenderGraphBuilder &graph, const S
         for (std::uint32_t index = 0; index < inputs.sidecar_plane_count; ++index)
             pass.Read(guides[SsrSrvSidecar0 + index], Access::ComputeRead);
     };
-    const auto pass_binding = [&](std::size_t index, std::uint32_t id, std::string_view name) -> std::optional<PassBuilder> {
-        if (retained) return graph.BindPass(retained->passes[index], id);
-        if (capture) capture->passes[index] = graph.PassCount();
-        return graph.AddPass(id, name, QueueHint::Direct);
-    };
     if (!use_precomputed)
     {
-        auto hierarchyBinding = pass_binding(0,69,"SSRHierarchy");
-        if (!hierarchyBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained hierarchy pass is missing.");
-        auto &hierarchyPass = *hierarchyBinding;
-        if (!retained)
-        {
+        auto hierarchyPass = graph.AddPass(69,"SSRHierarchy", QueueHint::Direct);
 #define HS_SSR_READ(name) hierarchyPass.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = hierarchyPass.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-            HS_SSR_HIERARCHY_READS(HS_SSR_READ)
-            HS_SSR_HIERARCHY_WRITES(HS_SSR_WRITE)
+        HS_SSR_HIERARCHY_READS(HS_SSR_READ)
+        HS_SSR_HIERARCHY_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
 #undef HS_SSR_WRITE
-        }
         hierarchyPass.SetExecute(execute(0, active));
     }
-    auto traceBinding = pass_binding(1,70,"SSRTrace");
-    if (!traceBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained trace pass is missing.");
-    auto &trace = *traceBinding;
-    if (!retained)
-    {
+    auto trace = graph.AddPass(70,"SSRTrace", QueueHint::Direct);
 #define HS_SSR_READ(name) trace.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) trace.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = trace.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readMaterial(trace); HS_SSR_TRACE_READS(HS_SSR_READ,HS_SSR_UAV_READ)
-        if (inputs.ambient_visibility_enabled) { HS_SSR_READ(Ambient) }
-        HS_SSR_TRACE_WRITES(HS_SSR_WRITE)
+    readMaterial(trace); HS_SSR_TRACE_READS(HS_SSR_READ,HS_SSR_UAV_READ)
+    if (inputs.ambient_visibility_enabled) { HS_SSR_READ(Ambient) }
+    HS_SSR_TRACE_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
 #undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
-    }
     trace.SetExecute(execute(1, traceActive));
-    auto temporalBinding = pass_binding(2,71,"SSRTemporal");
-    if (!temporalBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained temporal pass is missing.");
-    auto &temporal = *temporalBinding;
-    if (!retained)
-    {
+    auto temporal = graph.AddPass(71,"SSRTemporal", QueueHint::Direct);
 #define HS_SSR_READ(name) temporal.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) temporal.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = temporal.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readMaterial(temporal); HS_SSR_TEMPORAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
-        if (historyValid) { HS_SSR_HISTORY_READS(HS_SSR_UAV_READ) }
-        HS_SSR_TEMPORAL_WRITES(HS_SSR_WRITE)
+    readMaterial(temporal); HS_SSR_TEMPORAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
+    if (historyValid) { HS_SSR_HISTORY_READS(HS_SSR_UAV_READ) }
+    HS_SSR_TEMPORAL_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
 #undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
-    }
     temporal.SetExecute(execute(2, traceActive));
-    auto spatialBinding = pass_binding(3,72,"SSRSpatialCompose");
-    if (!spatialBinding) return ReflectionFailure(ErrorCode::InvalidState, "Reflection retained spatial pass is missing.");
-    auto &spatial = *spatialBinding;
-    if (retained) composed = retained->composed;
-    else
-    {
+    auto spatial = graph.AddPass(72,"SSRSpatialCompose", QueueHint::Direct);
 #define HS_SSR_READ(name) spatial.Read(guides[SsrSrv##name], Access::ComputeRead);
 #define HS_SSR_UAV_READ(name) spatial.Read(*graphUavs[SsrUav##name], Access::UnorderedRead);
 #define HS_SSR_WRITE(name) *graphUavs[SsrUav##name] = spatial.Write(*graphUavs[SsrUav##name], Access::UnorderedWrite);
-        readMaterial(spatial); HS_SSR_SPATIAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
-        HS_SSR_SPATIAL_WRITES(HS_SSR_WRITE)
+    readMaterial(spatial); HS_SSR_SPATIAL_READS(HS_SSR_READ,HS_SSR_UAV_READ)
+    HS_SSR_SPATIAL_WRITES(HS_SSR_WRITE)
 #undef HS_SSR_READ
 #undef HS_SSR_UAV_READ
 #undef HS_SSR_WRITE
-        graph.SetFinalAccess(current, Access::UnorderedRead); graph.SetFinalAccess(validation, Access::UnorderedRead);
-        graph.SetFinalAccess(composed, Access::ComputeRead);
-    }
+    graph.SetFinalAccess(current, Access::UnorderedRead); graph.SetFinalAccess(validation, Access::UnorderedRead);
+    graph.SetFinalAccess(composed, Access::ComputeRead);
     spatial.SetExecute(execute(3, active));
     outputs = {composed, storage->composed.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart()};
     pending.graph = &graph;
     pending.targets = std::move(storage);
-    if (capture)
-    {
-        capture->composed = composed; capture->valid = true;
-    }
     return Result::Success();
 }
 

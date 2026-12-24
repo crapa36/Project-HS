@@ -76,19 +76,6 @@ struct LightListOutputs
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE, kLightListResourceCount> srvs{};
     std::uint32_t light_count{}, directional_count{};
 };
-struct LightListLayout
-{
-    bool valid{}, clustered{};
-    ViewExtent capacity{};
-    std::uint32_t max_lights{};
-    std::array<BufferHandle, kLightListResourceCount> resources{};
-    BufferHandle upload{};
-    BufferRange upload_range{};
-    std::array<ResourceVersion, kLightListResourceCount> uploaded{};
-    std::array<ResourceVersion, kLightListResourceCount> outputs{};
-    std::array<std::uint32_t,2> passes{};
-};
-
 struct LightListTargets;
 struct AllocationResource;
 struct LightListDiagnostics
@@ -120,19 +107,13 @@ class LightListSystem
         const ShaderReader &read_shader, LightListCandidate &candidate) const;
     [[nodiscard]] Result Commit(LightListCandidate &&candidate, const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph, const LightListInputs &inputs,
-        LightListOutputs &outputs, LightListLayout *layout = nullptr);
-    [[nodiscard]] bool MatchesLayout(const LightListLayout &, std::uint32_t frame_slot,
-        std::size_t light_count, bool clustered)const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LightListInputs &,
-        const LightListLayout &,LightListOutputs &);
+        LightListOutputs &outputs);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
     [[nodiscard]] LightListDiagnostics DiagnosticResources() const noexcept;
   private:
-    [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &,const LightListInputs &,LightListOutputs &,
-        LightListLayout *,const LightListLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

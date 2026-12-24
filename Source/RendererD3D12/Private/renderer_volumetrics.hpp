@@ -95,27 +95,6 @@ struct VolumetricOutputs
     ViewExtent froxel_active,froxel_capacity;
     std::uint32_t slices{};
 };
-inline constexpr std::uint32_t kVolumetricImportConstants = 0;
-inline constexpr std::uint32_t kVolumetricImportVolumes = 1;
-inline constexpr std::uint32_t kVolumetricImportRaw = 2;
-inline constexpr std::uint32_t kVolumetricImportCurrent = 3;
-inline constexpr std::uint32_t kVolumetricImportCurrentDepth = 4;
-inline constexpr std::uint32_t kVolumetricImportFiltered = 5;
-inline constexpr std::uint32_t kVolumetricImportCumulativeTransport = 6;
-inline constexpr std::uint32_t kVolumetricImportResolved = 7;
-inline constexpr std::uint32_t kVolumetricImportPrevious = 8;
-inline constexpr std::uint32_t kVolumetricImportPreviousDepth = 9;
-inline constexpr std::uint32_t kVolumetricImportCount = 10;
-struct VolumetricLayout
-{
-    std::uint64_t storage_generation{};
-    std::array<ResourceVersion, 14> input_versions{};
-    std::array<ResourceHandle, kVolumetricImportCount> imports{};
-    std::array<ResourceVersion, 5> output_versions{};
-    std::uint32_t first_pass{};
-    bool history{}, shadows{}, local_shadows{}, compact_shadow{};
-    bool probe_ready{};
-};
 struct VolumetricShapeInput
 {
     std::uint32_t frame_slot{};
@@ -147,19 +126,12 @@ class VolumetricSystem
         GraphicsOptionalQuality,const render_data::QualityProfile &,ViewExtent capacity,std::uint32_t frame_slots,std::uint32_t max_volumes,
         const VolumetricShaderReader &,VolumetricCandidate &,RendererPipelineCache *cache=nullptr) const;
     [[nodiscard]] Result Commit(VolumetricCandidate &&,const CompletionSet &completed);
-    [[nodiscard]] Result Register(RenderGraphBuilder &,const VolumetricInputs &,VolumetricOutputs &,
-        VolumetricLayout *layout=nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const VolumetricInputs &,
-        const VolumetricLayout &,VolumetricOutputs &);
-    [[nodiscard]] bool MatchesShape(const VolumetricShapeInput &,
-        const VolumetricLayout &,bool probe_ready) const noexcept;
+    [[nodiscard]] Result Register(RenderGraphBuilder &,const VolumetricInputs &,VolumetricOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &,const CompletionSet &,bool success);
     void ResetHistory() noexcept;
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const VolumetricInputs &,
-        VolumetricOutputs &,VolumetricLayout *,const VolumetricLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

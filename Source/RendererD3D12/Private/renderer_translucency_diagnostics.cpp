@@ -213,8 +213,7 @@ void TranslucencyDiagnosticsCapture::Pipeline(std::uint32_t index, const D3D12_G
         out.blend_op_alpha[i] = blend.BlendOpAlpha; out.write_mask[i] = blend.RenderTargetWriteMask;
     }
 }
-Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const LayeredTranslucencyInputs &inputs,
-    TranslucencyDiagnosticsRetainedLayout *layout)
+Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const LayeredTranslucencyInputs &inputs)
 {
     if (inputs.frame_slot >= impl_->slots.size() || inputs.work_contributors.size() > kContributors || !inputs.work_draw ||
         !inputs.direct_queue || !inputs.direct_timestamp_frequency || !inputs.submitted_frame)
@@ -238,13 +237,6 @@ Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const La
         std::uint64_t(inputs.render_active.width) * inputs.render_active.height > impl_->shader_layout.pixels)
         return Fail("Translucency shader active extent exceeds the checked bitmap capacity.");
     slot.contributors.assign(inputs.work_contributors.begin(), inputs.work_contributors.end());
-    if (layout)
-    {
-        *layout = {};
-        layout->contributor_count = static_cast<std::uint32_t>(slot.contributors.size());
-        for (std::size_t index = 0; index < slot.contributors.size(); ++index)
-            layout->argument_versions[index] = slot.contributors[index].arguments;
-    }
     slot.queue = inputs.direct_queue; slot.frame = inputs.submitted_frame; slot.tick = inputs.tick;
     slot.view = inputs.view_id; slot.width = inputs.render_active.width; slot.height = inputs.render_active.height;
     slot.frequency = inputs.direct_timestamp_frequency; slot.success = false;
@@ -259,12 +251,6 @@ Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const La
     slot.arguments_handle = graph.ImportBuffer({slot.arguments.resource.Get(), slot.arguments.graph_completion,
         slot.arguments.graph_queue, {}, slot.arguments.NativeContract()},
         slot.arguments.graph_access, "TranslucencyDiagnostics.IndexedArgumentsReadback");
-    if (layout)
-    {
-        layout->zero_upload = slot.shader_zero_handle;
-        layout->arguments_readback = slot.arguments_handle;
-        layout->argument_copy_pass = graph.PassCount();
-    }
     auto pass = graph.AddPass(118, "TranslucencyDiagnosticsCopyIndexedArguments", QueueHint::Direct);
     for (std::size_t i = 0; i < slot.contributors.size(); ++i)
     {
@@ -290,7 +276,7 @@ Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &graph, const La
     return Result::Success();
 }
 void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &graph, PassBuilder &pass,
-    std::uint32_t index, std::uint32_t phase, TranslucencyDiagnosticsRetainedLayout *layout)
+    std::uint32_t index, std::uint32_t phase)
 {
     auto &slot = *impl_->slots.at(index); auto &readback = slot.readbacks.at(phase);
     if (slot.contributors.empty()) return;
@@ -298,18 +284,12 @@ void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &graph, Pas
     handle = graph.ImportBuffer({readback.resource.Get(), readback.graph_completion,
         readback.graph_queue, {}, readback.NativeContract()},
         readback.graph_access, "TranslucencyDiagnostics.NativeQueriesReadback");
-    if (layout) layout->native_readback[phase] = handle;
     const auto written = pass.Write(graph.Version(handle), Access::CopyDest);
     graph.SetFinalAccess(written, Access::CopyDest);
     auto &gpu = slot.shader_gpu.at(phase); auto &shader_readback = slot.shader_readbacks.at(phase);
     auto &gpu_handle = slot.shader_handles.at(phase);
     gpu_handle = graph.ImportBuffer({gpu.resource.Get(), gpu.graph_completion,
         gpu.graph_queue, {}, gpu.NativeContract()}, gpu.graph_access, "TranslucencyDiagnostics.ShaderCountersBitmap");
-    if (layout)
-    {
-        layout->shader_gpu[phase] = gpu_handle;
-        layout->shader_initialize_pass[phase] = graph.PassCount();
-    }
     auto initialize = graph.AddPass(0x48570000u + phase * 2, "TranslucencyDiagnosticsInitializeShaderCounters", QueueHint::Direct);
     initialize.Read(graph.Version(slot.shader_zero_handle), Access::CopySource);
     const auto initialized = initialize.Write(graph.Version(gpu_handle), Access::CopyDest);
@@ -324,11 +304,6 @@ void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &graph, Pas
     shader_handle = graph.ImportBuffer({shader_readback.resource.Get(), shader_readback.graph_completion,
         shader_readback.graph_queue, {}, shader_readback.NativeContract()},
         shader_readback.graph_access, "TranslucencyDiagnostics.ShaderHeaderReadback");
-    if (layout)
-    {
-        layout->shader_readback[phase] = shader_handle;
-        layout->shader_copy_pass[phase] = graph.PassCount();
-    }
     auto resolve = graph.AddPass(0x48570001u + phase * 2, "TranslucencyDiagnosticsCopyShaderCounters", QueueHint::Direct);
     resolve.Read(counted, Access::CopySource);
     const auto resolved = resolve.Write(graph.Version(shader_handle), Access::CopyDest);
@@ -341,125 +316,6 @@ void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &graph, Pas
                 slot.shader_gpu[phase].resource.Get(), i * stride, kTranslucencyDiagnosticsShaderHeaderBytes);
         slot.shader_copy_recorded[phase] = true;
     });
-}
-Result TranslucencyDiagnosticsCapture::BindRetainedBegin(RenderGraphBuilder &graph,
-    const LayeredTranslucencyInputs &inputs, const TranslucencyDiagnosticsRetainedLayout &layout)
-{
-    static_assert(kContributors == TranslucencyDiagnosticsRetainedLayout::kMaxContributors);
-    if (inputs.frame_slot >= impl_->slots.size() || layout.contributor_count > kContributors ||
-        inputs.work_contributors.size() != layout.contributor_count ||
-        !inputs.work_draw || !inputs.direct_queue || !inputs.direct_timestamp_frequency ||
-        !inputs.submitted_frame ||
-        (layout.contributor_count &&
-            !graph.BindPass(layout.argument_copy_pass, 118)))
-        return Fail("Translucency retained contributor layout or frame is invalid.");
-    auto &slot = *impl_->slots[inputs.frame_slot];
-    if (slot.pending || !slot.completion.IsSatisfiedBy(inputs.completed))
-        return Fail("Translucency retained contributor slot is still in GPU use.");
-    if (!slot.shader_zero.NativeContract() || !slot.arguments.NativeContract())
-        return Fail("Translucency retained contributor native owner changed.");
-    for (std::size_t index = 0; index < inputs.work_contributors.size(); ++index)
-    {
-        const auto &source = inputs.work_contributors[index];
-        const auto expected = layout.argument_versions[index];
-        if (!source.argument_resource || !source.arguments.resource ||
-            source.arguments.resource.kind != ResourceKind::Buffer ||
-            source.arguments.resource.value != expected.resource.value ||
-            source.arguments.ordinal != expected.ordinal)
-            return Fail("Translucency retained contributor argument topology changed.");
-        const auto desc = source.argument_resource->GetDesc();
-        if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || source.argument_offset % 4 ||
-            source.argument_offset > desc.Width || 24 > desc.Width - source.argument_offset)
-            return Fail("Translucency retained indexed argument range is invalid.");
-    }
-    if (!inputs.render_active.width || !inputs.render_active.height ||
-        std::uint64_t(inputs.render_active.width) * inputs.render_active.height > impl_->shader_layout.pixels)
-        return Fail("Translucency retained shader active extent exceeds bitmap capacity.");
-    slot.recorded.fill(false); slot.phase_handles.fill({});
-    slot.shader_handles.fill({}); slot.shader_readback_handles.fill({});
-    slot.shader_clear_recorded.fill(false); slot.shader_copy_recorded.fill(false);
-    slot.contributors.assign(inputs.work_contributors.begin(), inputs.work_contributors.end());
-    slot.queue = inputs.direct_queue; slot.frame = inputs.submitted_frame; slot.tick = inputs.tick;
-    slot.view = inputs.view_id; slot.width = inputs.render_active.width;
-    slot.height = inputs.render_active.height;
-    slot.frequency = inputs.direct_timestamp_frequency; slot.success = false;
-    if (slot.contributors.empty()) return Result::Success();
-    if (auto prepared = impl_->PrepareShaderZero(slot); !prepared) return prepared;
-    if (!graph.BindBuffer(layout.zero_upload, {slot.shader_zero.resource.Get(),
-            slot.shader_zero.graph_completion, slot.shader_zero.graph_queue, {},
-            slot.shader_zero.NativeContract()},
-            slot.shader_zero.graph_access) ||
-        !graph.BindBuffer(layout.arguments_readback, {slot.arguments.resource.Get(),
-            slot.arguments.graph_completion, slot.arguments.graph_queue, {},
-            slot.arguments.NativeContract()},
-            slot.arguments.graph_access))
-        return Fail("Translucency retained contributor imports changed.");
-    slot.shader_zero_handle = layout.zero_upload;
-    slot.arguments_handle = layout.arguments_readback;
-    auto pass = graph.BindPass(layout.argument_copy_pass, 118);
-    if (!pass) return Fail("Translucency retained argument copy pass was already bound.");
-    pass->SetExecute([&slot](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        for (std::size_t index = 0; index < slot.contributors.size(); ++index)
-            list->CopyBufferRegion(slot.arguments.resource.Get(), index * 24,
-                slot.contributors[index].argument_resource,
-                slot.contributors[index].argument_offset, 24);
-    });
-    return Result::Success();
-}
-Result TranslucencyDiagnosticsCapture::BindRetainedPhase(RenderGraphBuilder &graph, std::uint32_t index,
-    std::uint32_t phase, const TranslucencyDiagnosticsRetainedLayout &layout)
-{
-    if (index >= impl_->slots.size() || phase >= kPhases)
-        return Fail("Translucency retained phase slot is invalid.");
-    auto &slot = *impl_->slots[index];
-    if (slot.contributors.empty()) return Result::Success();
-    if (
-        !layout.native_readback[phase] || !layout.shader_gpu[phase] ||
-        !layout.shader_readback[phase] ||
-        !graph.BindPass(layout.shader_initialize_pass[phase], 0x48570000u + phase * 2) ||
-        !graph.BindPass(layout.shader_copy_pass[phase], 0x48570001u + phase * 2))
-        return Fail("Translucency retained phase topology changed.");
-    auto &readback = slot.readbacks[phase];
-    auto &gpu = slot.shader_gpu[phase];
-    auto &shader_readback = slot.shader_readbacks[phase];
-    if (!readback.NativeContract() || !gpu.NativeContract() ||
-        !shader_readback.NativeContract())
-        return Fail("Translucency retained phase native owner changed.");
-    if (!graph.BindBuffer(layout.native_readback[phase], {readback.resource.Get(),
-            readback.graph_completion, readback.graph_queue, {}, readback.NativeContract()},
-            readback.graph_access) ||
-        !graph.BindBuffer(layout.shader_gpu[phase], {gpu.resource.Get(),
-            gpu.graph_completion, gpu.graph_queue, {}, gpu.NativeContract()}, gpu.graph_access) ||
-        !graph.BindBuffer(layout.shader_readback[phase], {shader_readback.resource.Get(),
-            shader_readback.graph_completion, shader_readback.graph_queue, {},
-            shader_readback.NativeContract()},
-            shader_readback.graph_access))
-        return Fail("Translucency retained phase imports changed.");
-    slot.phase_handles[phase] = layout.native_readback[phase];
-    slot.shader_handles[phase] = layout.shader_gpu[phase];
-    slot.shader_readback_handles[phase] = layout.shader_readback[phase];
-    const auto bytes = impl_->shader_layout.phase_bytes;
-    auto initialize = graph.BindPass(layout.shader_initialize_pass[phase], 0x48570000u + phase * 2);
-    auto resolve = graph.BindPass(layout.shader_copy_pass[phase], 0x48570001u + phase * 2);
-    if (!initialize || !resolve) return Fail("Translucency retained phase passes were already bound.");
-    initialize->SetExecute([&slot, phase, bytes](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        list->CopyBufferRegion(slot.shader_gpu[phase].resource.Get(), 0,
-            slot.shader_zero.resource.Get(), 0, bytes);
-        slot.shader_clear_recorded[phase] = true;
-    });
-    const auto stride = impl_->shader_layout.contributor_bytes;
-    resolve->SetExecute([&slot, phase, stride](RenderPassContext &context) {
-        auto *list = static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
-        for (std::size_t contributor = 0; contributor < slot.contributors.size(); ++contributor)
-            list->CopyBufferRegion(slot.shader_readbacks[phase].resource.Get(),
-                contributor * kTranslucencyDiagnosticsShaderHeaderBytes,
-                slot.shader_gpu[phase].resource.Get(), contributor * stride,
-                kTranslucencyDiagnosticsShaderHeaderBytes);
-        slot.shader_copy_recorded[phase] = true;
-    });
-    return Result::Success();
 }
 void TranslucencyDiagnosticsCapture::Record(ID3D12GraphicsCommandList *list, ID3D12PipelineState *pipeline,
     const LayeredTranslucencyInputs &inputs, LayeredTranslucencyPhase semantic, std::uint32_t layer, std::uint32_t phase,
@@ -633,16 +489,9 @@ Result TranslucencyDiagnosticsCapture::Initialize(ID3D12Device *, D3D12MA::Alloc
 { return Result::Success(); }
 void TranslucencyDiagnosticsCapture::Pipeline(std::uint32_t, const D3D12_GRAPHICS_PIPELINE_STATE_DESC &,
     std::span<const std::byte>, std::span<const std::byte>, std::string_view, std::string_view) {}
-Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &, TranslucencyDiagnosticsRetainedLayout *)
+Result TranslucencyDiagnosticsCapture::Begin(RenderGraphBuilder &, const LayeredTranslucencyInputs &)
 { return Result::Success(); }
-void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &, PassBuilder &, std::uint32_t, std::uint32_t,
-    TranslucencyDiagnosticsRetainedLayout *) {}
-Result TranslucencyDiagnosticsCapture::BindRetainedBegin(RenderGraphBuilder &, const LayeredTranslucencyInputs &,
-    const TranslucencyDiagnosticsRetainedLayout &)
-{ return Result::Success(); }
-Result TranslucencyDiagnosticsCapture::BindRetainedPhase(RenderGraphBuilder &, std::uint32_t, std::uint32_t,
-    const TranslucencyDiagnosticsRetainedLayout &)
-{ return Result::Success(); }
+void TranslucencyDiagnosticsCapture::DeclarePhase(RenderGraphBuilder &, PassBuilder &, std::uint32_t, std::uint32_t) {}
 void TranslucencyDiagnosticsCapture::Record(ID3D12GraphicsCommandList *, ID3D12PipelineState *,
     const LayeredTranslucencyInputs &, LayeredTranslucencyPhase, std::uint32_t, std::uint32_t,
     D3D12_GPU_DESCRIPTOR_HANDLE) {}

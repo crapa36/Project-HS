@@ -1,5 +1,6 @@
 #include "geometry_cooker.hpp"
 #include <meshoptimizer.h>
+#include <cfloat>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -350,10 +351,10 @@ render_data::GeometryData CookGeometry(std::span<const rd::ExpandedVertex>source
     rd::ValidateGeometryData(g);return g;
 }
 
-std::vector<rd::ExpandedVertex> SimplifySkinnedGeometry(const rd::GeometryData &fine,float absolute_error)
+std::vector<rd::ExpandedVertex> SimplifySkinnedGeometry(const rd::GeometryData &fine,double triangle_ratio)
 {
-    Require((fine.flags&rd::kGeometryFlagSkinned)!=0 && std::isfinite(absolute_error) && absolute_error>0,
-        "invalid skinned simplification budget");
+    Require((fine.flags&rd::kGeometryFlagSkinned)!=0 && triangle_ratio>0 && triangle_ratio<1,
+        "invalid skinned simplification ratio");
     using Attributes=std::array<float,9>;
     std::vector<Attributes> attributes;attributes.reserve(fine.vertices.size());
     for(const auto &vertex:fine.vertices)
@@ -370,7 +371,7 @@ std::vector<rd::ExpandedVertex> SimplifySkinnedGeometry(const rd::GeometryData &
             fine.indices.data()+submesh.first_index,submesh.index_count,
             fine.vertices.front().position.data(),fine.vertices.size(),sizeof(fine.vertices.front()),
             attributes.front().data(),sizeof(attributes.front()),weights.data(),weights.size(),nullptr,
-            3,absolute_error,meshopt_SimplifyErrorAbsolute|meshopt_SimplifyRegularize,nullptr);
+            static_cast<std::size_t>(double(submesh.index_count/3)*triangle_ratio)*3,FLT_MAX,meshopt_SimplifyRegularize,nullptr);
         Require(count>0 && count<=submesh.index_count && count%3==0,"invalid skinned simplifier output");
         for(std::size_t i=0;i<count;++i) output.push_back(fine.vertices[simplified[i]]);
     }

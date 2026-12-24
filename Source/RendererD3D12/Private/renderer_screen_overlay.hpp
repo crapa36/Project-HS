@@ -38,16 +38,6 @@ struct ScreenOverlayOutputs
     D3D12_CPU_DESCRIPTOR_HANDLE reactive_srv{};
     bool active{};
 };
-struct ScreenOverlayLayout
-{
-    bool valid{}, active{};
-    ViewExtent capacity{};
-    std::uint32_t frame_slots{};
-    ResourceVersion gradient, reactive;
-    TextureHandle mask;
-    BufferHandle upload;
-    std::uint32_t pass{};
-};
 class ScreenOverlaySystem
 {
   public:
@@ -55,19 +45,12 @@ class ScreenOverlaySystem
     [[nodiscard]] static Result Prepare(ID3D12Device *,D3D12MA::Allocator *,ViewExtent,
         std::uint32_t,const ShaderReader &,bool enabled,RendererPipelineCache &,ScreenOverlayCandidate &);
     [[nodiscard]] Result Commit(ScreenOverlayCandidate &&,const CompletionSet &);
-    [[nodiscard]] Result RegisterMask(RenderGraphBuilder &,const ScreenOverlayInputs &,ScreenOverlayOutputs &,
-        ScreenOverlayLayout *layout=nullptr);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const ScreenOverlayInputs &,
-        const ScreenOverlayLayout &,ScreenOverlayOutputs &);
-    [[nodiscard]] bool MatchesShape(const ScreenOverlayLayout &, bool active) const noexcept;
-    [[nodiscard]] bool MatchesLayout(const ScreenOverlayInputs &,const ScreenOverlayLayout &)const noexcept;
+    [[nodiscard]] Result RegisterMask(RenderGraphBuilder &,const ScreenOverlayInputs &,ScreenOverlayOutputs &);
     void Draw(ID3D12GraphicsCommandList *,std::uint32_t,D3D12_CPU_DESCRIPTOR_HANDLE) const;
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &,const CompletionSet &,bool);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterFrame(RenderGraphBuilder &,const ScreenOverlayInputs &,
-        ScreenOverlayOutputs &,ScreenOverlayLayout *,const ScreenOverlayLayout *);
     std::shared_ptr<ScreenOverlayTargets> targets_;
     const RenderGraphBuilder *pending_graph_{};
     ResourceHandle pending_mask_,pending_upload_;

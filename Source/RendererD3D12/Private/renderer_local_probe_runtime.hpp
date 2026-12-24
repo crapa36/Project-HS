@@ -21,7 +21,6 @@ namespace hs
 namespace renderer_detail { struct FrameConstants; }
 struct RendererConfig;
 class RendererPipelineCache;
-struct LocalProbeRuntimeCaptureLayout;
 
 #if defined(HS_OFFLINE_PROBE_BAKER)
 struct LocalProbeCapturePage
@@ -104,12 +103,6 @@ struct LocalProbeRuntimeFramePlan
 #endif
     bool active{};
 };
-struct LocalProbeRuntimeLayout
-{
-    LocalProbeLayout service;
-    std::shared_ptr<LocalProbeRuntimeCaptureLayout> capture;
-    bool active{};
-};
 class LocalProbeRuntimeCandidate
 {
   private:
@@ -138,12 +131,8 @@ class LocalProbeRuntime
     [[nodiscard]] Result Commit(LocalProbeRuntimeCandidate &&, const CompletionSet &completed);
     [[nodiscard]] Result PrepareFrameRecordData(const LocalProbeRuntimeFrameInputs &,
         LocalProbeRuntimeFramePlan &);
-    [[nodiscard]] bool MatchesLayout(const LocalProbeRuntimeFrameInputs &,
-        const LocalProbeRuntimeFramePlan &,const LocalProbeRuntimeLayout &) const;
     [[nodiscard]] Result Register(RenderGraphBuilder &,const LocalProbeRuntimeFrameInputs &,
-        const LocalProbeRuntimeFramePlan &,LocalProbeOutputs &,LocalProbeRuntimeLayout *);
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const LocalProbeRuntimeFrameInputs &,
-        const LocalProbeRuntimeFramePlan &,const LocalProbeRuntimeLayout &,LocalProbeOutputs &);
+        const LocalProbeRuntimeFramePlan &,LocalProbeOutputs &);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success,
         const std::shared_ptr<const StaticRenderScene> &, render_data::SceneProbeRevisions);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
@@ -164,9 +153,6 @@ class LocalProbeRuntime
   private:
     [[nodiscard]] Result CurrentRevisions(const LocalProbeRuntimeFrameInputs &,
         render_data::SceneProbeRevisions &) const;
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const LocalProbeRuntimeFrameInputs &,
-        const LocalProbeRuntimeFramePlan &,LocalProbeOutputs &,LocalProbeRuntimeLayout *,
-        const LocalProbeRuntimeLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

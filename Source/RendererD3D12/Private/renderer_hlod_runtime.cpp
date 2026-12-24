@@ -480,7 +480,6 @@ Result D3D12Renderer::Impl::PrepareHlodFrame(std::uint32_t frame_slot,
 }
 
 Result D3D12Renderer::Impl::PrepareHlodFrameRecordData(const RenderViewSample &view_input, std::uint32_t frame_slot,std::uint32_t active_view_mask,
-    ResourceVersion geometry_records,ResourceVersion static_scene,ResourceVersion proxy_refs,
     HlodRuntimeFrameRecordData &record)
 {
     record={};record.inputs.frame_slot=frame_slot;record.inputs.active_view_mask=active_view_mask;
@@ -501,50 +500,35 @@ Result D3D12Renderer::Impl::PrepareHlodFrameRecordData(const RenderViewSample &v
     inputs.completed = graph_queue_executor.Completed(); inputs.content_generation_id = resource_generation_id;
     inputs.layout_abi = view.matching_scene->layout_abi; inputs.layout_digest = view.matching_scene->eligible_layout_digest;
     inputs.members = native.members; inputs.proxies = native.bindings; inputs.buckets = native.buckets; inputs.views = native.views;
-    inputs.static_scene = {static_gpu_scene->instances.resource.Get(), static_scene,static_gpu_scene->instances.NativeContract()};
-    inputs.geometry_records = {frames[frame_slot].geometry_draw_records.resource.Get(), geometry_records,frames[frame_slot].geometry_draw_records.NativeContract()};
-    auto &refs = static_gpu_scene->refs->storage;
-    inputs.proxy_refs = {refs.resource.Get(), proxy_refs, refs.NativeContract()};
+    for (const auto &[source, input] : {std::pair{&static_gpu_scene->instances, &inputs.static_scene},
+             std::pair{&frames[frame_slot].geometry_draw_records, &inputs.geometry_records},
+             std::pair{&static_gpu_scene->refs->storage, &inputs.proxy_refs}})
+    {
+        if (auto certified = source->EnsureNativeContract(device.Get()); !certified) return certified;
+        *input = {source->resource.Get(), {}, source->NativeContract()};
+    }
     return view.system.PrepareFrameRecordData(inputs,record.selection);
-}
-
-bool D3D12Renderer::Impl::MatchesHlodFrameLayout(const HlodRuntimeFrameRecordData &record,
-    const HlodRuntimeFrameLayout &layout)const noexcept
-{
-    const auto *view=ActiveHlodView();
-    if(!layout.valid||layout.active!=bool(record.view))return false;
-    if(!record.view)return !view||!view->frames[record.inputs.frame_slot].enabled;
-    return record.view==view&&view->frames[record.inputs.frame_slot].enabled&&
-        record.inputs.proxy_refs.version==layout.selection.guides[2]&&
-        view->system.MatchesLayout(record.inputs,record.selection,layout.selection);
 }
 
 Result D3D12Renderer::Impl::AddHlodFramePasses(std::uint32_t frame_slot,std::uint32_t active_view_mask,
     ResourceVersion geometry_records,ResourceVersion static_scene,ResourceVersion static_refs,
-    HlodFrameGraph &state,HlodRuntimeFrameLayout *capture,HlodRuntimeFrameRecordData &prepared,
-    const HlodRuntimeFrameLayout *retained)
+    HlodFrameGraph &state,HlodRuntimeFrameRecordData &prepared)
 {
-    state={};if(capture)*capture={};
+    state={};
     if(active_view_mask!=1u&&active_view_mask!=15u)
         return Result::Failure(ErrorCode::InvalidArgument,"hs_renderer_d3d12","HLOD active view mask must select camera or all shadow views.");
     auto *context=ActiveHlodView();
     const bool active=context&&context->frames.at(frame_slot).enabled;
-    if(retained&&(!retained->valid||retained->active!=active))
-        return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD retained active topology changed.");
-    if(!active){if(capture)capture->valid=true;return Result::Success();}
+    if(!active)return Result::Success();
     auto &view=*context;auto &native=view.frames[frame_slot];state.view=context;
-    if (!static_gpu_scene || !static_gpu_scene->refs || !static_refs.resource ||
-        (retained && retained->refs != static_refs.resource))
+    if (!static_gpu_scene || !static_gpu_scene->refs || !static_refs.resource)
         return HlodFailure("HLOD static refs do not match the scene-owned graph import.");
     state.refs = static_refs.resource;
     if(prepared.view!=context||prepared.inputs.frame_slot!=frame_slot||prepared.inputs.active_view_mask!=active_view_mask)
         return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD prepared runtime frame changed.");
     prepared.inputs.geometry_records.version=geometry_records;prepared.inputs.static_scene.version=static_scene;
     prepared.inputs.proxy_refs.version=static_refs;
-    if(retained&&!MatchesHlodFrameLayout(prepared,*retained))
-        return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD retained runtime layout changed.");
-    auto result=retained?view.system.BindRetained(graph,prepared.inputs,prepared.selection,retained->selection,state.outputs):
-        view.system.Register(graph,prepared.inputs,state.outputs,capture?&capture->selection:nullptr,&prepared.selection);
+    auto result=view.system.Register(graph,prepared.inputs,state.outputs,&prepared.selection);
     if(!result)return result;
     state.registered=true;native.registered=true;native.outputs=state.outputs;
     auto descriptor=srv_cpu_heap->GetCPUDescriptorHandleForHeapStart();
@@ -555,27 +539,16 @@ Result D3D12Renderer::Impl::AddHlodFramePasses(std::uint32_t frame_slot,std::uin
         descriptor.ptr+=srv_stride;
     }
     if(auto checked=native.readback.EnsureNativeContract(device.Get());!checked)return checked;
-    state.readback=retained?retained->readback:graph.ImportBuffer({native.readback.resource.Get(),native.readback.graph_completion,
+    state.readback=graph.ImportBuffer({native.readback.resource.Get(),native.readback.graph_completion,
         native.readback.graph_queue,{},native.readback.NativeContract()},native.readback.graph_access,"HlodDemandStatusReadback");
-    if(retained&&!graph.BindBuffer(state.readback,{native.readback.resource.Get(),native.readback.graph_completion,
-        native.readback.graph_queue,{},native.readback.NativeContract()},native.readback.graph_access))
-        return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD retained demand readback binding failed.");
-    if(capture)capture->copy_pass=graph.PassCount();
-    auto copyBinding=retained?graph.BindPass(retained->copy_pass,196u):
-        std::optional<PassBuilder>{graph.AddPass(196u,"HlodDemandStatusReadback",QueueHint::Copy)};
-    if(!copyBinding)return Result::Failure(ErrorCode::InvalidState,"hs_renderer_d3d12","HLOD retained demand copy pass is missing.");
-    auto &copy=*copyBinding;
-    if(!retained)
-    {
-        copy.Read(state.outputs.page_demand,Access::CopySource);copy.Read(state.outputs.status,Access::CopySource);
-        (void)copy.Write(graph.Version(state.readback),Access::CopyDest);
-    }
+    auto copy=graph.AddPass(196u,"HlodDemandStatusReadback",QueueHint::Copy);
+    copy.Read(state.outputs.page_demand,Access::CopySource);copy.Read(state.outputs.status,Access::CopySource);
+    (void)copy.Write(graph.Version(state.readback),Access::CopyDest);
     copy.SetExecute([frame=&native,bytes=hlod_runtime->scene->Value().pages.size()*4ull](RenderPassContext &context){
         auto *list=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         if(bytes)list->CopyBufferRegion(frame->readback.resource.Get(),0,frame->outputs.resources[5],0,bytes);
         list->CopyBufferRegion(frame->readback.resource.Get(),bytes,frame->outputs.resources[6],0,64u);
     });
-    if(capture){capture->valid=true;capture->active=true;capture->refs=state.refs;capture->readback=state.readback;}
     return Result::Success();
 }
 

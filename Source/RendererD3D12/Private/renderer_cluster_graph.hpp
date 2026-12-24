@@ -53,14 +53,4 @@ struct ClusterFrameRecordData
     bool visibility{}, page_upload{}, hlod_leaf{};
     bool operator==(const ClusterFrameRecordData &) const noexcept = default;
 };
-struct ClusterGraphLayout
-{
-    ClusterFrameRecordData record;
-    std::vector<BufferHandle> imports;
-    ResourceVersion geometry_records, raster_records;
-    std::uint32_t upload_pass{UINT32_MAX}, count_pass{UINT32_MAX},
-        emit_pass{UINT32_MAX}, readback_pass{UINT32_MAX},
-        previous_occlusion_pass{UINT32_MAX}, retest_pass{UINT32_MAX};
-    std::array<std::uint32_t,3> prefix_pass{UINT32_MAX,UINT32_MAX,UINT32_MAX};
-};
 }

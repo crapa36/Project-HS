@@ -195,10 +195,11 @@ void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_Grou
     const int reach = (budget + 7) / 8;
     const uint neighbor_width = 2u * uint(reach) + 1u;
     const int2 last_tile = (int2(OutputSize.xy) - 1) / 8;
+    // A radius below one pixel covers only its own pixel.
     [loop] for (uint neighbor = local.y * 8u + local.x; neighbor < neighbor_width * neighbor_width; neighbor += 64u)
     {
         const int2 tile = int2(group.xy) - reach + int2(neighbor % neighbor_width, neighbor / neighbor_width);
-        if (all(tile >= 0) && all(tile <= last_tile) && CoCTileMax.Load(int3(tile, 0)) > 0.0)
+        if (all(tile >= 0) && all(tile <= last_tile) && CoCTileMax.Load(int3(tile, 0)) >= 1.0)
             InterlockedOr(CoCNeighborNear, 1u);
     }
     GroupMemoryBarrierWithGroupSync();
@@ -215,7 +216,7 @@ void HdrPostDilateCS(uint3 dispatch : SV_DispatchThreadID, uint3 group : SV_Grou
     InterlockedMax(CoCTileMaximum, asuint(lane_maximum));
     GroupMemoryBarrierWithGroupSync();
     if (any(dispatch.xy >= uint2(OutputSize.xy))) return;
-    if (!near_present) { ForegroundOutput[dispatch.xy] = 0.0; return; }
+    if (!near_present) { ForegroundOutput[dispatch.xy] = max(-SignedCoC.Load(int3(dispatch.xy, 0)), 0.0); return; }
     float radius = 0.0;
     const float tile_maximum = asfloat(CoCTileMaximum);
     const int search_budget = min(budget, int(ceil(tile_maximum)));
@@ -276,7 +277,8 @@ void HdrPostDoFCS(uint3 dispatch : SV_DispatchThreadID)
     const float center_depth = DisplayGuide.Load(int3(dispatch.xy, 0)).x;
     const float3 center = FiniteRadiance(SourceHdr.Load(int3(dispatch.xy, 0)).rgb);
     const float gather_radius = max(max(center_coc, 0.0), ForegroundRadius.Load(int3(dispatch.xy, 0)));
-    if (gather_radius == 0.0) { ColorOutput[dispatch.xy] = float4(center, 1); return; }
+    // Every tap of a disk narrower than half a pixel lands on the centre pixel.
+    if (gather_radius < 0.5) { ColorOutput[dispatch.xy] = float4(center, 1); return; }
     float3 near_color = 0.0, far_color = 0.0;
     float near_weight = 0.0, far_weight = 0.0;
     const uint taps = 32u;

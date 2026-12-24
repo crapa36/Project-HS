@@ -41,15 +41,6 @@ struct LightingProbeOutputs
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,ProbeSrvCount> srvs{};
     DirectX::XMFLOAT4 options{};
 };
-struct LightingProbeLayout
-{
-    std::uint64_t storage_generation{};
-    std::array<ResourceHandle,4> imports{};
-    std::array<ResourceVersion,ProbeSrvCount> outputs{};
-    std::uint32_t upload_pass_index{};
-    bool upload{};
-};
-
 class LightingProbeSystem
 {
   public:
@@ -61,10 +52,7 @@ class LightingProbeSystem
         std::span<const std::byte> package_bytes,LightingProbeCandidate &candidate) const;
     [[nodiscard]] Result Commit(LightingProbeCandidate &&candidate,const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &graph,const CompletionSet &completed,
-        LightingProbeOutputs &outputs,LightingProbeLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesLayout(const LightingProbeLayout &) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &,const CompletionSet &,
-        const LightingProbeLayout &,LightingProbeOutputs &);
+        LightingProbeOutputs &outputs);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &graph,
         const CompletionSet &completion,bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
@@ -72,8 +60,6 @@ class LightingProbeSystem
     [[nodiscard]] DirectX::XMFLOAT3 AmbientRadiance() const noexcept;
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const CompletionSet &,
-        LightingProbeOutputs &,LightingProbeLayout *,const LightingProbeLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

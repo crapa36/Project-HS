@@ -238,34 +238,10 @@ Result ReconstructionGuidesSystem::Commit(ReconstructionGuidesCandidate &&candid
     return Result::Success();
 }
 
-bool ReconstructionGuidesSystem::MatchesShape(const ReconstructionGuidesLayout &layout,
-    std::string_view provider,bool transparent_guides,bool screen_overlay) const noexcept
-{
-    const auto storage=impl_->targets;
-    if(!storage||!storage->usable||layout.target_generation!=storage->generation||
-        layout.provider_name!=provider||
-        layout.transparent_guides!=transparent_guides||
-        layout.screen_overlay!=screen_overlay||
-        layout.composition!=bool(storage->composition.resource))return false;
-    return true;
-}
-Result ReconstructionGuidesSystem::Register(RenderGraphBuilder &graph, const ReconstructionGuidesInputs &inputs,
-    ReconstructionGuidesConstants constants, SdkReconstructionFrame frame,
-    ExecuteReconstruction executeReconstruction, std::string_view providerName, ReconstructionGuidesOutputs &outputs,
-    ReconstructionGuidesLayout *layout)
-{return RegisterImpl(graph,inputs,constants,std::move(frame),std::move(executeReconstruction),
-    providerName,outputs,layout,nullptr);}
-Result ReconstructionGuidesSystem::BindRetained(RenderGraphBuilder &graph,const ReconstructionGuidesInputs &inputs,
+Result ReconstructionGuidesSystem::Register(RenderGraphBuilder &graph,const ReconstructionGuidesInputs &inputs,
     ReconstructionGuidesConstants constants,SdkReconstructionFrame frame,
     ExecuteReconstruction executeReconstruction,std::string_view providerName,
-    ReconstructionGuidesOutputs &outputs,const ReconstructionGuidesLayout &layout)
-{return RegisterImpl(graph,inputs,constants,std::move(frame),std::move(executeReconstruction),
-    providerName,outputs,nullptr,&layout);}
-Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const ReconstructionGuidesInputs &inputs,
-    ReconstructionGuidesConstants constants,SdkReconstructionFrame frame,
-    ExecuteReconstruction executeReconstruction,std::string_view providerName,
-    ReconstructionGuidesOutputs &outputs,
-    ReconstructionGuidesLayout *layout,const ReconstructionGuidesLayout *retained)
+    ReconstructionGuidesOutputs &outputs)
 {
     outputs = {};
     const std::array activeInputs{
@@ -277,23 +253,6 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     auto storage = impl_->targets;
     if (!storage || !storage->usable || impl_->pending.graph || !executeReconstruction)
         return GuideFailure(ErrorCode::InvalidState, "Reconstruction guides require reusable targets and a configured native execution callback.");
-    if(layout){*layout={};layout->target_generation=storage->generation;
-        layout->provider_name=providerName;
-        layout->transparent_guides=inputs.transparent_guides_enabled;
-        layout->screen_overlay=bool(inputs.screen_overlay_alpha.version.resource);
-        layout->composition=bool(storage->composition.resource);
-        layout->inputs=activeInputs;}
-    if(retained)
-    {
-        if(!MatchesShape(*retained,providerName,inputs.transparent_guides_enabled,
-                bool(inputs.screen_overlay_alpha.version.resource)) || retained->inputs!=activeInputs)
-            return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction topology changed.");
-        for(UINT i=0;i<retained->imports.size();++i)
-            if((i<5||retained->composition)&&
-                (!retained->imports[i]||retained->imports[i].kind!=ResourceKind::Texture||
-                    retained->imports[i].value>graph.ResourceCount()))
-                return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction import slot changed.");
-    }
     const auto active = inputs.render_active;
     if (!ValidExtent(active) || active.width > storage->render_capacity.width || active.height > storage->render_capacity.height ||
         inputs.frame_slot >= storage->frame_slot_count || !storage->slot_completion[inputs.frame_slot].IsSatisfiedBy(inputs.completed))
@@ -351,16 +310,10 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     storage->Srv(srvBase + GuideSrvTransparentTransport, inputs.transparent_transport.resource, kGuideFormatTransparentTransport);
     Impl::Pending pending;
     pending.graph = &graph; pending.targets = storage; pending.slot = inputs.frame_slot;
-    UINT import_index{};
-    bool imports_valid=true;
     auto import = [&](AllocationResource &allocation, std::string_view name) {
-        const UINT index=import_index++;
         const auto current=ExternalTexture{allocation.resource.Get(),allocation.graph_completion,
             allocation.graph_queue,{},allocation.NativeContract()};
-        const auto handle=retained?retained->imports[index]:
-            graph.ImportTexture(current,allocation.graph_access,name);
-        if(retained)imports_valid&=graph.BindTexture(handle,current,allocation.graph_access);
-        if(layout)layout->imports[index]=handle;
+        const auto handle=graph.ImportTexture(current,allocation.graph_access,name);
         pending.imports.push_back({&allocation, handle});
         return graph.Version(handle);
     };
@@ -371,19 +324,14 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     auto raw = import(storage->raw_output, "Reconstruction.RawOutput");
     ResourceVersion composition;
     if (storage->composition.resource) composition = import(storage->composition, "Reconstruction.CompositionCoverage");
-    if(!imports_valid)return GuideFailure(ErrorCode::InvalidState,"Retained reconstruction binding changed.");
-    if (layout) layout->first_pass = graph.PassCount();
-    auto guide_pass = retained ? graph.BindPass(retained->first_pass, 49) :
-        graph.AddPass(49, "Reconstruction Guides", QueueHint::Direct);
-    if (!guide_pass) return GuideFailure(ErrorCode::InvalidState, "Retained reconstruction guides pass changed.");
-    auto &guides = *guide_pass;
-    if(!retained)for(const auto version:activeInputs)
+    auto guides = graph.AddPass(49, "Reconstruction Guides", QueueHint::Direct);
+    for(const auto version:activeInputs)
         if(version.resource)guides.Read(version,Access::ComputeRead);
-    motion=retained?retained->outputs[1]:guides.Write(motion,Access::UnorderedWrite);
-    depth=retained?retained->outputs[4]:guides.Write(depth,Access::UnorderedWrite);
-    responsive=retained?retained->outputs[2]:guides.Write(responsive,Access::UnorderedWrite);
-    exposure=retained?retained->outputs[3]:guides.Write(exposure,Access::UnorderedWrite);
-    if(composition.resource)composition=retained?retained->outputs[5]:guides.Write(composition,Access::UnorderedWrite);
+    motion=guides.Write(motion,Access::UnorderedWrite);
+    depth=guides.Write(depth,Access::UnorderedWrite);
+    responsive=guides.Write(responsive,Access::UnorderedWrite);
+    exposure=guides.Write(exposure,Access::UnorderedWrite);
+    if(composition.resource)composition=guides.Write(composition,Access::UnorderedWrite);
     guides.SetExecuteChecked([storage, slot=inputs.frame_slot, srvBase, active](RenderPassContext &context) -> Result {
         auto *commands=static_cast<ID3D12GraphicsCommandList *>(context.NativeCommandList());
         ID3D12DescriptorHeap *heaps[]{storage->descriptors.Get()};
@@ -396,14 +344,11 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
         commands->Dispatch((active.width+7)/8,(active.height+7)/8,1);
         return Result::Success();
     });
-    auto reconstruction_pass = retained ? graph.BindPass(retained->first_pass + 1, 9) :
-        graph.AddPass(9, std::string(providerName) + " Reconstruction", QueueHint::Direct);
-    if (!reconstruction_pass) return GuideFailure(ErrorCode::InvalidState, "Retained reconstruction pass changed.");
-    auto &reconstruct = *reconstruction_pass;
-    if(!retained)for (const auto version : {inputs.composite_hdr.version, depth, motion, responsive, exposure})
+    auto reconstruct = graph.AddPass(9, std::string(providerName) + " Reconstruction", QueueHint::Direct);
+    for (const auto version : {inputs.composite_hdr.version, depth, motion, responsive, exposure})
         reconstruct.Read(version, Access::ComputeRead);
-    if(!retained&&composition.resource)reconstruct.Read(composition,Access::ComputeRead);
-    raw=retained?retained->outputs[0]:reconstruct.Write(raw,Access::UnorderedWrite);
+    if(composition.resource)reconstruct.Read(composition,Access::ComputeRead);
+    raw=reconstruct.Write(raw,Access::UnorderedWrite);
     const auto fillFrame = [storage, inputs, constants](SdkReconstructionFrame frame) {
         frame.color = inputs.composite_hdr.resource;
         frame.depth = storage->depth.resource.Get(); frame.motion = storage->motion.resource.Get();
@@ -438,7 +383,6 @@ Result ReconstructionGuidesSystem::RegisterImpl(RenderGraphBuilder &graph,const 
     outputs = {raw, depth, motion, storage->raw_output.resource.Get(),
                storage->export_descriptors->GetCPUDescriptorHandleForHeapStart(), storage->depth.resource.Get(),
                storage->motion.resource.Get(), storage};
-    if(layout)layout->outputs={raw,motion,responsive,exposure,depth,composition};
     impl_->pending = std::move(pending);
     return Result::Success();
 }

@@ -429,9 +429,11 @@ void PersistentGpuSceneSlots::CollectDirtyRangesSince(
     const bool all_active = uploaded_revision == 0 || payload_revision_exhausted_;
     if (!all_active && uploaded_revision == pending_revision) return;
 
+    // Each range costs a GPU copy command, which is dearer than the bytes of a few unchanged slots.
+    constexpr std::uint32_t kBridgedCleanSlots = 64;
     const auto append = [](std::vector<PersistentGpuSceneRange> &ranges, std::uint32_t slot) {
-        if (!ranges.empty() && ranges.back().begin + ranges.back().count == slot)
-            ++ranges.back().count;
+        if (!ranges.empty() && slot - (ranges.back().begin + ranges.back().count) <= kBridgedCleanSlots)
+            ranges.back().count = slot + 1 - ranges.back().begin;
         else
             ranges.push_back({slot, 1});
     };

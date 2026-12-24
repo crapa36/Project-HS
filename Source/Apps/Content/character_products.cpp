@@ -132,6 +132,9 @@ rd::GeometryMetadata DescribeGeometry(const rd::GeometryData &geometry,
     return metadata;
 }
 
+constexpr std::array<double,2> kMonsterLodTriangleRatios{0.25,0.08};
+constexpr std::size_t kReducibleMonsterTriangles=4000;
+
 std::array<double,3> SkinPosition(const rd::ExpandedVertex &vertex,
     std::span<const std::array<float,16>> palette)
 {
@@ -147,132 +150,38 @@ std::array<double,3> SkinPosition(const rd::ExpandedVertex &vertex,
     return result;
 }
 
-struct SkinnedLodCertificate { double position{},uv{},normal{},tangent{}; };
-SkinnedLodCertificate CertifyMonsterLod(const CharacterIR &character,
-    const rd::MonsterCharacterData &monster,
-    std::span<const rd::ExpandedVertex> fine,std::span<const rd::ExpandedVertex> coarse,
-    double position_limit,float numerical_margin)
+// How far the full mesh leaves the reduced surface over all animation frames, ignoring the worst tenth of
+// its vertices: folds such as the mouth rim deviate far more than the outline a viewer follows.
+double MonsterLodPoseError(const CharacterIR &character, const rd::MonsterCharacterData &monster,
+    std::span<const rd::ExpandedVertex> fine, std::span<const rd::ExpandedVertex> coarse)
 {
-    SkinnedLodCertificate certificate;
-    const double margin=4.0*numerical_margin+2.0*monster.bubble_amplitude+
-        1e-5*std::max(1.0,double(monster.lods.front().bounds.sphere[3]));
-    using Bary=std::array<double,3>;
-    struct Patch { std::size_t triangle; std::array<Bary,3> corners; };
-    const auto direction=[&](std::span<const rd::ExpandedVertex> source,
-                             std::span<const rd::ExpandedVertex> target) {
-        std::vector<Patch> patches;
-        for(std::size_t triangle=0;triangle<source.size()/3;++triangle)
-            patches.push_back({triangle,{{Bary{1,0,0},Bary{0,1,0},Bary{0,0,1}}}});
-        for(unsigned depth=0;!patches.empty();++depth)
+    const auto witnesses=geometry_content::BuildSurfaceWitnesses(fine,coarse);
+    std::vector<double> errors(fine.size());
+    std::vector<std::array<double,3>> posed(coarse.size());
+    for(const auto &clip:character.clips)
+        for(std::uint32_t frame=0;frame<clip.frame_count;++frame)
         {
-            std::vector<rd::ExpandedVertex> expanded;
-            expanded.reserve(patches.size()*3);
-            for(const auto &patch:patches)
-                for(const auto &q:patch.corners)
-                {
-                    auto v=source[patch.triangle*3];
-                    for(std::size_t axis=0;axis<3;++axis) {
-                        double p{},n{};for(std::size_t k=0;k<3;++k) {
-                            p+=q[k]*source[patch.triangle*3+k].position[axis];
-                            n+=q[k]*source[patch.triangle*3+k].normal[axis];}
-                        v.position[axis]=static_cast<float>(p);v.normal[axis]=static_cast<float>(n);
-                    }
-                    for(std::size_t axis=0;axis<2;++axis) {
-                        double u{};for(std::size_t k=0;k<3;++k) u+=q[k]*source[patch.triangle*3+k].uv[axis];
-                        v.uv[axis]=static_cast<float>(u);
-                    }
-                    for(std::size_t axis=0;axis<4;++axis) {
-                        double t{};for(std::size_t k=0;k<3;++k) t+=q[k]*source[patch.triangle*3+k].tangent[axis];
-                        v.tangent[axis]=static_cast<float>(t);
-                    }
-                    expanded.push_back(v);
-                }
-            const auto witnesses=geometry_content::BuildSurfaceWitnesses(expanded,target);
-            std::vector<SkinnedLodCertificate> errors(patches.size());
-            for(std::size_t triangle=0;triangle<patches.size();++triangle)
+            const auto palette=std::span(monster.final_matrices).subspan(
+                clip.first_transform+std::size_t(frame)*character.bone_count,character.bone_count);
+            for(std::size_t i=0;i<coarse.size();++i) posed[i]=SkinPosition(coarse[i],palette);
+            for(std::size_t i=0;i<fine.size();++i)
             {
-                const auto &patch=patches[triangle];const auto &w=witnesses[triangle];
-                const auto *a=source.data()+patch.triangle*3;
-                const auto *b=target.data()+w.target_triangle*3;
-                for(std::size_t corner=0;corner<3;++corner) {
-                    const auto &p=patch.corners[corner];const auto &q=w.target_barycentric[corner];
-                    double uv{},normal{},tangent{};
-                    for(std::size_t axis=0;axis<2;++axis) {
-                        double delta{};for(std::size_t k=0;k<3;++k) delta+=p[k]*a[k].uv[axis]-q[k]*b[k].uv[axis];
-                        uv+=delta*delta;
-                    }
-                    for(std::size_t axis=0;axis<4;++axis) {
-                        double n{},t{};for(std::size_t k=0;k<3;++k) {
-                            if(axis<3) n+=p[k]*a[k].normal[axis]-q[k]*b[k].normal[axis];
-                            t+=p[k]*a[k].tangent[axis]-q[k]*b[k].tangent[axis];}
-                        normal+=n*n;tangent+=t*t;
-                    }
-                    errors[triangle].uv=std::max(errors[triangle].uv,std::sqrt(uv));
-                    errors[triangle].normal=std::max(errors[triangle].normal,std::sqrt(normal));
-                    errors[triangle].tangent=std::max(errors[triangle].tangent,std::sqrt(tangent));
-                }
-            }
-            if(depth==4)
-                for(const auto &e:errors)
-                    if(e.uv>0.02 || e.normal>0.25 || e.tangent>0.35) {
-                        certificate=e;return false;
-                    }
-            std::vector<std::array<double,3>> posed_source(source.size()),posed_target(target.size());
-            for(const auto &clip:character.clips)
-                for(std::uint32_t frame=0;frame<clip.frame_count;++frame)
+                const auto source=SkinPosition(fine[i],palette);
+                const auto &weights=witnesses[i].target_barycentric;
+                const auto *target=posed.data()+witnesses[i].target_triangle*3;
+                double squared{};
+                for(std::size_t axis=0;axis<3;++axis)
                 {
-                    const auto palette=std::span(monster.final_matrices).subspan(
-                        clip.first_transform+std::size_t(frame)*character.bone_count,character.bone_count);
-                    for(std::size_t i=0;i<source.size();++i) posed_source[i]=SkinPosition(source[i],palette);
-                    for(std::size_t i=0;i<target.size();++i) posed_target[i]=SkinPosition(target[i],palette);
-                    for(std::size_t triangle=0;triangle<patches.size();++triangle) {
-                        const auto &patch=patches[triangle];const auto &w=witnesses[triangle];
-                        const auto *a=posed_source.data()+patch.triangle*3;
-                        const auto *b=posed_target.data()+w.target_triangle*3;
-                        for(std::size_t corner=0;corner<3;++corner) {
-                            const auto &p=patch.corners[corner];const auto &q=w.target_barycentric[corner];
-                            double squared{};
-                            for(std::size_t axis=0;axis<3;++axis) {
-                                double delta{};for(std::size_t k=0;k<3;++k) delta+=p[k]*a[k][axis]-q[k]*b[k][axis];
-                                squared+=delta*delta;
-                            }
-                            errors[triangle].position=std::max(errors[triangle].position,std::sqrt(squared));
-                            if(depth==4 && errors[triangle].position+margin>position_limit) {
-                                certificate=errors[triangle];return false;
-                            }
-                        }
-                    }
+                    double delta=source[axis];
+                    for(std::size_t k=0;k<3;++k) delta-=weights[k]*target[k][axis];
+                    squared+=delta*delta;
                 }
-            std::vector<Patch> next;
-            const auto midpoint=[](const Bary &a,const Bary &b) {
-                return Bary{(a[0]+b[0])*0.5,(a[1]+b[1])*0.5,(a[2]+b[2])*0.5};
-            };
-            for(std::size_t i=0;i<patches.size();++i)
-            {
-                const auto &e=errors[i];const auto &patch=patches[i];
-                if(depth<4 && (e.position+margin>position_limit || e.uv>0.02 || e.normal>0.25 || e.tangent>0.35))
-                {
-                    const auto &a=patch.corners[0],&b=patch.corners[1],&c=patch.corners[2];
-                    const auto ab=midpoint(a,b),bc=midpoint(b,c),ca=midpoint(c,a);
-                    next.push_back({patch.triangle,{a,ab,ca}});
-                    next.push_back({patch.triangle,{ab,b,bc}});
-                    next.push_back({patch.triangle,{ca,bc,c}});
-                    next.push_back({patch.triangle,{ab,bc,ca}});
-                }
-                else {
-                    certificate.position=std::max(certificate.position,e.position);
-                    certificate.uv=std::max(certificate.uv,e.uv);
-                    certificate.normal=std::max(certificate.normal,e.normal);
-                    certificate.tangent=std::max(certificate.tangent,e.tangent);
-                }
+                errors[i]=std::max(errors[i],squared);
             }
-            patches=std::move(next);
         }
-        return true;
-    };
-    if(direction(fine,coarse)) direction(coarse,fine);
-    certificate.position=std::nextafter(certificate.position+margin,INFINITY);
-    return certificate;
+    const auto accepted=errors.begin()+static_cast<std::ptrdiff_t>(errors.size()*9/10);
+    std::ranges::nth_element(errors,accepted);
+    return std::sqrt(*accepted);
 }
 }
 
@@ -462,53 +371,23 @@ std::vector<CharacterProduct> BuildCharacterProducts(
     const auto geometry = geometry_content::CookGeometry(expanded, rd::kGeometryFlagSkinned,
         optical_profiles);
     std::vector<rd::GeometryData> lod_geometries;
-    std::vector<std::pair<double,float>> lod_errors;
+    std::vector<double> lod_errors;
     std::optional<rd::MonsterCharacterData> monster;
     if(stem!="archer")
     {
         monster=CookMonsterCharacterData(character,geometry,DescribeGeometry(geometry,0,0,0),stem=="enemy_suicide");
         const auto fine=ExpandGeometry(geometry);
-        const double radius=geometry.bounds.sphere[3];
-        constexpr std::array<std::array<double,4>,2> attempts{{
-            {{0.0025,0.005,0.01,0.02}},{{0.01,0.02,0.035,0.05}}}};
-        constexpr std::array<double,2> pose_limits{0.025,0.06};
-        for(std::uint16_t lod=1;radius>0 && lod<=2;++lod)
+        for(const double triangle_ratio:kMonsterLodTriangleRatios)
         {
-            std::optional<rd::GeometryData> selected;
-            std::optional<rd::MonsterCharacterData> selected_monster;
-            std::pair<double,float> selected_error{};
-            std::size_t best_indices=lod_geometries.empty()?geometry.indices.size():lod_geometries.back().indices.size();
-            for(const double fraction:attempts[lod-1])
-            {
-                const auto simplified=geometry_content::SimplifySkinnedGeometry(geometry,static_cast<float>(radius*fraction));
-                if(simplified.size()>=best_indices) continue;
-                auto candidate=geometry_content::CookGeometry(simplified,rd::kGeometryFlagSkinned,
-                    optical_profiles);
-                if(candidate.indices.size()>=best_indices ||
-                    candidate.vertices.size()>=(lod_geometries.empty()?geometry.vertices.size():lod_geometries.back().vertices.size())) continue;
-                rd::MonsterCharacterData with_bounds;
-                with_bounds.flags=monster->flags;
-                with_bounds.numerical_margin=monster->numerical_margin;
-                with_bounds.bubble_amplitude=monster->bubble_amplitude;
-                AppendMonsterIntervalBounds(with_bounds,monster->final_matrices,character,candidate,lod);
-                if(stem!="enemy_suicide" && !(with_bounds.flags&rd::kMonsterBoundsPositionEnclosure)) continue;
-                const auto coarse=ExpandGeometry(candidate);
-                const auto certificate=CertifyMonsterLod(character,*monster,fine,coarse,radius*pose_limits[lod-1],with_bounds.numerical_margin);
-                if(!(certificate.position<=radius*pose_limits[lod-1] &&
-                     certificate.uv<=0.02 && certificate.normal<=0.25 &&
-                     certificate.tangent<=0.35)) continue;
-                best_indices=candidate.indices.size();
-                selected_error={certificate.position,with_bounds.numerical_margin};
-                selected=std::move(candidate);selected_monster=std::move(with_bounds);
-            }
-            if(!selected) break;
-            monster->flags=selected_monster->flags;
-            monster->numerical_margin=selected_monster->numerical_margin;
-            monster->interval_bounds.insert(monster->interval_bounds.end(),
-                std::make_move_iterator(selected_monster->interval_bounds.begin()),
-                std::make_move_iterator(selected_monster->interval_bounds.end()));
-            lod_geometries.push_back(std::move(*selected));
-            lod_errors.push_back(selected_error);
+            if(geometry.indices.size()/3<kReducibleMonsterTriangles) break;
+            const auto lod=static_cast<std::uint16_t>(lod_geometries.size()+1);
+            const auto &previous=lod_geometries.empty()?geometry:lod_geometries.back();
+            auto reduced=geometry_content::CookGeometry(
+                geometry_content::SimplifySkinnedGeometry(geometry,triangle_ratio),rd::kGeometryFlagSkinned,optical_profiles);
+            if(reduced.indices.size()>=previous.indices.size() || reduced.vertices.size()>=previous.vertices.size()) break;
+            AppendMonsterIntervalBounds(*monster,monster->final_matrices,character,reduced,lod);
+            lod_errors.push_back(MonsterLodPoseError(character,*monster,fine,ExpandGeometry(reduced)));
+            lod_geometries.push_back(std::move(reduced));
         }
     }
     std::vector<std::string> dependencies{page_id};
@@ -566,9 +445,7 @@ std::vector<CharacterProduct> BuildCharacterProducts(
             const auto lod=static_cast<std::uint16_t>(index+1);
             const auto id="render/geometry/character/"+stem+"_lod"+std::to_string(lod)+".rpage";
             const auto dep=static_cast<std::uint16_t>(std::ranges::find(dependencies,id)-dependencies.begin());
-            const double final_error=lod_errors[index].first+
-                4.0*std::max(0.0,double(monster->numerical_margin)-lod_errors[index].second);
-            const auto rounded=std::nextafter(static_cast<float>(final_error),std::numeric_limits<float>::infinity());
+            const auto rounded=std::nextafter(static_cast<float>(lod_errors[index]),std::numeric_limits<float>::infinity());
             monster->lods.push_back(DescribeGeometry(lod_geometries[index],lod,dep,
                 std::max(rounded,monster->lods.back().geometric_error)));
         }

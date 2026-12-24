@@ -28,23 +28,6 @@ struct PresentationGuidesOutputs
     PresentationGuideResource hudless, ui, composite, depth, motion;
     std::shared_ptr<const void> owner;
 };
-struct PresentationGuidesLayout
-{
-    std::uint64_t target_generation{};
-    std::array<ResourceHandle,6> imports{};
-    std::array<ResourceVersion,6> outputs{};
-    std::array<ResourceVersion,8> inputs{};
-    std::array<std::uint32_t,3> pass_indices{},pass_ids{};
-    bool transparent_guides{};
-};
-struct PresentationTagLayout
-{
-    std::uint64_t target_generation{};
-    std::array<ResourceVersion,4> guides{};
-    ResourceVersion back_buffer{};
-    std::uint32_t pass_index{},pass_id{};
-    SdkPresentationOwner provider{SdkPresentationOwner::None};
-};
 struct PresentationGuidesTargets;
 class PresentationGuidesCandidate
 {
@@ -66,32 +49,14 @@ class PresentationGuides
     [[nodiscard]] Result Commit(PresentationGuidesCandidate &&, const CompletionSet &completed);
     [[nodiscard]] Result Register(RenderGraphBuilder &, PresentationInputsReusable, const PresentationGuidesInputs &,
         PresentationGuidesOutputs &, std::uint32_t color_pass_id, std::uint32_t guides_pass_id,
-        std::uint32_t devtools_pass_id, PresentationGuidesLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesLayout(const PresentationGuidesInputs &,std::uint32_t color_pass_id,
-        std::uint32_t guides_pass_id,std::uint32_t devtools_pass_id,const PresentationGuidesLayout &) const noexcept;
-    [[nodiscard]] bool MatchesShape(const PresentationGuidesLayout &, std::uint32_t color_pass_id,
-        std::uint32_t guides_pass_id, std::uint32_t devtools_pass_id, bool transparent_guides) const noexcept;
-    [[nodiscard]] Result BindRetained(RenderGraphBuilder &, PresentationInputsReusable, const PresentationGuidesInputs &,
-        PresentationGuidesOutputs &,const PresentationGuidesLayout &);
+        std::uint32_t devtools_pass_id);
     [[nodiscard]] Result RegisterTagPass(RenderGraphBuilder &, const PresentationGuidesOutputs &,
         PresentationGuideResource back_buffer, SdkPresentationFrame frame, SdkPresentation &,
-        std::uint32_t pass_id,PresentationTagLayout *layout=nullptr);
-    [[nodiscard]] bool MatchesTagLayout(const PresentationGuidesOutputs &,PresentationGuideResource back_buffer,
-        std::uint32_t pass_id,const PresentationTagLayout &) const noexcept;
-    [[nodiscard]] bool MatchesTagShape(const PresentationTagLayout &, std::uint32_t pass_id) const noexcept;
-    [[nodiscard]] Result BindRetainedTagPass(RenderGraphBuilder &,const PresentationGuidesOutputs &,
-        PresentationGuideResource back_buffer,SdkPresentationFrame,SdkPresentation &,
-        const PresentationTagLayout &);
+        std::uint32_t pass_id);
     [[nodiscard]] Result CompleteSubmission(const RenderGraphBuilder &, const CompletionSet &, bool success);
     [[nodiscard]] Result ResetAfterCompletion(const CompletionSet &completed);
     [[nodiscard]] std::uint64_t AllocatedBytes() const noexcept;
   private:
-    [[nodiscard]] Result RegisterImpl(RenderGraphBuilder &,const PresentationGuidesInputs &,
-        PresentationGuidesOutputs &,std::uint32_t,std::uint32_t,std::uint32_t,
-        PresentationGuidesLayout *,const PresentationGuidesLayout *);
-    [[nodiscard]] Result RegisterTagImpl(RenderGraphBuilder &,const PresentationGuidesOutputs &,
-        PresentationGuideResource,SdkPresentationFrame,SdkPresentation &,std::uint32_t,
-        PresentationTagLayout *,const PresentationTagLayout *);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
