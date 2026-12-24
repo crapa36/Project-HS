@@ -319,7 +319,7 @@ void AfflictTick(VfxStage &stage, const Blast &blast, float age) { EmitAfflictio
 void Splatter(VfxStage &stage, const Blast &blast, float age)
 {
     constexpr float kSeconds = 0.95f;
-    if (age > kSeconds) return;
+    if (age > kSeconds || blast.power <= 0.0f) return;
     const auto &palette = Tint(blast.tone);
     const float size = std::max(blast.radius, 0.8f), share = stage.FlashShare(blast);
     const auto ground = blast.position, body = ground + kUp * (0.5f * size);

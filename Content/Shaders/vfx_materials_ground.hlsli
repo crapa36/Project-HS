@@ -154,14 +154,14 @@ VfxShade VfxShadeGroundScorch(VfxFragment at)
     const float n = VfxFbm(at.p * 0.35 + at.seed);
     const float turn = (atan2(at.p.y, at.p.x) / 6.2831853 + 0.5) * cracks;
     const float2 ray = VfxRandom4(at.e.seed + 71u, (uint)turn % (uint)cracks).xy;
-    const float wander = (VfxNoise(float2(at.r * 0.55, ray.x) + at.seed, 0) - 0.5) * 0.9 + (ray.y - 0.5) * 0.3;
+    const float wander = (VfxNoise(float2(at.r * 0.55, ray.x) + at.seed) - 0.5) * 0.9 + (ray.y - 0.5) * 0.3;
     const float crack_distance = abs(frac(turn) - 0.5 - wander) * at.r * 6.2831853 / cracks;
     const float crack_length = 0.45 + 0.5 * ray.x;
     const float crack = smoothstep(0.022 * (1.0 - at.r / crack_length) + 0.004, 0.0, crack_distance) * step(at.r, crack_length) *
         smoothstep(0.1, 0.3, at.r);
     const float shape = smoothstep(0.0, 0.5, 1.0 - at.r + (n - 0.55) * 0.9);
     const float fade = 1.0 - smoothstep(0.55, 1.0, at.x);
-    const float ember = crack * smoothstep(0.42, 0.58, VfxNoise(at.p * 0.9 + at.seed, 0)) * pow(1.0 - at.x, 5.0);
+    const float ember = crack * smoothstep(0.42, 0.58, VfxNoise(at.p * 0.9 + at.seed)) * pow(1.0 - at.x, 5.0);
     shade.alpha = shape * at.e.opacity * fade;
     shade.lit = float3(0.012, 0.011, 0.012);
     shade.emission = VfxHeat(at.e, ember * 0.8) * ember;

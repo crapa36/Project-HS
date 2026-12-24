@@ -33,6 +33,8 @@ constexpr std::array<ArrowStyle, static_cast<std::size_t>(SkillKind::Count) + 1>
     {0.2f, 0.6f, 0.34f, 0.1f, 0.0f, 0, 0.0f, 40, 0.65f, 8.0f, 0.6f, 0.9f}, // Hostile.
 }};
 constexpr float kReleaseSeconds = 0.6f;
+constexpr float kLongestWake = 1.6f; // Times the wake seconds of a style.
+static_assert(std::ranges::all_of(kArrows, [](const ArrowStyle &style) { return style.wake_seconds * kLongestWake <= kArrowWakeSeconds; }));
 constexpr const Palette &kGold = Tint(Tone::Gold);
 constexpr const Palette &kRain = Tint(Tone::Rain);
 
@@ -165,7 +167,7 @@ void Arrow(VfxStage &stage, const Flight &flight, double display_tick)
     }
     stage.Light(flight.id, flight.head, 3.0f + style.glow * 2.0f, palette.body, style.light * std::exp(-since_end * 16.0f));
 
-    if (reach / flight.speed + style.wake_seconds * 1.6f < age) return;
+    if (reach / flight.speed + style.wake_seconds * kLongestWake < age) return;
     const auto ribbon = [&](Material material, float life, float start, float end, float helix, float phase, std::uint32_t salt) {
         auto e = Emitter(Motion::PathRibbon, material, flight.origin, axis, age, life,
             static_cast<std::uint32_t>(std::clamp(reach * 3.0f, 6.0f, 48.0f)), flight.seed + salt);
@@ -296,7 +298,7 @@ void Hit(VfxStage &stage, const Blast &blast, float age)
     through.motion[3] = 10.0f;
     stage.Emit(through);
 
-    auto back = Emitter(Motion::Burst, Material::Spark, contact, Direction(axis * -1.0f + kUp * 0.5f), age, 0.4f, 9, blast.seed + 3);
+    auto back = Emitter(Motion::Burst, Material::Spark, contact, Direction(axis * -1.0f + kUp * 0.5f), age, kHitSeconds, 9, blast.seed + 3);
     Colour(back, palette.body, palette.edge, 3.6f, 0.35f);
     back.end.y = blast.position.y - 0.75f;
     back.size_start = 0.04f;

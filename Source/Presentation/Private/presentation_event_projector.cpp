@@ -170,6 +170,7 @@ std::size_t ProjectDomainSignal(const DomainSignal &source, std::span<Presentati
     case DomainSignalKind::SuicideEnemyCharging:
         AddVfx(s,out,n,"particle.enemy.suicide.telegraph_radius");
         AddAudio(s,out,n,"audio.enemy.suicide.charge"); break;
+    case DomainSignalKind::SuicideEnemyCommitted: AddVfx(s,out,n,"particle.enemy.suicide.charge"); break;
     case DomainSignalKind::SuicideEnemyExploded: AddAudio(s,out,n,"audio.enemy.suicide.explosion"); break;
     case DomainSignalKind::BurnTransferred: AddAudio(s,out,n,"audio.status.burn_transfer"); break;
     case DomainSignalKind::RelicChainLinked: AddAudio(s,out,n,"audio.relic.combat_chain"); break;

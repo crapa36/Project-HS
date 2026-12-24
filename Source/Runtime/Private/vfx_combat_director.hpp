@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace hs::runtime_detail
@@ -55,6 +56,7 @@ class VfxCombatDirector
     std::optional<BowPose> bow_previous_, bow_current_;
     double bow_tick_{-1.0};
     std::vector<Flight> flights_;
+    std::unordered_map<std::uint64_t, std::size_t> live_flights_; // Not ended yet, by identity.
     std::vector<Warning> warnings_;
     std::optional<Charge> charge_, released_charge_;
     double release_tick_{};

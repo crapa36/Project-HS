@@ -9,6 +9,11 @@ namespace hs
 #define HS_VFX_ENTRY(name) name,
 enum class VfxEmitterMotion : std::uint32_t { HS_VFX_MOTIONS(HS_VFX_ENTRY) };
 enum class VfxLayer : std::uint8_t { HS_VFX_LAYERS(HS_VFX_ENTRY) };
+#undef HS_VFX_ENTRY
+#define HS_VFX_ENTRY(name) + 1
+inline constexpr std::size_t kVfxLayerCount = 0 HS_VFX_LAYERS(HS_VFX_ENTRY);
+#undef HS_VFX_ENTRY
+#define HS_VFX_ENTRY(name) name,
 enum class VfxSymbol : std::uint8_t { HS_VFX_SYMBOLS(HS_VFX_ENTRY) };
 #undef HS_VFX_ENTRY
 #define HS_VFX_ENTRY(name, layer) name,

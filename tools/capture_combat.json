@@ -1,7 +1,7 @@
 {
   "ticks": 60,
   "views": [
-    { "name": "combat_top", "camera": "0,50,7@0,0.5,1", "ticks": 1000 },
+    { "name": "combat_top", "camera": "0,50,7@0,0.5,1", "ticks": 600 },
     { "name": "combat_low", "camera": "180,14,6@0,0.8,1" },
     { "name": "combat_side", "camera": "90,20,8@0,0.8,1" }
   ]

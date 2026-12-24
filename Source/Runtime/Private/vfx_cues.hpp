@@ -2,9 +2,11 @@
 #include "vfx_emitter_authoring.hpp"
 #include <hs/render_data/vfx_emitter_input.hpp>
 #include <hs/render_data/vfx_light_input.hpp>
+#include <array>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -80,32 +82,47 @@ class VfxStage
 {
   public:
     std::optional<BowPose> bow;
-    std::vector<Blast> blasts;
+    std::vector<Blast> blasts; // In tick order.
     std::vector<Attachment> attachments;
 
+    void Add(const Blast &blast);
+    // Those starting at most this many ticks before or after.
+    [[nodiscard]] std::span<Blast> BlastsNear(double tick, double ticks) noexcept;
     void BeginFrame() noexcept;
-    void SortByLayer();
-    void Emit(const VfxEmitterInput &emitter) { emitters_.push_back(emitter); }
+    // Emitters() is empty until the frame ends.
+    void EndFrame();
+    // Emitters whose every element has ended are not kept.
+    void Emit(const VfxEmitterInput &emitter);
     // Lights of one identity merge into the brightest.
     void Light(std::uint64_t id, Float3 position, float radius, Float3 color, float intensity);
     void Kick(Float3 direction, float metres, float age);
     [[nodiscard]] BowPose BowAt(Float3 ground, Float3 direction) const noexcept;
     // Hits landing within a few ticks share one flash budget.
-    [[nodiscard]] float FlashShare(const Blast &blast) const noexcept;
+    [[nodiscard]] float FlashShare(const Blast &blast) noexcept;
 
     [[nodiscard]] std::span<const VfxEmitterInput> Emitters() const noexcept { return emitters_; }
     [[nodiscard]] std::span<const VfxLightInput> Lights() const noexcept { return lights_; }
     [[nodiscard]] Float3 CameraKick() const noexcept { return camera_kick_; }
 
   private:
-    std::vector<VfxEmitterInput> emitters_;
+    std::array<std::vector<VfxEmitterInput>, kVfxLayerCount> layers_;
+    std::vector<VfxEmitterInput> emitters_; // Layer after layer, each in the order it was emitted.
     std::vector<VfxLightInput> lights_;
+    std::unordered_map<std::uint64_t, std::size_t> light_slots_; // Into lights_, by identity.
+    struct SharedFlash
+    {
+        double tick{};
+        OneShotCue *draw{};
+        float share{};
+    } shared_flash_; // Of the last blast asked about; those of one tick follow each other.
     Float3 camera_kick_{};
 };
 
 namespace cue
 {
 // vfx_combat_arrows.cpp
+inline constexpr float kHitSeconds = 0.4f;       // Nothing of a hit is drawn after this,
+inline constexpr float kArrowWakeSeconds = 0.8f; // nor of an arrow this long after its flight.
 OneShotCue Fan, Hit, Quicken;
 SustainedCue BowDraw, Empowered;
 void Arrow(VfxStage &stage, const Flight &flight, double display_tick);

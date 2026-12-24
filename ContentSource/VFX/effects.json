@@ -167,7 +167,7 @@
   ],
   "screen_overlays": [
     {"effect": "particle.player.hit_direction", "shape": "vignette", "span": [0, 1], "gradient": "hit_fade", "color": [1.0, 0.074214, 0.138432], "alpha": 0.14, "hdr": 0.3, "center_clear": 0.62, "edge_power": 2.8},
-    {"effect": "particle.player.hit_direction", "shape": "directional_arc", "span": [0, 0.4], "gradient": "hit_fade", "color": [1.0, 0.074214, 0.138432], "alpha": 0.95, "hdr": 0.6, "center_clear": 0.36, "edge_power": 1.4},
+    {"effect": "particle.player.hit_direction", "shape": "directional_arc", "span": [0, 0.4], "gradient": "hit_fade", "color": [1.0, 0.074214, 0.138432], "alpha": 0.45, "hdr": 0.6, "center_clear": 0.36, "edge_power": 1.4},
     {"effect": "post.player.low_health_vignette", "shape": "vignette", "span": [0, 1], "gradient": "low_health", "color": [1.0, 0.074214, 0.138432], "alpha": 0.8, "hdr": 0.32, "center_clear": 0.5, "edge_power": 2.0}
   ],
   "entity_surfaces": [

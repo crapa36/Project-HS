@@ -3,14 +3,36 @@
 #include "vfx_emitter_abi.hlsli"
 
 StructuredBuffer<VfxEmitter> VfxEmitters : register(t12);
-Texture2D<float4> VfxNoiseBasis : register(t8, space3);
+Texture2D<float> VfxNoiseBasis : register(t8, space3);
 
 struct VfxEmitterOutput
 {
     float4 Position : SV_Position;
     float4 Local : TEXCOORD0; // xy: element space in [-1, 1]; z: metres along a path; w: element age in [0, 1]
     float3 World : TEXCOORD1;
+    float Transmittance : TEXCOORD3;
     nointerpolation float4 Random : TEXCOORD2;
+    nointerpolation uint Emitter : TEXCOORD10;
+};
+
+// Ground elements accept the grass and relief standing on the surface they cover.
+static const float kVfxGrassCover = 1.5, kVfxReliefCover = 0.45;
+
+bool VfxLiesOnGround(uint material)
+{
+    switch (material)
+    {
+#define HS_VFX_ENTRY(name, layer) case VfxMaterial##name: return VfxLayer##layer <= VfxLayerGroundMark;
+    HS_VFX_MATERIALS(HS_VFX_ENTRY)
+#undef HS_VFX_ENTRY
+    default: return false;
+    }
+}
+
+struct VfxSmokeOutput
+{
+    VfxEmitterOutput element;
+    HsSixWayLight light;
 };
 
 float4 VfxRandom4(uint seed, uint index)
@@ -31,7 +53,7 @@ struct VfxFragment
     float time;
     float2 seed;
     float4 random;
-    float3 world;
+    HsSixWayLight light; // Only smoke receives it.
 };
 struct VfxShade
 {
@@ -47,14 +69,14 @@ VfxShade VfxNoShade()
     return shade;
 }
 
-float VfxNoise(float2 uv, uint channel)
+float VfxNoise(float2 uv)
 {
-    return VfxNoiseBasis.SampleLevel(MaterialSampler, uv, 0.0)[channel];
+    return VfxNoiseBasis.SampleLevel(MaterialSampler, uv, 0.0);
 }
 
 float VfxFbm(float2 uv)
 {
-    return VfxNoise(uv, 0) * 0.55 + VfxNoise(uv * 2.13 + 0.37, 0) * 0.3 + VfxNoise(uv * 4.31 + 0.71, 0) * 0.15;
+    return VfxNoise(uv) * 0.55 + VfxNoise(uv * 2.13 + 0.37) * 0.3 + VfxNoise(uv * 4.31 + 0.71) * 0.15;
 }
 
 // Cooling ramp: the hot colour survives only where the energy is dense and young.

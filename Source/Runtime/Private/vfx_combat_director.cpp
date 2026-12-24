@@ -18,6 +18,9 @@ constexpr float kLaneFadeSeconds = 0.2f;
 constexpr float kBowSpawnReach = 1.3f;
 constexpr float kLegTurnCosine = 0.97f;
 constexpr float kHitSearchReach = 3.0f;
+constexpr double kDeathMergeTicks = 3.0;
+constexpr float kDeathMergeReach = 2.0f;
+constexpr float kDeathMergeRadius = 2.4f;
 }
 
 void VfxCombatDirector::Prepare(const VfxImage &image)
@@ -34,6 +37,7 @@ void VfxCombatDirector::Clear() noexcept
 {
     stage_.blasts.clear();
     flights_.clear();
+    live_flights_.clear();
     warnings_.clear();
     stage_.attachments.clear();
     charge_.reset();
@@ -71,9 +75,8 @@ void VfxCombatDirector::Track(const VfxPersistentInput &input, Tone tone, double
     if (speed < 0.01f) return;
     const auto position = Translation(input.current_transform);
     const auto direction = Direction(velocity);
-    const auto live = [&](const Flight &flight) { return flight.id == input.stable_id && !flight.end_tick; };
-    auto flight = std::ranges::find_if(flights_, live);
-    if (flight == flights_.end())
+    const auto [live, unseen] = live_flights_.try_emplace(input.stable_id, flights_.size());
+    if (unseen)
     {
         const double start = display_tick - input.elapsed_ticks;
         const auto born = position - velocity * Seconds(current_tick, start);
@@ -84,29 +87,29 @@ void VfxCombatDirector::Track(const VfxPersistentInput &input, Tone tone, double
         });
         flights_.push_back({.id = input.stable_id, .start_tick = start, .origin = origin, .direction = direction,
             .speed = speed, .seed = input.stable_seed, .tone = tone, .leads = leads, .from_bow = from_bow});
-        flight = flights_.end() - 1;
     }
-    else if (const auto along = flight->direction; along.x * direction.x + along.y * direction.y + along.z * direction.z < kLegTurnCosine)
+    else if (const auto along = flights_[live->second].direction; along.x * direction.x + along.y * direction.y + along.z * direction.z < kLegTurnCosine)
     {
         // A wake is straight, so a turning arrow is drawn as consecutive legs.
-        flight->end_tick = display_tick;
-        Flight leg = *flight;
+        flights_[live->second].end_tick = display_tick;
+        Flight leg = flights_[live->second];
         leg.end_tick.reset();
         leg.start_tick = display_tick;
-        leg.origin = flight->head;
+        leg.origin = leg.head;
         leg.direction = direction;
         ++leg.seed;
         leg.leads = false;
         leg.continues = true;
+        live->second = flights_.size();
         flights_.push_back(leg);
-        flight = flights_.end() - 1;
     }
-    flight->radius = radius;
+    auto &flight = flights_[live->second];
+    flight.radius = radius;
     // The snapshot is at current_tick; the frame shows display_tick.
-    const float reach = std::min(Length(position - flight->origin),
-        flight->speed * std::max(Seconds(display_tick, flight->start_tick), 0.0f));
-    flight->head = flight->origin + Direction(position - flight->origin, flight->direction) * reach;
-    flight->seen_tick = display_tick;
+    const float reach = std::min(Length(position - flight.origin),
+        flight.speed * std::max(Seconds(display_tick, flight.start_tick), 0.0f));
+    flight.head = flight.origin + Direction(position - flight.origin, flight.direction) * reach;
+    flight.seen_tick = display_tick;
 }
 
 void VfxCombatDirector::Consume(const VfxTypedFrameInputs &inputs, double current_tick, double display_tick, float interpolation,
@@ -168,7 +171,7 @@ void VfxCombatDirector::Consume(const VfxTypedFrameInputs &inputs, double curren
                     : static_cast<double>(input.event_tick) + found->size * 60.0, found->tone});
         }
         else if (const auto *shot = std::get_if<OneShotCue *>(&found->cue); shot &&
-            std::ranges::none_of(stage_.blasts, [&](const Blast &blast) {
+            std::ranges::none_of(stage_.BlastsNear(static_cast<double>(input.event_tick), 0.0), [&](const Blast &blast) {
                 return blast.id == input.sequence && blast.draw == *shot; })) Begin(input, *shot, *found);
     }
     std::erase_if(warnings_, [&](Warning &warning) {
@@ -184,10 +187,16 @@ void VfxCombatDirector::Consume(const VfxTypedFrameInputs &inputs, double curren
     std::ranges::copy_if(inputs.persistent, std::back_inserter(surface_states_), on_surface);
     for (auto &flight : flights_)
         if (flight.seen_tick != display_tick && !flight.end_tick) flight.end_tick = flight.seen_tick;
-    std::erase_if(stage_.blasts, [&](const Blast &blast) { return display_tick - blast.tick > kBlastTicks; });
-    std::erase_if(flights_, [&](const Flight &flight) {
-        return flight.end_tick && display_tick - *flight.end_tick > kBlastTicks;
+    std::erase_if(stage_.blasts, [&](const Blast &blast) {
+        return display_tick - blast.tick > (blast.draw == cue::Hit ? cue::kHitSeconds * 60.0 : kBlastTicks);
     });
+    std::erase_if(flights_, [&](const Flight &flight) {
+        return flight.end_tick && display_tick - *flight.end_tick >
+            (flight.tone == Tone::Charged ? kBlastTicks : cue::kArrowWakeSeconds * 60.0);
+    });
+    live_flights_.clear();
+    for (std::size_t i = 0; i < flights_.size(); ++i)
+        if (!flights_[i].end_tick) live_flights_.emplace(flights_[i].id, i);
 }
 
 void VfxCombatDirector::Begin(const VfxEventInput &input, OneShotCue *draw, const PreparedCue &authored)
@@ -245,22 +254,34 @@ void VfxCombatDirector::Begin(const VfxEventInput &input, OneShotCue *draw, cons
         if (const auto *arrow = NearestFlight(blast.position)) blast.tone = arrow->tone;
         if (blast.tone == Tone::Charged) return; // Its own impact cue covers the hit.
         // A skill's own hit report arrives next to the common one.
-        if (std::ranges::any_of(stage_.blasts, [&](const Blast &other) { return other.draw == cue::Hit &&
-                std::abs(other.tick - blast.tick) < 1.0 && Length(other.position - blast.position) < 0.6f; })) return;
+        if (std::ranges::any_of(stage_.BlastsNear(blast.tick, 0.0), [&](const Blast &other) { return other.draw == cue::Hit &&
+                Length(other.position - blast.position) < 0.6f; })) return;
     }
     if (blast.draw == cue::Explosion)
     {
         // Gameplay reports one detonation from several systems; the most specific colour and the widest reach win.
-        const auto same = std::ranges::find_if(stage_.blasts, [&](const Blast &other) { return other.draw == cue::Explosion &&
-            std::abs(other.tick - blast.tick) < 2.0 && Length(other.position - blast.position) < 1.0f; });
-        if (same != stage_.blasts.end())
+        const auto together = stage_.BlastsNear(blast.tick, 1.0);
+        const auto same = std::ranges::find_if(together, [&](const Blast &other) { return other.draw == cue::Explosion &&
+            Length(other.position - blast.position) < 1.0f; });
+        if (same != together.end())
         {
             same->radius = std::max(same->radius, blast.radius);
             if (same->tone == Tone::Fire) same->tone = blast.tone;
             return;
         }
     }
-    stage_.blasts.push_back(blast);
+    if (blast.draw == cue::Splatter)
+    {
+        const auto together = stage_.BlastsNear(blast.tick, kDeathMergeTicks);
+        const auto same = std::ranges::find_if(together, [&](const Blast &other) { return other.draw == cue::Splatter &&
+            other.power > 0.0f && Length(other.position - blast.position) < kDeathMergeReach; });
+        if (same != together.end())
+        {
+            same->radius = std::min(std::hypot(same->radius, blast.radius), kDeathMergeRadius);
+            blast.power = 0.0f; // Kept undrawn, so that the same event is not merged again.
+        }
+    }
+    stage_.Add(blast);
 }
 
 void VfxCombatDirector::Attach(const VfxPersistentInput &input, SustainedCue *draw, const PreparedCue &authored, float interpolation)
@@ -331,12 +352,13 @@ void VfxCombatDirector::Build(double display_tick)
         else released_charge_.reset();
     }
     for (const auto &attachment : stage_.attachments) attachment.draw(stage_, attachment);
-    for (const auto &warning : warnings_) cue::Telegraph(stage_, warning, display_tick);
     for (const auto &flight : flights_)
         if (flight.tone == Tone::Charged) cue::ChargedArrow(stage_, flight, display_tick);
         else cue::Arrow(stage_, flight, display_tick);
     for (const auto &blast : stage_.blasts)
         if (const float age = Seconds(display_tick, blast.tick); age >= 0) blast.draw(stage_, blast, age);
-    stage_.SortByLayer();
+    // Last within its layer: no effect of the player covers a danger mark.
+    for (const auto &warning : warnings_) cue::Telegraph(stage_, warning, display_tick);
+    stage_.EndFrame();
 }
 }

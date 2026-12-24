@@ -3,6 +3,10 @@
 // The emitter vocabulary, stated once for the CPU authoring code and the shaders.
 // Order is identity: seeds mix the indices of motion and material, so append instead of inserting.
 
+// Elements of one layer are drawn in mesh shader groups of this many, whichever emitters they belong to.
+#define HS_VFX_BATCH_ELEMENTS 32
+#define HS_VFX_DISPATCH_WIDTH 65535
+
 // How the vertex shader places element i of an emitter from its seed and age. No particle state is stored.
 #define HS_VFX_MOTIONS(X) \
     X(Burst)       /* motion = speed, cone half angle, drag, gravity */ \
@@ -65,6 +69,9 @@ enum VfxMotion : uint { HS_VFX_MOTIONS(HS_VFX_ENTRY) };
 #undef HS_VFX_ENTRY
 #define HS_VFX_ENTRY(name, layer) VfxMaterial##name,
 enum VfxMaterial : uint { HS_VFX_MATERIALS(HS_VFX_ENTRY) };
+#undef HS_VFX_ENTRY
+#define HS_VFX_ENTRY(name) VfxLayer##name,
+enum VfxLayer : uint { HS_VFX_LAYERS(HS_VFX_ENTRY) };
 #undef HS_VFX_ENTRY
 #define HS_VFX_ENTRY(name) VfxSymbol##name,
 enum VfxSymbol : uint { HS_VFX_SYMBOLS(HS_VFX_ENTRY) };
