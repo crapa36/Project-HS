@@ -73,7 +73,7 @@ int main()
                       summary.upgrade_damage, summary.relic_damage, summary.relic_triggers,
                       summary.relic_kills, summary.relic_effects}};
         hs::RenderSnapshotStorage snapshot(4,4,2,128);
-        hs::ProjectTickUi(read,hs::PresentationCatalog{},{},settings,snapshot);
+        hs::ProjectTickUi(hs::CaptureUiProjectionFacts(read,{},settings),hs::PresentationCatalog{},nullptr,snapshot);
         const auto models=snapshot.TakeUiModels();
         const auto button=hs::ui_layout::kResultMainMenu;
         const hs::Float2 center{(button.left+button.width*0.5f)/960.0f-1.0f,

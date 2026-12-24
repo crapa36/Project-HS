@@ -29,20 +29,20 @@ std::size_t CharacterDetailsPageCount(const SessionProbe &probe, const Presentat
 }
 std::size_t GraphicsSettingsPageCount(std::uint8_t group)
 {
-    if (group >= 7) return 1;
+    if (group >= ui_layout::kSoundAndControlsGroup) return 1;
     const auto count = std::ranges::count_if(GraphicsSettingDescriptors(), [&](const auto &d) {
         return static_cast<std::uint8_t>(d.group) == group;
     });
     return std::max<std::size_t>(1, (static_cast<std::size_t>(count) + kGraphicsUiRowsPerPage - 1) / kGraphicsUiRowsPerPage);
 }
-std::vector<const GraphicsSettingDescriptor *> GraphicsSettingsVisibleRows(const PresentationUiState &ui)
+std::vector<const GraphicsSettingDescriptor *> GraphicsSettingsVisibleRows(std::uint8_t group, std::uint8_t requested_page)
 {
     std::vector<const GraphicsSettingDescriptor *> rows;
-    if (ui.settings_group >= 7) return rows;
-    const auto page = std::min<std::size_t>(ui.settings_page, GraphicsSettingsPageCount(ui.settings_group) - 1);
+    if (group >= ui_layout::kSoundAndControlsGroup) return rows;
+    const auto page = std::min<std::size_t>(requested_page, GraphicsSettingsPageCount(group) - 1);
     std::size_t index{};
     for (const auto &d : GraphicsSettingDescriptors())
-        if (static_cast<std::uint8_t>(d.group) == ui.settings_group)
+        if (static_cast<std::uint8_t>(d.group) == group)
         {
             if (index / kGraphicsUiRowsPerPage == page) rows.push_back(&d);
             ++index;
@@ -301,10 +301,6 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
                                    const GraphicsSettingsUiModel *graphics_ui)
 {
     const auto cursor = ToReferenceUiPixels(cursor_normalized);
-    const auto clicked = [&](float x, float y, float width, float height) {
-        return cursor.x >= x && cursor.x <= x + width &&
-               cursor.y >= y && cursor.y <= y + height;
-    };
     const auto in = [&](const UiRect &rect) { return rect.Contains(cursor); };
     const auto action = [](UiActionKind kind, std::uint8_t value = 0,
                            std::uint8_t secondary = 0) {
@@ -320,25 +316,27 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
 
     if (ui.page == UiPage::MainMenuSettings || ui.page == UiPage::PauseSettings)
     {
-        for (std::uint8_t group = 0; group < 8; ++group)
-            if (clicked(210.0f + group * 190.0f, 175, 180, 48))
+        for (std::uint8_t group = 0; group < ui_layout::kSettingsGroupCount; ++group)
+            if (in(ui_layout::SettingsGroupTab(group)))
             { ui.settings_group = group; ui.settings_page = 0; return {}; }
-        if (clicked(1250, 900, 160, 56))
+        if (in(ui_layout::kSettingsPreviousPage))
         { if (ui.settings_page != 0) --ui.settings_page; return {}; }
-        if (clicked(1450, 900, 160, 56))
+        if (in(ui_layout::kSettingsNextPage))
         { if (ui.settings_page + 1 < GraphicsSettingsPageCount(ui.settings_group)) ++ui.settings_page; return {}; }
-        if (clicked(210, 900, 300, 56))
+        if (in(ui_layout::kSettingsBack))
         { ui.page = UiPage::Root; return {std::nullopt, UiCommand{UiCommandKind::CancelSkillRebind, 0}}; }
-        if (ui.settings_group < 7)
+        const auto row_direction = [&](std::size_t row) {
+            return in(ui_layout::SettingsDecrease(row)) ? -1
+                : in(ui_layout::SettingsIncrease(row)) || in(ui_layout::SettingsValue(row)) ? 1 : 0;
+        };
+        if (ui.settings_group < ui_layout::kSoundAndControlsGroup)
         {
             const GraphicsSettings defaults;
             const auto &requested = graphics_ui ? graphics_ui->requested : defaults;
-            const auto rows = GraphicsSettingsVisibleRows(ui);
+            const auto rows = GraphicsSettingsVisibleRows(ui.settings_group, ui.settings_page);
             for (std::size_t index = 0; index < rows.size(); ++index)
             {
-                const auto y = kGraphicsUiRowY + index * kGraphicsUiRowStride;
-                const int direction = clicked(1450, y, 64, 48) ? -1
-                    : (clicked(1550, y, 64, 48) || clicked(900, y, 530, 48)) ? 1 : 0;
+                const int direction = row_direction(index);
                 if (!direction) continue;
                 const auto token = NextGraphicsSettingToken(requested, rows[index]->id, direction, graphics_ui);
                 if (!token) return {};
@@ -350,36 +348,32 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
             }
             return {};
         }
-        constexpr std::array volume_kinds{
+        constexpr std::array<UiCommandKind, ui_layout::kSettingsVolumeRowCount> volume_kinds{
             UiCommandKind::SetMasterVolumePercent, UiCommandKind::SetBgmVolumePercent,
             UiCommandKind::SetSfxVolumePercent, UiCommandKind::SetUiVolumePercent};
         const std::array volumes{settings.master_volume, settings.bgm_volume,
                                  settings.sfx_volume, settings.ui_volume};
         for (std::size_t index = 0; index < volumes.size(); ++index)
         {
-            const auto y = kGraphicsUiRowY + index * kGraphicsUiRowStride;
-            if (!clicked(1450, y, 64, 48) && !clicked(1550, y, 64, 48) &&
-                !clicked(900, y, 530, 48)) continue;
-            const auto delta = clicked(1450, y, 64, 48) ? -0.1f : 0.1f;
+            const int direction = row_direction(index);
+            if (!direction) continue;
+            const auto delta = static_cast<float>(direction) * 0.1f;
             const auto value = std::round(std::clamp(volumes[index] + delta,
                                                      0.0f, 1.0f) * 10.0f) / 10.0f;
             if (value == volumes[index]) return {};
             return command(volume_kinds[index],
                            static_cast<std::uint32_t>(std::lround(value * 100.0f)));
         }
-        if (clicked(1450, kGraphicsUiRowY + 4 * kGraphicsUiRowStride, 64, 48) ||
-            clicked(1550, kGraphicsUiRowY + 4 * kGraphicsUiRowStride, 64, 48) ||
-            clicked(900, kGraphicsUiRowY + 4 * kGraphicsUiRowStride, 530, 48))
+        if (const int direction = row_direction(ui_layout::kSettingsScreenEffectRow))
         {
-            const auto delta = clicked(1450, kGraphicsUiRowY + 4 * kGraphicsUiRowStride, 64, 48) ? -10 : 10;
             const auto current = static_cast<int>(std::lround(settings.screen_overlay_intensity * 100));
-            const auto value = std::clamp(current + delta, 0, 100);
+            const auto value = std::clamp(current + direction * 10, 0, 100);
             if (value == current) return {};
             return command(UiCommandKind::SetVfxScreenOverlayIntensityPercent,
                 static_cast<std::uint32_t>(value));
         }
         for (std::uint8_t slot = 0; slot < 4; ++slot)
-            if (clicked(950, kGraphicsUiRowY + (slot + 5) * kGraphicsUiRowStride, 664, 48))
+            if (in(ui_layout::SettingsSkillKey(slot)))
                 return command(UiCommandKind::BeginSkillRebind, slot);
         return {};
     }
@@ -389,12 +383,12 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
         if (ui.page == UiPage::Collection)
         {
             for (std::uint8_t skill = 0; skill < kCombatSkillCount; ++skill)
-                if (clicked(210, 150.0f + skill * 70.0f, 360, 56))
+                if (in(ui_layout::CollectionSkill(skill)))
                 {
                     ui.selected_collection_skill = skill;
                     return {};
                 }
-            if (clicked(210, 900, 360, 56)) { ui.page = UiPage::Root; return {}; }
+            if (in(ui_layout::kCollectionBack)) { ui.page = UiPage::Root; return {}; }
         }
         else
         {
@@ -412,14 +406,13 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
         if (in(ui_layout::kSelectionReroll))
             return rerolls && probe.card_count ? action(UiActionKind::Reroll) : UiInteraction{};
         for (std::uint8_t index = 0; index < probe.card_count; ++index)
-            if (clicked(360.0f + index * 420.0f, 300, 360, 420))
+            if (in(ui_layout::SelectionCard(index)))
                 return action(UiActionKind::SelectCard, index);
     }
     if (probe.phase == SessionPhase::StatAllocation)
     {
         for (std::uint8_t index = 0; index < kStatCount; ++index)
-            if (clicked(390.0f + (index % 3) * 400.0f,
-                        310.0f + (index / 3) * 260.0f, 340, 180))
+            if (in(ui_layout::StatButton(index)))
                 return action(UiActionKind::AssignStat, index);
     }
     if (probe.phase == SessionPhase::Paused &&
@@ -427,14 +420,14 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
          ui.page == UiPage::CharacterSkills ||
          ui.page == UiPage::CharacterStats))
     {
-        if (clicked(350, 140, 280, 58)) { ui.page = UiPage::CharacterOverview; ui.character_details_page = 0; return {}; }
-        if (clicked(650, 140, 280, 58)) { ui.page = UiPage::CharacterSkills; ui.character_details_page = 0; return {}; }
-        if (clicked(950, 140, 280, 58)) { ui.page = UiPage::CharacterStats; ui.character_details_page = 0; return {}; }
-        if (clicked(1250, 950, 160, 36))
+        if (in(ui_layout::CharacterTab(0))) { ui.page = UiPage::CharacterOverview; ui.character_details_page = 0; return {}; }
+        if (in(ui_layout::CharacterTab(1))) { ui.page = UiPage::CharacterSkills; ui.character_details_page = 0; return {}; }
+        if (in(ui_layout::CharacterTab(2))) { ui.page = UiPage::CharacterStats; ui.character_details_page = 0; return {}; }
+        if (in(ui_layout::kCharacterPreviousPage))
         { if (ui.character_details_page) --ui.character_details_page; return {}; }
-        if (clicked(1450, 950, 160, 36))
+        if (in(ui_layout::kCharacterNextPage))
         { if (ui.character_details_page + 1 < CharacterDetailsPageCount(probe, ui)) ++ui.character_details_page; return {}; }
-        if (clicked(1520, 140, 120, 58))
+        if (in(ui_layout::kCharacterClose))
         {
             ui = {};
             return action(UiActionKind::Resume);
@@ -442,7 +435,7 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
         if (ui.page == UiPage::CharacterSkills)
         {
             for (std::uint8_t slot = 0; slot < 4; ++slot)
-                if (clicked(780.0f + slot * 195.0f, 225, 180, 54))
+                if (in(ui_layout::LoadoutSlot(slot)))
                 {
                     if (ui.loadout_source_slot == 0xFF)
                     {
@@ -461,7 +454,7 @@ UiInteraction ResolveUiInteraction(const SessionProbe &session,
                     return action(UiActionKind::SwapLoadoutSlots, source, slot);
                 }
             for (std::uint8_t skill = 0; skill < kCombatSkillCount; ++skill)
-                if (clicked(350, 240.0f + skill * 78.0f, 360, 64))
+                if (in(ui_layout::CharacterSkill(skill)))
                 {
                     if (probe.skill_levels[skill] == 0) return {};
                     ui.selected_character_skill = skill;

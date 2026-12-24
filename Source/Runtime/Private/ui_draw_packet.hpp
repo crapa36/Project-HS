@@ -3,7 +3,7 @@
 #include <hs/render_data/render_snapshot_values.hpp>
 #include <hs/render_data/render_view_input.hpp>
 #include <hs/core/settings.hpp>
-#include <hs/presentation/projector.hpp>
+#include <hs/presentation/ui_projection.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -130,14 +130,14 @@ static_assert(std::is_trivially_copyable_v<UiActionEnvelope>);
 }
 
 [[nodiscard]] inline bool SameUiDrawInputs(const UiFrame &frame,
-    std::span<const std::uint64_t> facts,
+    const UiProjectionFacts &facts,
     const std::shared_ptr<const GraphicsSettingsUiModel> &graphics_model) noexcept
 {
     const bool graphics_visible = frame.ui.page == UiPage::MainMenuSettings ||
         frame.ui.page == UiPage::PauseSettings;
     return frame.draw_content && frame.draw_facts &&
         (!graphics_visible || frame.graphics_model == graphics_model) &&
-        std::ranges::equal(*frame.draw_facts, facts);
+        *frame.draw_facts == facts;
 }
 
 [[nodiscard]] inline bool PointHitsUiDrawButton(std::span<const UiModel> models,

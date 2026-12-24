@@ -21,6 +21,7 @@
 namespace hs
 {
 class RenderSnapshotStorage;
+struct UiProjectionFacts;
 
 // Admitted Meadow surfaces take precedence over flat slabs; overlapping Meadows
 // use the highest surface. Outside their footprints the ground plane is zero.
@@ -46,9 +47,9 @@ struct CharacterRenderAppearance
     switch (mesh)
     {
     case RenderMesh::Archer: return {{.97174913f, .97174913f, .97174913f}, 0xffffffffu};
-    case RenderMesh::MonsterMelee: return {{1.25f, .95f, 1.25f}, 0xff5d66e8u};
-    case RenderMesh::MonsterRanged: return {{1.40625f, 1.06f, 1.40625f}, 0xff40b060u};
-    case RenderMesh::MonsterSuicide: return {{1.5625f, 1.18f, 1.5625f}, 0xff40d8e8u};
+    case RenderMesh::MonsterMelee: return {{1.25f, 1.25f, 1.25f}, 0xff5d66e8u};
+    case RenderMesh::MonsterRanged: return {{1.40625f, 1.40625f, 1.40625f}, 0xff40b060u};
+    case RenderMesh::MonsterSuicide: return {{1.5625f, 1.5625f, 1.5625f}, 0xff40d8e8u};
     case RenderMesh::BossFiveMinute: return {{4.23f, 4.23f, 4.23f}, 0xffe86040u};
     case RenderMesh::BossTenMinute: return {{4.71f, 4.71f, 4.71f}, 0xffb040e8u};
     case RenderMesh::BossFinal: return {{3.51f, 3.51f, 3.51f}, 0xff4040e8u};
@@ -114,16 +115,15 @@ struct UiFrame
     std::shared_ptr<const GraphicsSettingsUiModel> graphics_model;
     std::uint8_t modal_phase{}, pending_rebind_slot{0xFF};
     bool input_rejected{};
-    std::shared_ptr<const std::vector<std::uint64_t>> draw_facts;
+    std::shared_ptr<const UiProjectionFacts> draw_facts;
     std::shared_ptr<const UiDrawContent> draw_content;
 };
 inline constexpr std::size_t kGraphicsUiRowsPerPage = 10;
 inline constexpr std::size_t kGraphicsUiSnapshotReserve = 2 + 8 + 5 * kGraphicsUiRowsPerPage + 3 + 5 + 4;
-inline constexpr float kGraphicsUiRowY = 250, kGraphicsUiRowStride = 56;
 inline constexpr std::size_t kCharacterUpgradesPerPage = 4, kCharacterRelicsPerPage = 4;
 [[nodiscard]] std::size_t CharacterDetailsPageCount(const SessionProbe &, const PresentationUiState &) noexcept;
 [[nodiscard]] std::vector<const GraphicsSettingDescriptor *> GraphicsSettingsVisibleRows(
-    const PresentationUiState &);
+    std::uint8_t group, std::uint8_t page);
 [[nodiscard]] std::size_t GraphicsSettingsPageCount(std::uint8_t group);
 [[nodiscard]] std::string GraphicsSettingDisplayLabel(const GraphicsSettingDescriptor &);
 [[nodiscard]] std::string GraphicsSettingDisplayValue(SettingId, std::string_view);
@@ -148,7 +148,7 @@ class EnemyAnimationState
         bool attack_recoil{};
         std::optional<Tick> release_tick;
         std::optional<Float3> release_direction;
-        std::optional<float> cancel_progress;
+        std::optional<Float2> heading;
     };
     struct DeathPose
     {
@@ -167,7 +167,7 @@ class EnemyAnimationState
 
   private:
     void AdvancePlayerRun(const TickReadView &model, bool next_tick);
-    struct LivingPose { std::int32_t health{}; std::optional<Tick> recoil; std::optional<Tick> release; Float3 release_direction{}; bool seen{}; bool attacking{}; Tick attack_started{}, attack_resolve{}; std::optional<Tick> cancel_started; float cancel_progress{}; bool attack_recoil{}; };
+    struct LivingPose { std::int32_t health{}; std::optional<Tick> recoil; std::optional<Tick> release; Float3 release_direction{}; bool seen{}; bool attacking{}; Tick attack_resolve{}; bool attack_recoil{}; Float2 heading{}; };
     struct LivingEntry { std::uint64_t id{}; LivingPose pose{}; };
     std::vector<LivingEntry> living_;
     std::vector<DeathPose> deaths_;
@@ -213,20 +213,6 @@ inline constexpr std::size_t kMaximumSignalEvents = 4;
                                         const MeadowGroundQuery &ground,
                                         const EnemyAnimationState *enemy_animations = nullptr,
                                         std::span<const DomainSignal> retained_visual_links = {});
-void ProjectTickUi(const TickReadView &model,
-                   const PresentationCatalog &presentation,
-                   const PresentationUiState &ui,
-                   const SettingsData &settings,
-                   RenderSnapshotStorage &snapshot,
-                   std::uint8_t pending_rebind_slot = 0xFF,
-                   const GraphicsSettingsUiModel *graphics_ui = nullptr);
-void CaptureUiProjectionFacts(const TickReadView &model,
-                   const PresentationCatalog &presentation,
-                   const PresentationUiState &ui,
-                   const SettingsData &settings,
-                   std::uint8_t modal_phase, std::uint8_t pending_rebind_slot,
-                   bool input_rejected,
-                   std::vector<std::uint64_t> &facts);
 [[nodiscard]] Result ProjectTick(const TickReadView &model,
                                          const PresentationCatalog &presentation,
                                          const PresentationUiState &ui,
