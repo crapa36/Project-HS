@@ -105,7 +105,7 @@ Do not repeat a broader gate when an unchanged valid result still covers the rel
 - `vfx <effect id|wildcard>... [-Label name] [-Count 12 | -Interval seconds] [-Look yaw,pitch] [-Dist d]`: each effect alone in the test room, all in one hidden launch, auto-cropped to the effect → `Build/captures/<label>/<effect>.png`.
 - `compare <labelA> <labelB> [-Crop x,y,w,h]`: side-by-side per view for judgement by eye; no thresholds.
 - `run [args]`, `events <run>`, `gpu-state [label] [-View v]` (`--capture-diagnostics` readback), `inspect mesh <name>` (`.hsmesh` source).
-- `perf -Spec <json>`: hs_experiment pass timings, performance-improvement work only. `clean [-Captures days] [-Intermediates] [-WhatIf]`.
+- `perf -Spec <json>`: pass timings from `hs_experiment_optimized` (build that target first), performance-improvement work only. `clean [-Captures days] [-Intermediates] [-WhatIf]`.
 
 ## Development state records
 

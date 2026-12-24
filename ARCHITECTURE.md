@@ -80,6 +80,29 @@ cached small facts; it owns no actor/history mirror. The simulation owner finish
 mutation before creating a view. Presentation consumes it synchronously and owns the render
 packet it publishes across threads.
 
+Combat rules pass one `EffectSource` (skill, cast, origin, upgrade, relic, enemy,
+generation, power) from a cast through projectiles, areas and statuses to damage and kills. Spawns and damage
+take specs (`ProjectileSpec`, `AreaSpec`, `DamageSpec`, `PlayerDamageSpec`); rules name
+upgrades with `UpgradeRef` enums, never bit numbers. Domain signals are output only:
+no rule reads them back. Under `Source/Gameplay/Private/simulation_combat_*`, `cast` owns
+casting and scheduled releases, `collision` sweeps and hit records, `skills` per-skill hit,
+range-end, explosion and kill rules, `areas` area ticks, `damage` statuses, damage and drops,
+and `rules` relics. `simulation_tick.cpp` keeps the tick phase order; spawning, enemy
+behaviour and the determinism checksum live in `simulation_spawn.cpp`,
+`simulation_enemy_ai.cpp` and `simulation_checksum.cpp`.
+
+Chains are bounded by volume and by what a child may feed, not by a trigger count. An
+effect made by an upgrade never re-triggers that upgrade (`InheritedUpgrades`), hits made
+by relics do not advance hit-counting relics (`EffectSource::CountsAsHit`), and a burn
+spread on kill carries only its remaining time. Every derived effect comes from
+`EffectSource::Child`, which raises `generation`; upgrades split again only while
+`CanResplit` allows it, and bosses take reduced damage from later generations and relic chains. Per-cast hit
+limits count only original hits. Past
+`projectile_limit` a split becomes direct damage, and explosions past
+`explosions_per_tick` wait in `deferred_explosions` for the next tick. Relics that repeat
+a skill queue a `CastEcho` with its own `power` instead of a second cast path.
+`rules.supply` refills living enemies in packs up to the minimum of the current stage.
+
 Checksum capture is optional observability, not a gameplay decision. Existing
 simulation callers default to capture enabled; ordinary Runtime play disables
 it while smoke, recording and replay retain capture. Disabled TickResult and
@@ -169,8 +192,7 @@ camera/skin/grass histories and conservative culling arithmetic remain independe
 Lighting owns two per-slot buffers: stable light records and a grid header followed
 by complete local-light membership masks. Directional lights retain their prefix
 and separate shading loop. With no local lights, only records/header upload is
-registered; shaders do not read unused cell masks. Retained layouts distinguish
-that topology and the exact upload slot and byte range. Both buffers follow the existing submission completion owner.
+registered; shaders do not read unused cell masks. Both buffers follow the existing submission completion owner.
 Development previews are package producers in Runtime and the existing native
 fixtures. They own synthetic scene/pose spans and choose their camera and VFX
 inputs before Render; the renderer does not replace the supplied scene. ImGui
@@ -335,6 +357,10 @@ Renderer receives its native-free draw span and the existing publication identit
 Runtime accepts only a matching successful Present receipt, retaining the same UI
 owner plus the actual output extent for click admission. UI reuse compares concrete
 world/UI/settings dependencies before generating models; it does not compare draws.
+`ui_projector.cpp` first collects everything a screen shows into one `UiProjectionFacts`
+(`ui_projection.hpp`), already rounded to what is displayed. Drawing reads only those
+facts and reuse compares them, so a new input cannot be missing from the comparison.
+Drawing and hit testing share the rectangles in `ui_layout.hpp`.
 Simulation GPU submission history and accepted UI Present history are independent.
 
 Runtime pairs small UI/session facts with each snapshot publication. Only the
@@ -580,18 +606,13 @@ is no second semantic registration graph above it. The post compiler emits the
 configured fixed pass chain. Native services validate actual resource formats
 and extents at their boundaries.
 
-The graph retains at most eight exact value-only compiled plans. Validated logical
-declarations survive Reset; current callbacks, native owners and bindings do not.
-Candidate scans share one current resource-shape snapshot. Flat reusable alias
-scratch labels the first occurrence rather than retaining native addresses or
-allocating a hash node per resource. Cold registration refreshes that snapshot
-after provider preparation; native certification and binding remain authoritative.
-Directional/local shadow candidates compare the existing prepared plan's shape;
-they do not synthesize execution inputs or draw callbacks. Actual registration
-checks the live input snapshot, import versions and slot completion before binding.
+Every frame declares all of its imports and passes. `Prepare` compares the declared
+values with the last 24 compiled plans and reuses the schedule and alias plan of an
+equal one. There is no path that skips declaration, so callbacks, native owners and
+bindings always belong to the current frame.
 
 Physical import identity and placed-resource overlap are checked against current
-native bindings before logical compilation, including retained-plan hits. The
+native bindings before logical compilation, including when a compiled plan is reused. The
 logical compiler receives sizes, ranges and versions, without a second native
 identity tag or duplicate hash table. Its range, access and version checks remain.
 
@@ -624,6 +645,14 @@ The renderer exports its layout-affecting development define to native consumers
 budget observations and completion-based retirement retain their own lifetimes.
 
 ### Views, submission slots and history
+
+`RenderView` holds only the frame order. It owns the state structs of
+`renderer_frame_state.hpp` as locals and calls the stage functions declared in call order
+in `renderer_frame_stages.hpp`; each stage takes `FrameSetup` and the structs it reads
+(`const`) or fills. Pass callbacks run after their stage has returned, so they may capture
+references to those structs but never to a stage's own locals. The stages live in
+`renderer_frame_{scene,scene_gpu,view,streaming,visibility,shadows,lighting,translucency,post,graph,submit}.cpp`,
+and `SceneDraw` in `renderer_frame_draw.cpp` holds the draw calls that several passes share.
 
 The game renders one Main view; its OwnedView holds the temporal and native
 reconstruction state. There is no parallel semantic history-resource registry:
@@ -728,6 +757,10 @@ Smoke uses process graphics defaults and explicit overrides.
 Experiments can supply a typed graphics preset through the same startup rules;
 explicit process fields then override that preset without persisting it.
 
+Development statistics, CSV rows and capture bookkeeping of the two threads live in
+`simulation_thread_diagnostics` and `render_thread_diagnostics`; the thread bodies keep
+the shipping work.
+
 Apps parse arguments, select configuration, call a library/runtime entry point, and return process results. They must use public module APIs rather than another module's private implementation.
 
 Release omits development recording/replay implementations, diagnostic CSV/log
@@ -771,6 +804,10 @@ IO and GPU work retain their actual backing owners through completion.
 Each module's `Public` directory is its supported cross-module API. `Private` is implementation detail. Tests should prefer public behavior; direct private testing is acceptable only for an existing, legitimate private unit.
 
 ## Build isolation
+
+`CMakeLists.txt` holds options, packages, applications and tests. `cmake/Modules.cmake`
+defines the library targets, `cmake/ShaderActions.cmake` the shader builders and
+`cmake/ContentActions.cmake` the content cookers.
 
 Material graph validation/optimization/HLSL generation is the RenderData-owned
 `hs_material_compiler` target, enabled for content tools. The material shader and
@@ -836,7 +873,10 @@ uncertain process exit preserves its stage instead of racing cleanup.
 CharacterContent imports one CharacterIR and directly emits final character
 metadata, geometry LODs and named animation packages. Heavy character product
 cooking is one offline library; Debug optimization is confined there, while FBX
-admission, Runtime, renderer and tests remain checked Debug. Normal builds do not
+admission, Runtime, renderer and tests remain checked Debug. The on-demand
+`hs_experiment_optimized` target recompiles the experiment host and its libraries
+with Release code generation and the development tools kept, so CPU timings are
+measured without checked-Debug cost. Normal builds do not
 exchange native meshbin or material JSON sidecars through a second producer.
 FBX, animations, sibling FBM textures and monster PBR inputs are copied into the
 producer's private stage and checked against the input digests before native
