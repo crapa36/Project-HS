@@ -52,7 +52,7 @@ hs <command> [options]          Project HS agent tools. Every game launch adds -
   events <run>                  Summarize events.ndjson of a run directory or label.
   gpu-state [label] [-View name | -At ...]   --capture-diagnostics readback (~500 MB; hs clean).
   inspect mesh <name>           Header, per-LOD counts and bounds of ContentSource .hsmesh <name>.
-  perf -Spec <json> [label]     hs_experiment pass timings. Performance-improvement work only.
+  perf -Spec <json> [label]     Pass timings from hs_experiment_optimized (/O2 /MT). Performance-improvement work only.
   clean [-Captures days] [-Intermediates] [-WhatIf]   Delete old captures (default 14 days);
                                 -Intermediates also old Build/<tree>/Artifacts runs.
 '@
@@ -440,7 +440,8 @@ function Invoke-Perf {
         (& nvidia-smi.exe --query-gpu=utilization.gpu --format=csv,noheader) -join ' '
     } else { 'n/a' }
     Write-Host "hs: external load before run: CPU $load%, GPU $gpu. Hold comparisons under heavy external load."
-    $experiment = Join-Path $debugRoot 'bin/hs_experiment.exe'
+    $experiment = Join-Path $debugRoot 'bin/hs_experiment_optimized.exe'
+    if (!(Test-Path -LiteralPath $experiment)) { Fail "missing $experiment; run hs build hs_experiment_optimized" }
     & $experiment "--spec=$((Resolve-Path -LiteralPath $Spec).Path)" "--artifacts=$directory"
     Write-Output $directory
     exit $LASTEXITCODE
