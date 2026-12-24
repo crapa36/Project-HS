@@ -7,7 +7,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace hs
 {
@@ -49,11 +48,6 @@ enum class BossPatternLogic : std::uint8_t
     DoubleOffsetFanProjectiles,
 };
 
-enum class SpawnFallbackLocation : std::uint8_t
-{
-    FarthestArenaEdge,
-};
-
 [[nodiscard]] SkillTagMask SkillTags(SkillKind skill) noexcept;
 [[nodiscard]] SkillTagMask UpgradeTags(SkillKind skill,
                                        std::uint8_t zero_based_upgrade) noexcept;
@@ -91,7 +85,6 @@ struct SkillDefinition
     float ricochet_search_radius{};
     Tick activation_delay_ticks{};
     Tick tick_interval_ticks{};
-    std::uint8_t total_damage_ticks{};
     Tick forward_roll_duration_ticks{};
     float forward_roll_distance{};
     Tick active_duration_ticks{};
@@ -103,7 +96,6 @@ struct SkillDefinition
 
     std::uint8_t starting_level{};
     std::uint8_t maximum_level{};
-    std::uint8_t selected_upgrades_per_session{};
 };
 
 struct EnemyDefinition
@@ -120,6 +112,7 @@ struct EnemyDefinition
     float projectile_collision_radius{};
     float suicide_stop_distance{};
     float suicide_explosion_radius{};
+    Tick suicide_commit_ticks{};
 };
 
 struct StatAllocationDefinition
@@ -132,12 +125,10 @@ struct CombatRules
 {
     std::int32_t minimum_final_damage{};
     Tick minimum_cooldown_ticks{};
-    float skill_cooldown_upgrade_multiplier{};
-    std::uint8_t maximum_basic_attacks_per_tick{};
-    bool critical_hits{};
-    bool armor{};
-    bool hit_invulnerability{};
-    bool player_hit_knockback{};
+    std::uint8_t resplit_generations{};
+    float chained_boss_damage_multiplier{};
+    std::uint32_t projectile_limit{};
+    std::uint32_t explosions_per_tick{};
 };
 
 struct StatRules
@@ -149,10 +140,8 @@ struct StatRules
     float base_basic_attack_rate_per_second{};
     float base_movement_speed_mps{};
     float base_magnet_radius_m{};
-    float base_global_cooldown_reduction{};
     std::array<StatAllocationDefinition, kStatCount> allocations{};
     CombatRules combat{};
-    Tick first_status_tick_delay_ticks{};
     float player_collision_radius{};
 };
 
@@ -175,15 +164,13 @@ struct StatusRules
 
 struct GrowthRules
 {
-    float required_xp_base{};
-    float required_xp_linear{};
-    float required_xp_quadratic{};
     float experience_pickup_speed{};
     float experience_pickup_radius{};
     float utility_pickup_base_chance{};
     float utility_pickup_miss_increment{};
-    float heal_pickup_chance_multiplier{};
     float magnet_pickup_chance_multiplier{};
+    Tick magnet_pickup_interval_ticks{};
+    std::uint32_t experience_pickup_limit{};
 };
 
 struct ProgressionRules
@@ -194,7 +181,6 @@ struct ProgressionRules
     float required_xp_linear{};
     float required_xp_quadratic{};
     std::uint8_t card_candidate_count{};
-    std::uint8_t card_choose_count{};
     std::uint8_t active_slot_count{};
     std::uint8_t upgrades_selected_per_skill{};
     std::uint8_t base_stat_points_per_level{};
@@ -211,13 +197,10 @@ struct CharacterInitial
     std::uint8_t starting_level{};
     std::uint8_t starting_basic_attack_level{};
     std::uint8_t starting_unspent_stat_points{};
-    std::uint8_t starting_level_rerolls{};
-    std::uint8_t starting_relic_rerolls{};
     std::uint8_t starting_active_skill_count{};
     std::uint8_t starting_relic_count{};
     std::array<SkillKind, kCombatSkillCount> starting_active_skill_ids{};
     std::array<RelicKind, kRelicCount> starting_relic_ids{};
-    float movement_stop_distance_m{};
 };
 
 struct EnemyScaling
@@ -225,26 +208,18 @@ struct EnemyScaling
     EnemyScalingMachine machine{};
     float hp_fraction_per_completed_minute{};
     float damage_fraction_per_completed_minute{};
-    bool updates_existing_enemies{};
-    bool applies_to_bosses{};
 };
 
 struct RelicDropRules
 {
     std::uint32_t guaranteed_boxes_per_mid_boss{};
     float mid_boss_maximum_hp_heal_fraction{};
-    float normal_enemy_base_probability{};
-    float normal_enemy_probability_increment_per_kill{};
-    float normal_enemy_probability_cap{};
+    Tick normal_enemy_box_interval_ticks{};
     std::uint32_t maximum_choices_per_box{};
     float healing_pickup_probability{};
+    Tick healing_pickup_interval_ticks{};
     float healing_pickup_maximum_hp_heal_fraction{};
-    bool hard_pity{};
-    bool reset_kill_counter_on_box_spawn{};
-    bool stable_id_sort_before_seeded_shuffle{};
-    bool stop_normal_box_rolls_after_all_acquired{};
-    bool healing_pickup_independent_from_other_rewards{};
-    bool healing_pickup_can_coexist_with_xp_and_relic_box{};
+    bool stop_normal_boxes_after_all_acquired{};
 };
 
 struct SpawnPlacement
@@ -254,7 +229,6 @@ struct SpawnPlacement
     bool require_inside_arena{};
     bool require_outside_max_zoom_view{};
     Tick fallback_warning_ticks{};
-    SpawnFallbackLocation fallback_location{};
     float max_zoom_view_min_forward_m{};
     float max_zoom_view_max_forward_m{};
     float max_zoom_view_half_right_m{};
@@ -268,17 +242,6 @@ struct BossPhaseTransition
     Tick invulnerability_ticks{};
     bool remove_enemy_projectiles{};
     bool remove_enemy_areas{};
-    bool keep_normal_enemies{};
-    bool keep_mid_bosses{};
-    bool keep_pickups{};
-    bool keep_player_projectiles{};
-    bool keep_player_areas{};
-};
-
-struct BossReward
-{
-    std::uint32_t relic_chest_count{};
-    float maximum_hp_heal_fraction{};
 };
 
 struct BossPatternDefinition
@@ -330,8 +293,6 @@ struct BossDefinition
     Tick recovery_ticks{};
     Tick phase2_pattern_interval_ticks{};
     Tick phase2_cycle_recovery_ticks{};
-    Tick spawn_growth_ticks{};
-    Tick target_kill_ticks{};
     float movement_speed{};
     float collision_radius{};
     float projectile_range{};
@@ -343,13 +304,10 @@ struct BossDefinition
     std::array<BossPatternDefinition, 6> patterns{};
     std::uint8_t pattern_count{};
     BossPhaseTransition phase_transition{};
-    bool has_phase_transition{};
-    BossReward reward{};
 };
 
 struct SpawnStage
 {
-    std::uint16_t start_minute{};
     Tick start_tick{};
     float per_second{};
     std::array<std::uint8_t, 3> weights{};
@@ -363,6 +321,23 @@ struct WaveDefinition
     Tick duration_ticks{};
 };
 
+struct SupplyStage
+{
+    Tick start_tick{};
+    std::uint16_t minimum_alive{};
+    std::uint16_t refill_per_tick{};
+};
+
+struct EnemySupply
+{
+    std::uint16_t ranged_limit{};
+    std::uint16_t suicide_limit{};
+    std::uint16_t pack_minimum{};
+    std::uint16_t pack_maximum{};
+    float pack_radius{};
+    std::array<SupplyStage, 15> stages{};
+};
+
 struct RelicDefinitions
 {
     struct BleedKillHeal
@@ -373,19 +348,20 @@ struct RelicDefinitions
     struct BurnPropagation
     {
         float search_radius{};
-        float copied_burn_strength{};
         std::uint32_t maximum_targets{};
     } burn_propagation;
     struct KillCooldownSurge
     {
         std::uint32_t kills_per_trigger{};
         Tick cooldown_reduction_ticks{};
+        Tick maximum_reduction_per_second_ticks{};
     } kill_cooldown_surge;
     struct BleedBurnExplosion
     {
         float radius{};
-        float damage_multiplier{};
-        Tick per_target_cooldown_ticks{};
+        float damage_multiplier_per_stack{};
+        std::uint32_t minimum_bleed_stacks{};
+        std::uint32_t remaining_bleed_stacks{};
     } bleed_burn_explosion;
     struct RadialBasicAttack
     {
@@ -393,28 +369,28 @@ struct RelicDefinitions
         std::uint32_t direction_count{};
         float damage_multiplier{};
     } radial_basic_attack;
-    struct BasicKillTracker
+    struct KillTracker
     {
         float search_radius{};
         float damage_multiplier{};
-        std::uint32_t maximum_triggers_per_attack{};
-    } basic_kill_tracker;
+    } kill_tracker;
     struct MovementEcho
     {
         float required_distance{};
         Tick position_history_age_ticks{};
-        float damage_multiplier{};
+        float power{};
     } movement_echo;
     struct AlternatingSkills
     {
         Tick window_ticks{};
         float cooldown_refund_fraction{};
+        float power_per_link{};
+        std::uint32_t maximum_links{};
     } alternating_skills;
     struct DifferentSkillTracker
     {
         Tick window_ticks{};
         float damage_multiplier{};
-        Tick per_target_cooldown_ticks{};
     } different_skill_tracker;
     struct DamageKnockback
     {
@@ -432,19 +408,20 @@ struct RelicDefinitions
     } once_revive;
     struct CombatHitChain
     {
-        std::uint32_t direct_hits_per_trigger{};
+        std::uint32_t hits_per_trigger{};
         float search_radius{};
         std::uint32_t maximum_targets{};
         float damage_multiplier{};
     } combat_hit_chain;
-    struct ProjectileCadenceReward { std::uint32_t hits_per_trigger{}; Tick cooldown_reduction_ticks{}; } projectile_cadence_reward;
+    struct ProjectileCadenceReward { std::uint32_t hits_per_trigger{}; float power{}; } projectile_cadence_reward;
     struct PreDamageGuard { float damage_reduction_fraction{}; Tick cooldown_ticks{}; } pre_damage_guard;
-    struct SlowSynergy { float damage_multiplier{}; Tick per_target_cooldown_ticks{}; } slow_synergy;
-    struct AreaResonance { float damage_multiplier{}; Tick cooldown_ticks{}; } area_resonance;
-    struct BossPressure { float damage_multiplier{}; Tick per_target_cooldown_ticks{}; } boss_pressure;
-    struct HitStreakReward { std::uint32_t direct_hits_per_trigger{}; float damage_multiplier{}; } hit_streak_reward;
-    struct PickupReward { float attack_power_fraction{}; Tick duration_ticks{}; } pickup_reward;
+    struct SlowSynergy { float derived_damage_bonus{}; float corpse_explosion_radius_bonus{}; } slow_synergy;
+    struct AreaResonance { float damage_bonus_per_enemy{}; float maximum_damage_bonus{}; } area_resonance;
+    struct BossPressure { std::uint32_t kills_per_charge{}; std::uint32_t maximum_charges{}; float damage_bonus{}; } boss_pressure;
+    struct HitStreakReward { std::uint32_t hits_per_trigger{}; Tick duration_ticks{}; std::uint32_t maximum_stacks{}; } hit_streak_reward;
+    struct PickupReward { float attack_power_fraction_per_stack{}; Tick duration_ticks{}; std::uint32_t maximum_stacks{}; } pickup_reward;
     struct LowHealthSurvival { float health_threshold_fraction{}; float damage_reduction_fraction{}; Tick cooldown_ticks{}; } low_health_survival;
+    struct CorpseExplosion { float maximum_health_fraction{}; float radius{}; float visual_merge_distance{}; } corpse_explosion;
 };
 
 struct BasicAttackUpgrades
@@ -455,7 +432,7 @@ struct BasicAttackUpgrades
     struct DirectArrowBleed { std::uint32_t direct_arrow_interval{}; std::uint32_t bleed_stacks{}; } direct_arrow_bleed;
     struct DirectArrowBurn { std::uint32_t direct_arrow_interval{}; } direct_arrow_burn;
     struct FirstHitSlowAndCooldown { float slow_fraction{}; Tick slow_duration_ticks{}; Tick cooldown_reduction_ticks{}; } first_hit_slow_and_cooldown;
-    struct MissedArrowReacquire { float damage_multiplier{}; std::uint32_t maximum_retargets{}; float collision_radius_multiplier{}; } missed_arrow_reacquire;
+    struct MissedArrowReacquire { float damage_multiplier{}; float collision_radius_multiplier{}; } missed_arrow_reacquire;
     struct PostActiveThreeArrow { Tick activation_window_ticks{}; std::array<float, 3> angles_degrees{}; std::uint32_t projectile_count{}; float damage_multiplier_per_arrow{}; } post_active_three_arrow;
 };
 
@@ -480,7 +457,7 @@ struct MultishotUpgrades
     struct FirstCastHitBleed { std::uint32_t bleed_stacks{}; } first_cast_hit_bleed;
     struct ApplyBurnAndTransferArrow { float damage_multiplier{}; std::uint32_t maximum_transfers_per_cast{}; } apply_burn_and_transfer_arrow;
     struct TwoAdditionalOuterArrows { std::uint32_t additional_projectiles{}; std::array<float, 2> outer_angles_degrees{}; float damage_multiplier{}; } two_additional_outer_arrows;
-    struct MissedArrowRetarget { float damage_multiplier{}; std::uint32_t maximum_retargets{}; float search_radius{}; } missed_arrow_retarget;
+    struct MissedArrowRetarget { float damage_multiplier{}; float search_radius{}; } missed_arrow_retarget;
 };
 
 struct ChargedShotUpgrades
@@ -503,7 +480,7 @@ struct ExplosiveArrowUpgrades
     struct ExplosionLeavesBurningArea { float radius{}; Tick duration_ticks{}; Tick tick_interval_ticks{}; float damage_multiplier_per_tick{}; } explosion_leaves_burning_area;
     struct ApplyBleedAndBloodExplosions { float radius{}; float damage_multiplier{}; std::uint32_t maximum_explosions_per_cast{}; std::uint32_t bleed_stacks{}; } apply_bleed_and_blood_explosions;
     struct PreExplosionPull { Tick duration_ticks{}; float pull_radius{}; } pre_explosion_pull;
-    struct DirectHitMarkOtherActiveExplosion { float immediate_explosion_damage_multiplier{}; float mark_explosion_damage_multiplier{}; Tick mark_duration_ticks{}; float mark_explosion_radius{}; } direct_hit_mark_other_active_explosion;
+    struct DirectHitMarkOtherActiveExplosion { float immediate_explosion_damage_multiplier{}; float mark_explosion_damage_multiplier{}; Tick mark_duration_ticks{}; } direct_hit_mark_other_active_explosion;
     struct CooldownMultiplier { float cooldown_multiplier{}; } cooldown_multiplier;
 };
 
@@ -528,18 +505,18 @@ struct ArrowRainUpgrades
     struct TrackingArrowEachDamageTick { float search_radius{}; float damage_multiplier{}; } tracking_arrow_each_damage_tick;
     struct AreaSlow { float slow_fraction{}; Tick slow_duration_ticks{}; } area_slow;
     struct AreaKillArrowOutside { float damage_multiplier{}; std::uint32_t maximum_triggers_per_cast{}; } area_kill_arrow_outside;
-    struct ExtendAreaAndLeaveSlow { Tick area_duration_ticks{}; std::uint32_t additional_damage_ticks{}; Tick post_area_duration_ticks{}; float post_area_slow_fraction{}; Tick post_area_slow_duration_ticks{}; } extend_area_and_leave_slow;
+    struct ExtendAreaAndLeaveSlow { Tick area_duration_ticks{}; Tick post_area_duration_ticks{}; float post_area_slow_fraction{}; Tick post_area_slow_duration_ticks{}; } extend_area_and_leave_slow;
 };
 
 struct TrapUpgrades
 {
     struct RollPathTraps { std::uint32_t trap_count{}; float damage_multiplier_per_trap{}; float spacing{}; } roll_path_traps;
     struct LandingSlowArea { float radius{}; float slow_fraction{}; Tick duration_ticks{}; } landing_slow_area;
-    struct SingleReactivation { Tick reactivation_delay_ticks{}; std::uint32_t maximum_reactivations{}; } single_reactivation;
+    struct SingleReactivation { Tick reactivation_delay_ticks{}; } single_reactivation;
     struct TriggerBleed { std::uint32_t bleed_stacks{}; } trigger_bleed;
     struct TriggerBurnAndFireArea { float area_radius{}; Tick area_duration_ticks{}; Tick tick_interval_ticks{}; float damage_multiplier_per_tick{}; } trigger_burn_and_fire_area;
     struct PreExplosionPullAndSlow { float pull_radius{}; float slow_fraction{}; Tick slow_duration_ticks{}; } pre_explosion_pull_and_slow;
-    struct TriggerMarkOtherActiveDamage { float immediate_damage_multiplier{}; float mark_explosion_damage_multiplier{}; Tick mark_duration_ticks{}; float mark_explosion_radius{}; } trigger_mark_other_active_damage;
+    struct TriggerMarkOtherActiveDamage { float immediate_damage_multiplier{}; float mark_explosion_damage_multiplier{}; Tick mark_duration_ticks{}; } trigger_mark_other_active_damage;
     struct TrapKillSmallTrap { float detection_radius{}; float explosion_radius{}; Tick activation_delay_ticks{}; Tick active_duration_ticks{}; float damage_multiplier{}; std::uint32_t maximum_small_traps_per_cast{}; } trap_kill_small_trap;
 };
 
@@ -575,22 +552,6 @@ struct SimulationRules
     ArenaBoundary arena_boundary{};
     std::array<ArenaObstacle2D, kArenaObstacleMaxCount> arena_obstacles{};
     std::uint8_t arena_obstacle_count{};
-    std::int32_t player_health{};
-    float player_attack{};
-    float player_attack_speed{};
-    float player_move_speed{};
-    float player_magnet_radius{};
-    float utility_pickup_base_chance{};
-    float utility_pickup_miss_increment{};
-    float heal_pickup_chance_multiplier{};
-    float magnet_pickup_chance_multiplier{};
-    float relic_chest_base_chance{};
-    float relic_chest_miss_increment{};
-    Tick status_tick_interval{};
-    Tick bleed_duration{};
-    float bleed_tick_coefficient{};
-    Tick burn_duration{};
-    float burn_tick_coefficient{};
 
     StatRules stats{};
     StatusRules statuses{};
@@ -608,15 +569,13 @@ struct SimulationRules
     std::array<BossDefinition, 3> bosses{};
     std::array<SpawnStage, 7> spawn_stages{};
     std::array<WaveDefinition, 5> waves{};
+    EnemySupply supply{};
     RelicDefinitions relics{};
-    [[nodiscard]] static SimulationRules Defaults() noexcept;
 };
 
 [[nodiscard]] std::uint64_t SimulationRulesSchemaHash() noexcept;
-[[nodiscard]] std::uint64_t SimulationRulesHash(const SimulationRules &rules) noexcept;
+[[nodiscard]] std::uint64_t SimulationRulesHash(const SimulationRules &rules);
 [[nodiscard]] bool SimulationRulesHaveSafeProgression(const SimulationRules &rules) noexcept;
-// The cooked ABI image retains member offsets and zeroes every padding byte.
-[[nodiscard]] std::vector<std::byte> CanonicalSimulationRulesBytes(const SimulationRules &rules);
 
 
 }

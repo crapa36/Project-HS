@@ -304,6 +304,45 @@ void TestProjectilesHitMovingTargets()
     }
 }
 
+void TestSelfDestructFuse()
+{
+    struct Outcome { bool exploded, moved_again; std::int32_t damage; };
+    const auto run = [](int ticks_before_leaving) {
+        auto data = QuietGameData();
+        data.arena_obstacle_count = 0;
+        data.stats.base_movement_speed_mps = 60;
+        auto &enemy = data.enemies[static_cast<std::size_t>(hs::EnemyKind::Suicide)];
+        enemy.health = 100000;
+        hs::GameSimulation simulation;
+        Check(simulation.Initialize({0xF05Eu}, data).Succeeded(), "self destruct initialize");
+        Debug(simulation, hs::DebugCommandKind::SpawnEnemy, static_cast<std::uint64_t>(hs::EnemyKind::Suicide), 0, {1.5f, 0});
+        const auto health = simulation.GetObservation().health;
+        Outcome outcome{};
+        int fuse = 0;
+        bool lit = false;
+        for (int i = 0; i < 240 && !outcome.exploded; ++i)
+        {
+            hs::HeldInputState held;
+            held.move_held = lit && fuse >= ticks_before_leaving;
+            held.move_target_world = {-30, 0, 0};
+            (void)Tick(simulation, held);
+            const auto read = simulation.BorrowTickReadView();
+            const auto &enemies = read.View().enemies;
+            const auto found = std::ranges::find(enemies, hs::EnemyKind::Suicide, &hs::EnemyView::kind);
+            if (found == enemies.end() || found->dead) { outcome.exploded = true; break; }
+            if (found->attacking) { lit = true; ++fuse; }
+            else if (lit && (found->velocity.x != 0 || found->velocity.y != 0)) { outcome.moved_again = true; break; }
+        }
+        outcome.damage = health - simulation.GetObservation().health;
+        Check(simulation.Shutdown().Succeeded(), "self destruct shutdown");
+        return outcome;
+    };
+    const auto stayed = run(1000), fled = run(5), late = run(30);
+    Check(stayed.exploded && stayed.damage > 0, "a completed fuse hurts a player inside the blast");
+    Check(!fled.exploded && fled.moved_again && fled.damage == 0, "leaving early burns the fuse back and the chase resumes");
+    Check(late.exploded && late.damage == 0, "a committed fuse detonates after the player has left");
+}
+
 void TestMovingPlayerHitsStationaryEnemyProjectile()
 {
     auto data = QuietGameData();
@@ -611,18 +650,19 @@ void TestHighFanoutChainsTerminate()
         return settled;
     };
 
+    const auto upgrades = QuietGameData().upgrades;
     const auto ricochet = run(hs::SkillKind::RicochetArrow, {0, 1, 2, 4}, 201);
     Check(ricochet.balance.upgrade_effects[5][4][static_cast<std::size_t>(
-              hs::UpgradeEffectMetric::ProjectilesCreated)] <= 9,
-          "ricochet kill arrows share the nine-projectile cap");
+              hs::UpgradeEffectMetric::ProjectilesCreated)] <= upgrades.ricochet_arrow.kill_small_arrows.maximum_arrows_per_cast,
+          "ricochet kill arrows share one cast cap");
     const auto trap = run(hs::SkillKind::Trap, {0, 2, 3, 7}, 202);
     Check(trap.balance.upgrade_effects[7][7][static_cast<std::size_t>(
-              hs::UpgradeEffectMetric::AreasCreated)] <= 3,
-          "kill traps share the three-area cap");
+              hs::UpgradeEffectMetric::AreasCreated)] <= upgrades.trap.trap_kill_small_trap.maximum_small_traps_per_cast,
+          "kill traps share one cast cap");
     const auto rain = run(hs::SkillKind::ArrowRain, {0, 3, 6, 7}, 203);
     Check(rain.balance.upgrade_effects[6][6][static_cast<std::size_t>(
-              hs::UpgradeEffectMetric::ProjectilesCreated)] <= 6,
-          "arrow rain kill arrows share the six-projectile cap");
+              hs::UpgradeEffectMetric::ProjectilesCreated)] <= upgrades.arrow_rain.area_kill_arrow_outside.maximum_triggers_per_cast,
+          "arrow rain kill arrows share one cast cap");
     (void)run(hs::SkillKind::ExplosiveArrow, {0, 1, 2, 4}, 204);
 }
 
@@ -631,6 +671,7 @@ void RunGameplayCombatTests()
     TestAttacksPassTerrain();
     TestRedirectedArrowUsesRemainingTick();
     TestProjectilesHitMovingTargets();
+    TestSelfDestructFuse();
     TestMovingPlayerHitsStationaryEnemyProjectile();
     TestRicochetClipsMovingTargetTime();
     TestZeroTimeRicochetsAreBounded();

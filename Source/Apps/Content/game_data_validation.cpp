@@ -281,17 +281,17 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
                           "duplicate_acquisition_allowed", "all_unlocked_in_first_version",
                           "box_rules", "healing_pickup", "entries"});
         const auto &entries = RequireArray(document, name, "$", "entries");
-        RequireCount(entries, name, "$/entries", 20);
+        RequireCount(entries, name, "$/entries", 21);
         static_cast<void>(CollectIds(entries, name));
-        constexpr std::array<std::string_view, 20> expected_ids{
+        constexpr std::array<std::string_view, 21> expected_ids{
             "relic.bleed_kill_heal", "relic.burn_spread_on_kill", "relic.kill_cooldown_surge",
             "relic.bleed_burn_explosion", "relic.sixth_basic_radial", "relic.basic_kill_tracking_arrow",
             "relic.movement_afterimage_arrow", "relic.alternating_active_refund",
             "relic.cross_active_tracking_arrow", "relic.on_damage_push_slow", "relic.once_revive",
             "relic.combat_hit_chain", "relic.projectile_cadence_reward", "relic.pre_damage_guard",
             "relic.slow_synergy", "relic.area_resonance", "relic.boss_pressure", "relic.hit_streak_reward",
-            "relic.pickup_reward", "relic.low_health_survival"};
-        constexpr std::array<std::string_view, 20> expected_logics{
+            "relic.pickup_reward", "relic.low_health_survival", "relic.corpse_explosion"};
+        constexpr std::array<std::string_view, 21> expected_logics{
             "bleeding_enemy_kill_heal", "burning_enemy_kill_spread",
             "every_tenth_kill_reduce_active_cooldowns", "burn_applied_to_bleeding_explosion",
             "sixth_basic_attack_radial_arrows", "basic_kill_tracking_arrow",
@@ -299,7 +299,7 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
             "different_active_same_target_tracking_arrow", "player_damaged_push_and_slow",
             "fatal_damage_once_revive", "every_twelfth_direct_hit_chain", "projectile_cadence_reward",
             "pre_damage_guard", "slow_synergy", "area_resonance", "boss_pressure", "hit_streak_reward",
-            "pickup_reward", "low_health_survival"};
+            "pickup_reward", "low_health_survival", "corpse_explosion"};
         for (std::size_t index = 0; index < entries.size(); ++index)
         {
             const auto path = "$/entries/" + std::to_string(index);
@@ -307,19 +307,20 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
                 ThrowValidationError(name, path + "/id", "relic IDs/order are part of the cooked ABI");
             if (RequireInteger(entries[index], name, path, "ordinal") !=
                 static_cast<std::int64_t>(index + 1))
-                ThrowValidationError(name, path + "/ordinal", "ordinal must be 1 through 20");
+                ThrowValidationError(name, path + "/ordinal", "ordinal must be 1 through 21");
             if (RequireString(entries[index], name, path, "logic_id") != expected_logics[index])
                 ThrowValidationError(name, path + "/logic_id", "relic logic/order is part of the cooked ABI");
         }
-        constexpr std::array<std::array<std::string_view, 3>, 8> expected_parameters{{
-            {{"hits_per_trigger", "cooldown_reduction", ""}},
+        constexpr std::array<std::array<std::string_view, 3>, 9> expected_parameters{{
+            {{"hits_per_trigger", "power", ""}},
             {{"damage_reduction_fraction", "cooldown", ""}},
-            {{"damage_multiplier", "per_target_cooldown", ""}},
-            {{"damage_multiplier", "cooldown", ""}},
-            {{"damage_multiplier", "per_target_cooldown", ""}},
-            {{"direct_hits_per_trigger", "damage_multiplier", ""}},
-            {{"attack_power_fraction", "duration", ""}},
-            {{"health_threshold_fraction", "damage_reduction_fraction", "cooldown"}}}};
+            {{"derived_damage_bonus", "corpse_explosion_radius_bonus", ""}},
+            {{"damage_bonus_per_enemy", "maximum_damage_bonus", ""}},
+            {{"kills_per_charge", "maximum_charges", "damage_bonus"}},
+            {{"hits_per_trigger", "duration", "maximum_stacks"}},
+            {{"attack_power_fraction_per_stack", "duration", "maximum_stacks"}},
+            {{"health_threshold_fraction", "damage_reduction_fraction", "cooldown"}},
+            {{"maximum_health_fraction", "radius", "visual_merge_distance"}}}};
         for (std::size_t index = 12; index < entries.size(); ++index)
         {
             const auto path = "$/entries/" + std::to_string(index);
@@ -361,13 +362,13 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
             "hold_release_linear_charge", "projectile_to_area_explosion", "nearest_unhit_target_ricochet",
             "targeted_periodic_area", "forward_roll_leave_trap", "forced_retreat_and_projectile"};
         const std::array<std::initializer_list<std::string_view>, 9> parameter_keys{{
-            {"damage_multiplier", "projectile_speed", "range", "collision_radius", "pierce", "starting_level", "maximum_level", "selected_upgrades_per_session"},
+            {"damage_multiplier", "projectile_speed", "range", "collision_radius", "pierce", "starting_level", "maximum_level"},
             {"cooldown", "damage_multiplier", "projectile_speed", "range", "collision_radius", "pierce", "damage_decay_per_pierce", "minimum_damage_fraction", "maximum_hits_per_target"},
             {"cooldown", "fan_angle", "projectile_count", "damage_multiplier_per_arrow", "projectile_speed", "range", "collision_radius", "pierce_per_arrow", "maximum_hits_per_target"},
             {"maximum_charge_time", "minimum_damage_multiplier", "maximum_damage_multiplier", "minimum_range", "maximum_range", "minimum_collision_radius", "maximum_collision_radius", "projectile_speed", "pierce", "movement_speed_multiplier_while_charging", "cooldown"},
             {"cooldown", "projectile_speed", "range", "collision_radius", "explosion_radius", "explosion_damage_multiplier"},
             {"cooldown", "damage_multiplier", "projectile_speed", "collision_radius", "initial_range", "ricochet_search_radius", "maximum_ricochets"},
-            {"target_range", "cooldown", "activation_delay", "radius", "duration", "tick_interval", "damage_multiplier_per_tick", "total_damage_ticks"},
+            {"target_range", "cooldown", "activation_delay", "radius", "duration", "tick_interval", "damage_multiplier_per_tick"},
             {"forward_roll_distance", "forward_roll_duration", "cooldown", "activation_delay", "active_duration", "detection_radius", "explosion_radius", "damage_multiplier", "slow_fraction", "slow_duration"},
             {"forced_move_duration", "forced_move_distance", "damage_multiplier", "cooldown", "projectile_speed", "collision_radius", "projectile_range", "pierce"}}};
         for (std::size_t index = 0; index < entries.size(); ++index)
@@ -394,7 +395,7 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
     {
         RequireExactKeys(document, name,
                          {"$schema", "schema_version", "category", "tick_rate_hz",
-                          "continuous_intervals", "compositions", "waves", "placement", "rules"});
+                          "continuous_intervals", "compositions", "waves", "supply", "placement", "rules"});
         const auto &intervals = RequireArray(document, name, "$", "continuous_intervals");
         const auto &compositions = RequireArray(document, name, "$", "compositions");
         const auto &waves = RequireArray(document, name, "$", "waves");
@@ -438,6 +439,21 @@ void ValidateGameDataDocumentSemantics(const Json &document, std::string_view na
             if (RequireInteger(waves[index], name, path, "total_count") <= 0 || seconds <= 0 ||
                 ticks != seconds * 60)
                 ThrowValidationError(name, path, "wave count and 60 Hz duration must agree");
+        }
+        const auto &supply = RequireMember(document, name, "$", "supply");
+        if (RequireInteger(supply, name, "$/supply", "pack_minimum") >
+            RequireInteger(supply, name, "$/supply", "pack_maximum"))
+            ThrowValidationError(name, "$/supply/pack_minimum", "pack minimum must not exceed maximum");
+        const auto &stages = RequireArray(supply, name, "$/supply", "stages");
+        RequireCount(stages, name, "$/supply/stages", 15);
+        previous_start = -1;
+        for (std::size_t index = 0; index < stages.size(); ++index)
+        {
+            const auto path = "$/supply/stages/" + std::to_string(index);
+            const auto start = RequireInteger(stages[index], name, path, "start_seconds");
+            if (start <= previous_start || (index == 0 && start != 0))
+                ThrowValidationError(name, path, "supply stages must start at 0 and increase");
+            previous_start = start;
         }
         return;
     }

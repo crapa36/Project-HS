@@ -59,17 +59,25 @@ struct CombatState
     EnemyQuery area_query, chain_query, collision_query, explosion_query, knockback_query;
     struct ChainCandidate { float distance_squared; std::size_t query_ordinal; };
     std::vector<ChainCandidate> chain_candidates;
-    std::vector<Float2> separation_positions;
+    struct CrowdPair { std::size_t left; std::size_t right; float contact_distance; };
+    std::vector<CrowdPair> crowd_pairs;
+    struct CrowdCorrection { Float2 sum{}; std::uint32_t count{}; };
+    std::vector<CrowdCorrection> crowd_corrections;
+    std::vector<Float2> crowd_positions;
     struct CollisionHit { std::size_t enemy; float time; std::uint64_t id; };
     std::vector<CollisionHit> collision_hits;
     struct PendingFireArea
     {
         Float2 position{};
-        std::uint64_t cast_id{};
-        SkillKind skill{};
-        std::uint8_t source_upgrade{};
+        EffectSource source{};
     };
     std::vector<PendingFireArea> pending_fire_areas;
+    std::vector<std::uint64_t> trap_bleed_visual_areas;
+    std::vector<CastEcho> cast_echoes;
+    std::vector<DeferredExplosion> deferred_explosions;
+    std::uint32_t derived_explosions{};
+    std::vector<Float2> corpse_explosion_visuals;
+    std::array<Tick, kRelicCount> relic_cue_ready{};
 };
 
 struct NavigationState
@@ -90,8 +98,10 @@ struct ProgressionState
     std::vector<ActiveWave> waves;
     std::vector<PendingBossSpawn> pending_boss_spawns;
     std::vector<PendingEnemySpawn> pending_enemy_spawns_delayed;
-    std::uint32_t normal_chest_kills{};
-    std::uint32_t heal_pickup_misses{};
+    EnemyPack pack{};
+    Tick next_relic_box_growth_tick{};
+    Tick next_heal_pickup_tick{};
+    Tick next_magnet_pickup_tick{};
     std::uint32_t magnet_pickup_misses{};
     std::uint64_t level_reroll_sequence{};
     std::uint64_t relic_reroll_sequence{};

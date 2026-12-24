@@ -1,3 +1,5 @@
+#include "fixed_simulation_rules.hpp"
+
 #include <hs/gameplay/game_simulation.hpp>
 
 #include <array>
@@ -22,7 +24,7 @@ void Check(bool condition, std::string_view message)
 hs::GameplayChecksum RunDeterministicSimulation()
 {
     hs::GameSimulation simulation;
-    Check(simulation.Initialize({0x12345678u}).Succeeded(), "simulation initialize");
+    Check(simulation.Initialize({0x12345678u}, simulation_test::FixedSimulationRules()).Succeeded(), "simulation initialize");
     hs::GameplayChecksum checksum{};
     for (hs::Tick tick = 1; tick <= 240; ++tick)
     {
@@ -39,7 +41,7 @@ hs::GameplayChecksum RunDeterministicSimulation()
 
 void TestDeterminism()
 {
-    constexpr hs::GameplayChecksum kGameplayOracle = 18006088313233047196ull;
+    constexpr hs::GameplayChecksum kGameplayOracle = 2191783165488086881ull;
     const auto first = RunDeterministicSimulation();
     Check(first == RunDeterministicSimulation(), "repeated gameplay checksum");
     Check(first == kGameplayOracle,
@@ -49,7 +51,7 @@ void TestDeterminism()
 void TestPauseDoesNotAdvance()
 {
     hs::GameSimulation simulation;
-    Check(simulation.Initialize({7}).Succeeded(), "pause simulation initialize");
+    Check(simulation.Initialize({7}, simulation_test::FixedSimulationRules()).Succeeded(), "pause simulation initialize");
     std::array edge{hs::ActionEdge{1, hs::GameAction::Pause, hs::EdgeKind::Pressed}};
     hs::InputFrame pause{};
     pause.target_tick = 1;
@@ -73,7 +75,7 @@ void TestPauseDoesNotAdvance()
 void TestScopedTickReadView()
 {
     hs::GameSimulation simulation;
-    Check(simulation.Initialize({317}).Succeeded(), "borrow simulation initialize");
+    Check(simulation.Initialize({317}, simulation_test::FixedSimulationRules()).Succeeded(), "borrow simulation initialize");
     Check(simulation.ApplyDebugCommand({hs::DebugCommandKind::SpawnEnemy, 0, 0, {5, 7}}).Succeeded(),
           "borrow live enemy fixture");
     const auto checksum = simulation.ComputeChecksum();
@@ -110,7 +112,7 @@ void TestScopedTickReadView()
 void TestQueuedResumePreservesQuit()
 {
     hs::GameSimulation simulation;
-    Check(simulation.Initialize({7}).Succeeded(), "queued UI simulation initialize");
+    Check(simulation.Initialize({7}, simulation_test::FixedSimulationRules()).Succeeded(), "queued UI simulation initialize");
     const std::array pause{hs::ActionEdge{1, hs::GameAction::Pause, hs::EdgeKind::Pressed}};
     const auto paused = simulation.TickFixed({1, {}, pause});
     const std::array resume{hs::UiAction{hs::UiActionKind::Resume}};
@@ -127,7 +129,7 @@ void TestQueuedResumePreservesQuit()
     Check(simulation.GetSessionProbe().phase == hs::SessionPhase::QuitRequested,
           "stale direct Resume preserves terminal quit");
     hs::GameSimulation menu;
-    Check(menu.Initialize({9, false, true}).Succeeded(), "menu UI simulation initialize");
+    Check(menu.Initialize({9, false, true}, simulation_test::FixedSimulationRules()).Succeeded(), "menu UI simulation initialize");
     const auto before = menu.ComputeChecksum();
     menu.ApplyUiAction({hs::UiActionKind::Resume});
     Check(menu.ComputeChecksum() == before,
@@ -141,7 +143,7 @@ void TestQueuedResumePreservesQuit()
 void TestBatchedUiOrder()
 {
     hs::GameSimulation individual, batched;
-    Check(individual.Initialize({81}).Succeeded() && batched.Initialize({81}).Succeeded(),
+    Check(individual.Initialize({81}, simulation_test::FixedSimulationRules()).Succeeded() && batched.Initialize({81}, simulation_test::FixedSimulationRules()).Succeeded(),
           "UI batch initialize");
     const std::array actions{
         hs::UiAction{hs::UiActionKind::ReturnToMainMenu},
@@ -157,7 +159,7 @@ void TestBatchedUiOrder()
 
 void TestSameTickFinalBossVictory()
 {
-    auto rules = hs::SimulationRules::Defaults();
+    auto rules = simulation_test::FixedSimulationRules();
     for (auto &stage : rules.spawn_stages) stage.per_second = 60.0f;
     for (auto &wave : rules.waves) wave.count = 0;
     rules.waves.front().start_tick = rules.progression.boss_spawn_ticks[2];
@@ -203,15 +205,15 @@ void TestSameTickFinalBossVictory()
 
 hs::SimulationRules QuietRules()
 {
-    auto rules = hs::SimulationRules::Defaults();
+    auto rules = simulation_test::FixedSimulationRules();
     for (auto &stage : rules.spawn_stages) stage.per_second = 0;
     for (auto &wave : rules.waves) wave.count = 0;
     rules.arena_obstacle_count = 0;
     rules.growth.utility_pickup_base_chance = 0;
     rules.growth.utility_pickup_miss_increment = 0;
     rules.relic_drop.healing_pickup_probability = 0;
-    rules.relic_drop.normal_enemy_base_probability = 0;
-    rules.relic_drop.normal_enemy_probability_increment_per_kill = 0;
+    rules.relic_drop.normal_enemy_box_interval_ticks = 1'000'000;
+    rules.supply = {};
     return rules;
 }
 
@@ -238,8 +240,7 @@ hs::SimulationRules ChestRules()
     auto rules = QuietRules();
     rules.enemies[0].health = 1;
     rules.enemies[0].move_speed = 0;
-    rules.relic_drop.normal_enemy_base_probability = 1;
-    rules.relic_drop.normal_enemy_probability_cap = 1;
+    rules.relic_drop.normal_enemy_box_interval_ticks = 0;
     rules.progression.required_xp_base = 100'000;
     rules.character_initial.starting_active_skill_count = 1;
     rules.character_initial.starting_active_skill_ids[0] = hs::SkillKind::ArrowRain;
@@ -331,8 +332,9 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
     auto rules = QuietRules();
     rules.relics.movement_echo.position_history_age_ticks = age;
     rules.relics.movement_echo.required_distance = 0;
-    rules.character_initial.starting_active_skill_count = 1;
+    rules.character_initial.starting_active_skill_count = 2;
     rules.character_initial.starting_active_skill_ids[0] = hs::SkillKind::RetreatShot;
+    rules.character_initial.starting_active_skill_ids[1] = hs::SkillKind::PiercingShot;
     hs::GameSimulation simulation;
     Check(simulation.Initialize({143}, rules).Succeeded(), "echo history initialize");
     std::array<hs::Float2, 73> positions{};
@@ -350,29 +352,31 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
     Debug(simulation, hs::DebugCommandKind::GrantRelic,
           static_cast<std::uint64_t>(hs::RelicKind::MovementEcho));
     held.move_held = false;
-    held.basic_attack_held = true;
     simulation.ClearDomainSignals();
-    (void)Advance(simulation, held);
-    const auto sample_tick = age == 0 ? 72 : age < 73 ? 73 - age : 0;
+    const std::array cast{hs::ActionEdge{2, hs::GameAction::SkillW, hs::EdgeKind::Pressed}};
+    (void)Advance(simulation, held, cast);
+    const auto sample_tick = age < 72 ? 72 - age : 0;
     const auto expected = positions[sample_tick];
     const auto signals = simulation.PendingDomainSignals();
     const auto echo = std::ranges::find(signals, hs::DomainSignalKind::AfterimageArrowFired,
                                        &hs::DomainSignal::kind);
     Check(echo != signals.end(), "echo activation emits its source position");
     CheckPosition({echo->position.x, echo->position.z}, expected,
-                  "echo source uses attack tick minus authored age, including forced movement");
+                  "echo source uses cast tick minus authored age, including forced movement");
     bool released{};
     for (int step = 0; step < 30 && !released; ++step)
     {
+        {
+            const auto read = simulation.BorrowTickReadView();
+            for (const auto &projectile : read.View().projectiles)
+                if (projectile.source_relic == static_cast<std::uint8_t>(hs::RelicKind::MovementEcho))
+                {
+                    CheckPosition(projectile.previous_position, expected,
+                                  "echo projectile retains the historical source");
+                    released = true;
+                }
+        }
         (void)Advance(simulation);
-        const auto read = simulation.BorrowTickReadView();
-        for (const auto &projectile : read.View().projectiles)
-            if (projectile.source_relic == static_cast<std::uint8_t>(hs::RelicKind::MovementEcho))
-            {
-                CheckPosition(projectile.previous_position, expected,
-                              "delayed echo projectile retains the historical source");
-                released = true;
-            }
     }
     Check(released, "historical echo projectile releases");
     const auto checksum = simulation.ComputeChecksum();
@@ -380,7 +384,8 @@ hs::GameplayChecksum RunMovementEchoHistory(hs::Tick age, bool forced_move)
     Debug(simulation, hs::DebugCommandKind::GrantRelic,
           static_cast<std::uint64_t>(hs::RelicKind::MovementEcho));
     simulation.ClearDomainSignals();
-    (void)Advance(simulation, held);
+    const std::array recast{hs::ActionEdge{3, hs::GameAction::SkillW, hs::EdgeKind::Pressed}};
+    (void)Advance(simulation, held, recast);
     bool restarted_echo{};
     for (const auto &signal : simulation.PendingDomainSignals())
         if (signal.kind == hs::DomainSignalKind::AfterimageArrowFired)

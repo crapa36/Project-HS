@@ -62,7 +62,6 @@
           "logic_id": "missed_arrow_reacquire",
           "parameters": [
             {"key": "damage_multiplier", "value": 1, "unit": "multiplier"},
-            {"key": "maximum_retargets", "value": 1, "unit": "count"},
             {"key": "collision_radius_multiplier", "value": 2, "unit": "multiplier"}
           ],
           "rule": "적에게 적중하지 않은 화살이 최대 사거리 지점에서 가까운 적을 찾아 추적한다."
@@ -204,9 +203,9 @@
           "logic_id": "apply_burn_and_transfer_arrow",
           "parameters": [
             {"key": "damage_multiplier", "value": 0.7, "unit": "multiplier"},
-            {"key": "maximum_transfers_per_cast", "value": 3, "unit": "count"}
+            {"key": "maximum_transfers_per_cast", "value": 12, "unit": "count"}
           ],
-          "rule": "적중 대상에게 화상을 부여하고 근처 비화상 적에게 70% 추적 화살과 화상을 전달한다. 시전당 최대 3회다."
+          "rule": "적중 대상에게 화상을 부여하고 근처 비화상 적에게 70% 추적 화살과 화상을 전달한다. 시전당 최대 12회다."
         },
         {
           "ordinal": 7,
@@ -223,7 +222,6 @@
           "logic_id": "missed_arrow_retarget",
           "parameters": [
             {"key": "damage_multiplier", "value": 0.55, "unit": "multiplier"},
-            {"key": "maximum_retargets", "value": 1, "unit": "count"},
             {"key": "search_radius", "value": 12, "unit": "meters"}
           ],
           "rule": "원본과 강화로 생성된 다중 사격 화살이 빗나가면 끝점 근처의 적에게 약한 위력으로 1회 재추적한다."
@@ -338,7 +336,7 @@
             {"key": "collision_radius_multiplier", "value": 2.5, "unit": "multiplier"},
             {"key": "pierce", "value": 1, "unit": "count"}
           ],
-          "rule": "주 폭발에서 넓은 판정의 70% 관통 파편을 8방향으로 발사한다."
+          "rule": "주 폭발에서 넓은 판정의 100% 관통 파편을 8방향으로 발사한다."
         },
         {
           "ordinal": 4,
@@ -357,10 +355,10 @@
           "parameters": [
             {"key": "radius", "value": 2, "unit": "meters"},
             {"key": "damage_multiplier", "value": 1.2, "unit": "multiplier"},
-            {"key": "maximum_explosions_per_cast", "value": 8, "unit": "count"},
+            {"key": "maximum_explosions_per_cast", "value": 32, "unit": "count"},
             {"key": "bleed_stacks", "value": 1, "unit": "count"}
           ],
-          "rule": "폭발에 맞은 적에게 출혈을 부여하고 각 대상 위치에 120% 혈폭을 일으킨다. 시전당 최대 8회다."
+          "rule": "폭발에 맞은 적에게 출혈을 부여하고 각 대상 위치에 120% 혈폭을 일으킨다. 시전당 최대 32회다."
         },
         {
           "ordinal": 6,
@@ -377,8 +375,7 @@
           "parameters": [
             {"key": "immediate_explosion_damage_multiplier", "value": 3, "unit": "multiplier"},
             {"key": "mark_explosion_damage_multiplier", "value": 4, "unit": "multiplier"},
-            {"key": "mark_duration", "value": 4, "unit": "seconds"},
-            {"key": "mark_explosion_radius", "value": 2, "unit": "meters"}
+            {"key": "mark_duration", "value": 4, "unit": "seconds"}
           ],
           "rule": "직접 적중 시 즉시 추가 폭발을 일으키고 표식을 남긴다. 살아남은 대상은 다음 다른 원본 공격 적중 시 다시 폭발한다."
         },
@@ -416,9 +413,9 @@
           "logic_id": "apply_bleed_and_extend_ricochets",
           "parameters": [
             {"key": "additional_ricochets_per_bleeding_hit", "value": 1, "unit": "count"},
-            {"key": "maximum_additional_ricochets", "value": 3, "unit": "count"}
+            {"key": "maximum_additional_ricochets", "value": 9, "unit": "count"}
           ],
-          "rule": "적중 대상에게 출혈 1중첩을 부여하고 도탄 수를 1 늘린다. 최대 +3이다."
+          "rule": "적중 대상에게 출혈 1중첩을 부여하고 도탄 수를 1 늘린다. 최대 +9이다."
         },
         {
           "ordinal": 4,
@@ -432,7 +429,7 @@
           "parameters": [
             {"key": "damage_multiplier", "value": 1, "unit": "multiplier"},
             {"key": "arrows_per_kill", "value": 3, "unit": "count"},
-            {"key": "maximum_arrows_per_cast", "value": 9, "unit": "count"},
+            {"key": "maximum_arrows_per_cast", "value": 36, "unit": "count"},
             {"key": "search_radius", "value": 12, "unit": "meters"}
           ],
           "rule": "원본 도탄으로 적을 처치하면 주변의 서로 다른 적을 향해 기본 위력 추적 화살을 최대 3발 발사한다."
@@ -502,9 +499,9 @@
             {"key": "duration", "value": 2, "unit": "seconds"},
             {"key": "tick_interval", "value": 0.5, "unit": "seconds"},
             {"key": "damage_multiplier_per_tick", "value": 0.3, "unit": "multiplier"},
-            {"key": "maximum_areas_per_cast", "value": 4, "unit": "count"}
+            {"key": "maximum_areas_per_cast", "value": 12, "unit": "count"}
           ],
-          "rule": "적중 대상에게 화상을 부여하고 그 위치에 반경 1.5m, 2초 불장판을 만든다. 0.5초마다 30% 피해, 시전당 최대 4개다."
+          "rule": "적중 대상에게 화상을 부여하고 그 위치에 반경 1.5m, 2초 불장판을 만든다. 0.5초마다 30% 피해, 시전당 최대 12개다."
         },
         {
           "ordinal": 5,
@@ -529,16 +526,15 @@
           "logic_id": "area_kill_arrow_outside",
           "parameters": [
             {"key": "damage_multiplier", "value": 2, "unit": "multiplier"},
-            {"key": "maximum_triggers_per_cast", "value": 6, "unit": "count"}
+            {"key": "maximum_triggers_per_cast", "value": 24, "unit": "count"}
           ],
-          "rule": "지대 안에서 적을 처치하면 지대 밖 최근접 적에게 200% 추적 화살을 발사하며 시전당 최대 6회다."
+          "rule": "지대 안에서 적을 처치하면 지대 밖 최근접 적에게 200% 추적 화살을 발사하며 시전당 최대 24회다."
         },
         {
           "ordinal": 8,
           "logic_id": "extend_area_and_leave_slow",
           "parameters": [
             {"key": "area_duration", "value": 5, "unit": "seconds"},
-            {"key": "additional_damage_ticks", "value": 4, "unit": "count"},
             {"key": "post_area_duration", "value": 3, "unit": "seconds"},
             {"key": "post_area_slow_fraction", "value": 0.4, "unit": "fraction"},
             {"key": "post_area_slow_duration", "value": 1, "unit": "seconds"}
@@ -574,8 +570,7 @@
           "ordinal": 3,
           "logic_id": "single_reactivation",
           "parameters": [
-            {"key": "reactivation_delay", "value": 2, "unit": "seconds"},
-            {"key": "maximum_reactivations", "value": 1, "unit": "count"}
+            {"key": "reactivation_delay", "value": 2, "unit": "seconds"}
           ],
           "rule": "각 덫은 첫 발동 2초 뒤 1회 재활성한다."
         },
@@ -612,8 +607,7 @@
           "parameters": [
             {"key": "immediate_damage_multiplier", "value": 3, "unit": "multiplier"},
             {"key": "mark_explosion_damage_multiplier", "value": 4, "unit": "multiplier"},
-            {"key": "mark_duration", "value": 4, "unit": "seconds"},
-            {"key": "mark_explosion_radius", "value": 2, "unit": "meters"}
+            {"key": "mark_duration", "value": 4, "unit": "seconds"}
           ],
           "rule": "발동 대상에게 즉시 추가 피해를 주고 표식을 남긴다. 살아남은 대상은 다음 다른 원본 공격 적중 시 폭발한다."
         },
@@ -626,9 +620,9 @@
             {"key": "activation_delay", "value": 0.6, "unit": "seconds"},
             {"key": "active_duration", "value": 12, "unit": "seconds"},
             {"key": "damage_multiplier", "value": 5, "unit": "multiplier"},
-            {"key": "maximum_small_traps_per_cast", "value": 3, "unit": "count"}
+            {"key": "maximum_small_traps_per_cast", "value": 12, "unit": "count"}
           ],
-          "rule": "덫 처치 시 가까운 적 위치에 강한 소형 덫을 만들며 시전당 최대 3개다. 이 소형 덫은 다른 덫 강화를 발동하지 않는다."
+          "rule": "덫 처치 시 가까운 적 위치에 강한 소형 덫을 만들며 시전당 최대 12개다. 이 소형 덫은 다른 덫 강화를 발동하지 않는다."
         }
       ]
     },
@@ -673,11 +667,11 @@
           "logic_id": "apply_bleed_and_tracking_arrow",
           "parameters": [
             {"key": "damage_multiplier", "value": 1.5, "unit": "multiplier"},
-            {"key": "maximum_triggers_per_cast", "value": 3, "unit": "count"},
+            {"key": "maximum_triggers_per_cast", "value": 12, "unit": "count"},
             {"key": "search_radius", "value": 8, "unit": "meters"},
             {"key": "bleed_stacks", "value": 1, "unit": "count"}
           ],
-          "rule": "적중 대상에게 출혈을 부여하고 근처 적에게 강한 추적 화살을 발사한다. 시전당 최대 3회다."
+          "rule": "적중 대상에게 출혈을 부여하고 근처 적에게 강한 추적 화살을 발사한다. 시전당 최대 12회다."
         },
         {
           "ordinal": 5,

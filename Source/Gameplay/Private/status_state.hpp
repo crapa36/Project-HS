@@ -1,5 +1,7 @@
 #pragma once
 
+#include "effect_source.hpp"
+
 #include <hs/game_domain/game_types.hpp>
 
 #include <array>
@@ -11,15 +13,11 @@
 namespace hs::gameplay_detail
 {
 
-inline constexpr std::uint8_t kNoSource = 0xFF;
-
 struct SlowEffect
 {
     float reduction{};
     Tick expires{};
-    SkillKind source_skill{SkillKind::Count};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
+    EffectSource source{};
 };
 
 struct BleedEffect
@@ -27,9 +25,7 @@ struct BleedEffect
     float attack_snapshot{};
     Tick expires{};
     Tick next_tick{};
-    SkillKind source_skill{SkillKind::BasicAttack};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
+    EffectSource source{};
 };
 
 struct BurnEffect
@@ -37,10 +33,7 @@ struct BurnEffect
     float attack_snapshot{};
     Tick expires{};
     Tick next_tick{};
-    SkillKind source_skill{SkillKind::BasicAttack};
-    bool propagated{};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
+    EffectSource source{};
 };
 
 struct StatusState

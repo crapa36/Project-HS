@@ -111,11 +111,6 @@ void GameSimulation::SimulationWorld::RebuildNavigation()
     navigation.player_navigation_target = {-1, -1};
 }
 
-Result GameSimulation::Initialize(const SimulationConfig &config)
-{
-    return Initialize(config, SimulationRules::Defaults());
-}
-
 Result GameSimulation::Initialize(const SimulationConfig &config,
                                   const SimulationRules &rules)
 {
@@ -141,6 +136,7 @@ Result GameSimulation::Initialize(const SimulationConfig &config,
     impl_->RebuildNavigation();
     impl_->session_phase = config.start_in_main_menu ? SessionPhase::MainMenu : SessionPhase::Playing;
     impl_->InitializePlayerState();
+    impl_->progression.next_relic_box_growth_tick = rules.relic_drop.normal_enemy_box_interval_ticks;
     impl_->InitializeContentReadFacts();
     impl_->initialized = true;
     impl_->UpdateChecksum();
@@ -379,6 +375,15 @@ Result GameSimulation::ApplyDebugCommand(const DebugCommand &command)
         impl_->session_phase = impl_->session_phase == SessionPhase::Paused ? SessionPhase::Playing
                                                             : SessionPhase::Paused;
         break;
+    case DebugCommandKind::ReadySkill:
+        if (command.value == 0 || command.value > kActiveSkillCount || command.secondary >= kPlayerSkillSlotCount)
+        {
+            return Result::Failure(ErrorCode::InvalidArgument, "hs_gameplay",
+                                   "Debug skill or loadout slot is invalid.");
+        }
+        impl_->actors.player.loadout[command.secondary] = static_cast<SkillKind>(command.value);
+        impl_->actors.player.cooldowns[command.value - 1] = 0;
+        break;
     }
     impl_->UpdateChecksum();
     return Result::Success();
@@ -536,12 +541,12 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
         const auto mask = actors.player.upgrades[
             static_cast<std::size_t>(SkillKind::ChargedShot)];
         const auto charge = ChargeTicks();
-        const auto ready_ticks = HasUpgrade(mask, 2)
+        const auto ready_ticks = HasUpgrade(mask, ChargedShotUpgrade::FasterCharge)
                                      ? static_cast<Tick>(std::ceil(
                                            charge.maximum * upgrades.faster_charge
                                                                .charge_time_multiplier))
                                      : charge.maximum;
-        const auto normal_ready_ticks = HasUpgrade(mask, 2)
+        const auto normal_ready_ticks = HasUpgrade(mask, ChargedShotUpgrade::FasterCharge)
                                             ? static_cast<Tick>(std::ceil(
                                                   definition.maximum_charge_time_ticks *
                                                   upgrades.faster_charge.charge_time_multiplier))
@@ -594,11 +599,10 @@ void GameSimulation::SimulationWorld::RefreshSmallReadFacts() const
     for (const auto &action : combat_state.scheduled_actions)
     {
         if (action.kind == ScheduledKind::Explosion &&
-            action.skill == SkillKind::ExplosiveArrow && action.source_upgrade == 1 &&
+            action.source.Is(ExplosiveArrowUpgrade::ThreeDelayedSatelliteBombs) &&
             action.visual.owner_id != 0 && tick < action.due)
             ++facts.mini_bombs;
-        if (action.kind == ScheduledKind::Area && action.skill == SkillKind::ArrowRain &&
-            action.origin == EffectOrigin::Derived && action.source_upgrade == 0 &&
+        if (action.kind == ScheduledKind::Area && action.source.Is(ArrowRainUpgrade::DelayedForwardSecondaryArea) &&
             action.visual.owner_id != 0 && action.visual.started <= tick && tick < action.due)
             ++facts.deliveries;
     }
@@ -622,9 +626,9 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
             const auto p = std::as_const(w.actors.projectiles)[row];
             if (p.combat.dead) return false;
             v = {p.id, p.combat.player_owned, p.motion.position, p.motion.velocity,
-                p.combat.spawned_tick, p.combat.skill, false, p.motion.radius, p.combat.charge_ratio,
-                p.combat.origin, p.combat.source_upgrade, p.motion.previous_position,
-                p.motion.remaining_range, p.combat.cast_id, p.combat.source_relic, p.combat.source_enemy,
+                p.combat.spawned_tick, p.combat.source.skill, false, p.motion.radius, p.combat.charge_ratio,
+                p.combat.source.origin, p.combat.source.upgrade, p.motion.previous_position,
+                p.motion.remaining_range, p.combat.source.cast_id, p.combat.source.relic, p.combat.source.enemy,
                 p.combat.returning, p.combat.homing, p.episodes.return_started_tick,
                 p.episodes.return_start_position, p.combat.upgrade_mask, p.episodes.bleed_extend_ticks,
                 p.motion.launch_position};
@@ -635,9 +639,9 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
             const auto &w = *static_cast<const SimulationWorld *>(owner);
             const auto &a = w.actors.areas[row]; if (a.dead) return false;
             v = {a.id, static_cast<AreaViewKind>(a.kind), a.position, a.direction, a.radius,
-                a.half_length, a.active_tick, a.expires, a.skill, a.origin, a.cast_id, a.source_upgrade,
+                a.half_length, a.active_tick, a.expires, a.source.skill, a.source.origin, a.source.cast_id, a.source.upgrade,
                 a.ring_inner_radius, a.ring_outer_radius, a.safe_gap_degrees, a.safe_gap_count,
-                a.applies_burn, a.slow_reduction > 0.0f, false, a.ring_half_width, a.upgrade_mask,
+                a.on_hit.burn, a.on_hit.slow_reduction > 0.0f, false, a.ring_half_width, a.upgrade_mask,
                 a.pending_start_tick, a.kind == AreaKind::Trap && a.trigger_count ? a.next_tick : a.active_tick}; return true;
         });
     TickRows<PickupView> pickups(this, actors.pickups.size(), f.pickups,
@@ -646,7 +650,7 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
             const auto &p = w.actors.pickups[row]; if (p.dead) return false;
             v = {p.id, p.kind, p.position, false, p.spawned_tick, p.visual_motion_started,
                 p.visual_motion_updated == w.tick && p.visual_motion_started != 0,
-                p.visual_motion_initial_distance, p.position}; return true;
+                p.visual_motion_initial_distance, p.dropped_from}; return true;
         });
     TickRows<BossActionView> boss_actions(this, combat_state.boss_actions.size(), combat_state.boss_actions.size(),
         [](const void *owner, std::size_t row, BossActionView &v) {
@@ -657,8 +661,8 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
         [](const void *owner, std::size_t row, MiniBombView &v) {
             const auto &w = *static_cast<const SimulationWorld *>(owner);
             const auto &a = w.combat_state.scheduled_actions[row];
-            if (!(a.kind == ScheduledKind::Explosion && a.skill == SkillKind::ExplosiveArrow && a.source_upgrade == 1 && a.visual.owner_id != 0 && w.tick < a.due)) return false;
-            v = {a.visual.owner_id, a.cast_id, a.position, a.radius, a.visual.started, a.due}; return true;
+            if (!(a.kind == ScheduledKind::Explosion && a.source.Is(ExplosiveArrowUpgrade::ThreeDelayedSatelliteBombs) && a.visual.owner_id != 0 && w.tick < a.due)) return false;
+            v = {a.visual.owner_id, a.source.cast_id, a.position, a.radius, a.visual.started, a.due}; return true;
         });
     const auto delayed_count = progression.pending_enemy_spawns_delayed.size();
     TickRows<SpawnWarningView> warnings(this, delayed_count + progression.pending_boss_spawns.size(), f.spawn_warnings,
@@ -679,8 +683,8 @@ TickReadView GameSimulation::SimulationWorld::MakeTickReadView() const
         [](const void *owner, std::size_t row, ScheduledAreaDeliveryView &v) {
             const auto &w = *static_cast<const SimulationWorld *>(owner);
             const auto &a = w.combat_state.scheduled_actions[row];
-            if (!(a.kind == ScheduledKind::Area && a.skill == SkillKind::ArrowRain && a.origin == EffectOrigin::Derived && a.source_upgrade == 0 && a.visual.owner_id != 0 && a.visual.started <= w.tick && w.tick < a.due)) return false;
-            v = {a.visual.owner_id, a.cast_id, a.position, a.radius, a.visual.started, a.due, a.skill, a.source_upgrade}; return true;
+            if (!(a.kind == ScheduledKind::Area && a.source.Is(ArrowRainUpgrade::DelayedForwardSecondaryArea) && a.visual.owner_id != 0 && a.visual.started <= w.tick && w.tick < a.due)) return false;
+            v = {a.visual.owner_id, a.source.cast_id, a.position, a.radius, a.visual.started, a.due, a.source.skill, a.source.upgrade}; return true;
         });
     const auto &m = Metrics();
     return {tick, checksum, config.seed, f.session, f.player, enemies, projectiles, areas, pickups, boss_actions,

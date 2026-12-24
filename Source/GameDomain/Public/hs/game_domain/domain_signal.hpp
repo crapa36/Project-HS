@@ -113,6 +113,7 @@ enum class DomainSignalKind : std::uint8_t
     MagnetActivated,
     PlayerHitDirection,
     WaveStarted,
+    SuicideEnemyCommitted,
     Count,
 };
 

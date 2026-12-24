@@ -1,13 +1,57 @@
 #include "simulation_combat_helpers.hpp"
 
 #include <algorithm>
-#include <set>
-#include <tuple>
+#include <span>
 
 namespace hs
 {
 
 using namespace gameplay_detail;
+
+namespace
+{
+
+template <typename Action>
+void SortByDueTick(std::vector<Action> &actions, bool &dirty)
+{
+    if (!dirty) return;
+    std::ranges::sort(actions, [](const Action &a, const Action &b) {
+        return a.due != b.due ? a.due < b.due : a.schedule_sequence < b.schedule_sequence;
+    });
+    dirty = false;
+}
+
+float WidestAngle(std::span<const float> angles) noexcept
+{
+    float widest{};
+    for (const auto angle : angles) widest = std::max(widest, std::abs(angle));
+    return widest;
+}
+
+float FanHalfAngle(const UpgradeRules &upgrades, UpgradeRef fan) noexcept
+{
+    if (fan == BasicAttackUpgrade::PostActiveThreeArrow)
+        return WidestAngle(upgrades.basic_attack.post_active_three_arrow.angles_degrees);
+    if (fan == RetreatShotUpgrade::ReplaceWithThreeArrows)
+        return WidestAngle(upgrades.retreat_shot.replace_with_three_arrows.angles_degrees);
+    if (fan == MultiShotUpgrade::RearFan)
+        return std::abs(upgrades.multishot.rear_fan.fan_angle_degrees) * 0.5f;
+    const auto &outer = upgrades.multishot.two_additional_outer_arrows;
+    return WidestAngle(std::span(outer.outer_angles_degrees).first(outer.additional_projectiles));
+}
+
+DomainSignalGeometry FanGeometry(float range, float half_angle, Tick tick, std::uint64_t source_id) noexcept
+{
+    DomainSignalGeometry geometry{};
+    geometry.kind = DomainSignalGeometryKind::Cone;
+    geometry.range = range;
+    geometry.half_angle_degrees = half_angle;
+    geometry.start_tick = geometry.end_tick = tick;
+    geometry.source_id = source_id;
+    return geometry;
+}
+
+}
 
 void GameSimulation::SimulationWorld::CastBasicAttack()
 {
@@ -16,7 +60,7 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
     {
         return;
     }
-    const auto &definition = rules.skills[static_cast<std::size_t>(SkillKind::BasicAttack)];
+    const auto &definition = Skill(SkillKind::BasicAttack);
     const auto &upgrades = rules.upgrades.basic_attack;
     actors.player.has_move_target = false;
     EmitSignal(DomainSignalKind::BasicAttackStarted, actors.player.position,
@@ -49,45 +93,43 @@ void GameSimulation::SimulationWorld::CastBasicAttack()
     actors.player.basic_attack_release_tick = tick + release_ticks;
     const auto mask = actors.player.upgrades[0];
     FindOrCreateCastRuntime(cast_id, SkillKind::BasicAttack).upgrade_mask = mask;
-    const auto fire = [&](Float2 direction, float coefficient,
-                          std::uint8_t source_upgrade = kNoSource,
-                          bool empowered = false, float fan_angle = 0.0f) {
-        auto arrow = ScheduledAction{tick + release_ticks, ScheduledKind::Projectile,
-                  SkillKind::BasicAttack, actors.player.position, direction, coefficient,
-                  0.0f, 0.0f, 1, mask, EffectOrigin::Original, cast_id,
-                  source_upgrade};
-        if (empowered)
-        {
-            arrow.visual.owner_id = cast_id;
-            arrow.visual.fan_angle = fan_angle;
-        }
-        ScheduleAction(arrow);
-    };
-
-    if (HasUpgrade(mask, 8) && tick <= actors.player.active_basic_empower_until)
+    ScheduledAction arrow{.due = tick + release_ticks,
+                          .kind = ScheduledKind::Projectile,
+                          .source = EffectSource::Cast(SkillKind::BasicAttack, cast_id),
+                          .upgrade_mask = mask,
+                          .position = actors.player.position,
+                          .direction = actors.player.aim,
+                          .damage_coefficient = definition.damage_coefficient};
+    if (HasUpgrade(mask, BasicAttackUpgrade::PostActiveThreeArrow) &&
+        tick <= actors.player.active_basic_empower_until)
     {
         const auto &post_active = upgrades.post_active_three_arrow;
         for (std::uint32_t index = 0; index < post_active.projectile_count; ++index)
         {
             const auto angle = post_active.angles_degrees[index];
-            fire(Rotate(actors.player.aim, angle), post_active.damage_multiplier_per_arrow,
-                 angle == 0.0f ? kNoSource : 7, true, angle);
+            auto empowered = arrow;
+            if (angle != 0.0f)
+                empowered.source = arrow.source.WithUpgrade(BasicAttackUpgrade::PostActiveThreeArrow);
+            empowered.damage_coefficient = post_active.damage_multiplier_per_arrow;
+            ScheduleFanArrow(empowered, BasicAttackUpgrade::PostActiveThreeArrow, index,
+                             actors.player.aim, angle);
         }
         actors.player.active_basic_empower_until = 0;
     }
     else
     {
-        fire(actors.player.aim, definition.damage_coefficient);
+        ScheduleAction(arrow);
     }
     const auto &third_attack = upgrades.third_attack_delayed;
-    if (HasUpgrade(mask, 1) &&
+    if (HasUpgrade(mask, BasicAttackUpgrade::ThirdAttackDelayed) &&
         actors.player.basic_sequence % third_attack.cadence_interval == 0)
     {
-        ScheduleAction({tick + release_ticks + third_attack.delay_ticks, ScheduledKind::Projectile,
-                  SkillKind::BasicAttack,
-                  actors.player.position, actors.player.aim, third_attack.damage_multiplier, 0.0f, 0.0f, 1,
-                  static_cast<std::uint8_t>(mask & ~std::uint8_t{1}),
-                  EffectOrigin::Original, cast_id, 0});
+        auto delayed = arrow;
+        delayed.due += third_attack.delay_ticks;
+        delayed.source = arrow.source.WithUpgrade(BasicAttackUpgrade::ThirdAttackDelayed);
+        delayed.upgrade_mask &= ~UpgradeRef(BasicAttackUpgrade::ThirdAttackDelayed).Bit();
+        delayed.damage_coefficient = third_attack.damage_multiplier;
+        ScheduleAction(delayed);
     }
     DispatchBasicAttackRules(release_ticks, cast_id);
 }
@@ -96,7 +138,6 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
 {
     const auto skill_index = static_cast<std::size_t>(skill);
     const auto cooldown_index = skill_index - 1;
-    const auto &definition = rules.skills[skill_index];
     if (skill_index == 0 || skill_index >= kCombatSkillCount ||
         actors.player.cooldowns[cooldown_index] != 0 || actors.player.charging ||
         actors.player.active_cast_tick > tick || tick < actors.player.retreat_until)
@@ -112,314 +153,337 @@ bool GameSimulation::SimulationWorld::CastSkill(SkillKind skill)
     actors.player.active_cast_tick = tick + recovery_ticks[skill_index];
     actors.player.active_animation_until = actors.player.active_cast_tick + kAnimationBlendOutTicks;
     const auto cast_id = TakeSimulationIdentity(next_cast_id);
-    const auto mask = actors.player.upgrades[skill_index];
-    FindOrCreateCastRuntime(cast_id, skill).upgrade_mask = mask;
-    const auto skill_release_ticks = AnimationMarkerTicks(
-        kSkillArrowReleaseTicks, recovery_ticks[skill_index]);
     actors.player.facing = actors.player.aim;
-    const auto target_delta = Float2{current_input.held.aim_world.x - actors.player.position.x,
-                                     current_input.held.aim_world.z - actors.player.position.y};
-    const auto target_distance = Length(target_delta);
-    const auto target = Add(actors.player.position,
-                            Multiply(Normalize(target_delta, actors.player.aim),
-                                     std::min(target_distance, rules.skills[skill_index].range)));
-
-    switch (rules.skills[skill_index].handler)
-    {
-    case AbilityHandlerId::PiercingProjectile:
-        ScheduleAction({tick + skill_release_ticks, ScheduledKind::Projectile, skill,
-                  actors.player.position, actors.player.aim,
-                  definition.damage_coefficient,
-                  0.0f, 0.0f, 1, mask,
-                  EffectOrigin::Original, cast_id});
-        if (HasUpgrade(mask, 1))
-        {
-            const auto &followup = rules.upgrades.piercing_shot.delayed_followup;
-            ScheduleAction({tick + skill_release_ticks + followup.delay_ticks, ScheduledKind::Projectile,
-                      skill, actors.player.position,
-                      actors.player.aim, followup.damage_multiplier, 0.0f, 0.0f, 1, 0,
-                      EffectOrigin::Derived, cast_id, 0});
-        }
-        if (HasUpgrade(mask, 4))
-        {
-            const auto &trail = rules.upgrades.piercing_shot.damaging_slow_trail;
-            const auto half_length = definition.range * 0.5f;
-            auto &area = SpawnArea(
-                AreaKind::Damage, skill,
-                Add(actors.player.position, Multiply(actors.player.aim, half_length)), trail.width * 0.5f,
-                trail.damage_multiplier_per_tick, static_cast<float>(trail.duration_ticks) /
-                    60.0f, 0.0f, EffectOrigin::Derived, cast_id, 0,
-                trail.slow_fraction, static_cast<float>(trail.slow_duration_ticks) / 60.0f);
-            area.interval = trail.tick_interval_ticks;
-            area.direction = actors.player.aim;
-            area.half_length = half_length;
-            area.source_upgrade = 3;
-        }
-        break;
-    case AbilityHandlerId::UniformFanProjectiles:
-    {
-        const auto &multishot = rules.upgrades.multishot;
-        const auto miss_retarget_mask = static_cast<std::uint8_t>(
-            mask & (std::uint8_t{1} << 7));
-        ScheduleAction({tick + skill_release_ticks, ScheduledKind::Volley, skill,
-                  actors.player.position, actors.player.aim,
-                  definition.damage_coefficient,
-                  0.0f, 0.0f, rules.skills[skill_index].projectile_count, mask,
-                  EffectOrigin::Original, cast_id});
-        if (HasUpgrade(mask, 1))
-        {
-            const auto &second_fan = multishot.delayed_second_fan;
-            ScheduleAction({tick + skill_release_ticks + second_fan.delay_ticks, ScheduledKind::Volley,
-                      skill, actors.player.position, actors.player.aim,
-                      second_fan.damage_multiplier_per_arrow, 0.0f, 0.0f,
-                      static_cast<std::uint8_t>(second_fan.projectile_count),
-                      miss_retarget_mask,
-                      EffectOrigin::Derived, cast_id, 0});
-        }
-        if (HasUpgrade(mask, 4))
-        {
-            const auto &rear_fan = multishot.rear_fan;
-            const auto count = rear_fan.projectile_count;
-            const auto step = count > 1
-                                  ? rear_fan.fan_angle_degrees /
-                                        static_cast<float>(count - 1)
-                                  : 0.0f;
-            for (std::uint32_t index = 0; index < count; ++index)
-            {
-                const auto angle = -rear_fan.fan_angle_degrees * 0.5f +
-                                   step * static_cast<float>(index);
-                auto rear_arrow = ScheduledAction{tick + skill_release_ticks, ScheduledKind::Projectile,
-                          skill, actors.player.position,
-                          Rotate(Multiply(actors.player.aim, -1.0f), angle),
-                          rear_fan.damage_multiplier,
-                          0.0f, 0.0f, 1, miss_retarget_mask,
-                          EffectOrigin::Derived, cast_id, 3};
-                rear_arrow.visual.fan_angle = angle;
-                ScheduleAction(rear_arrow);
-            }
-        }
-        if (HasUpgrade(mask, 7))
-        {
-            const auto &outer = multishot.two_additional_outer_arrows;
-            for (std::uint32_t index = 0; index < outer.additional_projectiles; ++index)
-            {
-                const auto angle = outer.outer_angles_degrees[index];
-                auto outer_arrow = ScheduledAction{tick + skill_release_ticks, ScheduledKind::Projectile,
-                          skill, actors.player.position, Rotate(actors.player.aim, angle),
-                          outer.damage_multiplier,
-                          0.0f, 0.0f, 1, mask, EffectOrigin::Original, cast_id, 6};
-                outer_arrow.visual.fan_angle = angle;
-                ScheduleAction(outer_arrow);
-            }
-        }
-        break;
-    }
-    case AbilityHandlerId::ProjectileToAreaExplosion:
-        ScheduleAction({tick + skill_release_ticks, ScheduledKind::Projectile, skill,
-                  actors.player.position, actors.player.aim,
-                  definition.damage_coefficient,
-                  0.0f, 0.0f, 1, mask,
-                  EffectOrigin::Original, cast_id});
-        break;
-    case AbilityHandlerId::NearestUnhitTargetRicochet:
-        ScheduleAction({tick + skill_release_ticks, ScheduledKind::Projectile, skill,
-                  actors.player.position, actors.player.aim,
-                  definition.damage_coefficient,
-                  0.0f, 0.0f, 1, mask,
-                  EffectOrigin::Original, cast_id});
-        break;
-    case AbilityHandlerId::TargetedPeriodicArea:
-    {
-        const auto &arrow_rain = rules.upgrades.arrow_rain;
-        auto &area = SpawnArea(AreaKind::Damage, skill, target, definition.area_radius,
-                  definition.damage_coefficient,
-                  HasUpgrade(mask, 8)
-                      ? static_cast<float>(arrow_rain.extend_area_and_leave_slow.area_duration_ticks) / 60.0f
-                      : static_cast<float>(definition.duration_ticks) / 60.0f,
-                  static_cast<float>(definition.activation_delay_ticks) / 60.0f,
-                  EffectOrigin::Original, cast_id, mask,
-                  HasUpgrade(mask, 6) ? arrow_rain.area_slow.slow_fraction : 0.0f,
-                  HasUpgrade(mask, 6)
-                      ? static_cast<float>(arrow_rain.area_slow.slow_duration_ticks) / 60.0f
-                      : 0.0f);
-        area.interval = definition.tick_interval_ticks;
-        EmitVfx(DomainSignalKind::ArrowRainCast, target, actors.player.aim, 1.0f, 0.1f);
-        if (HasUpgrade(mask, 1))
-        {
-            const auto &secondary = arrow_rain.delayed_forward_secondary_area;
-            ScheduleAction({tick + secondary.delay_ticks, ScheduledKind::Area, skill,
-                      Add(target, Multiply(actors.player.aim, secondary.forward_offset)), actors.player.aim,
-                      secondary.damage_multiplier_per_tick, secondary.radius,
-                      static_cast<float>(secondary.duration_ticks) / 60.0f, 1, 0,
-                      EffectOrigin::Derived, cast_id, 0});
-        }
-        break;
-    }
-    case AbilityHandlerId::ForwardRollLeaveTrap:
-    {
-        const auto &trap = rules.upgrades.trap;
-        const auto &trap_definition = definition;
-        const auto origin = actors.player.position;
-        if (HasUpgrade(mask, 1))
-        {
-            const auto &roll = trap.roll_path_traps;
-            bool cast_cue_emitted = false;
-            for (std::uint32_t index = 0; index < roll.trap_count; ++index)
-            {
-                auto &area = SpawnArea(AreaKind::Trap, skill,
-                          Add(origin, Multiply(actors.player.aim,
-                               roll.spacing * static_cast<float>(index))),
-                          trap_definition.detection_radius,
-                          roll.damage_multiplier_per_trap,
-                          static_cast<float>(trap_definition.active_duration_ticks) / 60.0f,
-                          static_cast<float>(trap_definition.activation_delay_ticks) / 60.0f,
-                          EffectOrigin::Original, cast_id, mask,
-                          trap_definition.slow_fraction,
-                          static_cast<float>(trap_definition.slow_duration_ticks) / 60.0f,
-                          trap_definition.area_radius,
-                          false, 0);
-                if (!cast_cue_emitted)
-                {
-                    EmitVfx(DomainSignalKind::TrapCast, area.position,
-                            actors.player.aim, 0.8f, 1.05f);
-                    cast_cue_emitted = true;
-                    auto &signal = combat_state.domain_signals.back();
-                    signal.upgrade_skill = static_cast<std::uint8_t>(skill);
-                    signal.upgrade_index = 0;
-                    signal.upgrade_stage = UpgradeVisualStage::Spawn;
-                    signal.upgrade_cast_id = area.cast_id;
-                    signal.upgrade_owner_id = area.id.value;
-                }
-                else
-                {
-                    EmitUpgradeVisual(skill, 1, UpgradeVisualStage::Spawn,
-                                      area.position, actors.player.aim,
-                                      area.cast_id, area.id.value);
-                    combat_state.domain_signals.back().scale = 0.8f;
-                }
-            }
-        }
-        else
-        {
-            SpawnArea(AreaKind::Trap, skill, origin, trap_definition.detection_radius,
-                      definition.damage_coefficient,
-                      static_cast<float>(trap_definition.active_duration_ticks) / 60.0f,
-                      static_cast<float>(trap_definition.activation_delay_ticks) / 60.0f,
-                      EffectOrigin::Original, cast_id, mask,
-                      trap_definition.slow_fraction,
-                      static_cast<float>(trap_definition.slow_duration_ticks) / 60.0f,
-                      trap_definition.area_radius);
-            EmitVfx(DomainSignalKind::TrapCast, origin);
-        }
-        actors.player.retreat_until = tick + trap_definition.forward_roll_duration_ticks + 1;
-        actors.player.retreat_velocity = Multiply(
-            actors.player.aim, trap_definition.forward_roll_distance /
-                            (static_cast<float>(trap_definition.forward_roll_duration_ticks) *
-                             kTickSeconds));
-        actors.player.retreat_followup_cast = cast_id;
-        actors.player.retreat_upgrade_mask = mask;
-        actors.player.retreat_landing_pending = true;
-        actors.player.forced_move_skill = SkillKind::Trap;
-        break;
-    }
-    case AbilityHandlerId::ForcedRetreatAndProjectile:
-    {
-        const auto &retreat = rules.upgrades.retreat_shot;
-        EmitVfx(DomainSignalKind::RetreatMoved, actors.player.position,
-                Multiply(actors.player.aim, -1.0f), 1.0f, 0.1f);
-        const auto retreat_release_ticks = AnimationMarkerTicks(
-            4, recovery_ticks[skill_index]);
-        auto first_arrow = ScheduledAction{tick + retreat_release_ticks, ScheduledKind::Projectile, skill,
-                   actors.player.position,
-                   HasUpgrade(mask, 1)
-                       ? Rotate(actors.player.aim,
-                                retreat.replace_with_three_arrows.angles_degrees[0])
-                       : actors.player.aim,
-                   HasUpgrade(mask, 1)
-                       ? retreat.replace_with_three_arrows.damage_multiplier_per_arrow
-                       : definition.damage_coefficient,
-                   0.0f, 0.0f, 1, mask,
-                   EffectOrigin::Original, cast_id,
-                   static_cast<std::uint8_t>(HasUpgrade(mask, 1)
-                                                 ? 0
-                                                 : kNoSource)};
-        first_arrow.visual.fan_angle = HasUpgrade(mask, 1)
-                                           ? retreat.replace_with_three_arrows.angles_degrees[0]
-                                           : 0.0f;
-        ScheduleAction(first_arrow);
-        if (HasUpgrade(mask, 1))
-        {
-            const auto count = retreat.replace_with_three_arrows.projectile_count;
-            for (std::uint32_t index = 1; index < count; ++index)
-            {
-                const auto angle = retreat.replace_with_three_arrows.angles_degrees[index];
-                auto extra_arrow = ScheduledAction{tick + retreat_release_ticks,
-                          ScheduledKind::Projectile, skill, actors.player.position,
-                          Rotate(actors.player.aim, angle),
-                          retreat.replace_with_three_arrows.damage_multiplier_per_arrow,
-                          0.0f, 0.0f, 1,
-                           mask, EffectOrigin::Original, cast_id, 0};
-                extra_arrow.visual.fan_angle = angle;
-                ScheduleAction(extra_arrow);
-            }
-        }
-        actors.player.retreat_until = tick + definition.forced_move_duration_ticks + 1;
-        actors.player.retreat_velocity = Multiply(
-            actors.player.aim, -definition.forced_move_distance /
-                            (static_cast<float>(definition.forced_move_duration_ticks) *
-                             kTickSeconds));
-        actors.player.retreat_followup_cast = cast_id;
-        actors.player.retreat_upgrade_mask = mask;
-        actors.player.retreat_landing_pending = true;
-        actors.player.forced_move_skill = SkillKind::RetreatShot;
-        if (HasUpgrade(mask, 2))
-        {
-            const auto &small_trap = retreat.small_trap_at_start;
-            SpawnArea(AreaKind::Trap, skill, actors.player.position,
-                      small_trap.detection_radius,
-                      small_trap.damage_multiplier,
-                       static_cast<float>(small_trap.active_duration_ticks) / 60.0f,
-                       static_cast<float>(small_trap.activation_delay_ticks) / 60.0f,
-                      EffectOrigin::Derived, cast_id, 0, 0.0f, 0.0f,
-                       small_trap.explosion_radius,
-                      false, 1);
-        }
-        if (HasUpgrade(mask, 3))
-        {
-            const auto &slow = retreat.slow_trail;
-            const auto trail_radius = slow.radius;
-            auto &trail = SpawnArea(AreaKind::Slow, skill,
-                       Add(actors.player.position, Multiply(actors.player.retreat_velocity,
-                           static_cast<float>(definition.forced_move_duration_ticks) *
-                           kTickSeconds * 0.5f)), trail_radius,
-                       0.0f, static_cast<float>(slow.duration_ticks) / 60.0f, 0.0f,
-                      EffectOrigin::Derived, cast_id, 0, slow.slow_fraction,
-                       static_cast<float>(slow.slow_duration_ticks) / 60.0f,
-                       0.0f, false, 2);
-            trail.direction = Normalize(actors.player.retreat_velocity);
-            trail.half_length = definition.forced_move_distance * 0.5f;
-        }
-        if (HasUpgrade(mask, 6))
-        {
-            actors.player.next_active_refund_until =
-                tick + retreat.next_other_active_cooldown_refund.activation_window_ticks;
-            actors.player.next_active_refund_source = skill;
-        }
-        if (HasUpgrade(mask, 8))
-        {
-            actors.player.retreat_followup_tick =
-                tick + retreat.delayed_second_retreat_and_arrow.delay_after_first_move_ticks;
-            actors.player.retreat_followup_direction = actors.player.aim;
-        }
-        break;
-    }
-    case AbilityHandlerId::BasicProjectileCadence:
-    case AbilityHandlerId::HoldReleaseLinearCharge:
-        return false;
-    }
-
+    const auto marker = skill == SkillKind::RetreatShot ? kRetreatArrowReleaseTicks : kSkillArrowReleaseTicks;
+    auto source = EffectSource::Cast(skill, cast_id);
+    source.power = AdvanceSkillLinks(skill);
+    LaunchSkill({.source = source,
+                 .upgrades = actors.player.upgrades[skill_index],
+                 .release_tick = tick + AnimationMarkerTicks(marker, recovery_ticks[skill_index]),
+                 .origin = actors.player.position});
     CompleteActiveSkill(skill, cooldown_index, cast_id);
     return true;
+}
+
+Float2 GameSimulation::SimulationWorld::SkillTarget(SkillKind skill, Float2 origin) const noexcept
+{
+    const auto delta = Float2{current_input.held.aim_world.x - origin.x,
+                              current_input.held.aim_world.z - origin.y};
+    return Add(origin, Multiply(Normalize(delta, actors.player.aim),
+                                std::min(Length(delta), Skill(skill).range)));
+}
+
+void GameSimulation::SimulationWorld::LaunchSkill(const SkillCast &cast)
+{
+    const auto skill = cast.source.skill;
+    FindOrCreateCastRuntime(cast.source.cast_id, skill).upgrade_mask = cast.upgrades;
+    switch (Skill(skill).handler)
+    {
+    case AbilityHandlerId::PiercingProjectile: CastPiercingShot(cast); break;
+    case AbilityHandlerId::UniformFanProjectiles: CastMultiShot(cast); break;
+    case AbilityHandlerId::HoldReleaseLinearCharge: LaunchChargedShot(cast, 1.0f); break;
+    case AbilityHandlerId::ProjectileToAreaExplosion:
+    case AbilityHandlerId::NearestUnhitTargetRicochet: ScheduleSkillProjectile(cast); break;
+    case AbilityHandlerId::TargetedPeriodicArea: CastArrowRain(cast); break;
+    case AbilityHandlerId::ForwardRollLeaveTrap: CastTrap(cast); break;
+    case AbilityHandlerId::ForcedRetreatAndProjectile: CastRetreatShot(cast); break;
+    case AbilityHandlerId::BasicProjectileCadence: break;
+    }
+}
+
+void GameSimulation::SimulationWorld::QueueCastEcho(SkillKind skill, RelicKind relic, Float2 position,
+                                                    float power)
+{
+    combat_state.cast_echoes.push_back({skill, relic, position, power});
+}
+
+void GameSimulation::SimulationWorld::ExecuteCastEchoes()
+{
+    for (const auto &echo : combat_state.cast_echoes)
+        LaunchSkill({.source = EffectSource::Echo(echo.skill, echo.relic, echo.power,
+                                                  TakeSimulationIdentity(next_cast_id)),
+                     .upgrades = actors.player.upgrades[static_cast<std::size_t>(echo.skill)],
+                     .release_tick = tick,
+                     .origin = echo.position});
+    combat_state.cast_echoes.clear();
+}
+
+void GameSimulation::SimulationWorld::ScheduleSkillProjectile(const SkillCast &cast)
+{
+    ScheduleAction({.due = cast.release_tick,
+                    .kind = ScheduledKind::Projectile,
+                    .source = cast.source,
+                    .upgrade_mask = cast.upgrades,
+                    .position = cast.origin,
+                    .direction = actors.player.aim,
+                    .damage_coefficient = Skill(cast.source.skill).damage_coefficient});
+}
+
+void GameSimulation::SimulationWorld::CastPiercingShot(const SkillCast &cast)
+{
+    const auto &upgrades = rules.upgrades.piercing_shot;
+    ScheduleSkillProjectile(cast);
+    if (HasUpgrade(cast.upgrades, PiercingShotUpgrade::DelayedFollowup))
+    {
+        const auto &followup = upgrades.delayed_followup;
+        ScheduleAction({.due = cast.release_tick + followup.delay_ticks,
+                        .kind = ScheduledKind::Projectile,
+                        .source = cast.source.Child(PiercingShotUpgrade::DelayedFollowup),
+                        .position = cast.origin,
+                        .direction = actors.player.aim,
+                        .damage_coefficient = followup.damage_multiplier});
+    }
+    if (HasUpgrade(cast.upgrades, PiercingShotUpgrade::DamagingSlowTrail))
+    {
+        const auto &trail = upgrades.damaging_slow_trail;
+        const auto half_length = Skill(SkillKind::PiercingShot).range * 0.5f;
+        SpawnArea({.kind = AreaKind::Damage,
+                   .source = cast.source.Child(PiercingShotUpgrade::DamagingSlowTrail),
+                   .position = Add(cast.origin, Multiply(actors.player.aim, half_length)),
+                   .direction = actors.player.aim,
+                   .radius = trail.width * 0.5f,
+                   .half_length = half_length,
+                   .damage = EffectDamage(cast.source, trail.damage_multiplier_per_tick),
+                   .on_hit = {.slow_reduction = trail.slow_fraction,
+                              .slow_duration = trail.slow_duration_ticks},
+                   .duration = trail.duration_ticks,
+                   .interval = trail.tick_interval_ticks});
+    }
+}
+
+void GameSimulation::SimulationWorld::CastMultiShot(const SkillCast &cast)
+{
+    const auto &definition = Skill(SkillKind::MultiShot);
+    const auto &upgrades = rules.upgrades.multishot;
+    const auto derived_upgrades = InheritedUpgrades(cast.source.Child(MultiShotUpgrade::RearFan), cast.upgrades);
+    ScheduleAction({.due = cast.release_tick,
+                    .kind = ScheduledKind::Volley,
+                    .source = cast.source,
+                    .upgrade_mask = cast.upgrades,
+                    .position = cast.origin,
+                    .direction = actors.player.aim,
+                    .damage_coefficient = definition.damage_coefficient,
+                    .projectile_count = definition.projectile_count});
+    if (HasUpgrade(cast.upgrades, MultiShotUpgrade::DelayedSecondFan))
+    {
+        const auto &second_fan = upgrades.delayed_second_fan;
+        ScheduleAction({.due = cast.release_tick + second_fan.delay_ticks,
+                        .kind = ScheduledKind::Volley,
+                        .source = cast.source.Child(MultiShotUpgrade::DelayedSecondFan),
+                        .upgrade_mask = derived_upgrades,
+                        .position = cast.origin,
+                        .direction = actors.player.aim,
+                        .damage_coefficient = second_fan.damage_multiplier_per_arrow,
+                        .projectile_count = static_cast<std::uint8_t>(second_fan.projectile_count)});
+    }
+    if (HasUpgrade(cast.upgrades, MultiShotUpgrade::RearFan))
+    {
+        const auto &rear_fan = upgrades.rear_fan;
+        const auto step = rear_fan.projectile_count > 1
+                              ? rear_fan.fan_angle_degrees /
+                                    static_cast<float>(rear_fan.projectile_count - 1)
+                              : 0.0f;
+        ScheduledAction arrow{.due = cast.release_tick,
+                              .kind = ScheduledKind::Projectile,
+                              .source = cast.source.Child(MultiShotUpgrade::RearFan),
+                              .upgrade_mask = derived_upgrades,
+                              .position = cast.origin,
+                              .damage_coefficient = rear_fan.damage_multiplier};
+        for (std::uint32_t index = 0; index < rear_fan.projectile_count; ++index)
+            ScheduleFanArrow(arrow, MultiShotUpgrade::RearFan, index, Multiply(actors.player.aim, -1.0f),
+                             -rear_fan.fan_angle_degrees * 0.5f + step * static_cast<float>(index));
+    }
+    if (HasUpgrade(cast.upgrades, MultiShotUpgrade::TwoAdditionalOuterArrows))
+    {
+        const auto &outer = upgrades.two_additional_outer_arrows;
+        ScheduledAction arrow{.due = cast.release_tick,
+                              .kind = ScheduledKind::Projectile,
+                              .source = cast.source
+                                            .WithUpgrade(MultiShotUpgrade::TwoAdditionalOuterArrows),
+                              .upgrade_mask = cast.upgrades,
+                              .position = cast.origin,
+                              .damage_coefficient = outer.damage_multiplier};
+        for (std::uint32_t index = 0; index < outer.additional_projectiles; ++index)
+            ScheduleFanArrow(arrow, MultiShotUpgrade::TwoAdditionalOuterArrows, index, actors.player.aim,
+                             outer.outer_angles_degrees[index]);
+    }
+}
+
+void GameSimulation::SimulationWorld::ScheduleFanArrow(ScheduledAction arrow, UpgradeRef fan,
+                                                       std::uint32_t index, Float2 forward, float angle)
+{
+    arrow.direction = Rotate(forward, angle);
+    arrow.visual.fan_angle = angle;
+    if (index == 0) arrow.visual.leads_fan = fan;
+    ScheduleAction(arrow);
+}
+
+void GameSimulation::SimulationWorld::CastArrowRain(const SkillCast &cast)
+{
+    const auto target = SkillTarget(SkillKind::ArrowRain, cast.origin);
+    const auto &definition = Skill(SkillKind::ArrowRain);
+    const auto &upgrades = rules.upgrades.arrow_rain;
+    StatusPayload on_hit{};
+    if (HasUpgrade(cast.upgrades, ArrowRainUpgrade::AreaSlow))
+    {
+        on_hit.slow_reduction = upgrades.area_slow.slow_fraction;
+        on_hit.slow_duration = upgrades.area_slow.slow_duration_ticks;
+    }
+    SpawnArea({.kind = AreaKind::Damage,
+               .source = cast.source,
+               .upgrade_mask = cast.upgrades,
+               .position = target,
+               .radius = definition.area_radius,
+               .damage = EffectDamage(cast.source, definition.damage_coefficient),
+               .on_hit = on_hit,
+               .activation_delay = definition.activation_delay_ticks,
+               .duration = HasUpgrade(cast.upgrades, ArrowRainUpgrade::ExtendAreaAndLeaveSlow)
+                               ? upgrades.extend_area_and_leave_slow.area_duration_ticks
+                               : definition.duration_ticks,
+               .interval = definition.tick_interval_ticks});
+    EmitVfx(DomainSignalKind::ArrowRainCast, target, actors.player.aim, 1.0f, 0.1f);
+    if (HasUpgrade(cast.upgrades, ArrowRainUpgrade::DelayedForwardSecondaryArea))
+    {
+        const auto &secondary = upgrades.delayed_forward_secondary_area;
+        ScheduleAction({.due = tick + secondary.delay_ticks,
+                        .kind = ScheduledKind::Area,
+                        .source = cast.source.Child(ArrowRainUpgrade::DelayedForwardSecondaryArea),
+                        .position = Add(target, Multiply(actors.player.aim, secondary.forward_offset)),
+                        .direction = actors.player.aim,
+                        .damage_coefficient = secondary.damage_multiplier_per_tick,
+                        .radius = secondary.radius,
+                        .duration = static_cast<float>(secondary.duration_ticks) / 60.0f});
+    }
+}
+
+void GameSimulation::SimulationWorld::CastTrap(const SkillCast &cast)
+{
+    const auto &definition = Skill(SkillKind::Trap);
+    AreaSpec trap{.kind = AreaKind::Trap,
+                  .source = cast.source,
+                  .upgrade_mask = cast.upgrades,
+                  .position = cast.origin,
+                  .radius = definition.detection_radius,
+                  .effect_radius = definition.area_radius,
+                  .damage = EffectDamage(cast.source, definition.damage_coefficient),
+                  .on_hit = {.slow_reduction = definition.slow_fraction,
+                             .slow_duration = definition.slow_duration_ticks},
+                  .activation_delay = definition.activation_delay_ticks,
+                  .duration = definition.active_duration_ticks};
+    if (HasUpgrade(cast.upgrades, TrapUpgrade::RollPathTraps))
+    {
+        const auto &roll = rules.upgrades.trap.roll_path_traps;
+        trap.source = trap.source.WithUpgrade(TrapUpgrade::RollPathTraps);
+        trap.damage = EffectDamage(cast.source, roll.damage_multiplier_per_trap);
+        for (std::uint32_t index = 0; index < roll.trap_count; ++index)
+        {
+            trap.position = Add(cast.origin, Multiply(actors.player.aim, roll.spacing * static_cast<float>(index)));
+            const auto &area = SpawnArea(trap);
+            if (index == 0)
+            {
+                EmitVfx(DomainSignalKind::TrapCast, area.position, actors.player.aim, 0.8f, 1.05f);
+                BindUpgradeVisual(combat_state.domain_signals.back(), TrapUpgrade::RollPathTraps,
+                                  UpgradeVisualStage::Spawn, cast.source.cast_id, area.id.value);
+            }
+            else
+            {
+                EmitUpgradeVisual(TrapUpgrade::RollPathTraps, UpgradeVisualStage::Spawn,
+                                  area.position, actors.player.aim, cast.source.cast_id, area.id.value);
+                combat_state.domain_signals.back().scale = 0.8f;
+            }
+        }
+    }
+    else
+    {
+        SpawnArea(trap);
+        EmitVfx(DomainSignalKind::TrapCast, cast.origin);
+    }
+    if (cast.IsEcho()) return;
+    BeginForcedMove(SkillKind::Trap, cast, definition.forward_roll_distance,
+                    definition.forward_roll_duration_ticks);
+}
+
+void GameSimulation::SimulationWorld::CastRetreatShot(const SkillCast &cast)
+{
+    const auto &definition = Skill(SkillKind::RetreatShot);
+    const auto &upgrades = rules.upgrades.retreat_shot;
+    if (!cast.IsEcho())
+        EmitVfx(DomainSignalKind::RetreatMoved, cast.origin, Multiply(actors.player.aim, -1.0f), 1.0f, 0.1f);
+    if (HasUpgrade(cast.upgrades, RetreatShotUpgrade::ReplaceWithThreeArrows))
+    {
+        const auto &fan = upgrades.replace_with_three_arrows;
+        ScheduledAction arrow{.due = cast.release_tick,
+                              .kind = ScheduledKind::Projectile,
+                              .source = cast.source
+                                            .WithUpgrade(RetreatShotUpgrade::ReplaceWithThreeArrows),
+                              .upgrade_mask = cast.upgrades,
+                              .position = cast.origin,
+                              .damage_coefficient = fan.damage_multiplier_per_arrow};
+        for (std::uint32_t index = 0; index < fan.projectile_count; ++index)
+            ScheduleFanArrow(arrow, RetreatShotUpgrade::ReplaceWithThreeArrows, index, actors.player.aim,
+                             fan.angles_degrees[index]);
+    }
+    else
+    {
+        ScheduleSkillProjectile(cast);
+    }
+    if (HasUpgrade(cast.upgrades, RetreatShotUpgrade::SmallTrapAtStart))
+    {
+        const auto &small_trap = upgrades.small_trap_at_start;
+        SpawnArea({.kind = AreaKind::Trap,
+                   .source = cast.source.Child(RetreatShotUpgrade::SmallTrapAtStart),
+                   .position = cast.origin,
+                   .radius = small_trap.detection_radius,
+                   .effect_radius = small_trap.explosion_radius,
+                   .damage = EffectDamage(cast.source, small_trap.damage_multiplier),
+                   .activation_delay = small_trap.activation_delay_ticks,
+                   .duration = small_trap.active_duration_ticks});
+    }
+    if (cast.IsEcho()) return;
+    BeginForcedMove(SkillKind::RetreatShot, cast, -definition.forced_move_distance,
+                    definition.forced_move_duration_ticks);
+    if (HasUpgrade(cast.upgrades, RetreatShotUpgrade::SlowTrail))
+    {
+        const auto &slow = upgrades.slow_trail;
+        SpawnArea({.kind = AreaKind::Slow,
+                   .source = cast.source.Child(RetreatShotUpgrade::SlowTrail),
+                   .position = Add(cast.origin,
+                                   Multiply(actors.player.retreat_velocity,
+                                            static_cast<float>(definition.forced_move_duration_ticks) *
+                                                kTickSeconds * 0.5f)),
+                   .direction = Normalize(actors.player.retreat_velocity),
+                   .radius = slow.radius,
+                   .half_length = definition.forced_move_distance * 0.5f,
+                   .on_hit = {.slow_reduction = slow.slow_fraction,
+                              .slow_duration = slow.slow_duration_ticks},
+                   .duration = slow.duration_ticks});
+    }
+    if (HasUpgrade(cast.upgrades, RetreatShotUpgrade::NextOtherActiveCooldownRefund))
+    {
+        actors.player.next_active_refund_until =
+            tick + upgrades.next_other_active_cooldown_refund.activation_window_ticks;
+        actors.player.next_active_refund_source = SkillKind::RetreatShot;
+    }
+    if (HasUpgrade(cast.upgrades, RetreatShotUpgrade::DelayedSecondRetreatAndArrow))
+    {
+        actors.player.retreat_followup_tick =
+            tick + upgrades.delayed_second_retreat_and_arrow.delay_after_first_move_ticks;
+        actors.player.retreat_followup_direction = actors.player.aim;
+    }
+}
+
+void GameSimulation::SimulationWorld::BeginForcedMove(SkillKind skill, const SkillCast &cast,
+                                                      float forward_distance, Tick duration)
+{
+    auto &player = actors.player;
+    player.retreat_until = tick + duration + 1;
+    player.retreat_velocity = Multiply(
+        player.aim, forward_distance / (static_cast<float>(duration) * kTickSeconds));
+    player.retreat_followup_cast = cast.source.cast_id;
+    player.retreat_power = cast.source.power;
+    player.retreat_upgrade_mask = cast.upgrades;
+    player.retreat_landing_pending = true;
+    player.forced_move_skill = skill;
 }
 
 void GameSimulation::SimulationWorld::CompleteActiveSkill(SkillKind skill, std::size_t cooldown_index, std::uint64_t cast_id)
@@ -430,21 +494,15 @@ void GameSimulation::SimulationWorld::CompleteActiveSkill(SkillKind skill, std::
         actors.player.next_active_refund_source != SkillKind::Count &&
         actors.player.next_active_refund_source != skill)
     {
-        const auto before = actors.player.cooldowns[cooldown_index];
-        actors.player.cooldowns[cooldown_index] -= static_cast<Tick>(
-            actors.player.cooldowns[cooldown_index] *
-            rules.upgrades.retreat_shot.next_other_active_cooldown_refund
-                .cooldown_refund_fraction);
-        const auto saved = before - actors.player.cooldowns[cooldown_index];
-        RecordUpgradeEffect(actors.player.next_active_refund_source, 5,
-                            UpgradeEffectMetric::CooldownTicksSaved,
-                            saved);
+        const auto saved = RefundCooldownFraction(
+            actors.player.cooldowns[cooldown_index],
+            rules.upgrades.retreat_shot.next_other_active_cooldown_refund.cooldown_refund_fraction);
+        RecordUpgradeEffect(RetreatShotUpgrade::NextOtherActiveCooldownRefund,
+                            UpgradeEffectMetric::CooldownTicksSaved, saved);
         if (saved > 0)
-        {
-            EmitUpgradeVisual(actors.player.next_active_refund_source, 6,
+            EmitUpgradeVisual(RetreatShotUpgrade::NextOtherActiveCooldownRefund,
                               UpgradeVisualStage::Resolve, actors.player.position,
                               actors.player.aim, cast_id, kPlayerRenderId);
-        }
         actors.player.next_active_refund_until = 0;
         actors.player.next_active_refund_source = SkillKind::Count;
     }
@@ -457,7 +515,7 @@ void GameSimulation::SimulationWorld::CompleteActiveSkill(SkillKind skill, std::
 
 bool GameSimulation::SimulationWorld::TryBeginSkill(SkillKind skill)
 {
-    if (rules.skills[static_cast<std::size_t>(skill)].handler ==
+    if (Skill(skill).handler ==
         AbilityHandlerId::HoldReleaseLinearCharge)
     {
         const auto cooldown = static_cast<std::size_t>(skill) - 1;
@@ -472,7 +530,7 @@ bool GameSimulation::SimulationWorld::TryBeginSkill(SkillKind skill)
         actors.player.charging_skill = skill;
         actors.player.charge_start = tick;
         actors.player.charge_cast_id = HasUpgrade(
-            actors.player.upgrades[static_cast<std::size_t>(skill)], 2)
+            actors.player.upgrades[static_cast<std::size_t>(skill)], ChargedShotUpgrade::FasterCharge)
             ? TakeSimulationIdentity(next_cast_id) : 0;
         EmitSignal(DomainSignalKind::ChargedShotStarted, actors.player.position,
                    static_cast<std::uint8_t>(skill));
@@ -507,11 +565,11 @@ GameSimulation::SimulationWorld::ChargeTickState
 GameSimulation::SimulationWorld::ChargeTicks() const noexcept
 {
     const auto mask = actors.player.upgrades[static_cast<std::size_t>(SkillKind::ChargedShot)];
-    const auto maximum = HasUpgrade(mask, 1)
+    const auto maximum = HasUpgrade(mask, ChargedShotUpgrade::ExtendedFullChargeExplosion)
         ? rules.upgrades.charged_shot.extended_full_charge_explosion.maximum_charge_time_ticks
-        : rules.skills[static_cast<std::size_t>(SkillKind::ChargedShot)].maximum_charge_time_ticks;
+        : Skill(SkillKind::ChargedShot).maximum_charge_time_ticks;
     const auto unaccelerated = std::min(tick - actors.player.charge_start, maximum);
-    const auto elapsed = HasUpgrade(mask, 2)
+    const auto elapsed = HasUpgrade(mask, ChargedShotUpgrade::FasterCharge)
         ? std::min(maximum, static_cast<Tick>(
               unaccelerated / rules.upgrades.charged_shot.faster_charge.charge_time_multiplier))
         : unaccelerated;
@@ -521,60 +579,21 @@ GameSimulation::SimulationWorld::ChargeTicks() const noexcept
 void GameSimulation::SimulationWorld::ReleaseChargedShot()
 {
     const auto mask = actors.player.upgrades[static_cast<std::size_t>(SkillKind::ChargedShot)];
-    const auto &definition = rules.skills[static_cast<std::size_t>(SkillKind::ChargedShot)];
-    const auto &upgrades = rules.upgrades.charged_shot;
     const auto charge = ChargeTicks();
-    if (HasUpgrade(mask, 2))
+    if (HasUpgrade(mask, ChargedShotUpgrade::FasterCharge))
     {
-        RecordUpgradeEffect(SkillKind::ChargedShot, 1,
+        RecordUpgradeEffect(ChargedShotUpgrade::FasterCharge,
                             UpgradeEffectMetric::ChargeTicksSaved,
                             charge.elapsed - charge.unaccelerated);
     }
     const auto ratio = static_cast<float>(charge.elapsed) / static_cast<float>(charge.maximum);
-    const auto minimum = HasUpgrade(mask, 3)
-                             ? upgrades.increase_minimum_charge_damage.minimum_damage_multiplier
-                             : definition.minimum_damage_multiplier;
-    const auto maximum = HasUpgrade(mask, 1)
-                             ? upgrades.extended_full_charge_explosion.maximum_damage_multiplier
-                             : definition.maximum_damage_multiplier;
-    const auto coefficient = std::lerp(minimum, maximum, ratio);
     const auto cast_id = actors.player.charge_cast_id != 0
         ? actors.player.charge_cast_id : TakeSimulationIdentity(next_cast_id);
     actors.player.facing = actors.player.aim;
-    auto &runtime = FindOrCreateCastRuntime(cast_id, SkillKind::ChargedShot);
-    runtime.upgrade_mask = mask;
-    runtime.full_charge = ratio >= 0.999f;
-    {
-        auto projectile = FireProjectile(SkillKind::ChargedShot, actors.player.position,
-                                              actors.player.aim, coefficient,
-                                              EffectOrigin::Original, cast_id, mask);
-        projectile.motion.remaining_range = std::lerp(
-            definition.minimum_range, definition.maximum_range,
-            ratio);
-        projectile.motion.radius = std::lerp(definition.minimum_collision_radius,
-                                       definition.maximum_collision_radius, ratio);
-        if (HasUpgrade(mask, 4))
-        {
-            projectile.combat.pierce_remaining +=
-                static_cast<std::uint16_t>(upgrades.additional_pierce.additional_pierce);
-        }
-        if (HasUpgrade(mask, 5))
-        {
-            projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
-                upgrades.charge_bleed_full_charge_rupture.bleed_stacks);
-        }
-        if (HasUpgrade(mask, 1) && ratio >= 0.999f)
-        {
-            projectile.combat.explosion_radius = upgrades.extended_full_charge_explosion.explosion_radius;
-            projectile.combat.explosion_damage = RoundFinalDamage(
-                EffectiveAttack() *
-                upgrades.extended_full_charge_explosion
-                    .full_charge_end_explosion_damage_multiplier, rules);
-            projectile.combat.explosion_source_upgrade = 0;
-        }
-        projectile.combat.full_charge = ratio >= 0.999f;
-        projectile.combat.charge_ratio = ratio;
-    }
+    auto source = EffectSource::Cast(SkillKind::ChargedShot, cast_id);
+    source.power = AdvanceSkillLinks(SkillKind::ChargedShot);
+    LaunchChargedShot({.source = source, .upgrades = mask, .release_tick = tick, .origin = actors.player.position},
+                      ratio);
     StartSkillCooldown(SkillKind::ChargedShot);
     actors.player.active_animation_start = tick;
     actors.player.basic_attack_animation_until = tick;
@@ -584,379 +603,319 @@ void GameSimulation::SimulationWorld::ReleaseChargedShot()
     CompleteActiveSkill(SkillKind::ChargedShot, static_cast<std::size_t>(SkillKind::ChargedShot) - 1, cast_id);
 }
 
+void GameSimulation::SimulationWorld::LaunchChargedShot(const SkillCast &cast, float ratio)
+{
+    const auto &definition = Skill(SkillKind::ChargedShot);
+    const auto &upgrades = rules.upgrades.charged_shot;
+    const auto mask = cast.upgrades;
+    const auto minimum = HasUpgrade(mask, ChargedShotUpgrade::IncreaseMinimumChargeDamage)
+                             ? upgrades.increase_minimum_charge_damage.minimum_damage_multiplier
+                             : definition.minimum_damage_multiplier;
+    const auto maximum = HasUpgrade(mask, ChargedShotUpgrade::ExtendedFullChargeExplosion)
+                             ? upgrades.extended_full_charge_explosion.maximum_damage_multiplier
+                             : definition.maximum_damage_multiplier;
+    const auto coefficient = std::lerp(minimum, maximum, ratio);
+    auto &runtime = FindOrCreateCastRuntime(cast.source.cast_id, SkillKind::ChargedShot);
+    runtime.upgrade_mask = mask;
+    runtime.full_charge = ratio >= 0.999f;
+    auto projectile = FireProjectile({.source = cast.source,
+                                      .upgrade_mask = mask,
+                                      .position = cast.origin,
+                                      .direction = actors.player.aim,
+                                      .damage = EffectDamage(cast.source, coefficient)});
+    projectile.motion.remaining_range = std::lerp(
+        definition.minimum_range, definition.maximum_range,
+        ratio);
+    projectile.motion.radius = std::lerp(definition.minimum_collision_radius,
+                                   definition.maximum_collision_radius, ratio);
+    if (HasUpgrade(mask, ChargedShotUpgrade::AdditionalPierce))
+    {
+        projectile.combat.pierce_remaining +=
+            static_cast<std::uint16_t>(upgrades.additional_pierce.additional_pierce);
+    }
+    if (HasUpgrade(mask, ChargedShotUpgrade::ChargeBleedFullChargeRupture))
+    {
+        projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
+            upgrades.charge_bleed_full_charge_rupture.bleed_stacks);
+    }
+    if (HasUpgrade(mask, ChargedShotUpgrade::ExtendedFullChargeExplosion) && runtime.full_charge)
+    {
+        projectile.combat.explosion_radius = upgrades.extended_full_charge_explosion.explosion_radius;
+        projectile.combat.explosion_damage = EffectDamage(
+            cast.source, upgrades.extended_full_charge_explosion.full_charge_end_explosion_damage_multiplier);
+        projectile.combat.explosion_source_upgrade =
+            UpgradeRef(ChargedShotUpgrade::ExtendedFullChargeExplosion).index;
+    }
+    projectile.combat.full_charge = runtime.full_charge;
+    projectile.combat.charge_ratio = ratio;
+}
+
 void GameSimulation::SimulationWorld::CastAttackPhase()
 {
+    ReleaseDeferredExplosions();
     CastBasicAttack();
-    if(combat_state.boss_actions_dirty)
-    {
-        std::ranges::sort(combat_state.boss_actions,[](const BossAction &a,const BossAction &b) {
-            return a.due!=b.due?a.due<b.due:a.schedule_sequence<b.schedule_sequence;
-        });
-        combat_state.boss_actions_dirty=false;
-    }
-    std::size_t boss_actions_executed{};
-    while (boss_actions_executed < combat_state.boss_actions.size() &&
-           combat_state.boss_actions[boss_actions_executed].due <= tick)
-    {
-        const auto action = combat_state.boss_actions[boss_actions_executed++];
-        auto boss = FindEnemy(action.boss_id);
-        if (!boss || boss->life.dead) continue;
-        boss->action.attack_cast_id = action.cast_id;
-        boss->action.boss_action_started = action.animation_started;
-        boss->action.boss_action_until = action.due;
-        boss->action.boss_action_recoil = action.kind == BossActionKind::Area ||
-                                   action.kind == BossActionKind::Shockwave;
-        auto direction = action.direction;
-        if (LengthSquared(direction) <= 0.0001f)
-            direction = Normalize(Subtract(actors.player.position, boss->motion.position));
-        if (action.kind == BossActionKind::Dash)
-        {
-            if (LengthSquared(action.direction) <= 0.0001f)
-            {
-                DomainSignalGeometry retarget{};
-                retarget.source_id = action.cast_id;
-                retarget.start_tick = retarget.end_tick = tick;
-                EmitVfx(DomainSignalKind::BossDashRetargeted, boss->motion.position,
-                        direction, 1.0f, 1.0f, 0, boss->id.value, retarget);
-            }
-            EmitVfx(DomainSignalKind::BossDashStarted, boss->motion.position,
-                    direction, 1.0f, 0.12f);
-            boss->motion.velocity = Multiply(direction, action.speed);
-            boss->action.dash_started = tick;
-            boss->action.dash_origin = boss->motion.position;
-            boss->action.dash_until = tick + Seconds(action.distance / action.speed);
-            boss->action.dash_damage = action.damage;
-            boss->action.dash_hit = false;
-        }
-        else if (action.kind == BossActionKind::Volley)
-        {
-            DomainSignalGeometry geometry{};
-            geometry.kind = DomainSignalGeometryKind::Cone;
-            geometry.range = BossProjectileRange();
-            geometry.half_angle_degrees = action.arc_degrees * 0.5f;
-            geometry.start_tick = tick;
-            geometry.end_tick = tick;
-            geometry.source_id = action.cast_id;
-            EmitVfx(DomainSignalKind::BossVolleyReleased, boss->motion.position,
-                    Rotate(direction, action.angle_offset), 1.0f, 1.0f, 0, 0, geometry);
-            for (std::uint32_t index = 0; index < action.projectile_count; ++index)
-            {
-                const auto angle = action.projectile_count == 1 ? action.angle_offset :
-                    -action.arc_degrees * 0.5f +
-                    action.arc_degrees * index /
-                        static_cast<float>(action.projectile_count - 1) +
-                    action.angle_offset;
-                {
-                    auto shot = FireProjectile(
-                            SkillKind::BasicAttack, boss->motion.position,
-                             Rotate(direction, angle), static_cast<float>(action.damage),
-                             EffectOrigin::Original, action.cast_id, 0, false,
-                             kNoSource, kNoSource,
-                             static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
-                    shot.motion.speed = action.speed;
-                    shot.motion.velocity = Multiply(Normalize(shot.motion.velocity), shot.motion.speed);
-                    shot.motion.remaining_range = BossProjectileRange();
-                    shot.motion.radius = rules.boss_common.projectile_collision_radius;
-                }
-            }
-        }
-        else if (action.kind == BossActionKind::Area)
-        {
-            DomainSignalGeometry geometry{};
-            geometry.kind = DomainSignalGeometryKind::Circle;
-            geometry.radius = action.radius;
-            geometry.start_tick = tick;
-            geometry.end_tick = tick + Seconds(action.duration);
-            geometry.source_id = action.cast_id;
-            EmitVfx(DomainSignalKind::BossAreaActivated, action.position, {},
-                    action.radius / 2.2f, 0.12f, 0, 0, geometry);
-            auto &area = SpawnArea(AreaKind::EnemyDamage, SkillKind::Count, action.position,
-                      action.radius,
-                      static_cast<float>(action.damage) /
-                          std::max(EffectiveAttack(), 1.0f),
-                       action.duration, 0.0f, EffectOrigin::Original,
-                       action.cast_id, 0, 0.0f, 0.0f, 0.0f, false,
-                       kNoSource, kNoSource,
-                       static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
-            area.interval = std::max<Tick>(1, action.interval);
-        }
-        else
-        {
-            DomainSignalGeometry geometry{};
-            geometry.kind = DomainSignalGeometryKind::RingGaps;
-            geometry.inner_radius = std::max(0.0f, action.distance - action.half_width);
-            geometry.outer_radius = action.distance + action.half_width;
-            geometry.gap_count = action.safe_gap_count;
-            geometry.gap_offset_degrees = static_cast<float>(action.cast_id % 360);
-            geometry.gap_half_width_degrees = action.safe_gap_degrees * 0.5f;
-            geometry.start_tick = tick;
-            geometry.end_tick = tick + Seconds(action.duration);
-            geometry.source_id = action.cast_id;
-            EmitVfx(DomainSignalKind::BossShockwaveReleased, action.position, {},
-                    action.radius / 9.75f, 0.15f, 0, 0, geometry);
-            auto &area = SpawnArea(
-                AreaKind::EnemyDamage, SkillKind::Count, action.position,
-                action.radius,
-                static_cast<float>(action.damage) /
-                    std::max(EffectiveAttack(), 1.0f),
-                action.duration, 0.0f, EffectOrigin::Original,
-                action.cast_id, 0, 0.0f, 0.0f, 0.0f, false,
-                kNoSource, kNoSource,
-                static_cast<std::uint8_t>(EnemyTelemetryIndex(*boss)));
-            area.ring_inner_radius = action.distance;
-            area.ring_outer_radius = action.radius;
-            area.ring_half_width = action.half_width;
-            area.safe_gap_count = action.safe_gap_count;
-            area.safe_gap_degrees = action.safe_gap_degrees;
-            area.interval = std::max<Tick>(1, action.interval);
-        }
-    }
-    combat_state.boss_actions.erase(combat_state.boss_actions.begin(),
-                       combat_state.boss_actions.begin() + boss_actions_executed);
-    if(combat_state.boss_actions.empty()) combat_state.next_boss_schedule_sequence=0;
-    if(combat_state.scheduled_actions_dirty)
-    {
-        std::ranges::sort(combat_state.scheduled_actions,[](const ScheduledAction &a,const ScheduledAction &b) {
-            return a.due!=b.due?a.due<b.due:a.schedule_sequence<b.schedule_sequence;
-        });
-        combat_state.scheduled_actions_dirty=false;
-    }
+    ExecuteBossActions();
+    ExecuteCastEchoes();
+    ExecuteScheduledActions();
+}
+
+void GameSimulation::SimulationWorld::ExecuteBossActions()
+{
+    auto &actions = combat_state.boss_actions;
+    SortByDueTick(actions, combat_state.boss_actions_dirty);
     std::size_t executed{};
-    std::set<std::tuple<std::uint64_t, SkillKind, std::uint8_t>> emitted_fan_casts;
-    while (executed < combat_state.scheduled_actions.size() && combat_state.scheduled_actions[executed].due <= tick)
+    while (executed < actions.size() && actions[executed].due <= tick)
     {
-        const auto action = combat_state.scheduled_actions[executed++];
-        if (action.kind == ScheduledKind::Projectile)
+        const auto action = actions[executed++];
+        if (const auto boss = FindEnemy(action.boss_id); boss && !boss->life.dead)
+            ExecuteBossAction(action, *boss);
+    }
+    actions.erase(actions.begin(), actions.begin() + executed);
+    if (actions.empty()) combat_state.next_boss_schedule_sequence = 0;
+}
+
+void GameSimulation::SimulationWorld::ExecuteBossAction(const BossAction &action, EnemyRow boss)
+{
+    boss.action.attack_cast_id = action.cast_id;
+    boss.action.boss_action_started = action.animation_started;
+    boss.action.boss_action_until = action.due;
+    boss.action.boss_action_recoil = action.kind == BossActionKind::Area ||
+                                     action.kind == BossActionKind::Shockwave;
+    const auto retargeted = LengthSquared(action.direction) <= 0.0001f;
+    const auto direction = retargeted
+        ? Normalize(Subtract(actors.player.position, boss.motion.position)) : action.direction;
+    DomainSignalGeometry geometry{};
+    geometry.source_id = action.cast_id;
+    geometry.start_tick = geometry.end_tick = tick;
+    AreaSpec area{.kind = AreaKind::EnemyDamage,
+                  .source = EnemyAttackSource(boss),
+                  .position = action.position,
+                  .radius = action.radius,
+                  .damage = action.damage,
+                  .duration = Seconds(action.duration),
+                  .interval = std::max<Tick>(1, action.interval)};
+    switch (action.kind)
+    {
+    case BossActionKind::Dash:
+        if (retargeted)
+            EmitVfx(DomainSignalKind::BossDashRetargeted, boss.motion.position,
+                    direction, 1.0f, 1.0f, 0, boss.id.value, geometry);
+        EmitVfx(DomainSignalKind::BossDashStarted, boss.motion.position, direction, 1.0f, 0.12f);
+        boss.motion.velocity = Multiply(direction, action.speed);
+        boss.action.dash_started = tick;
+        boss.action.dash_origin = boss.motion.position;
+        boss.action.dash_until = tick + Seconds(action.distance / action.speed);
+        boss.action.dash_damage = action.damage;
+        boss.action.dash_hit = false;
+        break;
+    case BossActionKind::Volley:
+    {
+        geometry.kind = DomainSignalGeometryKind::Cone;
+        geometry.range = BossProjectileRange();
+        geometry.half_angle_degrees = action.arc_degrees * 0.5f;
+        EmitVfx(DomainSignalKind::BossVolleyReleased, boss.motion.position,
+                Rotate(direction, action.angle_offset), 1.0f, 1.0f, 0, 0, geometry);
+        const auto source = EffectSource::EnemyProjectile(
+            static_cast<std::uint8_t>(EnemyTelemetryIndex(boss)), action.cast_id);
+        for (std::uint32_t index = 0; index < action.projectile_count; ++index)
         {
-            auto projectile = FireProjectile(
-                action.skill, action.position, action.direction,
-                action.damage_coefficient, action.origin, action.cast_id,
-                action.upgrade_mask, true,
-                action.source_upgrade, action.source_relic);
-            const auto rear_fan = action.skill == SkillKind::MultiShot &&
-                                  action.origin == EffectOrigin::Derived &&
-                                  action.source_upgrade == 3;
-            const auto triple_release = action.skill == SkillKind::RetreatShot &&
-                                        action.origin == EffectOrigin::Original &&
-                                        action.source_upgrade == 0 &&
-                                        HasUpgrade(action.upgrade_mask, 1);
-            const auto outer_fan = action.skill == SkillKind::MultiShot &&
-                                   action.origin == EffectOrigin::Original &&
-                                   action.source_upgrade == 6;
-            const auto basic_triple = action.skill == SkillKind::BasicAttack &&
-                                      action.origin == EffectOrigin::Original &&
-                                      HasUpgrade(action.upgrade_mask, 8) &&
-                                      action.visual.owner_id == action.cast_id;
-            if ((rear_fan || triple_release || outer_fan || basic_triple) &&
-                emitted_fan_casts.emplace(action.cast_id, action.skill,
-                                          basic_triple ? std::uint8_t{7}
-                                                       : action.source_upgrade).second)
-            {
-                DomainSignalGeometry geometry{};
-                geometry.kind = DomainSignalGeometryKind::Cone;
-                geometry.range = rules.skills[static_cast<std::size_t>(action.skill)].range;
-                if (rear_fan)
-                    geometry.half_angle_degrees =
-                        std::abs(rules.upgrades.multishot.rear_fan.fan_angle_degrees) * 0.5f;
-                else if (triple_release)
-                    for (const auto angle :
-                         rules.upgrades.retreat_shot.replace_with_three_arrows.angles_degrees)
-                        geometry.half_angle_degrees =
-                            std::max(geometry.half_angle_degrees, std::abs(angle));
-                else if (basic_triple)
-                    for (const auto angle :
-                         rules.upgrades.basic_attack.post_active_three_arrow.angles_degrees)
-                        geometry.half_angle_degrees =
-                            std::max(geometry.half_angle_degrees, std::abs(angle));
-                else
-                {
-                    const auto &outer = rules.upgrades.multishot.two_additional_outer_arrows;
-                    for (std::uint32_t index = 0; index < outer.additional_projectiles; ++index)
-                        geometry.half_angle_degrees =
-                            std::max(geometry.half_angle_degrees,
-                                     std::abs(outer.outer_angles_degrees[index]));
-                }
-                geometry.start_tick = tick;
-                geometry.end_tick = tick;
-                geometry.source_id = projectile.id.value;
-                EmitUpgradeVisual(action.skill,
-                                  rear_fan ? 4 : triple_release ? 1 : outer_fan ? 7 : 8,
-                                  UpgradeVisualStage::Spawn, projectile.motion.position,
-                                  Rotate(action.direction, -action.visual.fan_angle),
-                                  projectile.combat.cast_id, projectile.id.value, geometry);
-            }
-            if (action.skill == SkillKind::BasicAttack &&
-                action.origin == EffectOrigin::Original)
-            {
-                if (action.source_upgrade == 0 && !HasUpgrade(action.upgrade_mask, 1))
-                    EmitUpgradeVisual(SkillKind::BasicAttack, 1,
-                                      UpgradeVisualStage::Spawn, projectile.motion.position,
-                                      Normalize(projectile.motion.velocity), projectile.combat.cast_id,
-                                      projectile.id.value);
-                ++actors.player.basic_arrow_sequence;
-                if (HasUpgrade(action.upgrade_mask, 4) &&
-                    actors.player.basic_arrow_sequence %
-                            rules.upgrades.basic_attack.direct_arrow_bleed.direct_arrow_interval ==
-                        0)
-                {
-                    projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
-                        rules.upgrades.basic_attack.direct_arrow_bleed.bleed_stacks);
-                }
-                if (HasUpgrade(action.upgrade_mask, 5) &&
-                    actors.player.basic_arrow_sequence %
-                            rules.upgrades.basic_attack.direct_arrow_burn.direct_arrow_interval ==
-                        0)
-                {
-                    projectile.combat.burn = true;
-                }
-            }
-            if (action.skill == SkillKind::PiercingShot &&
-                action.source_upgrade == 0)
-            {
-                if (const auto target = NearestEnemy(
-                        action.position,
-                        rules.skills[static_cast<std::size_t>(SkillKind::PiercingShot)].range))
-                {
-                    projectile.combat.homing = true;
-                    projectile.combat.homing_target = target->id.value;
-                }
-                if (action.origin == EffectOrigin::Derived)
-                    EmitUpgradeVisual(SkillKind::PiercingShot, 1,
-                                      UpgradeVisualStage::Spawn,
-                                      projectile.motion.position,
-                                      Normalize(projectile.motion.velocity),
-                                      projectile.combat.cast_id, projectile.id.value);
-            }
-            if (action.skill == SkillKind::RicochetArrow &&
-                action.origin == EffectOrigin::Original)
-            {
-                projectile.combat.homing = true;
-                if (const auto target = NearestEnemy(
-                        action.position,
-                        rules.skills[static_cast<std::size_t>(SkillKind::RicochetArrow)].initial_range))
-                    projectile.combat.homing_target = target->id.value;
-            }
+            const auto angle = action.projectile_count == 1 ? action.angle_offset :
+                -action.arc_degrees * 0.5f +
+                action.arc_degrees * index /
+                    static_cast<float>(action.projectile_count - 1) +
+                action.angle_offset;
+            auto shot = FireProjectile({.source = source,
+                                        .position = boss.motion.position,
+                                        .direction = Rotate(direction, angle),
+                                        .damage = action.damage,
+                                        .player_owned = false});
+            shot.motion.speed = action.speed;
+            shot.motion.velocity = Multiply(Normalize(shot.motion.velocity), shot.motion.speed);
+            shot.motion.remaining_range = BossProjectileRange();
+            shot.motion.radius = rules.boss_common.projectile_collision_radius;
         }
-        else if (action.kind == ScheduledKind::Volley)
+        break;
+    }
+    case BossActionKind::Area:
+        geometry.kind = DomainSignalGeometryKind::Circle;
+        geometry.radius = action.radius;
+        geometry.end_tick = tick + Seconds(action.duration);
+        EmitVfx(DomainSignalKind::BossAreaActivated, action.position, {},
+                action.radius / 2.2f, 0.12f, 0, 0, geometry);
+        SpawnArea(area);
+        break;
+    case BossActionKind::Shockwave:
+    {
+        geometry.kind = DomainSignalGeometryKind::RingGaps;
+        geometry.inner_radius = std::max(0.0f, action.distance - action.half_width);
+        geometry.outer_radius = action.distance + action.half_width;
+        geometry.gap_count = action.safe_gap_count;
+        geometry.gap_offset_degrees = static_cast<float>(action.cast_id % 360);
+        geometry.gap_half_width_degrees = action.safe_gap_degrees * 0.5f;
+        geometry.end_tick = tick + Seconds(action.duration);
+        EmitVfx(DomainSignalKind::BossShockwaveReleased, action.position, {},
+                action.radius / 9.75f, 0.15f, 0, 0, geometry);
+        auto &ring = SpawnArea(area);
+        ring.ring_inner_radius = action.distance;
+        ring.ring_outer_radius = action.radius;
+        ring.ring_half_width = action.half_width;
+        ring.safe_gap_count = action.safe_gap_count;
+        ring.safe_gap_degrees = action.safe_gap_degrees;
+        break;
+    }
+    }
+}
+
+void GameSimulation::SimulationWorld::ExecuteScheduledActions()
+{
+    auto &actions = combat_state.scheduled_actions;
+    SortByDueTick(actions, combat_state.scheduled_actions_dirty);
+    std::size_t executed{};
+    while (executed < actions.size() && actions[executed].due <= tick)
+    {
+        const auto action = actions[executed++];
+        switch (action.kind)
         {
-            if (action.skill == SkillKind::MultiShot &&
-                action.origin == EffectOrigin::Original)
-            {
-                const auto &skill_rules = rules.skills[static_cast<std::size_t>(
-                    SkillKind::MultiShot)];
-                auto effective_half_angle = std::abs(skill_rules.fan_angle_degrees) * 0.5f;
-                if (HasUpgrade(action.upgrade_mask, 7))
-                {
-                    const auto &outer = rules.upgrades.multishot.two_additional_outer_arrows;
-                    for (std::uint32_t index = 0; index < outer.additional_projectiles; ++index)
-                        effective_half_angle = std::max(
-                            effective_half_angle, std::abs(outer.outer_angles_degrees[index]));
-                }
-                DomainSignalGeometry geometry{};
-                geometry.kind = DomainSignalGeometryKind::Cone;
-                geometry.range = skill_rules.range;
-                geometry.half_angle_degrees = effective_half_angle;
-                geometry.start_tick = tick;
-                geometry.end_tick = tick;
-                geometry.source_id = action.cast_id;
-                EmitSignal(DomainSignalKind::ArrowReleased, action.position,
-                           static_cast<std::uint8_t>(action.skill));
-                EmitVfx(DomainSignalKind::MultiShotCast, action.position,
-                        action.direction, 1.0f, 1.1f, 0, 0, geometry);
-            }
-            const auto fan_angle =
-                action.skill != SkillKind::MultiShot ? 0.0f
-                : action.origin == EffectOrigin::Derived && action.source_upgrade == 0
-                    ? rules.upgrades.multishot.delayed_second_fan.fan_angle_degrees
-                    : rules.skills[static_cast<std::size_t>(SkillKind::MultiShot)].fan_angle_degrees;
-            const auto fan_step = action.projectile_count > 1
-                                       ? fan_angle /
-                                             static_cast<float>(action.projectile_count - 1)
-                                       : 0.0f;
-            std::uint64_t visual_owner_id{};
-            bool spawned_projectile{};
-            for (std::uint32_t index = 0; index < action.projectile_count; ++index)
-            {
-                {
-                    auto projectile = FireProjectile(
-                            action.skill, action.position,
-                            Rotate(action.direction,
-                                   -fan_angle * 0.5f + fan_step * index),
-                            action.damage_coefficient, action.origin, action.cast_id,
-                            action.upgrade_mask, true, action.source_upgrade,
-                            action.source_relic);
-                    if (!spawned_projectile)
-                    {
-                        visual_owner_id = projectile.id.value;
-                        spawned_projectile = true;
-                    }
-                }
-            }
-            if (spawned_projectile && action.skill == SkillKind::MultiShot &&
-                action.origin == EffectOrigin::Derived && action.source_upgrade == 0)
-            {
-                const auto &skill_rules = rules.skills[static_cast<std::size_t>(
-                    SkillKind::MultiShot)];
-                const auto &second_fan = rules.upgrades.multishot.delayed_second_fan;
-                DomainSignalGeometry geometry{};
-                geometry.kind = DomainSignalGeometryKind::Cone;
-                geometry.range = skill_rules.range;
-                geometry.half_angle_degrees = std::abs(second_fan.fan_angle_degrees) * 0.5f;
-                geometry.start_tick = tick;
-                geometry.end_tick = tick;
-                geometry.source_id = visual_owner_id;
-                EmitUpgradeVisual(SkillKind::MultiShot, 1, UpgradeVisualStage::Spawn,
-                                  action.position, action.direction, action.cast_id,
-                                  visual_owner_id, geometry);
-            }
-        }
-        else if (action.kind == ScheduledKind::Explosion)
-        {
-            RecordUpgradeEffect(action.skill, action.source_upgrade,
-                                UpgradeEffectMetric::ExplosionsCreated);
-            QueueAreaDamage(action.position, action.radius,
-                       RoundFinalDamage(EffectiveAttack() * action.damage_coefficient, rules),
-                       action.skill, action.origin, action.cast_id, 0, false, 0.0f, 0,
-                       action.source_upgrade, action.source_relic);
-            if (action.skill == SkillKind::ExplosiveArrow && action.source_upgrade == 0)
-                EmitVfx(DomainSignalKind::ExplosiveArrowSecondary,
-                        action.position, {}, action.radius / 3.0f, 0.15f, 0, 0, ExplosionGeometry(action.radius));
-            else
-                EmitVfx(DomainSignalKind::SmallExplosion,
-                        action.position, {}, action.radius, 0.15f, 0, 0, ExplosionGeometry(action.radius));
-            if (action.skill == SkillKind::ExplosiveArrow && action.source_upgrade <= 1)
-            {
-                auto &signal = combat_state.domain_signals.back();
-                signal.upgrade_skill = static_cast<std::uint8_t>(action.skill);
-                signal.upgrade_index = action.source_upgrade; signal.upgrade_stage = UpgradeVisualStage::Resolve;
-                signal.upgrade_cast_id = action.cast_id;
-                signal.upgrade_owner_id = action.visual.owner_id != 0 ? action.visual.owner_id : signal.sequence;
-                signal.geometry.source_id = signal.upgrade_owner_id;
-                signal.geometry.start_tick = signal.geometry.end_tick = tick;
-            }
-        }
-        else
-        {
-            auto &area = SpawnArea(AreaKind::Damage, action.skill, action.position,
-                                   action.radius, action.damage_coefficient,
-                                   action.duration, 0.0f, action.origin,
-                                   action.cast_id, action.upgrade_mask,
-                                   0.0f, 0.0f, 0.0f, false,
-                                   action.source_upgrade, action.source_relic);
-            if (action.skill == SkillKind::ArrowRain)
-                area.interval = rules.skills[static_cast<std::size_t>(
-                    SkillKind::ArrowRain)].tick_interval_ticks;
-            else if (action.skill == SkillKind::ExplosiveArrow &&
-                     action.source_upgrade == 3)
-                area.interval = rules.upgrades.explosive_arrow
-                                     .explosion_leaves_burning_area.tick_interval_ticks;
-            else if (action.skill == SkillKind::Trap && action.source_upgrade == 4)
-                area.interval = rules.upgrades.trap.trigger_burn_and_fire_area
-                                     .tick_interval_ticks;
+        case ScheduledKind::Projectile:
+            ReleaseScheduledProjectile(action);
+            break;
+        case ScheduledKind::Volley:
+            ReleaseMultiShotVolley(action);
+            break;
+        case ScheduledKind::Explosion:
+            ReleaseScheduledExplosion(action);
+            break;
+        case ScheduledKind::Area:
+            SpawnArea({.kind = AreaKind::Damage,
+                       .source = action.source,
+                       .upgrade_mask = action.upgrade_mask,
+                       .position = action.position,
+                       .radius = action.radius,
+                       .damage = EffectDamage(action.source, action.damage_coefficient),
+                       .duration = Seconds(action.duration),
+                       .interval = Skill(action.source.skill).tick_interval_ticks});
+            break;
         }
     }
-    combat_state.scheduled_actions.erase(combat_state.scheduled_actions.begin(), combat_state.scheduled_actions.begin() + executed);
-    if(combat_state.scheduled_actions.empty()) combat_state.next_scheduled_sequence=0;
+    actions.erase(actions.begin(), actions.begin() + executed);
+    if (actions.empty()) combat_state.next_scheduled_sequence = 0;
+}
+
+void GameSimulation::SimulationWorld::StrikeInsteadOfRelease(const ScheduledAction &action, std::uint32_t arrows)
+{
+    if (const auto target = NearestEnemy(action.position, Skill(action.source.skill).range))
+        StrikeInsteadOfSplit(*target, action.source, action.damage_coefficient, arrows);
+}
+
+void GameSimulation::SimulationWorld::ReleaseScheduledProjectile(const ScheduledAction &action)
+{
+    const auto &source = action.source;
+    if (source.generation > 0 && ProjectileBudgetSpent())
+    {
+        StrikeInsteadOfRelease(action, 1);
+        return;
+    }
+    auto projectile = FireProjectile({.source = source,
+                                      .upgrade_mask = action.upgrade_mask,
+                                      .position = action.position,
+                                      .direction = action.direction,
+                                      .damage = EffectDamage(action.source, action.damage_coefficient)});
+    if (const auto fan = action.visual.leads_fan; fan.Valid())
+        EmitUpgradeVisual(fan, UpgradeVisualStage::Spawn, projectile.motion.position,
+                          Rotate(action.direction, -action.visual.fan_angle),
+                          source.cast_id, projectile.id.value,
+                          FanGeometry(Skill(fan.skill).range, FanHalfAngle(rules.upgrades, fan),
+                                      tick, projectile.id.value));
+    if (source.skill == SkillKind::BasicAttack && source.IsOriginal())
+    {
+        const auto &upgrades = rules.upgrades.basic_attack;
+        if (source.Is(BasicAttackUpgrade::ThirdAttackDelayed))
+            EmitUpgradeSpawnVisual(source.Upgrade(), projectile);
+        const auto sequence = ++actors.player.basic_arrow_sequence;
+        if (HasUpgrade(action.upgrade_mask, BasicAttackUpgrade::DirectArrowBleed) &&
+            sequence % upgrades.direct_arrow_bleed.direct_arrow_interval == 0)
+            projectile.combat.bleed_stacks = static_cast<std::uint8_t>(
+                upgrades.direct_arrow_bleed.bleed_stacks);
+        if (HasUpgrade(action.upgrade_mask, BasicAttackUpgrade::DirectArrowBurn) &&
+            sequence % upgrades.direct_arrow_burn.direct_arrow_interval == 0)
+            projectile.combat.burn = true;
+    }
+    else if (source.Is(PiercingShotUpgrade::DelayedFollowup))
+    {
+        if (const auto target = NearestEnemy(action.position, Skill(SkillKind::PiercingShot).range))
+        {
+            projectile.combat.homing = true;
+            projectile.combat.homing_target = target->id.value;
+        }
+        EmitUpgradeSpawnVisual(source.Upgrade(), projectile);
+    }
+    else if (source.skill == SkillKind::RicochetArrow && source.IsOriginal())
+    {
+        projectile.combat.homing = true;
+        if (const auto target = NearestEnemy(action.position, Skill(SkillKind::RicochetArrow).initial_range))
+            projectile.combat.homing_target = target->id.value;
+    }
+}
+
+void GameSimulation::SimulationWorld::ReleaseMultiShotVolley(const ScheduledAction &action)
+{
+    if (action.source.generation > 0 && ProjectileBudgetSpent())
+    {
+        StrikeInsteadOfRelease(action, action.projectile_count);
+        return;
+    }
+    const auto &definition = Skill(SkillKind::MultiShot);
+    const auto second_fan = action.source.Is(MultiShotUpgrade::DelayedSecondFan);
+    const auto fan_angle = second_fan ? rules.upgrades.multishot.delayed_second_fan.fan_angle_degrees
+                                      : definition.fan_angle_degrees;
+    if (!second_fan)
+    {
+        auto half_angle = std::abs(fan_angle) * 0.5f;
+        if (HasUpgrade(action.upgrade_mask, MultiShotUpgrade::TwoAdditionalOuterArrows))
+            half_angle = std::max(half_angle, FanHalfAngle(rules.upgrades,
+                                                           MultiShotUpgrade::TwoAdditionalOuterArrows));
+        EmitSignal(DomainSignalKind::ArrowReleased, action.position,
+                   static_cast<std::uint8_t>(SkillKind::MultiShot));
+        EmitVfx(DomainSignalKind::MultiShotCast, action.position, action.direction, 1.0f, 1.1f, 0, 0,
+                FanGeometry(definition.range, half_angle, tick, action.source.cast_id));
+    }
+    const auto fan_step = action.projectile_count > 1
+                              ? fan_angle / static_cast<float>(action.projectile_count - 1)
+                              : 0.0f;
+    std::uint64_t first_arrow_id{};
+    for (std::uint32_t index = 0; index < action.projectile_count; ++index)
+    {
+        const auto arrow = FireProjectile({.source = action.source,
+                                           .upgrade_mask = action.upgrade_mask,
+                                           .position = action.position,
+                                           .direction = Rotate(action.direction,
+                                                               -fan_angle * 0.5f + fan_step * index),
+                                           .damage = EffectDamage(action.source, action.damage_coefficient)});
+        if (index == 0) first_arrow_id = arrow.id.value;
+    }
+    if (second_fan && first_arrow_id != 0)
+        EmitUpgradeVisual(MultiShotUpgrade::DelayedSecondFan, UpgradeVisualStage::Spawn,
+                          action.position, action.direction, action.source.cast_id, first_arrow_id,
+                          FanGeometry(definition.range, std::abs(fan_angle) * 0.5f, tick, first_arrow_id));
+}
+
+void GameSimulation::SimulationWorld::ReleaseScheduledExplosion(const ScheduledAction &action)
+{
+    const auto upgrade = action.source.Upgrade();
+    RecordUpgradeEffect(upgrade, UpgradeEffectMetric::ExplosionsCreated);
+    QueueAreaDamage(action.position, action.radius,
+                    {.amount = EffectDamage(action.source, action.damage_coefficient), .source = action.source});
+    const auto geometry = ExplosionGeometry(action.radius);
+    if (upgrade == ExplosiveArrowUpgrade::DelayedReexplosion)
+        EmitVfx(DomainSignalKind::ExplosiveArrowSecondary, action.position, {},
+                action.radius / 3.0f, 0.15f, 0, 0, geometry);
+    else
+        EmitVfx(DomainSignalKind::SmallExplosion, action.position, {}, action.radius, 0.15f, 0, 0, geometry);
+    auto &signal = combat_state.domain_signals.back();
+    BindUpgradeVisual(signal, upgrade, UpgradeVisualStage::Resolve, action.source.cast_id,
+                      action.visual.owner_id != 0 ? action.visual.owner_id : signal.sequence);
+    signal.geometry.source_id = signal.upgrade_owner_id;
+    signal.geometry.start_tick = signal.geometry.end_tick = tick;
 }
 
 void GameSimulation::SimulationWorld::CancelPendingBasicAttack()
@@ -966,7 +925,7 @@ void GameSimulation::SimulationWorld::CancelPendingBasicAttack()
         return;
     const auto basic_cast = actors.player.basic_attack_cast_id;
     std::erase_if(combat_state.scheduled_actions, [basic_cast](const auto &action) {
-        return action.cast_id == basic_cast;
+        return action.source.cast_id == basic_cast;
     });
     if (combat_state.scheduled_actions.empty())
         combat_state.next_scheduled_sequence = 0;

@@ -3,6 +3,8 @@
 #include "simulation_world.hpp"
 
 #include <algorithm>
+#include <ranges>
+#include <span>
 
 namespace hs::gameplay_detail
 {
@@ -20,15 +22,50 @@ inline float EnemyCollisionRadius(const SimulationRules &rules, const EnemyLife 
                      : rules.enemies[static_cast<std::size_t>(life.kind)].collision_radius;
 }
 
-inline void BeginStatusEpisode(EnemyRow enemy, std::size_t index, Tick tick) noexcept
+inline Tick RefundCooldownFraction(Tick &cooldown, float fraction) noexcept
 {
-    bool active=false;
-    if(index==0) for(std::size_t i=0;i<enemy.status.bleed_count;++i) active|=enemy.status.bleeds[i].expires>tick;
-    else if(index==1) active=enemy.status.burn&&enemy.status.burn->expires>tick;
-    else if(index==2) for(const auto&slow:enemy.status.slows) active|=slow.expires>tick;
-    else active=enemy.cold.marked_by_skill!=SkillKind::Count&&enemy.cold.mark_expires>=tick;
-    auto &episode=enemy.cold.status_visual_episodes[index];
-    if(!active||episode.generation==0){episode.started=tick;++episode.generation;}
+    const auto refund = static_cast<Tick>(cooldown * fraction);
+    cooldown -= refund;
+    return refund;
+}
+
+enum class StatusEpisode : std::size_t
+{
+    Bleed,
+    Burn,
+    Slow,
+    Mark,
+};
+
+inline bool StatusActive(ConstEnemyRow enemy, StatusEpisode episode, Tick tick) noexcept
+{
+    switch (episode)
+    {
+    case StatusEpisode::Bleed:
+        return std::ranges::any_of(std::span(enemy.status.bleeds).first(enemy.status.bleed_count),
+                                   [tick](const BleedEffect &bleed) { return bleed.expires > tick; });
+    case StatusEpisode::Burn:
+        return enemy.status.burn && enemy.status.burn->expires > tick;
+    case StatusEpisode::Slow:
+        return std::ranges::any_of(enemy.status.slows,
+                                   [tick](const SlowEffect &slow) { return slow.expires > tick; });
+    case StatusEpisode::Mark:
+        return enemy.cold.marked_by_skill != SkillKind::Count && enemy.cold.mark_expires >= tick;
+    }
+    return false;
+}
+
+inline void BeginStatusEpisode(EnemyRow enemy, StatusEpisode kind, Tick tick) noexcept
+{
+    auto &episode = enemy.cold.status_visual_episodes[static_cast<std::size_t>(kind)];
+    if (StatusActive(enemy, kind, tick) && episode.generation != 0) return;
+    episode.started = tick;
+    ++episode.generation;
+}
+
+inline float StatusVisualHeight(ConstEnemyRow enemy) noexcept
+{
+    return enemy.life.boss ? 1.4f : 0.75f;
 }
 
 inline DomainSignalGeometry ExplosionGeometry(float radius) noexcept
@@ -51,37 +88,41 @@ inline DomainSignalGeometry ProjectileImpactGeometry(ConstProjectileRow projecti
 
 inline DomainSignalKind ProjectileImpactKind(ConstProjectileRow projectile) noexcept
 {
-    if (projectile.combat.player_owned && projectile.combat.skill == SkillKind::ChargedShot)
+    if (projectile.combat.player_owned && projectile.combat.source.skill == SkillKind::ChargedShot)
         return DomainSignalKind::ChargedShotProjectileImpact;
-    if (!projectile.combat.player_owned && projectile.combat.source_enemy != kNoSource)
+    if (!projectile.combat.player_owned && projectile.combat.source.enemy != kNoSource)
     {
-        if (projectile.combat.source_enemy >= kBossTelemetryBase)
+        if (projectile.combat.source.enemy >= kBossTelemetryBase)
             return DomainSignalKind::BossVolleyProjectileImpact;
-        if (projectile.combat.source_enemy == static_cast<std::uint8_t>(EnemyKind::Ranged))
+        if (projectile.combat.source.enemy == static_cast<std::uint8_t>(EnemyKind::Ranged))
             return DomainSignalKind::EnemyRangedProjectileImpact;
     }
     return DomainSignalKind::Count;
 }
 
-inline void BindStatusVisual(DomainSignal &signal, ConstEnemyRow enemy,
-                             SkillKind skill, std::uint8_t source_upgrade,
-                             std::size_t episode_index) noexcept
+inline void BindUpgradeLink(DomainSignal &signal, UpgradeRef upgrade, std::uint64_t cast_id) noexcept
 {
-    signal.source_entity_id = enemy.id.value;
-    signal.status_episode_generation = enemy.cold.status_visual_episodes[episode_index].generation;
-    if (skill >= SkillKind::Count || source_upgrade >= kUpgradeCount) return;
-    signal.upgrade_skill = static_cast<std::uint8_t>(skill);
-    signal.upgrade_index = source_upgrade;
-    signal.upgrade_stage = UpgradeVisualStage::Resolve;
-    signal.upgrade_owner_id = enemy.id.value;
+    signal.upgrade_skill = static_cast<std::uint8_t>(upgrade.skill);
+    signal.upgrade_index = upgrade.index;
+    signal.upgrade_cast_id = cast_id;
 }
 
-inline void BindUpgradeLink(DomainSignal &signal, SkillKind skill,
-                            std::uint8_t source_upgrade, std::uint64_t cast_id) noexcept
+inline void BindUpgradeVisual(DomainSignal &signal, UpgradeRef upgrade, UpgradeVisualStage stage,
+                              std::uint64_t cast_id, std::uint64_t owner_id) noexcept
 {
-    signal.upgrade_skill = static_cast<std::uint8_t>(skill);
-    signal.upgrade_index = source_upgrade;
-    signal.upgrade_cast_id = cast_id;
+    BindUpgradeLink(signal, upgrade, cast_id);
+    signal.upgrade_stage = stage;
+    signal.upgrade_owner_id = owner_id;
+}
+
+inline void BindStatusVisual(DomainSignal &signal, ConstEnemyRow enemy,
+                             UpgradeRef upgrade, StatusEpisode episode) noexcept
+{
+    signal.source_entity_id = enemy.id.value;
+    signal.status_episode_generation =
+        enemy.cold.status_visual_episodes[static_cast<std::size_t>(episode)].generation;
+    if (!upgrade.Valid()) return;
+    BindUpgradeVisual(signal, upgrade, UpgradeVisualStage::Resolve, signal.upgrade_cast_id, enemy.id.value);
 }
 
 }

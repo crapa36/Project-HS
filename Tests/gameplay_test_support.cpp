@@ -42,7 +42,7 @@ void Check(const hs::Result &result, std::string_view message)
     Check(result.Succeeded(), message);
 }
 
-static const hs::SimulationRules &DefaultSimulationRules()
+const hs::SimulationRules &DefaultSimulationRules()
 {
     static const auto data = LoadGameData<hs::SimulationRules>(
         "game-data/simulation-payload", hs::DecodeSimulationRules);
@@ -69,8 +69,8 @@ hs::SimulationRules QuietGameData()
     }
     data.growth.utility_pickup_base_chance = 0.0f;
     data.growth.utility_pickup_miss_increment = 0.0f;
-    data.relic_drop.normal_enemy_base_probability = 0.0f;
-    data.relic_drop.normal_enemy_probability_increment_per_kill = 0.0f;
+    data.relic_drop.normal_enemy_box_interval_ticks = 1'000'000;
+    data.supply = {};
     data.relic_drop.healing_pickup_probability = 0.0f;
     return data;
 }

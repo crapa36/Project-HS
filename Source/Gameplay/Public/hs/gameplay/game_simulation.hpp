@@ -72,7 +72,6 @@ class GameSimulation
     GameSimulation(const GameSimulation &) = delete;
     GameSimulation &operator=(const GameSimulation &) = delete;
 
-    [[nodiscard]] Result Initialize(const SimulationConfig &config);
     [[nodiscard]] Result Initialize(const SimulationConfig &config,
                                     const SimulationRules &rules);
     [[nodiscard]] TickResult TickFixed(const InputFrame &input);

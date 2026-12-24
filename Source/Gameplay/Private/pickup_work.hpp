@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -21,6 +22,7 @@ struct PickupActor
     EntityId id{};
     PickupKind kind{PickupKind::Experience};
     Float2 position{};
+    Float2 dropped_from{};
     std::uint32_t value{};
     Tick spawned_tick{};
     bool attracted_by_magnet_stat{};
@@ -29,6 +31,57 @@ struct PickupActor
     Tick visual_motion_started{}, visual_motion_updated{};
     float visual_motion_initial_distance{};
 };
+
+// Room a pickup takes on the ground, so that every drop stays readable.
+[[nodiscard]] constexpr float PickupFootprint(PickupKind kind) noexcept
+{
+    switch (kind)
+    {
+    case PickupKind::Experience: return 0.24f;
+    case PickupKind::Heal: return 0.42f;
+    case PickupKind::Magnet: return 0.48f;
+    default: return 0.75f;
+    }
+}
+
+// The free spot nearest to the origin on a sunflower spiral. When none is free, the roomiest one tried.
+template <typename Settle>
+[[nodiscard]] Float2 FindPickupSpot(std::span<const PickupActor> pickups, PickupKind kind, Float2 origin,
+    std::uint64_t seed, Settle &&settle)
+{
+    constexpr float kSearchRadius = 3.0f;
+    constexpr int kCandidates = 96;
+    constexpr float kGoldenAngle = 2.3999632f;
+    constexpr std::size_t kNeighbours = 160;
+    struct Neighbour { Float2 position; float footprint; };
+    std::array<Neighbour, kNeighbours> neighbours;
+    std::size_t count{};
+    const auto footprint = PickupFootprint(kind);
+    // Newest first: they are the ones crowding this spot.
+    for (auto pickup = pickups.rbegin(); pickup != pickups.rend() && count < kNeighbours; ++pickup)
+    {
+        const auto x = pickup->position.x - origin.x, y = pickup->position.y - origin.y;
+        constexpr auto reach = kSearchRadius + 1.5f;
+        if (!pickup->dead && x * x + y * y < reach * reach)
+            neighbours[count++] = {pickup->position, PickupFootprint(pickup->kind)};
+    }
+    const auto turn = static_cast<float>(seed % 97u) * 0.0647f;
+    auto best = settle(origin);
+    auto best_room = -std::numeric_limits<float>::max();
+    for (int index = 0; index < kCandidates; ++index)
+    {
+        const auto distance = kSearchRadius * std::sqrt(static_cast<float>(index) / static_cast<float>(kCandidates));
+        const auto angle = turn + kGoldenAngle * static_cast<float>(index);
+        const auto spot = settle(Float2{origin.x + distance * std::cos(angle), origin.y + distance * std::sin(angle)});
+        auto room = std::numeric_limits<float>::max();
+        for (std::size_t other = 0; other < count; ++other)
+            room = std::min(room, std::hypot(spot.x - neighbours[other].position.x, spot.y - neighbours[other].position.y) -
+                                      footprint - neighbours[other].footprint);
+        if (room >= 0.0f) return spot;
+        if (room > best_room) { best_room = room; best = spot; }
+    }
+    return best;
+}
 
 class PickupWorkOwner
 {

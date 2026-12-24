@@ -14,7 +14,7 @@ inline constexpr std::size_t kActiveSkillCount = 8;
 inline constexpr std::size_t kPlayerSkillSlotCount = 4;
 inline constexpr std::size_t kCombatSkillCount = 9;
 inline constexpr std::size_t kUpgradeCount = 8;
-inline constexpr std::size_t kRelicCount = 20;
+inline constexpr std::size_t kRelicCount = 21;
 inline constexpr std::size_t kStatCount = 6;
 inline constexpr std::size_t kNormalEnemyKindCount = 3;
 inline constexpr std::size_t kBossKindCount = 3;
@@ -132,7 +132,7 @@ enum class RelicKind : std::uint8_t
     KillCooldownSurge,
     BleedBurnExplosion,
     RadialBasicAttack,
-    BasicKillTracker,
+    KillTracker,
     MovementEcho,
     AlternatingSkills,
     DifferentSkillTracker,
@@ -147,6 +147,7 @@ enum class RelicKind : std::uint8_t
     HitStreakReward,
     PickupReward,
     LowHealthSurvival,
+    CorpseExplosion,
     Count,
 };
 
@@ -195,6 +196,7 @@ struct CardView
     CardKind kind{};
     std::uint8_t subject{};
     std::uint8_t upgrade{};
+    bool operator==(const CardView &) const = default;
 };
 
 struct UpgradeRelicSynergyTelemetry
@@ -321,6 +323,7 @@ enum class DebugCommandKind : std::uint8_t
     SetStat,
     Reroll,
     TogglePause,
+    ReadySkill, // Puts skill `value` in loadout slot `secondary` with no cooldown left.
 };
 
 struct DebugCommand

@@ -16,7 +16,7 @@ void GameSimulation::SimulationWorld::CollectPickup(PickupActor &pickup)
     progression.pickup_work.OnCollected(pickup.id.value);
     pickup.dead = true;
     if (HasRelic(actors.player.relic_mask, RelicKind::PickupReward))
-        HandlePickupReward(pickup.kind);
+        HandlePickupReward();
     if (Metrics().detailed_balance_captured)
     {
         ++Metrics().pickup_collected[static_cast<std::size_t>(pickup.kind)];

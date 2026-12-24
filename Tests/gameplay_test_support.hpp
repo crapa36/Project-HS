@@ -17,6 +17,7 @@ void Check(bool condition, std::string_view message);
 void Check(const hs::Result &result, std::string_view message);
 
 const hs::PresentationCatalog &DefaultPresentation();
+const hs::SimulationRules &DefaultSimulationRules();
 hs::SimulationRules QuietGameData();
 
 hs::TickResult Tick(hs::GameSimulation &simulation,

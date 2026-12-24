@@ -44,6 +44,7 @@ constexpr float kTickSeconds = 1.0f / 60.0f;
 constexpr Tick kInputBufferTicks = 9;
 constexpr Tick kBasicArrowReleaseTicks = 14;
 constexpr Tick kSkillArrowReleaseTicks = 6;
+constexpr Tick kRetreatArrowReleaseTicks = 4;
 constexpr Tick kRecoilClipTicks = 41;
 constexpr Tick kAnimationBlendOutTicks = 6;
 constexpr float kBasicAttackRate = 60.0f /
@@ -59,6 +60,8 @@ constexpr Tick AnimationMarkerTicks(Tick source_marker, Tick playback_ticks) noe
 
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint8_t kBossTelemetryBase = 3;
+constexpr std::uint8_t kUnlimitedPierce = 255;
+constexpr float kVisibleDisplacementSquared = 0.000001f;
 constexpr std::uint64_t kPlayerRenderId = 1ull << 60;
 constexpr std::uint64_t kEnemyRenderId = 2ull << 60;
 constexpr std::uint64_t kProjectileRenderId = 3ull << 60;
@@ -129,12 +132,19 @@ struct PlayerState
     Tick revive_invulnerable_until{};
     Tick revive_invulnerable_started{};
     std::uint32_t kill_cooldown_progress{};
+    Tick kill_cooldown_window_start{};
+    Tick kill_cooldown_window_saved{};
     std::uint32_t combat_hit_progress{};
     std::uint32_t projectile_cadence_progress{};
     std::uint32_t hit_streak_progress{};
+    std::uint32_t hit_streak_stacks{};
+    Tick hit_streak_until{};
+    std::uint32_t boss_pressure_kills{};
+    std::uint32_t boss_pressure_charges{};
+    std::uint32_t skill_links{};
     Tick pre_damage_guard_ready{};
-    Tick area_resonance_ready{};
     Tick pickup_reward_until{};
+    std::uint32_t pickup_reward_stacks{};
     Tick low_health_survival_ready{};
     bool charging{};
     SkillKind charging_skill{SkillKind::Count};
@@ -152,6 +162,7 @@ struct PlayerState
     Tick retreat_followup_tick{};
     Float2 retreat_followup_direction{};
     std::uint64_t retreat_followup_cast{};
+    float retreat_power{1.0f};
     std::uint8_t retreat_upgrade_mask{};
     bool retreat_landing_pending{};
     SkillKind forced_move_skill{SkillKind::Count};
@@ -186,34 +197,101 @@ struct AreaActor
 {
     EntityId id{};
     AreaKind kind{AreaKind::Damage};
+    EffectSource source{};
+    std::uint8_t upgrade_mask{};
     Float2 position{};
     Float2 direction{0.0f, 1.0f};
     float radius{};
     float half_length{};
     float effect_radius{};
     std::int32_t damage{};
+    StatusPayload on_hit{};
     Tick active_tick{};
     Tick next_tick{};
     Tick expires{};
-    Tick interval{30};
-    SkillKind skill{SkillKind::ArrowRain};
-    std::uint8_t upgrade_mask{};
-    EffectOrigin origin{EffectOrigin::Original};
-    std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
-    std::uint8_t source_enemy{kNoSource};
-    float slow_reduction{};
-    Tick slow_duration{};
+    Tick interval{};
     std::uint8_t trigger_count{};
     float ring_inner_radius{};
     float ring_outer_radius{};
     float ring_half_width{};
     float safe_gap_degrees{};
     std::uint8_t safe_gap_count{};
-    bool applies_burn{};
     bool dead{};
     Tick pending_start_tick{};
+};
+
+struct AreaSpec
+{
+    AreaKind kind{AreaKind::Damage};
+    EffectSource source{};
+    std::uint8_t upgrade_mask{};
+    Float2 position{};
+    Float2 direction{0.0f, 1.0f};
+    float radius{};
+    float half_length{};
+    float effect_radius{};
+    std::int32_t damage{};
+    StatusPayload on_hit{};
+    Tick activation_delay{};
+    Tick duration{};
+    Tick interval{30};
+};
+
+struct ProjectileSpec
+{
+    EffectSource source{};
+    std::uint8_t upgrade_mask{};
+    Float2 position{};
+    Float2 direction{};
+    std::int32_t damage{};
+    bool player_owned{true};
+    std::uint64_t homing_target{};
+    std::uint64_t source_entity_id{};
+};
+
+struct SkillCast
+{
+    EffectSource source{};
+    std::uint8_t upgrades{};
+    Tick release_tick{};
+    Float2 origin{};
+
+    [[nodiscard]] bool IsEcho() const noexcept { return source.FromRelic(); }
+};
+
+struct CastEcho
+{
+    SkillKind skill{SkillKind::Count};
+    RelicKind relic{RelicKind::Count};
+    Float2 position{};
+    float power{};
+};
+
+struct DeferredExplosion
+{
+    Float2 position{};
+    float radius{};
+    DamageSpec damage{};
+};
+
+struct EnemyPack
+{
+    Float2 anchor{};
+    std::uint32_t remaining{};
+};
+
+struct EnemyCensus
+{
+    std::uint32_t total{};
+    std::uint32_t ranged{};
+    std::uint32_t suicide{};
+
+    void Add(EnemyKind kind) noexcept
+    {
+        ++total;
+        ranged += kind == EnemyKind::Ranged;
+        suicide += kind == EnemyKind::Suicide;
+    }
 };
 
 enum class ScheduledKind : std::uint8_t
@@ -229,24 +307,21 @@ struct ChecksumExcludedVisual
     std::uint64_t owner_id{};
     Tick started{};
     float fan_angle{};
+    UpgradeRef leads_fan{SkillKind::Count, kNoSource};
 };
 
 struct ScheduledAction
 {
     Tick due{};
     ScheduledKind kind{};
-    SkillKind skill{SkillKind::BasicAttack};
+    EffectSource source{};
+    std::uint8_t upgrade_mask{};
     Float2 position{};
     Float2 direction{0.0f, 1.0f};
     float damage_coefficient{};
     float radius{};
     float duration{};
     std::uint8_t projectile_count{1};
-    std::uint8_t upgrade_mask{};
-    EffectOrigin origin{EffectOrigin::Derived};
-    std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
     ChecksumExcludedVisual visual{};
     std::uint64_t schedule_sequence{};
 };
@@ -375,11 +450,6 @@ inline float DistanceSquared(Float2 left, Float2 right) noexcept
     return LengthSquared(Subtract(left, right));
 }
 
-inline bool HasUpgrade(std::uint8_t mask, std::uint8_t one_based_index) noexcept
-{
-    return (mask & (1u << (one_based_index - 1u))) != 0;
-}
-
 constexpr RelicMask RelicBit(RelicKind relic) noexcept
 {
     return RelicMask{1} << static_cast<unsigned>(relic);
@@ -466,7 +536,7 @@ struct GameSimulation::SimulationWorld
         Tick unaccelerated{};
         Tick elapsed{};
     };
-    SimulationRules rules{SimulationRules::Defaults()};
+    SimulationRules rules{};
     SimulationConfig config{};
     ActorState actors{};
     CombatState combat_state{};
@@ -540,21 +610,62 @@ struct GameSimulation::SimulationWorld
     float RandomUnit(std::uint64_t entity, std::uint64_t purpose) const noexcept;
     EntityId AllocateEntityId();
     float EffectiveAttack() const noexcept;
+    [[nodiscard]] float StatusAttack(const EffectSource &source) const noexcept
+    {
+        return EffectiveAttack() * source.power;
+    }
     float EffectiveMoveSpeed() const noexcept;
     float EffectiveAttackSpeed() const noexcept;
-    void RecordUpgradeEffect(SkillKind skill, std::uint8_t upgrade,
-                             UpgradeEffectMetric metric,
+    [[nodiscard]] const SkillDefinition &Skill(SkillKind skill) const noexcept
+    {
+        return rules.skills[static_cast<std::size_t>(skill)];
+    }
+    [[nodiscard]] bool OwnsRelic(RelicKind relic) const noexcept
+    {
+        return HasRelic(actors.player.relic_mask, relic);
+    }
+    [[nodiscard]] std::int32_t AttackDamage(float coefficient) const noexcept
+    {
+        return RoundFinalDamage(EffectiveAttack() * coefficient, rules);
+    }
+    [[nodiscard]] std::int32_t EffectDamage(const EffectSource &source, float coefficient) const noexcept
+    {
+        return AttackDamage(coefficient * source.power);
+    }
+    [[nodiscard]] bool CanResplit(const EffectSource &source) const noexcept
+    {
+        return source.IsHit() && source.generation <= rules.stats.combat.resplit_generations;
+    }
+    [[nodiscard]] std::uint8_t InheritedUpgrades(const EffectSource &child, std::uint8_t mask) const noexcept
+    {
+        if (!CanResplit(child)) return 0;
+        const auto inherited = mask & ResplitUpgrades(child.skill);
+        return static_cast<std::uint8_t>(child.Upgrade().Valid() ? inherited & ~child.Upgrade().Bit() : inherited);
+    }
+    [[nodiscard]] bool ProjectileBudgetSpent() const noexcept
+    {
+        return actors.projectiles.size() + actors.pending_projectile_spawns.size() >=
+               rules.stats.combat.projectile_limit;
+    }
+    [[nodiscard]] float PickupRewardBonus() const noexcept
+    {
+        return tick < actors.player.pickup_reward_until
+                   ? rules.relics.pickup_reward.attack_power_fraction_per_stack *
+                         static_cast<float>(actors.player.pickup_reward_stacks)
+                   : 0.0f;
+    }
+    void RecordUpgradeEffect(UpgradeRef upgrade, UpgradeEffectMetric metric,
                              std::uint64_t amount = 1) noexcept;
     void RecordRelicEffect(RelicKind relic, UpgradeEffectMetric metric,
                            std::uint64_t amount = 1) noexcept;
-    void RecordUpgradeRelicSynergy(SkillKind skill, std::uint8_t upgrade,
-                                   RelicKind relic,
+    void RecordUpgradeRelicSynergy(UpgradeRef upgrade, RelicKind relic,
                                    UpgradeRelicSynergyMetric metric,
                                    std::uint64_t amount = 1) noexcept;
-    void RecordUpgradeDamage(SkillKind skill, std::uint8_t upgrade,
-                             std::uint64_t amount) noexcept;
-    void RecordUpgradeDisplacement(SkillKind skill, std::uint8_t upgrade,
-                                   Float2 before, Float2 after) noexcept;
+    void RecordBleedRelicSynergy(ConstEnemyRow enemy, RelicKind relic,
+                                 UpgradeRelicSynergyMetric metric,
+                                 std::uint64_t amount = 1) noexcept;
+    void RecordUpgradeDamage(UpgradeRef upgrade, std::uint64_t amount) noexcept;
+    void RecordUpgradeDisplacement(UpgradeRef upgrade, Float2 before, Float2 after) noexcept;
     void QueueEnemyDisplacement(EnemyRow enemy, Float2 displacement) noexcept;
     static bool HoldsSelfDestructWindup(ConstEnemyRow enemy) noexcept;
     float EffectiveMagnetRadius() const noexcept;
@@ -573,11 +684,11 @@ struct GameSimulation::SimulationWorld
                  DomainSignalGeometry geometry = {});
     void EmitVfxLine(DomainSignalKind effect, Float2 start, Float2 end,
                      float height = 0.75f);
-    void EmitUpgradeVisual(SkillKind skill, std::uint8_t ordinal,
-                           UpgradeVisualStage stage, Float2 position,
-                           Float2 direction, std::uint64_t cast_id,
-                           std::uint64_t owner_id,
+    void EmitUpgradeVisual(UpgradeRef upgrade, UpgradeVisualStage stage,
+                           Float2 position, Float2 direction,
+                           std::uint64_t cast_id, std::uint64_t owner_id,
                            DomainSignalGeometry geometry = {});
+    void EmitUpgradeSpawnVisual(UpgradeRef upgrade, ConstProjectileRow projectile);
     void SpawnEnemy(EnemyKind kind, Float2 position,
                     std::uint64_t random_key = 0);
     void QueueEnemySpawn(EnemyKind kind, std::uint64_t random_key);
@@ -585,46 +696,42 @@ struct GameSimulation::SimulationWorld
     void CommitBossSpawns();
     void CommitDelayedEnemySpawns();
     void SpawnPickup(PickupKind kind, Float2 position, std::uint32_t value);
-    ProjectileRow FireProjectile(SkillKind skill, Float2 position, Float2 direction,
-                                    float coefficient, EffectOrigin origin,
-                                    std::uint64_t cast_id,
-                                    std::uint8_t applied_upgrade_mask,
-                                    bool player_owned = true,
-                                    std::uint8_t source_upgrade = kNoSource,
-                                    std::uint8_t source_relic = kNoSource,
-                                    std::uint8_t source_enemy = kNoSource,
-                                    std::uint64_t source_entity_id = 0);
-    AreaActor &SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
-                         float coefficient, float duration, float activation_delay,
-                         EffectOrigin origin, std::uint64_t cast_id,
-                         std::uint8_t applied_upgrade_mask,
-                         float slow_reduction = 0.0f, float slow_duration = 0.0f,
-                         float effect_radius = 0.0f, bool applies_burn = false,
-                         std::uint8_t source_upgrade = kNoSource,
-                         std::uint8_t source_relic = kNoSource,
-                         std::uint8_t source_enemy = kNoSource);
+    [[nodiscard]] static EffectSource EnemyAttackSource(ConstEnemyRow enemy) noexcept
+    {
+        return EffectSource::Enemy(static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)),
+                                   enemy.action.attack_cast_id);
+    }
+    ProjectileRow FireProjectile(const ProjectileSpec &spec);
+    std::optional<ProjectileRow> FireTrackingArrow(const EffectSource &source, Float2 position,
+                                                   ConstEnemyRow target, float damage_coefficient,
+                                                   std::uint8_t upgrade_mask = 0);
+    AreaActor &SpawnArea(const AreaSpec &spec);
     void ScheduleAction(const ScheduledAction &action);
-    void QueueDamage(std::uint64_t target, std::int32_t amount, SkillKind skill,
-                    EffectOrigin origin, std::uint64_t cast_id,
-                    std::uint8_t bleed = 0, bool burn = false,
-                    float slow = 0.0f, Tick slow_duration = 0,
-                    std::uint8_t source_upgrade = kNoSource,
-                    std::uint8_t source_relic = kNoSource,
-                    std::uint8_t source_enemy = kNoSource,
-                    std::uint64_t originating_area_id = 0,
-                    Float2 incoming_direction = {}, bool shockwave_contact = false,
-                    Float2 impact_position = {});
-    void QueueAreaDamage(Float2 position, float radius, std::int32_t damage, SkillKind skill,
-                    EffectOrigin origin, std::uint64_t cast_id,
-                    std::uint8_t bleed = 0, bool burn = false,
-                    float slow = 0.0f, Tick slow_duration = 0,
-                    std::uint8_t source_upgrade = kNoSource,
-                    std::uint8_t source_relic = kNoSource,
-                    std::uint64_t originating_area_id = 0);
+    void QueueDamage(std::uint64_t target, const DamageSpec &spec);
+    void QueueAreaDamage(Float2 position, float radius, const DamageSpec &spec);
+    void ReleaseDeferredExplosions();
+    [[nodiscard]] float AreaResonanceBonus(std::size_t enemies) const noexcept;
+    [[nodiscard]] std::size_t CountEnemiesInArea(const AreaActor &area);
+    void QueuePlayerDamage(const PlayerDamageSpec &spec);
     void StartSession();
     bool ProcessInput();
     void CastBasicAttack();
     bool CastSkill(SkillKind skill);
+    void LaunchSkill(const SkillCast &cast);
+    void LaunchChargedShot(const SkillCast &cast, float charge_ratio);
+    void QueueCastEcho(SkillKind skill, RelicKind relic, Float2 position, float power);
+    void ExecuteCastEchoes();
+    [[nodiscard]] Float2 SkillTarget(SkillKind skill, Float2 origin) const noexcept;
+    void ScheduleSkillProjectile(const SkillCast &cast);
+    void ScheduleFanArrow(ScheduledAction arrow, UpgradeRef fan, std::uint32_t index,
+                          Float2 forward, float angle);
+    void CastPiercingShot(const SkillCast &cast);
+    void CastMultiShot(const SkillCast &cast);
+    void CastArrowRain(const SkillCast &cast);
+    void CastTrap(const SkillCast &cast);
+    void CastRetreatShot(const SkillCast &cast);
+    void BeginForcedMove(SkillKind skill, const SkillCast &cast,
+                         float forward_distance, Tick duration);
     void CompleteActiveSkill(SkillKind skill, std::size_t cooldown_index, std::uint64_t cast_id);
     bool TryBeginSkill(SkillKind skill);
     void ConsumeBufferedSkill();
@@ -638,6 +745,12 @@ struct GameSimulation::SimulationWorld
     std::optional<ConstEnemyRow> NearestEnemy(Float2 position, float radius) const;
     void RunPipeline();
     void CastAttackPhase();
+    void ExecuteBossActions();
+    void ExecuteBossAction(const BossAction &action, EnemyRow boss);
+    void ExecuteScheduledActions();
+    void ReleaseScheduledProjectile(const ScheduledAction &action);
+    void ReleaseMultiShotVolley(const ScheduledAction &action);
+    void ReleaseScheduledExplosion(const ScheduledAction &action);
     void MovementPhase();
     void SpatialGridPhase();
     bool AlreadyHit(ConstProjectileRow projectile, std::uint64_t target) const noexcept;
@@ -648,24 +761,75 @@ struct GameSimulation::SimulationWorld
     CastRuntime *FindCastRuntime(std::uint64_t cast) noexcept;
     bool OnProjectileHit(ProjectileRow projectile, EnemyRow enemy,
                          Float2 contact_position);
+    void QueueProjectileHitDamage(ProjectileRow projectile, EnemyRow enemy,
+                                  std::uint8_t cast_hit, Float2 contact_position);
+    void ApplyProjectileHitUpgrades(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    void OnBasicAttackHit(ProjectileRow projectile, EnemyRow enemy);
+    void OnPiercingShotHit(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    void OnMultiShotHit(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    void OnChargedShotHit(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    void OnExplosiveArrowHit(ProjectileRow projectile, EnemyRow enemy);
+    void OnRetreatShotHit(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    void StrikeInsteadOfSplit(ConstEnemyRow enemy, const EffectSource &source, float damage_coefficient,
+                              std::uint32_t arrows);
+    void StrikeInsteadOfRelease(const ScheduledAction &action, std::uint32_t arrows);
+    void TriggerUpgradeExplosion(const EffectSource &source, Float2 position, float radius,
+                                 float damage_coefficient, DomainSignalKind visual, std::uint64_t owner_id);
+    void EmitProjectileImpact(ConstProjectileRow projectile, ConstEnemyRow enemy, Float2 contact_position);
+    [[nodiscard]] bool RedirectRicochet(ProjectileRow projectile, EnemyRow enemy, CastRuntime &runtime);
+    std::optional<EnemyRow> FindRicochetTarget(ConstProjectileRow projectile);
+    void ReduceCooldownOnRicochet(std::uint64_t cast_id, CastRuntime &runtime);
+    void BeginRicochetReturn(ProjectileRow projectile);
+    void OnProjectileRangeEnd(ProjectileRow projectile);
     void ExplodeProjectile(ProjectileRow projectile);
+    void PullIntoExplosion(ConstProjectileRow projectile);
+    void ApplyExplosiveArrowUpgrades(ConstProjectileRow projectile);
+    void OnSkillKill(EnemyRow enemy, CastRuntime &runtime);
+    void OnChargedShotKill(CastRuntime &runtime);
+    void OnRicochetArrowKill(ConstEnemyRow enemy, CastRuntime &runtime);
+    void OnArrowRainKill(ConstEnemyRow enemy, CastRuntime &runtime);
+    void OnTrapKill(ConstEnemyRow enemy, CastRuntime &runtime);
+    void SweepProjectile(ProjectileRow projectile, float largest_enemy_radius);
+    void HitPlayer(ProjectileRow projectile, Float2 contact_position);
+    void AreaTickPhase();
+    void TickEnemyArea(const AreaActor &area);
+    void TickTrap(AreaActor &area);
+    void TickSlowArea(const AreaActor &area);
+    void TickArrowRain(const AreaActor &area);
+    void TickDamageArea(const AreaActor &area);
+    void SpawnPendingFireAreas();
+    template <typename Visitor>
+    void ForEachEnemyInArea(const AreaActor &area, Visitor &&visitor);
+    Float2 PullEnemy(EnemyRow enemy, Float2 center, float maximum_distance, UpgradeRef upgrade);
+    void EmitSelfDestructFuse(DomainSignalKind kind, ConstEnemyRow enemy);
+    [[nodiscard]] bool AdvanceSelfDestructFuse(EnemyRow enemy, float player_distance);
     void CollisionHitPhase();
-    void ApplyBleed(EnemyRow enemy, float attack, std::uint8_t stacks,
-                    SkillKind source_skill = SkillKind::BasicAttack,
-                    std::uint8_t source_upgrade = kNoSource,
-                    std::uint8_t source_relic = kNoSource);
-    void ApplyBurn(EnemyRow enemy, float attack, bool propagated = false,
-                   Tick duration = 240,
-                   SkillKind source_skill = SkillKind::BasicAttack,
-                   std::uint8_t source_upgrade = kNoSource,
-                   std::uint8_t source_relic = kNoSource);
+    void ApplyBleed(EnemyRow enemy, float attack, std::uint32_t stacks, const EffectSource &source);
+    void ApplyBurn(EnemyRow enemy, float attack, Tick duration, const EffectSource &source);
+    void ApplyBurnIfAbsent(EnemyRow enemy, const EffectSource &source);
+    void ApplySlow(EnemyRow enemy, float reduction, Tick duration, const EffectSource &source);
+    void ApplyMark(EnemyRow enemy, UpgradeRef upgrade, float damage_coefficient, Tick duration);
     void DamageStatusPhase();
+    void TickStatusDamage();
+    void ResolvePlayerDamage(DamageCommand event);
+    void ResolveEnemyDamage(EnemyRow enemy, const DamageCommand &event);
+    [[nodiscard]] std::int32_t AmplifyEnemyDamage(EnemyRow enemy, const DamageCommand &event);
+    [[nodiscard]] bool RecordPickupAmplification(const DamageCommand &event, std::int32_t health_before,
+                                                 std::int32_t applied_damage);
+    void RecordEnemyDamage(ConstEnemyRow enemy, const DamageCommand &event, std::int32_t applied_damage);
+    void ApplyHitStatuses(EnemyRow enemy, const DamageCommand &event);
+    void DetonateMark(EnemyRow enemy, const DamageCommand &event);
     std::uint64_t Heal(std::int32_t amount, bool emit_signal = true);
     void CancelChargedShot(bool released = false) noexcept;
     void CancelPendingBasicAttack();
     [[nodiscard]] ChargeTickState ChargeTicks() const noexcept;
     std::uint32_t EnemyExperience(ConstEnemyRow enemy) const noexcept;
     void HandleEnemyDeath(EnemyRow enemy);
+    void EmitEnemyDeath(EnemyRow enemy);
+    void RecordEnemyKill(ConstEnemyRow enemy);
+    void DropMidBossRewards(ConstEnemyRow enemy);
+    void DropNormalEnemyRewards(ConstEnemyRow enemy);
+    void BeginFinalBossPhaseTwo(EnemyRow enemy);
     void DeathDropPhase();
     void CollectPickup(PickupActor &pickup);
     SkillTagMask BuildTags() const;
@@ -687,25 +851,28 @@ struct GameSimulation::SimulationWorld
     [[nodiscard]] EnemyView EnemyReadView(ConstEnemyRow enemy) const;
     [[nodiscard]] float BossProjectileRange() const { return rules.boss_common.projectile_range; }
     [[nodiscard]] BossActionView BossActionReadView(const BossAction &action) const;
+    std::uint64_t ReduceActiveCooldowns(Tick reduction) noexcept;
+    void EmitRelicCue(RelicKind relic, Float2 position);
     void HandleRadialBasicAttack(Tick release_ticks, std::uint64_t cast_id);
-    void HandleMovementEcho(Tick release_ticks, std::uint64_t cast_id);
-    void HandleAlternatingSkills(SkillKind skill, std::size_t cooldown_index);
+    void HandleMovementEcho(SkillKind skill);
+    [[nodiscard]] float AdvanceSkillLinks(SkillKind skill) noexcept;
+    void HandleAlternatingSkills(std::size_t cooldown_index);
     void HandleDamageKnockback();
-    void HandleCombatHitChain(const DamageCommand &event);
-    void HandleProjectileCadenceReward();
+    void HandleCombatHitChain(Float2 center, const DamageCommand &event);
+    void HandleProjectileCadenceReward(const EffectSource &source);
     std::int32_t ApplyIncomingDamageRelics(std::int32_t amount);
-    void HandleSlowSynergy(EnemyRow enemy, const DamageCommand &event);
-    void HandleAreaResonance(EnemyRow enemy, const DamageCommand &event);
-    void HandleBossPressure(EnemyRow enemy, const DamageCommand &event);
-    void HandleHitStreakReward(EnemyRow enemy, const DamageCommand &event);
-    void HandlePickupReward(PickupKind kind);
-    void HandleBleedBurnExplosion(EnemyRow enemy,
-                                  const DamageCommand &event,
-                                  std::uint8_t source_upgrade);
+    void HandleHitStreakReward(const DamageCommand &event);
+    [[nodiscard]] std::uint32_t HitStreakPierce() const noexcept;
+    void HandleBossPressureKill();
+    void HandlePickupReward();
+    void HandleBleedBurnExplosion(EnemyRow enemy, const EffectSource &burn);
+    void FireRelicTrackingArrow(const EffectSource &source, Float2 position, ConstEnemyRow target,
+                                float damage_multiplier, std::uint8_t upgrade_mask = 0);
     void HandleDifferentSkillTracker(EnemyRow enemy,
                                      const DamageCommand &event);
     void HandleKillCooldownSurge();
-    void HandleBasicKillTracker(EnemyRow enemy, CastRuntime *runtime);
+    void HandleKillTracker(EnemyRow enemy);
+    void HandleCorpseExplosion(ConstEnemyRow enemy);
     void HandleBleedKillHeal(ConstEnemyRow enemy);
     void HandleBurnPropagation(ConstEnemyRow enemy);
     bool HandleOnceRevive();
@@ -713,15 +880,17 @@ struct GameSimulation::SimulationWorld
     void DispatchAbilityRules(SkillKind skill, std::size_t cooldown_index);
     void DispatchPlayerDamagedRules();
     void DispatchAfterDamageRules(EnemyRow enemy, const DamageCommand &event);
-    void DispatchStatusAppliedRules(EnemyRow enemy,
-                                    const DamageCommand &event,
-                                    std::uint8_t source_upgrade);
-    void DispatchEnemyKilledRules(EnemyRow enemy, CastRuntime *runtime);
+    void DispatchEnemyBurnedRules(EnemyRow enemy, const EffectSource &burn);
+    void DispatchEnemyKilledRules(EnemyRow enemy);
     bool DispatchPlayerDeathRules();
     void SessionTimerPhase();
     const SpawnStage &CurrentSpawnStage() const noexcept;
     Float2 SpawnPosition(std::uint64_t salt, float spawn_radius, bool &used_fallback) const noexcept;
-    EnemyKind ChooseEnemyKind(std::uint64_t salt, const SpawnStage &stage) const noexcept;
+    [[nodiscard]] bool SpawnPointAllowed(Float2 position, float spawn_radius) const noexcept;
+    [[nodiscard]] EnemyCensus CountNormalEnemies() const noexcept;
+    EnemyKind ChooseEnemyKind(std::uint64_t salt, const SpawnStage &stage, EnemyCensus &census) const noexcept;
+    void ReplenishEnemies(const SpawnStage &stage, EnemyCensus &census);
+    void SpawnPackMember(const SpawnStage &stage, EnemyCensus &census);
     void SpawnPhase();
     float SlowMultiplier(ConstEnemyRow enemy) const;
     void BossAi(EnemyRow boss);

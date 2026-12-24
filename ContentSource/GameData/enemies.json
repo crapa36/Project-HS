@@ -4,12 +4,10 @@
   "category": "enemies",
   "spawn_scaling": {
     "completed_minutes_formula": "floor(GrowthTime / 60)",
-    "hp_formula": "round(base_hp * (1 + 0.15 * completed_minutes))",
+    "hp_formula": "round(base_hp * (1 + 0.3 * completed_minutes))",
     "damage_formula": "round(base_damage * (1 + 0.05 * completed_minutes))",
-    "hp_fraction_per_completed_minute": 0.15,
-    "damage_fraction_per_completed_minute": 0.05,
-    "updates_existing_enemies": false,
-    "applies_to_bosses": false
+    "hp_fraction_per_completed_minute": 0.3,
+    "damage_fraction_per_completed_minute": 0.05
   },
   "common": {"collision_radius": 0.45},
   "common_rules": [
@@ -77,12 +75,14 @@
       "parameters": [
         {"key": "stop_distance", "value": 2.2, "unit": "meters"},
         {"key": "telegraph_duration", "value": 0.8, "unit": "seconds"},
+        {"key": "commit_duration", "value": 0.4, "unit": "seconds"},
         {"key": "explosion_radius", "value": 3, "unit": "meters"},
         {"key": "base_damage", "value": 25, "unit": "damage"}
       ],
       "rules": [
         "플레이어를 직선 추적하고 2.2m 안에서 정지해 예고한다.",
-        "예고 종료 때 반경 3m 안의 플레이어에게 한 번 피해를 주고 자신을 제거한다.",
+        "예고가 0.4초를 넘기 전에 플레이어가 반경 3m를 벗어나면 제자리에서 절반 속도로 예고를 되돌리고, 모두 되돌리면 다시 추적한다.",
+        "예고가 0.4초를 넘으면 거리와 관계없이 폭발하며, 반경 3m 안의 플레이어에게 한 번 피해를 주고 자신을 제거한다.",
         "예고 중 처치되면 폭발하지 않는다."
       ]
     }

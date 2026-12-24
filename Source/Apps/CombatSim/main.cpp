@@ -43,7 +43,7 @@ constexpr std::array<std::string_view, hs::kRelicCount> kCombatSuiteRelicIds{
     "cross_active_tracking_arrow", "on_damage_push_slow", "once_revive",
     "combat_hit_chain", "projectile_cadence_reward", "pre_damage_guard",
     "slow_synergy", "area_resonance", "boss_pressure", "hit_streak_reward",
-    "pickup_reward", "low_health_survival"};
+    "pickup_reward", "low_health_survival", "corpse_explosion"};
 constexpr std::array<std::string_view, hs::kStatCount> kCombatSuiteStatIds{
     "maximum_hp", "movement_speed", "attack_power", "basic_attack_speed",
     "cooldown_reduction", "magnet_radius"};

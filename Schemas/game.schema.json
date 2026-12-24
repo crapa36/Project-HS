@@ -75,7 +75,7 @@
         "id", "display_name", "playable", "stat_profile_id", "mesh_asset_id",
         "material_id", "starting_level", "starting_basic_attack_level",
         "starting_active_skill_ids", "starting_relic_ids",
-        "starting_unspent_stat_points", "starting_level_rerolls", "starting_relic_rerolls", "movement",
+        "starting_unspent_stat_points", "movement",
         "aiming", "camera", "rules"
       ],
       "properties": {
@@ -90,8 +90,6 @@
         "starting_active_skill_ids": {"type": "array", "items": {"$ref": "#/$defs/stable_id"}},
         "starting_relic_ids": {"type": "array", "items": {"$ref": "#/$defs/stable_id"}},
         "starting_unspent_stat_points": {"type": "integer", "minimum": 0},
-        "starting_level_rerolls": {"type": "integer", "minimum": 0},
-        "starting_relic_rerolls": {"type": "integer", "minimum": 0},
         "movement": {"$ref": "#/$defs/character_movement"},
         "aiming": {"$ref": "#/$defs/character_aiming"},
         "camera": {"$ref": "#/$defs/camera"},
@@ -101,10 +99,9 @@
     "character_movement": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["input", "stop_distance_m", "normalize_direction_each_tick", "stop_on_release", "automatic_path_following"],
+      "required": ["input", "normalize_direction_each_tick", "stop_on_release", "automatic_path_following"],
       "properties": {
         "input": {"const": "RMB"},
-        "stop_distance_m": {"type": "number", "minimum": 0},
         "normalize_direction_each_tick": {"type": "boolean"},
         "stop_on_release": {"type": "boolean"},
         "automatic_path_following": {"type": "boolean"}
@@ -216,35 +213,29 @@
         "all_unlocked_in_first_version": {"type": "boolean"},
         "box_rules": {"$ref": "#/$defs/relic_box_rules"},
         "healing_pickup": {"$ref": "#/$defs/healing_pickup"},
-        "entries": {"type": "array", "minItems": 20, "maxItems": 20, "items": {"$ref": "#/$defs/relic"}}
+        "entries": {"type": "array", "minItems": 21, "maxItems": 21, "items": {"$ref": "#/$defs/relic"}}
       }
     },
     "relic_box_rules": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["guaranteed_boxes_per_mid_boss", "mid_boss_maximum_hp_heal_fraction", "normal_enemy_base_probability_percent", "normal_enemy_probability_increment_per_kill_percent", "normal_enemy_probability_cap_percent", "hard_pity", "reset_kill_counter_on_box_spawn", "maximum_choices_per_box", "stable_id_sort_before_seeded_shuffle", "stop_normal_box_rolls_after_all_acquired"],
+      "required": ["guaranteed_boxes_per_mid_boss", "mid_boss_maximum_hp_heal_fraction", "normal_enemy_box_interval_seconds", "maximum_choices_per_box", "stop_normal_boxes_after_all_acquired"],
       "properties": {
         "guaranteed_boxes_per_mid_boss": {"type": "integer", "minimum": 0},
         "mid_boss_maximum_hp_heal_fraction": {"type": "number", "minimum": 0},
-        "normal_enemy_base_probability_percent": {"type": "number", "minimum": 0},
-        "normal_enemy_probability_increment_per_kill_percent": {"type": "number", "minimum": 0},
-        "normal_enemy_probability_cap_percent": {"type": "number", "minimum": 0, "maximum": 100},
-        "hard_pity": {"type": "boolean"},
-        "reset_kill_counter_on_box_spawn": {"type": "boolean"},
+        "normal_enemy_box_interval_seconds": {"type": "number", "minimum": 0},
         "maximum_choices_per_box": {"type": "integer", "minimum": 1},
-        "stable_id_sort_before_seeded_shuffle": {"type": "boolean"},
-        "stop_normal_box_rolls_after_all_acquired": {"type": "boolean"}
+        "stop_normal_boxes_after_all_acquired": {"type": "boolean"}
       }
     },
     "healing_pickup": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["normal_enemy_drop_probability_percent", "maximum_hp_heal_fraction", "independent_from_other_rewards", "can_coexist_with_xp_and_relic_box"],
+      "required": ["normal_enemy_drop_probability_percent", "minimum_interval_seconds", "maximum_hp_heal_fraction"],
       "properties": {
         "normal_enemy_drop_probability_percent": {"type": "number", "minimum": 0, "maximum": 100},
-        "maximum_hp_heal_fraction": {"type": "number", "minimum": 0},
-        "independent_from_other_rewards": {"type": "boolean"},
-        "can_coexist_with_xp_and_relic_box": {"type": "boolean"}
+        "minimum_interval_seconds": {"type": "number", "minimum": 0},
+        "maximum_hp_heal_fraction": {"type": "number", "minimum": 0}
       }
     },
     "relic": {
@@ -253,7 +244,7 @@
       "required": ["id", "display_name", "ordinal", "logic_id", "icon_asset_id", "parameters", "rule"],
       "properties": {
         "id": {"$ref": "#/$defs/stable_id"},
-        "ordinal": {"type": "integer", "minimum": 1, "maximum": 20},
+        "ordinal": {"type": "integer", "minimum": 1, "maximum": 21},
         "logic_id": {"$ref": "#/$defs/stable_id"},
         "icon_asset_id": {"$ref": "#/$defs/asset_id"},
         "parameters": {"$ref": "#/$defs/parameters"},
@@ -277,15 +268,13 @@
     "spawn_scaling": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["completed_minutes_formula", "hp_formula", "damage_formula", "hp_fraction_per_completed_minute", "damage_fraction_per_completed_minute", "updates_existing_enemies", "applies_to_bosses"],
+      "required": ["completed_minutes_formula", "hp_formula", "damage_formula", "hp_fraction_per_completed_minute", "damage_fraction_per_completed_minute"],
       "properties": {
         "completed_minutes_formula": {"type": "string"},
         "hp_formula": {"type": "string"},
         "damage_formula": {"type": "string"},
         "hp_fraction_per_completed_minute": {"type": "number", "minimum": 0},
-        "damage_fraction_per_completed_minute": {"type": "number", "minimum": 0},
-        "updates_existing_enemies": {"type": "boolean"},
-        "applies_to_bosses": {"type": "boolean"}
+        "damage_fraction_per_completed_minute": {"type": "number", "minimum": 0}
       }
     },
     "enemy_common": {
@@ -345,7 +334,7 @@
     "boss": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "display_name", "spawn_growth_seconds", "hp", "xp_reward", "target_kill_seconds", "movement_speed_mps", "mesh_asset_id", "material_id", "single_pattern_recovery_seconds", "phase2_pattern_interval_seconds", "phase2_cycle_recovery_seconds", "preference_rule", "preference_thresholds", "patterns", "phase_transition", "reward"],
+      "required": ["id", "display_name", "spawn_growth_seconds", "hp", "xp_reward", "target_kill_seconds", "movement_speed_mps", "mesh_asset_id", "material_id", "single_pattern_recovery_seconds", "phase2_pattern_interval_seconds", "phase2_cycle_recovery_seconds", "preference_rule", "preference_thresholds", "patterns", "phase_transition"],
       "properties": {
         "id": {"$ref": "#/$defs/stable_id"},
         "display_name": {"type": "string", "minLength": 1},
@@ -362,8 +351,7 @@
         "preference_rule": {"type": "string", "minLength": 1},
         "preference_thresholds": {"$ref": "#/$defs/boss_preference_thresholds"},
         "patterns": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/boss_pattern"}},
-        "phase_transition": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/boss_phase_transition"}]},
-        "reward": {"$ref": "#/$defs/boss_reward"}
+        "phase_transition": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/boss_phase_transition"}]}
       }
     },
     "boss_pattern": {
@@ -381,32 +369,18 @@
     "boss_phase_transition": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["hp_fraction", "invulnerability_seconds", "remove_enemy_projectiles", "remove_enemy_areas", "keep_normal_enemies", "keep_mid_bosses", "keep_pickups", "keep_player_projectiles", "keep_player_areas"],
+      "required": ["hp_fraction", "invulnerability_seconds", "remove_enemy_projectiles", "remove_enemy_areas"],
       "properties": {
         "hp_fraction": {"type": "number", "minimum": 0, "maximum": 1},
         "invulnerability_seconds": {"type": "number", "minimum": 0},
         "remove_enemy_projectiles": {"type": "boolean"},
-        "remove_enemy_areas": {"type": "boolean"},
-        "keep_normal_enemies": {"type": "boolean"},
-        "keep_mid_bosses": {"type": "boolean"},
-        "keep_pickups": {"type": "boolean"},
-        "keep_player_projectiles": {"type": "boolean"},
-        "keep_player_areas": {"type": "boolean"}
-      }
-    },
-    "boss_reward": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["relic_chest_count", "maximum_hp_heal_fraction"],
-      "properties": {
-        "relic_chest_count": {"type": "integer", "minimum": 0},
-        "maximum_hp_heal_fraction": {"type": "number", "minimum": 0}
+        "remove_enemy_areas": {"type": "boolean"}
       }
     },
     "spawn_schedule_document": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["$schema", "schema_version", "category", "tick_rate_hz", "continuous_intervals", "compositions", "waves", "placement", "rules"],
+      "required": ["$schema", "schema_version", "category", "tick_rate_hz", "continuous_intervals", "compositions", "waves", "supply", "placement", "rules"],
       "properties": {
         "$schema": {"const": "../../Schemas/game.schema.json"},
         "schema_version": {"const": 1},
@@ -415,8 +389,32 @@
         "continuous_intervals": {"type": "array", "minItems": 6, "maxItems": 6, "items": {"$ref": "#/$defs/spawn_interval"}},
         "compositions": {"type": "array", "minItems": 7, "maxItems": 7, "items": {"$ref": "#/$defs/spawn_composition"}},
         "waves": {"type": "array", "minItems": 5, "maxItems": 5, "items": {"$ref": "#/$defs/spawn_wave"}},
+        "supply": {"$ref": "#/$defs/enemy_supply"},
         "placement": {"$ref": "#/$defs/spawn_placement"},
         "rules": {"$ref": "#/$defs/string_array"}
+      }
+    },
+    "enemy_supply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ranged_limit", "suicide_limit", "pack_minimum", "pack_maximum", "pack_radius_m", "stages"],
+      "properties": {
+        "ranged_limit": {"type": "integer", "minimum": 0},
+        "suicide_limit": {"type": "integer", "minimum": 0},
+        "pack_minimum": {"type": "integer", "minimum": 1},
+        "pack_maximum": {"type": "integer", "minimum": 1},
+        "pack_radius_m": {"type": "number", "minimum": 0},
+        "stages": {"type": "array", "minItems": 15, "maxItems": 15, "items": {"$ref": "#/$defs/supply_stage"}}
+      }
+    },
+    "supply_stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_seconds", "minimum_alive", "refill_per_tick"],
+      "properties": {
+        "start_seconds": {"type": "integer", "minimum": 0},
+        "minimum_alive": {"type": "integer", "minimum": 0},
+        "refill_per_tick": {"type": "integer", "minimum": 1}
       }
     },
     "spawn_interval": {
@@ -454,14 +452,13 @@
     "spawn_placement": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["minimum_player_distance_m", "maximum_player_distance_m", "require_inside_arena", "require_outside_max_zoom_view", "fallback_warning_seconds", "fallback_location"],
+      "required": ["minimum_player_distance_m", "maximum_player_distance_m", "require_inside_arena", "require_outside_max_zoom_view", "fallback_warning_seconds"],
       "properties": {
         "minimum_player_distance_m": {"type": "number", "minimum": 0},
         "maximum_player_distance_m": {"type": "number", "minimum": 0},
         "require_inside_arena": {"type": "boolean"},
         "require_outside_max_zoom_view": {"type": "boolean"},
-        "fallback_warning_seconds": {"type": "number", "minimum": 0},
-        "fallback_location": {"type": "string", "minLength": 1}
+        "fallback_warning_seconds": {"type": "number", "minimum": 0}
       }
     },
     "stats_document": {
@@ -493,15 +490,14 @@
     "base_stats": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["maximum_hp", "current_hp", "attack_power", "basic_attack_rate_per_second", "movement_speed_mps", "magnet_radius_m", "global_cooldown_reduction"],
+      "required": ["maximum_hp", "current_hp", "attack_power", "basic_attack_rate_per_second", "movement_speed_mps", "magnet_radius_m"],
       "properties": {
         "maximum_hp": {"type": "number", "exclusiveMinimum": 0},
         "current_hp": {"type": "number", "minimum": 0},
         "attack_power": {"type": "number", "exclusiveMinimum": 0},
         "basic_attack_rate_per_second": {"type": "number", "exclusiveMinimum": 0},
         "movement_speed_mps": {"type": "number", "exclusiveMinimum": 0},
-        "magnet_radius_m": {"type": "number", "minimum": 0},
-        "global_cooldown_reduction": {"type": "number", "minimum": 0}
+        "magnet_radius_m": {"type": "number", "minimum": 0}
       }
     },
     "stat_allocation": {
@@ -521,19 +517,17 @@
     "combat_rules": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["raw_damage_formula", "final_damage_rounding", "minimum_final_damage", "cooldown_formula", "minimum_cooldown_seconds", "skill_cooldown_upgrade_multiplier", "critical_hits", "armor", "hit_invulnerability", "player_hit_knockback", "maximum_basic_attacks_per_tick", "first_tick_delay_seconds", "player_collision_radius"],
+      "required": ["raw_damage_formula", "final_damage_rounding", "minimum_final_damage", "cooldown_formula", "minimum_cooldown_seconds", "resplit_generations", "chained_boss_damage_multiplier", "projectile_limit", "explosions_per_tick", "first_tick_delay_seconds", "player_collision_radius"],
       "properties": {
         "raw_damage_formula": {"type": "string"},
         "final_damage_rounding": {"type": "string"},
         "minimum_final_damage": {"type": "integer", "minimum": 1},
         "cooldown_formula": {"type": "string"},
         "minimum_cooldown_seconds": {"type": "number", "minimum": 0},
-        "skill_cooldown_upgrade_multiplier": {"type": "number", "minimum": 0},
-        "critical_hits": {"type": "boolean"},
-        "armor": {"type": "boolean"},
-        "hit_invulnerability": {"type": "boolean"},
-        "player_hit_knockback": {"type": "boolean"},
-        "maximum_basic_attacks_per_tick": {"type": "integer", "minimum": 1},
+        "resplit_generations": {"type": "integer", "minimum": 0},
+        "chained_boss_damage_multiplier": {"type": "number", "minimum": 0},
+        "projectile_limit": {"type": "integer", "minimum": 1},
+        "explosions_per_tick": {"type": "integer", "minimum": 1},
         "first_tick_delay_seconds": {"type": "number", "minimum": 0},
         "player_collision_radius": {"type": "number", "exclusiveMinimum": 0}
       }
@@ -647,7 +641,7 @@
     "experience": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["rewards", "next_level_formula", "required_xp", "level_cap", "pickup", "pickup_magnet_tracking", "utility_pickup_base_chance", "utility_pickup_miss_increment", "heal_pickup_chance_multiplier", "magnet_pickup_chance_multiplier", "target_level_at_15_minutes", "target_level_choices_at_15_minutes", "forced_level_correction"],
+      "required": ["rewards", "next_level_formula", "required_xp", "level_cap", "pickup", "pickup_magnet_tracking", "utility_pickup_base_chance", "utility_pickup_miss_increment", "magnet_pickup_chance_multiplier", "magnet_pickup_interval_seconds", "target_level_at_15_minutes", "target_level_choices_at_15_minutes", "forced_level_correction"],
       "properties": {
         "rewards": {"type": "array", "minItems": 6, "maxItems": 6, "items": {"$ref": "#/$defs/xp_reward"}},
         "next_level_formula": {"type": "string", "minLength": 1},
@@ -657,8 +651,8 @@
         "pickup_magnet_tracking": {"type": "boolean"},
         "utility_pickup_base_chance": {"type": "number", "minimum": 0, "maximum": 1},
         "utility_pickup_miss_increment": {"type": "number", "minimum": 0, "maximum": 1},
-        "heal_pickup_chance_multiplier": {"type": "number", "minimum": 0, "maximum": 1},
         "magnet_pickup_chance_multiplier": {"type": "number", "minimum": 0, "maximum": 1},
+        "magnet_pickup_interval_seconds": {"type": "number", "minimum": 0},
         "target_level_at_15_minutes": {"type": "integer", "minimum": 1},
         "target_level_choices_at_15_minutes": {"type": "integer", "minimum": 0},
         "forced_level_correction": {"type": "boolean"}
@@ -706,10 +700,9 @@
     "cards": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["candidate_count", "choose_count", "minimum_unacquired_active_candidates_before_slots_full", "active_slot_count", "upgrades_selected_per_skill", "fallback_stat_point_cards", "extra_stat_points_per_stat_card", "base_stat_points_per_level", "require_all_stat_points_spent", "seeded_fisher_yates", "duplicate_concrete_cards_on_screen", "skip", "banish"],
+      "required": ["candidate_count", "minimum_unacquired_active_candidates_before_slots_full", "active_slot_count", "upgrades_selected_per_skill", "fallback_stat_point_cards", "extra_stat_points_per_stat_card", "base_stat_points_per_level", "require_all_stat_points_spent", "seeded_fisher_yates", "duplicate_concrete_cards_on_screen", "skip", "banish"],
       "properties": {
         "candidate_count": {"type": "integer", "minimum": 1},
-        "choose_count": {"type": "integer", "minimum": 1},
         "minimum_unacquired_active_candidates_before_slots_full": {"type": "integer", "minimum": 0},
         "active_slot_count": {"type": "integer", "minimum": 1},
         "upgrades_selected_per_skill": {"type": "integer", "minimum": 1},

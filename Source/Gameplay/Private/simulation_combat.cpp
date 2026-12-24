@@ -9,12 +9,50 @@ namespace hs
 
 using namespace gameplay_detail;
 
+namespace
+{
+
+constexpr std::optional<UpgradeRef> CooldownUpgrade(SkillKind skill) noexcept
+{
+    switch (skill)
+    {
+    case SkillKind::PiercingShot: return PiercingShotUpgrade::CooldownMultiplier;
+    case SkillKind::ExplosiveArrow: return ExplosiveArrowUpgrade::CooldownMultiplier;
+    case SkillKind::RicochetArrow: return RicochetArrowUpgrade::CooldownMultiplier;
+    default: return std::nullopt;
+    }
+}
+
+float CooldownUpgradeMultiplier(const UpgradeRules &upgrades, SkillKind skill) noexcept
+{
+    switch (skill)
+    {
+    case SkillKind::PiercingShot: return upgrades.piercing_shot.cooldown_multiplier.cooldown_multiplier;
+    case SkillKind::ExplosiveArrow: return upgrades.explosive_arrow.cooldown_multiplier.cooldown_multiplier;
+    case SkillKind::RicochetArrow: return upgrades.ricochet_arrow.cooldown_multiplier.cooldown_multiplier;
+    default: return 1.0f;
+    }
+}
+
+constexpr DomainSignalKind SkillCastSignal(SkillKind skill) noexcept
+{
+    constexpr std::array<DomainSignalKind, kCombatSkillCount> signals{
+        DomainSignalKind::BasicAttackImpact, DomainSignalKind::PiercingShotCast,
+        DomainSignalKind::MultiShotCast, DomainSignalKind::ChargedShotCast,
+        DomainSignalKind::ExplosiveArrowCast, DomainSignalKind::RicochetArrowCast,
+        DomainSignalKind::ArrowRainCast, DomainSignalKind::TrapCast,
+        DomainSignalKind::RetreatShotCast};
+    return signals[static_cast<std::size_t>(skill)];
+}
+
+}
+
 void GameSimulation::SimulationWorld::EmitUpgradeVisual(
-    SkillKind skill, std::uint8_t ordinal, UpgradeVisualStage stage,
+    UpgradeRef upgrade, UpgradeVisualStage stage,
     Float2 position, Float2 direction, std::uint64_t cast_id,
     std::uint64_t owner_id, DomainSignalGeometry geometry)
 {
-    assert(ordinal >= 1 && ordinal <= kUpgradeCount);
+    assert(upgrade.Valid());
     DomainSignal signal;
     signal.sequence = NextSimulationSequence(event_sequence);
     signal.tick = tick;
@@ -22,24 +60,25 @@ void GameSimulation::SimulationWorld::EmitUpgradeVisual(
     signal.kind = DomainSignalKind::UpgradeVisual;
     signal.position = {position.x, 1.05f, position.y};
     signal.direction = {direction.x, 0.0f, direction.y};
-    signal.upgrade_skill = static_cast<std::uint8_t>(skill);
-    signal.upgrade_index = static_cast<std::uint8_t>(ordinal - 1u);
-    signal.upgrade_stage = stage;
-    signal.upgrade_cast_id = cast_id;
-    signal.upgrade_owner_id = owner_id;
     signal.geometry = geometry;
+    BindUpgradeVisual(signal, upgrade, stage, cast_id, owner_id);
     combat_state.domain_signals.push_back(signal);
+}
+
+void GameSimulation::SimulationWorld::EmitUpgradeSpawnVisual(UpgradeRef upgrade,
+                                                             ConstProjectileRow projectile)
+{
+    EmitUpgradeVisual(upgrade, UpgradeVisualStage::Spawn, projectile.motion.position,
+                      Normalize(projectile.motion.velocity),
+                      projectile.combat.source.cast_id, projectile.id.value);
 }
 
 float GameSimulation::SimulationWorld::EffectiveAttack() const noexcept
 {
     const auto index = static_cast<std::size_t>(StatKind::AttackPower);
-    const auto pickup_bonus = tick < actors.player.pickup_reward_until
-                                  ? rules.relics.pickup_reward.attack_power_fraction
-                                  : 0.0f;
     return rules.stats.base_attack_power *
            (1.0f + rules.stats.allocations[index].amount_per_point * actors.player.stats[index]) *
-           (1.0f + pickup_bonus);
+           (1.0f + PickupRewardBonus());
 }
 
 float GameSimulation::SimulationWorld::EffectiveAttackSpeed() const noexcept
@@ -49,13 +88,12 @@ float GameSimulation::SimulationWorld::EffectiveAttackSpeed() const noexcept
            (1.0f + rules.stats.allocations[index].amount_per_point * actors.player.stats[index]);
 }
 
-void GameSimulation::SimulationWorld::RecordUpgradeEffect(SkillKind skill, std::uint8_t upgrade,
+void GameSimulation::SimulationWorld::RecordUpgradeEffect(UpgradeRef upgrade,
                          UpgradeEffectMetric metric,
                          std::uint64_t amount) noexcept
 {
-    if (!Metrics().detailed_balance_captured ||
-        skill >= SkillKind::Count || upgrade >= kUpgradeCount || amount == 0) return;
-    Metrics().upgrade_effects[static_cast<std::size_t>(skill)][upgrade]
+    if (!Metrics().detailed_balance_captured || !upgrade.Valid() || amount == 0) return;
+    Metrics().upgrade_effects[static_cast<std::size_t>(upgrade.skill)][upgrade.index]
                            [static_cast<std::size_t>(metric)] += amount;
 }
 
@@ -67,19 +105,17 @@ void GameSimulation::SimulationWorld::RecordRelicEffect(RelicKind relic, Upgrade
                          [static_cast<std::size_t>(metric)] += amount;
 }
 
-void GameSimulation::SimulationWorld::RecordUpgradeRelicSynergy(SkillKind skill, std::uint8_t upgrade,
+void GameSimulation::SimulationWorld::RecordUpgradeRelicSynergy(UpgradeRef upgrade,
                                RelicKind relic,
                                UpgradeRelicSynergyMetric metric,
                                std::uint64_t amount) noexcept
 {
     if (!Metrics().detailed_balance_captured) return;
-    if (skill >= SkillKind::Count || upgrade >= kUpgradeCount ||
-        relic >= RelicKind::Count || amount == 0)
-        return;
+    if (!upgrade.Valid() || relic >= RelicKind::Count || amount == 0) return;
     auto entries = std::span(Metrics().upgrade_relic_synergies.data(),
                              Metrics().upgrade_relic_synergy_count);
     auto found = std::ranges::find_if(entries, [&](const auto &entry) {
-        return entry.skill == skill && entry.upgrade == upgrade &&
+        return entry.skill == upgrade.skill && entry.upgrade == upgrade.index &&
                entry.relic == relic;
     });
     UpgradeRelicSynergyTelemetry *entry{};
@@ -90,8 +126,8 @@ void GameSimulation::SimulationWorld::RecordUpgradeRelicSynergy(SkillKind skill,
             return;
         entry = &Metrics().upgrade_relic_synergies[
             Metrics().upgrade_relic_synergy_count++];
-        entry->skill = skill;
-        entry->upgrade = upgrade;
+        entry->skill = upgrade.skill;
+        entry->upgrade = upgrade.index;
         entry->relic = relic;
     }
     else
@@ -101,25 +137,38 @@ void GameSimulation::SimulationWorld::RecordUpgradeRelicSynergy(SkillKind skill,
     entry->metrics[static_cast<std::size_t>(metric)] += amount;
 }
 
-void GameSimulation::SimulationWorld::RecordUpgradeDamage(SkillKind skill, std::uint8_t upgrade,
-                         std::uint64_t amount) noexcept
+void GameSimulation::SimulationWorld::RecordBleedRelicSynergy(
+    ConstEnemyRow enemy, RelicKind relic, UpgradeRelicSynergyMetric metric,
+    std::uint64_t amount) noexcept
 {
-    if (skill >= SkillKind::Count || upgrade >= kUpgradeCount || amount == 0)
-        return;
-    Metrics().upgrade_damage[static_cast<std::size_t>(skill)][upgrade] += amount;
-    ++Metrics().upgrade_triggers[static_cast<std::size_t>(skill)][upgrade];
-    RecordUpgradeEffect(skill, upgrade, UpgradeEffectMetric::DamageAmplified,
-                        amount);
+    std::array<std::array<bool, kUpgradeCount>, kCombatSkillCount> recorded{};
+    for (const auto &bleed : std::span(enemy.status.bleeds).first(enemy.status.bleed_count))
+    {
+        const auto upgrade = bleed.source.Upgrade();
+        if (!upgrade.Valid() ||
+            std::exchange(recorded[static_cast<std::size_t>(upgrade.skill)][upgrade.index], true))
+            continue;
+        RecordUpgradeRelicSynergy(upgrade, relic, metric, amount);
+    }
 }
 
-void GameSimulation::SimulationWorld::RecordUpgradeDisplacement(SkillKind skill, std::uint8_t upgrade,
+void GameSimulation::SimulationWorld::RecordUpgradeDamage(UpgradeRef upgrade,
+                                                          std::uint64_t amount) noexcept
+{
+    if (!upgrade.Valid() || amount == 0) return;
+    const auto skill = static_cast<std::size_t>(upgrade.skill);
+    Metrics().upgrade_damage[skill][upgrade.index] += amount;
+    ++Metrics().upgrade_triggers[skill][upgrade.index];
+    RecordUpgradeEffect(upgrade, UpgradeEffectMetric::DamageAmplified, amount);
+}
+
+void GameSimulation::SimulationWorld::RecordUpgradeDisplacement(UpgradeRef upgrade,
                                Float2 before, Float2 after) noexcept
 {
     if (!Metrics().detailed_balance_captured) return;
-    RecordUpgradeEffect(
-        skill, upgrade, UpgradeEffectMetric::DisplacementMillimetres,
-        static_cast<std::uint64_t>(std::llround(
-            Length(Subtract(after, before)) * 1000.0f)));
+    RecordUpgradeEffect(upgrade, UpgradeEffectMetric::DisplacementMillimetres,
+                        static_cast<std::uint64_t>(std::llround(
+                            Length(Subtract(after, before)) * 1000.0f)));
 }
 
 void GameSimulation::SimulationWorld::QueueEnemyDisplacement(
@@ -159,21 +208,10 @@ float GameSimulation::SimulationWorld::CooldownReduction() const noexcept
 
 Tick GameSimulation::SimulationWorld::EffectiveCooldownTicks(SkillKind skill, float reduction) const noexcept
 {
-    const auto index = static_cast<std::size_t>(skill);
-    auto ticks = static_cast<float>(rules.skills[index].cooldown_ticks);
-    ticks *= 1.0f - reduction;
-    if (HasUpgrade(actors.player.upgrades[index], 8))
-    {
-        const auto multiplier =
-            skill == SkillKind::PiercingShot
-                ? rules.upgrades.piercing_shot.cooldown_multiplier.cooldown_multiplier
-                : skill == SkillKind::ExplosiveArrow
-                      ? rules.upgrades.explosive_arrow.cooldown_multiplier.cooldown_multiplier
-                      : skill == SkillKind::RicochetArrow
-                            ? rules.upgrades.ricochet_arrow.cooldown_multiplier.cooldown_multiplier
-                            : 1.0f;
-        ticks *= multiplier;
-    }
+    const auto mask = actors.player.upgrades[static_cast<std::size_t>(skill)];
+    auto ticks = static_cast<float>(Skill(skill).cooldown_ticks) * (1.0f - reduction);
+    if (const auto upgrade = CooldownUpgrade(skill); upgrade && HasUpgrade(mask, *upgrade))
+        ticks *= CooldownUpgradeMultiplier(rules.upgrades, skill);
     return std::max<Tick>(rules.stats.combat.minimum_cooldown_ticks,
                           static_cast<Tick>(std::llround(ticks)));
 }
@@ -185,19 +223,19 @@ void GameSimulation::SimulationWorld::StartSkillCooldown(SkillKind skill) noexce
     const Tick cooldown = EffectiveCooldownTicks(skill, reduction);
     actors.player.cooldowns[index - 1] = cooldown + 1;
     if (Metrics().CapturesAttackCounts()) ++Metrics().skill_uses[index];
-    if (reduction > 0.0f && Metrics().detailed_balance_captured)
+    if (!Metrics().detailed_balance_captured) return;
+    if (reduction > 0.0f)
     {
         const auto without_stat = static_cast<Tick>(std::llround(static_cast<double>(cooldown) / (1.0 - reduction)));
         Metrics().stat_utility[static_cast<std::size_t>(StatKind::CooldownReduction)] +=
             without_stat - std::min(without_stat, cooldown);
     }
-    if (Metrics().detailed_balance_captured &&
-        (skill == SkillKind::PiercingShot || skill == SkillKind::ExplosiveArrow || skill == SkillKind::RicochetArrow) &&
-        HasUpgrade(actors.player.upgrades[index], 8))
+    if (const auto upgrade = CooldownUpgrade(skill);
+        upgrade && HasUpgrade(actors.player.upgrades[index], *upgrade))
     {
         const auto without_upgrade = std::max<Tick>(rules.stats.combat.minimum_cooldown_ticks,
-            static_cast<Tick>(std::llround(rules.skills[index].cooldown_ticks * (1.0f - reduction))));
-        RecordUpgradeEffect(skill, 7, UpgradeEffectMetric::CooldownTicksSaved,
+            static_cast<Tick>(std::llround(Skill(skill).cooldown_ticks * (1.0f - reduction))));
+        RecordUpgradeEffect(*upgrade, UpgradeEffectMetric::CooldownTicksSaved,
                             without_upgrade - std::min(without_upgrade, cooldown));
     }
 }
@@ -218,160 +256,142 @@ std::optional<ConstEnemyRow> GameSimulation::SimulationWorld::FindEnemy(std::uin
     return store[static_cast<std::size_t>(found - store.ids.begin())];
 }
 
-ProjectileRow GameSimulation::SimulationWorld::FireProjectile(SkillKind skill, Float2 position, Float2 direction,
-                                float coefficient, EffectOrigin origin,
-                                std::uint64_t cast_id,
-                                std::uint8_t applied_upgrade_mask,
-                                bool player_owned,
-                                std::uint8_t source_upgrade,
-                                std::uint8_t source_relic,
-                                std::uint8_t source_enemy,
-                                std::uint64_t source_entity_id)
+ProjectileRow GameSimulation::SimulationWorld::FireProjectile(const ProjectileSpec &spec)
 {
-    assert(skill >= SkillKind::Count ||
-           (applied_upgrade_mask &
-            ~actors.player.upgrades[static_cast<std::size_t>(skill)]) == 0);
-    const auto &definition = rules.skills[static_cast<std::size_t>(skill)];
+    const auto &source = spec.source;
+    const auto skill = source.skill;
+    assert((spec.upgrade_mask & ~actors.player.upgrades[static_cast<std::size_t>(skill)]) == 0);
+    const auto &definition = Skill(skill);
     const auto &ranged = rules.enemies[static_cast<std::size_t>(EnemyKind::Ranged)];
-    const auto projectile_speed =
-        definition.projectile_speed > 0.0f
-            ? definition.projectile_speed
-            : rules.skills[static_cast<std::size_t>(SkillKind::BasicAttack)]
-                  .projectile_speed;
+    const auto direction = Normalize(spec.direction);
     PreparedProjectile projectile;
     projectile.id = AllocateEntityId();
-    projectile.combat.player_owned = player_owned;
-    projectile.motion.position = projectile.motion.previous_position =
-        projectile.motion.launch_position = position;
-    projectile.combat.spawned_tick = tick;
-    const auto normalized = Normalize(direction);
-    projectile.motion.speed = player_owned ? projectile_speed : ranged.projectile_speed;
-    projectile.motion.velocity = Multiply(normalized, projectile.motion.speed);
-    projectile.motion.remaining_range = player_owned ? definition.range : ranged.projectile_range;
-    projectile.motion.radius =
-        player_owned ? definition.collision_radius : ranged.projectile_collision_radius;
-    projectile.combat.damage = player_owned ? RoundFinalDamage(EffectiveAttack() * coefficient, rules)
-                                     : RoundFinalDamage(coefficient, rules);
-    projectile.combat.skill = skill;
-    projectile.combat.upgrade_mask = applied_upgrade_mask;
-    projectile.combat.origin = origin;
-    projectile.combat.cast_id = cast_id;
-    projectile.combat.source_upgrade = source_upgrade;
-    projectile.combat.source_relic = source_relic;
-    projectile.combat.source_enemy = source_enemy;
-    const auto full_skill_effect = origin == EffectOrigin::Original ||
-                                   applied_upgrade_mask != 0;
-    projectile.combat.pierce_remaining = full_skill_effect ? definition.pierce_count : 0;
-    if (skill == SkillKind::BasicAttack && HasUpgrade(projectile.combat.upgrade_mask, 2))
+    auto &motion = projectile.motion;
+    motion.position = motion.previous_position = motion.launch_position = spec.position;
+    if (spec.player_owned)
     {
-        ++projectile.combat.pierce_remaining;
+        motion.speed = definition.projectile_speed > 0.0f
+                           ? definition.projectile_speed
+                           : Skill(SkillKind::BasicAttack).projectile_speed;
+        motion.remaining_range = definition.range;
+        motion.radius = definition.collision_radius;
     }
-    if (skill == SkillKind::MultiShot && HasUpgrade(projectile.combat.upgrade_mask, 3))
+    else
     {
-        ++projectile.combat.pierce_remaining;
+        motion.speed = ranged.projectile_speed;
+        motion.remaining_range = ranged.projectile_range;
+        motion.radius = ranged.projectile_collision_radius;
     }
-    if (skill == SkillKind::RicochetArrow && full_skill_effect)
+    motion.velocity = Multiply(direction, motion.speed);
+    auto &combat = projectile.combat;
+    combat.player_owned = spec.player_owned;
+    combat.spawned_tick = tick;
+    combat.damage = std::max(rules.stats.combat.minimum_final_damage, spec.damage);
+    combat.source = source;
+    combat.upgrade_mask = spec.upgrade_mask;
+    combat.homing = spec.homing_target != 0;
+    combat.homing_target = spec.homing_target;
+    if (source.IsOriginal() || spec.upgrade_mask != 0)
     {
-        projectile.combat.bounce_remaining = definition.pierce_count;
+        combat.pierce_remaining = definition.pierce_count;
+        if (skill == SkillKind::RicochetArrow) combat.bounce_remaining = definition.pierce_count;
+        if (skill == SkillKind::ExplosiveArrow)
+        {
+            combat.explosion_radius = definition.area_radius;
+            combat.explosion_damage = combat.damage;
+        }
     }
-    if (skill == SkillKind::ExplosiveArrow && full_skill_effect)
-    {
-        projectile.combat.explosion_radius = definition.area_radius;
-        projectile.combat.explosion_damage = projectile.combat.damage;
-    }
+    if (skill == SkillKind::BasicAttack && HasUpgrade(spec.upgrade_mask, BasicAttackUpgrade::AdditionalPierce))
+        combat.pierce_remaining = static_cast<std::uint16_t>(
+            combat.pierce_remaining + rules.upgrades.basic_attack.additional_pierce.additional_targets);
+    if (skill == SkillKind::MultiShot && HasUpgrade(spec.upgrade_mask, MultiShotUpgrade::AdditionalPiercePerArrow))
+        combat.pierce_remaining = static_cast<std::uint16_t>(
+            combat.pierce_remaining + rules.upgrades.multishot.additional_pierce_per_arrow.additional_pierce);
+    if (spec.player_owned && combat.explosion_radius <= 0.0f && combat.pierce_remaining != kUnlimitedPierce)
+        combat.pierce_remaining = static_cast<std::uint16_t>(combat.pierce_remaining + HitStreakPierce());
     const auto defer_spawn = pipeline_phase == SimulationPhaseId::CastAttack ||
                              pipeline_phase == SimulationPhaseId::CollisionHit ||
                              pipeline_phase == SimulationPhaseId::DeathDrop;
-    auto &storage = defer_spawn
-                        ? actors.pending_projectile_spawns
-                        : actors.projectiles;
+    auto &storage = defer_spawn ? actors.pending_projectile_spawns : actors.projectiles;
     storage.push_back(std::move(projectile));
-    if (player_owned && origin == EffectOrigin::Original &&
-        skill < SkillKind::Count && skill != SkillKind::MultiShot)
+    if (spec.player_owned && source.IsOriginal() && skill != SkillKind::MultiShot)
     {
-        EmitVfx(DomainSignalKind::ArrowReleased,
-                Add(position, Multiply(normalized, 0.65f)), normalized,
+        const auto release_position = Add(spec.position, Multiply(direction, 0.65f));
+        EmitVfx(DomainSignalKind::ArrowReleased, release_position, direction,
                 1.0f, 1.05f, static_cast<std::uint8_t>(skill));
+        if (skill != SkillKind::BasicAttack)
+            EmitVfx(SkillCastSignal(skill), release_position, spec.direction, 1.0f, 1.1f);
     }
-    if (player_owned && skill < SkillKind::Count &&
-        skill != SkillKind::BasicAttack && skill != SkillKind::MultiShot &&
-        origin == EffectOrigin::Original)
-    {
-        constexpr std::array<DomainSignalKind, kCombatSkillCount> effects{
-            DomainSignalKind::BasicAttackImpact, DomainSignalKind::PiercingShotCast,
-            DomainSignalKind::MultiShotCast, DomainSignalKind::ChargedShotCast,
-            DomainSignalKind::ExplosiveArrowCast, DomainSignalKind::RicochetArrowCast,
-            DomainSignalKind::ArrowRainCast, DomainSignalKind::TrapCast,
-            DomainSignalKind::RetreatShotCast};
-        const auto release_position = Add(position, Multiply(normalized, 0.65f));
-        EmitVfx(effects[static_cast<std::size_t>(skill)], release_position, direction,
-                1.0f, 1.1f);
-    }
-    else if (!player_owned && source_enemy ==
-                                  static_cast<std::uint8_t>(EnemyKind::Ranged))
+    else if (!spec.player_owned && source.enemy == static_cast<std::uint8_t>(EnemyKind::Ranged))
         EmitVfx(DomainSignalKind::RangedEnemyReleased,
-                Add(position, Multiply(normalized, 0.5f)), direction, 1.0f, 0.8f,
-                source_enemy, source_entity_id);
-    RecordUpgradeEffect(skill, source_upgrade,
-                        UpgradeEffectMetric::ProjectilesCreated);
+                Add(spec.position, Multiply(direction, 0.5f)), spec.direction, 1.0f, 0.8f,
+                source.enemy, spec.source_entity_id);
+    RecordUpgradeEffect(source.Upgrade(), UpgradeEffectMetric::ProjectilesCreated);
     return storage.back();
 }
 
-AreaActor &GameSimulation::SimulationWorld::SpawnArea(AreaKind kind, SkillKind skill, Float2 position, float radius,
-                     float coefficient, float duration, float activation_delay,
-                     EffectOrigin origin, std::uint64_t cast_id,
-                     std::uint8_t applied_upgrade_mask,
-                     float slow_reduction, float slow_duration,
-                     float effect_radius, bool applies_burn,
-                     std::uint8_t source_upgrade,
-                     std::uint8_t source_relic,
-                     std::uint8_t source_enemy)
+std::optional<ProjectileRow> GameSimulation::SimulationWorld::FireTrackingArrow(
+    const EffectSource &source, Float2 position, ConstEnemyRow target,
+    float damage_coefficient, std::uint8_t upgrade_mask)
 {
-    assert(skill >= SkillKind::Count ||
-           (applied_upgrade_mask &
-            ~actors.player.upgrades[static_cast<std::size_t>(skill)]) == 0);
+    if (ProjectileBudgetSpent())
+    {
+        QueueDamage(target.id.value, {.amount = EffectDamage(source, damage_coefficient), .source = source});
+        return std::nullopt;
+    }
+    constexpr float kTrackingRangeMargin = 1.25f;
+    const auto to_target = Subtract(target.motion.position, position);
+    auto arrow = FireProjectile({.source = source,
+                           .upgrade_mask = upgrade_mask,
+                           .position = position,
+                           .direction = Normalize(to_target),
+                           .damage = EffectDamage(source, damage_coefficient),
+                           .homing_target = target.id.value});
+    arrow.motion.remaining_range = std::max(arrow.motion.remaining_range, Length(to_target) * kTrackingRangeMargin);
+    return arrow;
+}
+
+AreaActor &GameSimulation::SimulationWorld::SpawnArea(const AreaSpec &spec)
+{
+    assert(!spec.source.IsPlayerSkill() ||
+           (spec.upgrade_mask &
+            ~actors.player.upgrades[static_cast<std::size_t>(spec.source.skill)]) == 0);
     AreaActor area;
     area.id = AllocateEntityId();
-    area.kind = kind;
-    area.position = position;
-    area.radius = radius;
-    area.effect_radius = effect_radius > 0.0f ? effect_radius : radius;
-    area.damage = RoundFinalDamage(EffectiveAttack() * coefficient, rules);
-    area.active_tick = tick + Seconds(activation_delay);
+    area.kind = spec.kind;
+    area.source = spec.source;
+    area.upgrade_mask = spec.upgrade_mask;
+    area.position = spec.position;
+    area.direction = spec.direction;
+    area.radius = spec.radius;
+    area.half_length = spec.half_length;
+    area.effect_radius = spec.effect_radius > 0.0f ? spec.effect_radius : spec.radius;
+    area.damage = std::max(rules.stats.combat.minimum_final_damage, spec.damage);
+    area.on_hit = spec.on_hit;
     area.pending_start_tick = tick;
-    area.next_tick = area.active_tick;
-    area.expires = area.active_tick + Seconds(duration);
-    area.skill = skill;
-    area.upgrade_mask = applied_upgrade_mask;
-    area.origin = origin;
-    area.cast_id = cast_id;
-    area.source_upgrade = source_upgrade;
-    area.source_relic = source_relic;
-    area.source_enemy = source_enemy;
-    area.slow_reduction = slow_reduction;
-    area.slow_duration = Seconds(slow_duration);
-    area.applies_burn = applies_burn;
+    area.active_tick = area.next_tick = tick + spec.activation_delay;
+    area.expires = area.active_tick + spec.duration;
+    area.interval = spec.interval;
     auto &storage = pipeline_phase == SimulationPhaseId::CastAttack
                         ? actors.pending_area_spawns
                         : actors.areas;
     storage.push_back(area);
-    RecordUpgradeEffect(skill, source_upgrade,
-                        UpgradeEffectMetric::AreasCreated);
+    RecordUpgradeEffect(spec.source.Upgrade(), UpgradeEffectMetric::AreasCreated);
     return storage.back();
 }
 
 void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &action)
 {
     auto scheduled = action;
-    if(combat_state.next_scheduled_sequence==std::numeric_limits<std::uint64_t>::max())
+    if (combat_state.next_scheduled_sequence == std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("Scheduled action ordering sequence exhausted.");
-    scheduled.schedule_sequence=combat_state.next_scheduled_sequence++;
-    if (action.kind == ScheduledKind::Area && action.skill == SkillKind::ArrowRain &&
-        action.origin == EffectOrigin::Derived && action.source_upgrade == 0)
+    scheduled.schedule_sequence = combat_state.next_scheduled_sequence++;
+    const auto cast_id = action.source.cast_id;
+    if (action.kind == ScheduledKind::Area)
     {
         scheduled.visual.started = tick;
         std::uint64_t identity = 14695981039346656037ull;
-        for (const auto value : {action.cast_id, static_cast<std::uint64_t>(action.due),
+        for (const auto value : {cast_id, static_cast<std::uint64_t>(action.due),
                                 std::uint64_t{0x4152524f57524149}})
             for (unsigned byte = 0; byte < 8; ++byte)
             {
@@ -380,81 +400,91 @@ void GameSimulation::SimulationWorld::ScheduleAction(const ScheduledAction &acti
             }
         scheduled.visual.owner_id = identity ? identity : 1;
     }
-    if (action.kind == ScheduledKind::Explosion && action.skill == SkillKind::ExplosiveArrow &&
-        action.source_upgrade == 1)
+    if (action.source.Is(ExplosiveArrowUpgrade::ThreeDelayedSatelliteBombs))
     {
         scheduled.visual.started = tick;
         scheduled.visual.owner_id = PendingSimulationSequence(event_sequence);
         for (const auto stage : {UpgradeVisualStage::Spawn, UpgradeVisualStage::Telegraph})
         {
-            DomainSignal signal;
-            signal.sequence = NextSimulationSequence(event_sequence); signal.tick = tick; signal.session_id = session_id;
-            signal.kind = DomainSignalKind::UpgradeVisual;
-            signal.position = {action.position.x, .15f, action.position.y};
-            signal.upgrade_skill = static_cast<std::uint8_t>(action.skill);
-            signal.upgrade_index = action.source_upgrade; signal.upgrade_stage = stage;
-            signal.upgrade_cast_id = action.cast_id; signal.upgrade_owner_id = scheduled.visual.owner_id;
-            signal.geometry = ExplosionGeometry(action.radius);
-            signal.geometry.source_id = scheduled.visual.owner_id;
-            signal.geometry.start_tick = tick; signal.geometry.end_tick = action.due;
-            combat_state.domain_signals.push_back(signal);
+            auto geometry = ExplosionGeometry(action.radius);
+            geometry.source_id = scheduled.visual.owner_id;
+            geometry.start_tick = tick;
+            geometry.end_tick = action.due;
+            EmitUpgradeVisual(action.source.Upgrade(), stage, action.position, {0.0f, 1.0f},
+                              cast_id, scheduled.visual.owner_id, geometry);
+            combat_state.domain_signals.back().position.y = 0.15f;
         }
     }
     combat_state.scheduled_actions.push_back(scheduled);
-    combat_state.scheduled_actions_dirty=true;
+    combat_state.scheduled_actions_dirty = true;
 }
 
-void GameSimulation::SimulationWorld::QueueDamage(std::uint64_t target, std::int32_t amount, SkillKind skill,
-                EffectOrigin origin, std::uint64_t cast_id,
-                std::uint8_t bleed, bool burn,
-                float slow, Tick slow_duration,
-                std::uint8_t source_upgrade,
-                std::uint8_t source_relic,
-                std::uint8_t source_enemy,
-                std::uint64_t originating_area_id, Float2 incoming_direction,
-                bool shockwave_contact, Float2 impact_position)
+void GameSimulation::SimulationWorld::QueueDamage(std::uint64_t target, const DamageSpec &spec)
 {
-    if (target == 0 && tick < actors.player.revive_invulnerable_until)
+    assert(target != 0);
+    combat_state.combat.Enqueue({.sequence = ++damage_sequence,
+                                 .target = target,
+                                 .amount = std::max(rules.stats.combat.minimum_final_damage, spec.amount),
+                                 .source = spec.source,
+                                 .status = spec.status,
+                                 .amplification = spec.amplification,
+                                 .area = spec.area,
+                                 .area_resonance = spec.area_resonance});
+}
+
+void GameSimulation::SimulationWorld::QueueAreaDamage(Float2 position, float radius, const DamageSpec &spec)
+{
+    if (spec.source.generation > 0)
     {
-        RecordRelicEffect(RelicKind::OnceRevive,
-                          UpgradeEffectMetric::DamagePrevented,
-                          static_cast<std::uint64_t>(std::max(0, amount)));
+        if (combat_state.derived_explosions >= rules.stats.combat.explosions_per_tick)
+        {
+            combat_state.deferred_explosions.push_back({position, radius, spec});
+            return;
+        }
+        ++combat_state.derived_explosions;
+    }
+    auto &rows = combat_state.area_query.rows;
+    CollectEnemies(position, radius, combat_state.area_query);
+    const auto inside = [&](std::size_t row) {
+        const auto enemy = actors.enemies[row];
+        return !enemy.life.dead && DistanceSquared(position, enemy.motion.position) <= radius * radius;
+    };
+    auto damage = spec;
+    if (OwnsRelic(RelicKind::AreaResonance))
+        damage.area_resonance = AreaResonanceBonus(
+            static_cast<std::size_t>(std::ranges::count_if(rows, inside)));
+    for (const auto row : rows)
+        if (inside(row)) QueueDamage(actors.enemies[row].id.value, damage);
+}
+
+void GameSimulation::SimulationWorld::ReleaseDeferredExplosions()
+{
+    combat_state.derived_explosions = 0;
+    auto &deferred = combat_state.deferred_explosions;
+    const auto released = std::min<std::size_t>(deferred.size(), rules.stats.combat.explosions_per_tick);
+    for (std::size_t index = 0; index < released; ++index)
+    {
+        const auto explosion = deferred[index];
+        QueueAreaDamage(explosion.position, explosion.radius, explosion.damage);
+    }
+    deferred.erase(deferred.begin(), deferred.begin() + static_cast<std::ptrdiff_t>(released));
+}
+
+void GameSimulation::SimulationWorld::QueuePlayerDamage(const PlayerDamageSpec &spec)
+{
+    if (tick < actors.player.revive_invulnerable_until)
+    {
+        RecordRelicEffect(RelicKind::OnceRevive, UpgradeEffectMetric::DamagePrevented,
+                          static_cast<std::uint64_t>(std::max(0, spec.amount)));
         return;
     }
-    if (origin == EffectOrigin::DamageOverTime)
-    {
-        bleed = 0;
-        burn = false;
-        slow = 0.0f;
-        slow_duration = 0;
-    }
-    combat_state.combat.Enqueue({++damage_sequence, target,
-                  std::max(rules.stats.combat.minimum_final_damage, amount), skill,
-                 origin, cast_id, source_upgrade, source_relic, source_enemy,
-                 bleed, burn, slow, slow_duration, {}, {}, 0,
-                 originating_area_id, incoming_direction, impact_position,
-                 shockwave_contact});
-}
-
-void GameSimulation::SimulationWorld::QueueAreaDamage(Float2 position, float radius, std::int32_t damage, SkillKind skill,
-                EffectOrigin origin, std::uint64_t cast_id,
-                std::uint8_t bleed, bool burn,
-                float slow, Tick slow_duration,
-                std::uint8_t source_upgrade,
-                std::uint8_t source_relic,
-                std::uint64_t originating_area_id)
-{
-    CollectEnemies(position, radius, combat_state.area_query);
-    for (const auto row : combat_state.area_query.rows)
-    {
-        const auto enemy = actors.enemies[row];
-        if (!enemy.life.dead && DistanceSquared(position, enemy.motion.position) <= radius * radius)
-        {
-            QueueDamage(enemy.id.value, damage, skill, origin, cast_id, bleed, burn,
-                       slow, slow_duration, source_upgrade, source_relic,
-                       kNoSource, originating_area_id);
-        }
-    }
+    combat_state.combat.Enqueue({.sequence = ++damage_sequence,
+                                 .target = kPlayerDamageTarget,
+                                 .amount = std::max(rules.stats.combat.minimum_final_damage, spec.amount),
+                                 .source = spec.source,
+                                 .incoming_direction = spec.incoming_direction,
+                                 .impact_position = spec.impact_position,
+                                 .shockwave_contact = spec.shockwave_contact});
 }
 
 }

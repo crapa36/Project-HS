@@ -7,6 +7,14 @@ namespace hs
 
 using namespace gameplay_detail;
 
+namespace
+{
+constexpr float kCrowdContactScale = 0.635f;
+constexpr float kCrowdSteeringRange = 2.5f;
+constexpr float kCrowdSteeringStrength = 0.6f;
+constexpr int kCrowdCollisionIterations = 4;
+}
+
 void GameSimulation::SimulationWorld::MovementPhase()
 {
     actors.player.previous_position = actors.player.position;
@@ -20,22 +28,23 @@ void GameSimulation::SimulationWorld::MovementPhase()
         if (actors.player.forced_move_skill == SkillKind::RetreatShot)
             EmitVfx(DomainSignalKind::RetreatLanded, actors.player.position,
                     actors.player.facing,
-                    HasUpgrade(actors.player.retreat_upgrade_mask, 5) ? 5.0f : 1.0f,
+                    HasUpgrade(actors.player.retreat_upgrade_mask, RetreatShotUpgrade::LandingDamageAndPush) ? 5.0f : 1.0f,
                     0.025f);
         if (actors.player.forced_move_skill == SkillKind::Trap &&
-            HasUpgrade(actors.player.retreat_upgrade_mask, 2))
+            HasUpgrade(actors.player.retreat_upgrade_mask, TrapUpgrade::LandingSlowArea))
         {
             const auto &landing = rules.upgrades.trap.landing_slow_area;
-            SpawnArea(AreaKind::Slow, SkillKind::Trap, actors.player.position,
-                      landing.radius, 0.0f,
-                      static_cast<float>(landing.duration_ticks) / 60.0f, 0.0f,
-                      EffectOrigin::Derived,
-                      actors.player.retreat_followup_cast, 0, landing.slow_fraction,
-                      static_cast<float>(landing.duration_ticks) / 60.0f, 0.0f,
-                      false, 1);
+            SpawnArea({.kind = AreaKind::Slow,
+                       .source = EffectSource::Derived(TrapUpgrade::LandingSlowArea,
+                                                       actors.player.retreat_followup_cast),
+                       .position = actors.player.position,
+                       .radius = landing.radius,
+                       .on_hit = {.slow_reduction = landing.slow_fraction,
+                                  .slow_duration = landing.duration_ticks},
+                       .duration = landing.duration_ticks});
         }
         else if (actors.player.forced_move_skill == SkillKind::RetreatShot &&
-                 HasUpgrade(actors.player.retreat_upgrade_mask, 5))
+                 HasUpgrade(actors.player.retreat_upgrade_mask, RetreatShotUpgrade::LandingDamageAndPush))
         {
             const auto &landing = rules.upgrades.retreat_shot.landing_damage_and_push;
             EmitVfx(DomainSignalKind::Push, actors.player.position, {}, 5.0f, 0.12f);
@@ -43,15 +52,15 @@ void GameSimulation::SimulationWorld::MovementPhase()
             geometry.kind = DomainSignalGeometryKind::Circle;
             geometry.radius = landing.radius;
             geometry.source_id = kPlayerRenderId;
-            EmitUpgradeVisual(SkillKind::RetreatShot, 5,
+            EmitUpgradeVisual(RetreatShotUpgrade::LandingDamageAndPush,
                               UpgradeVisualStage::Resolve,
                               actors.player.position, actors.player.facing,
                               actors.player.retreat_followup_cast,
                               kPlayerRenderId, geometry);
             QueueAreaDamage(actors.player.position, landing.radius,
-                         RoundFinalDamage(EffectiveAttack() * landing.damage_multiplier, rules),
-                         SkillKind::RetreatShot, EffectOrigin::Derived,
-                        actors.player.retreat_followup_cast, 0, false, 0.0f, 0, 4);
+                            {.amount = AttackDamage(landing.damage_multiplier * actors.player.retreat_power),
+                             .source = EffectSource::Derived(RetreatShotUpgrade::LandingDamageAndPush,
+                                                             actors.player.retreat_followup_cast)});
             for (auto enemy : actors.enemies)
             {
                 if (!enemy.life.dead && !enemy.life.boss &&
@@ -63,7 +72,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
                         Normalize(Subtract(enemy.motion.position, actors.player.position)),
                         landing.push_distance);
                     QueueEnemyDisplacement(enemy, displacement);
-                    RecordUpgradeDisplacement(SkillKind::RetreatShot, 4, before,
+                    RecordUpgradeDisplacement(RetreatShotUpgrade::LandingDamageAndPush, before,
                                               Add(before, displacement));
                 }
             }
@@ -92,7 +101,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
                                        rules.stats.player_collision_radius),
                 rules.stats.player_collision_radius, navigation.arena, ArenaObstacles());
         }
-        RecordUpgradeDisplacement(SkillKind::RetreatShot, 7, before,
+        RecordUpgradeDisplacement(RetreatShotUpgrade::DelayedSecondRetreatAndArrow, before,
                                   actors.player.position);
         const auto actual_second_move = Subtract(actors.player.position, before);
         if (LengthSquared(actual_second_move) > 0.0f)
@@ -104,28 +113,24 @@ void GameSimulation::SimulationWorld::MovementPhase()
             geometry.start_tick = geometry.end_tick = tick;
             geometry.end_position = {actors.player.position.x, 1.05f,
                                      actors.player.position.y};
-            EmitUpgradeVisual(SkillKind::RetreatShot, 8,
+            EmitUpgradeVisual(RetreatShotUpgrade::DelayedSecondRetreatAndArrow,
                               UpgradeVisualStage::Spawn, before,
                               Normalize(actual_second_move),
                               actors.player.retreat_followup_cast,
                               kPlayerRenderId, geometry);
         }
         auto direction = actors.player.retreat_followup_direction;
-        auto target = NearestEnemy(actors.player.position,
-                                    rules.skills[static_cast<std::size_t>(
-                                        SkillKind::RetreatShot)].range);
+        const auto target = NearestEnemy(actors.player.position, Skill(SkillKind::RetreatShot).range);
         if (target)
             direction = Normalize(Subtract(target->motion.position, actors.player.position));
-        auto arrow = FireProjectile(
-            SkillKind::RetreatShot, actors.player.position, direction,
-            rules.upgrades.retreat_shot.delayed_second_retreat_and_arrow
-                .damage_multiplier,
-            EffectOrigin::Derived, actors.player.retreat_followup_cast, 0, true, 7);
-        if (target)
-        {
-            arrow.combat.homing = true;
-            arrow.combat.homing_target = target->id.value;
-        }
+        FireProjectile({.source = EffectSource::Derived(RetreatShotUpgrade::DelayedSecondRetreatAndArrow,
+                                                        actors.player.retreat_followup_cast),
+                        .position = actors.player.position,
+                        .direction = direction,
+                        .damage = AttackDamage(rules.upgrades.retreat_shot
+                                                   .delayed_second_retreat_and_arrow.damage_multiplier *
+                                               actors.player.retreat_power),
+                        .homing_target = target ? target->id.value : 0});
         actors.player.retreat_followup_tick = 0;
     }
     if (!second_retreat && tick < actors.player.retreat_until && !config.scenario.player_stationary)
@@ -139,8 +144,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
     {
         const auto target_delta = Subtract(actors.player.move_target, actors.player.position);
         const auto charge_multiplier = actors.player.charging
-                                           ? rules.skills[static_cast<std::size_t>(
-                                                 SkillKind::ChargedShot)]
+                                           ? Skill(SkillKind::ChargedShot)
                                                  .movement_speed_multiplier_while_charging
                                            : 1.0f;
         const auto step = EffectiveMoveSpeed() * charge_multiplier * kTickSeconds;
@@ -234,11 +238,9 @@ void GameSimulation::SimulationWorld::MovementPhase()
                       });
         for (const auto &slow : enemy.status.slows)
         {
-            RecordUpgradeEffect(slow.source_skill, slow.source_upgrade,
-                                UpgradeEffectMetric::SlowActiveTicks);
-            if (slow.source_relic < kRelicCount)
-                RecordRelicEffect(static_cast<RelicKind>(slow.source_relic),
-                                  UpgradeEffectMetric::EffectActiveTicks);
+            RecordUpgradeEffect(slow.source.Upgrade(), UpgradeEffectMetric::SlowActiveTicks);
+            if (slow.source.FromRelic())
+                RecordRelicEffect(slow.source.Relic(), UpgradeEffectMetric::EffectActiveTicks);
         }
         enemy.motion.previous_position = enemy.motion.position;
         const auto enemy_radius = EnemyCollisionRadius(rules, enemy.life);
@@ -269,11 +271,10 @@ void GameSimulation::SimulationWorld::MovementPhase()
                           rules.boss_common.collision_radius +
                               rules.stats.player_collision_radius))
         {
-            QueueDamage(0, enemy.action.dash_damage, SkillKind::Count,
-                       EffectOrigin::Original, enemy.action.attack_cast_id, 0, false,
-                       0.0f, 0, kNoSource, kNoSource,
-                       static_cast<std::uint8_t>(EnemyTelemetryIndex(enemy)), 0,
-                       Normalize(Subtract(actors.player.position, enemy.motion.position)));
+            QueuePlayerDamage({.amount = enemy.action.dash_damage,
+                               .source = EnemyAttackSource(enemy),
+                               .incoming_direction =
+                                   Normalize(Subtract(actors.player.position, enemy.motion.position))});
             enemy.action.dash_hit = true;
         }
     }
@@ -298,7 +299,7 @@ void GameSimulation::SimulationWorld::MovementPhase()
 
 void GameSimulation::SimulationWorld::SpatialGridPhase()
 {
-    auto &positions = combat_state.separation_positions;
+    auto &positions = combat_state.crowd_positions;
     positions.resize(actors.enemies.size());
     for (std::size_t index = 0; index < actors.enemies.size(); ++index)
         positions[index] = actors.enemies[index].motion.position;
@@ -328,32 +329,19 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
     const auto anchored = [this](std::size_t index) {
         return HoldsSelfDestructWindup(actors.enemies[index]);
     };
-    const auto separate = [this, &positions, &anchored](std::size_t left, std::size_t right) {
-        const auto delta = Subtract(positions[left], positions[right]);
-        const auto distance_squared = LengthSquared(delta);
-        if (distance_squared >= 0.64f) return;
-        const auto left_anchored = anchored(left);
-        const auto right_anchored = anchored(right);
-        if (left_anchored && right_anchored) return;
-        const auto distance = std::sqrt(distance_squared);
-        const auto direction = distance_squared > 0.0000000001f
-            ? (distance > 0.00001f ? Float2{delta.x / distance, delta.y / distance}
-                                   : Float2{0.0f, 1.0f})
-            : Float2{actors.enemies[left].id.value < actors.enemies[right].id.value
-                         ? -1.0f : 1.0f, 0.0f};
-        if (left_anchored)
-        {
-            positions[right] = Subtract(positions[right], Multiply(direction, 0.8f - distance));
-            return;
-        }
-        if (right_anchored)
-        {
-            positions[left] = Add(positions[left], Multiply(direction, 0.8f - distance));
-            return;
-        }
-        const auto push = Multiply(direction, (0.8f - distance) * 0.5f);
-        positions[left] = Add(positions[left], push);
-        positions[right] = Subtract(positions[right], push);
+    const auto separation_direction = [this](std::size_t left, std::size_t right, Float2 delta, float distance) {
+        if (distance > 0.00001f) return Float2{delta.x / distance, delta.y / distance};
+        return Float2{actors.enemies[left].id.value < actors.enemies[right].id.value ? -1.0f : 1.0f, 0.0f};
+    };
+    auto &pairs = combat_state.crowd_pairs;
+    pairs.clear();
+    const auto collect = [this, &pairs, &positions](std::size_t left, std::size_t right) {
+        const auto contact_distance = kCrowdContactScale *
+            (EnemyCollisionRadius(rules, actors.enemies[left].life) +
+             EnemyCollisionRadius(rules, actors.enemies[right].life));
+        const auto range = contact_distance * kCrowdSteeringRange;
+        if (DistanceSquared(positions[left], positions[right]) < range * range)
+            pairs.push_back({left, right, contact_distance});
     };
 
     rebuild(false);
@@ -369,7 +357,7 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
             {
                 for (std::size_t right = left + 1; right < cell.size(); ++right)
                 {
-                    separate(cell[left], cell[right]);
+                    collect(cell[left], cell[right]);
                 }
             }
             for (const auto [offset_x, offset_y] : kForwardNeighbors)
@@ -385,15 +373,62 @@ void GameSimulation::SimulationWorld::SpatialGridPhase()
                     neighbor_y * kGridDimension + neighbor_x)];
                 for (const auto left : cell)
                 {
-                    for (const auto right : neighbor) separate(left, right);
+                    for (const auto right : neighbor) collect(left, right);
                 }
             }
         }
+    }
+    auto &corrections = combat_state.crowd_corrections;
+    for (int iteration = 0; iteration < kCrowdCollisionIterations; ++iteration)
+    {
+        corrections.assign(actors.enemies.size(), {});
+        for (const auto &[left, right, contact_distance] : pairs)
+        {
+            const auto delta = Subtract(positions[left], positions[right]);
+            const auto distance = Length(delta);
+            if (distance >= contact_distance) continue;
+            const auto left_anchored = anchored(left);
+            const auto right_anchored = anchored(right);
+            if (left_anchored && right_anchored) continue;
+            const auto share = left_anchored || right_anchored ? 1.0f : 0.5f;
+            const auto push = Multiply(separation_direction(left, right, delta, distance),
+                                       (contact_distance - distance) * share);
+            if (!left_anchored)
+            {
+                corrections[left].sum = Add(corrections[left].sum, push);
+                ++corrections[left].count;
+            }
+            if (!right_anchored)
+            {
+                corrections[right].sum = Subtract(corrections[right].sum, push);
+                ++corrections[right].count;
+            }
+        }
+        for (std::size_t index = 0; index < corrections.size(); ++index)
+            if (corrections[index].count != 0)
+                positions[index] = Add(positions[index], Multiply(corrections[index].sum,
+                    1.0f / static_cast<float>(corrections[index].count)));
+    }
+    corrections.assign(actors.enemies.size(), {});
+    for (const auto &[left, right, contact_distance] : pairs)
+    {
+        const auto delta = Subtract(positions[left], positions[right]);
+        const auto distance = Length(delta);
+        const auto closeness = distance / (contact_distance * kCrowdSteeringRange);
+        if (closeness >= 1.0f) continue;
+        const auto push = Multiply(separation_direction(left, right, delta, distance),
+                                   kCrowdSteeringStrength * (1.0f - closeness * closeness));
+        corrections[left].sum = Add(corrections[left].sum, push);
+        ++corrections[left].count;
+        corrections[right].sum = Subtract(corrections[right].sum, push);
+        ++corrections[right].count;
     }
     for (std::size_t index = 0; index < actors.enemies.size(); ++index)
     {
         auto enemy = actors.enemies[index];
         enemy.motion.position = positions[index];
+        enemy.motion.crowd_steering = corrections[index].count == 0 ? Float2{} :
+            Multiply(corrections[index].sum, 1.0f / static_cast<float>(corrections[index].count));
         const auto radius = EnemyCollisionRadius(rules, enemy.life);
         enemy.motion.position = ProjectOutsideObstacles(
             navigation.arena.Clamp(enemy.motion.position, radius),

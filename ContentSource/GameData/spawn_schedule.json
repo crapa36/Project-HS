@@ -27,18 +27,43 @@
     {"start_seconds": 720, "total_count": 85, "duration_seconds": 20, "duration_ticks": 1200},
     {"start_seconds": 840, "total_count": 100, "duration_seconds": 20, "duration_ticks": 1200}
   ],
+  "supply": {
+    "ranged_limit": 16,
+    "suicide_limit": 10,
+    "pack_minimum": 12,
+    "pack_maximum": 20,
+    "pack_radius_m": 3.5,
+    "stages": [
+      {"start_seconds": 0, "minimum_alive": 20, "refill_per_tick": 2},
+      {"start_seconds": 60, "minimum_alive": 30, "refill_per_tick": 2},
+      {"start_seconds": 120, "minimum_alive": 40, "refill_per_tick": 2},
+      {"start_seconds": 180, "minimum_alive": 80, "refill_per_tick": 2},
+      {"start_seconds": 240, "minimum_alive": 110, "refill_per_tick": 2},
+      {"start_seconds": 300, "minimum_alive": 140, "refill_per_tick": 2},
+      {"start_seconds": 360, "minimum_alive": 150, "refill_per_tick": 2},
+      {"start_seconds": 420, "minimum_alive": 180, "refill_per_tick": 2},
+      {"start_seconds": 480, "minimum_alive": 215, "refill_per_tick": 2},
+      {"start_seconds": 540, "minimum_alive": 250, "refill_per_tick": 2},
+      {"start_seconds": 600, "minimum_alive": 300, "refill_per_tick": 2},
+      {"start_seconds": 660, "minimum_alive": 350, "refill_per_tick": 2},
+      {"start_seconds": 720, "minimum_alive": 400, "refill_per_tick": 2},
+      {"start_seconds": 780, "minimum_alive": 420, "refill_per_tick": 4},
+      {"start_seconds": 840, "minimum_alive": 450, "refill_per_tick": 4}
+    ]
+  },
   "placement": {
     "minimum_player_distance_m": 20,
     "maximum_player_distance_m": 30,
     "require_inside_arena": true,
     "require_outside_max_zoom_view": true,
-    "fallback_warning_seconds": 0.5,
-    "fallback_location": "farthest_arena_edge"
+    "fallback_warning_seconds": 0.5
   },
   "rules": [
     "구간 경계 시각부터 새 구간의 생성률과 조합을 사용한다.",
     "연속 생성률을 60으로 나눈 값을 tick마다 고정소수점 누적하고 정수 부분만큼 생성하며 소수는 보존한다.",
     "생성마다 세션 고정 시드 난수로 현재 조합을 선택한다.",
+    "생존 수와 생성 예약의 합이 supply 단계의 minimum_alive보다 적으면 부족분을 tick당 refill_per_tick까지 무리 단위로 보충한다.",
+    "살아 있는 원거리 적과 자폭 적이 한도에 이르면 이후 생성은 근접 적으로 바꾼다.",
     "웨이브 5초 전 경고하고 시작 시 알린 뒤 총 수를 1200 tick에 균등 분배한다.",
     "15분 최종 보스 등장 tick에 연속 생성 누적값과 대기 중인 일반 적 생성 예약을 폐기한다."
   ]

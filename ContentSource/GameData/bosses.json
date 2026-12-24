@@ -18,7 +18,7 @@
       "id": "boss.mid_5m",
       "display_name": "5분 중간 보스",
       "spawn_growth_seconds": 300,
-      "hp": 600,
+      "hp": 800,
       "xp_reward": 100,
       "target_kill_seconds": 60,
       "movement_speed_mps": 2.4,
@@ -60,14 +60,13 @@
           "rules": []
         }
       ],
-      "phase_transition": null,
-      "reward": {"relic_chest_count": 1, "maximum_hp_heal_fraction": 0.25}
+      "phase_transition": null
     },
     {
       "id": "boss.mid_10m",
       "display_name": "10분 중간 보스",
       "spawn_growth_seconds": 600,
-      "hp": 1375,
+      "hp": 2500,
       "xp_reward": 200,
       "target_kill_seconds": 60,
       "movement_speed_mps": 4.8,
@@ -109,14 +108,13 @@
           "rules": []
         }
       ],
-      "phase_transition": null,
-      "reward": {"relic_chest_count": 1, "maximum_hp_heal_fraction": 0.25}
+      "phase_transition": null
     },
     {
       "id": "boss.final_15m",
       "display_name": "최종 보스",
       "spawn_growth_seconds": 900,
-      "hp": 4500,
+      "hp": 55000,
       "xp_reward": 0,
       "target_kill_seconds": 150,
       "movement_speed_mps": 2.4,
@@ -219,14 +217,8 @@
         "hp_fraction": 0.5,
         "invulnerability_seconds": 1.5,
         "remove_enemy_projectiles": true,
-        "remove_enemy_areas": true,
-        "keep_normal_enemies": true,
-        "keep_mid_bosses": true,
-        "keep_pickups": true,
-        "keep_player_projectiles": true,
-        "keep_player_areas": true
-      },
-      "reward": {"relic_chest_count": 0, "maximum_hp_heal_fraction": 0}
+        "remove_enemy_areas": true
+      }
     }
   ]
 }

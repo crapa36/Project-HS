@@ -42,8 +42,6 @@ template <typename T> void ReadField(CanonicalReader &in, T &value)
         { if (value != EnemyScalingMachine::CompletedMinutes) throw std::runtime_error("Invalid scaling machine."); }
         else if constexpr (std::is_same_v<T, BossPatternLogic>)
         { if (value > BossPatternLogic::DoubleOffsetFanProjectiles) throw std::runtime_error("Invalid boss pattern."); }
-        else if constexpr (std::is_same_v<T, SpawnFallbackLocation>)
-        { if (value != SpawnFallbackLocation::FarthestArenaEdge) throw std::runtime_error("Invalid spawn fallback."); }
         else if constexpr (std::is_same_v<T, ArenaObstacleKind>)
         { if (value > ArenaObstacleKind::Prop) throw std::runtime_error("Invalid arena obstacle."); }
         else if constexpr (std::is_same_v<T, SkillKind>)
@@ -67,6 +65,16 @@ std::vector<std::byte> EncodeSimulationRules(const SimulationRules &rules)
     CanonicalBytes out("project_hs.simulation_rules", 1);
     WriteField(out, rules);
     return std::move(out).Take();
+}
+
+std::uint64_t SimulationRulesSchemaHash() noexcept
+{
+    return Fnv1a64("project_hs_simulation_rules_wire_v9");
+}
+
+std::uint64_t SimulationRulesHash(const SimulationRules &rules)
+{
+    return Fnv1a64(std::span<const std::byte>(EncodeSimulationRules(rules)));
 }
 
 Result DecodeSimulationRules(std::span<const std::byte> bytes, SimulationRules &rules)

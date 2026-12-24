@@ -207,22 +207,21 @@
           {"source_id": "boss.mid_10m", "xp": 200},
           {"source_id": "boss.final_15m", "xp": 0}
         ],
-        "next_level_formula": "12 + floor(3.5 * (L - 1) + 0.75 * (L - 1)^2)",
-        "required_xp": {"base": 12, "linear": 3.5, "quadratic": 0.75},
+        "next_level_formula": "12 + floor(3.5 * (L - 1) + 2.2 * (L - 1)^2)",
+        "required_xp": {"base": 12, "linear": 3.5, "quadratic": 2.2},
         "level_cap": null,
         "pickup": {"speed_mps": 15, "collision_radius_m": 0.6},
         "pickup_magnet_tracking": true,
         "utility_pickup_base_chance": 0.01,
         "utility_pickup_miss_increment": 0.001,
-        "heal_pickup_chance_multiplier": 0.5,
         "magnet_pickup_chance_multiplier": 0.25,
-        "target_level_at_15_minutes": 25,
-        "target_level_choices_at_15_minutes": 24,
+        "magnet_pickup_interval_seconds": 20,
+        "target_level_at_15_minutes": 40,
+        "target_level_choices_at_15_minutes": 39,
         "forced_level_correction": false
       },
       "cards": {
         "candidate_count": 3,
-        "choose_count": 1,
         "minimum_unacquired_active_candidates_before_slots_full": 1,
         "active_slot_count": 4,
         "upgrades_selected_per_skill": 4,
@@ -250,7 +249,7 @@
         {"kind": "player_projectiles", "designed_operating_count": null, "hard_capacity": null},
         {"kind": "enemy_projectiles", "designed_operating_count": null, "hard_capacity": null},
         {"kind": "all_projectiles", "designed_operating_count": null, "hard_capacity": null},
-        {"kind": "experience_pickups", "designed_operating_count": null, "hard_capacity": null},
+        {"kind": "experience_pickups", "designed_operating_count": null, "hard_capacity": 400},
         {"kind": "non_experience_pickups", "designed_operating_count": null, "hard_capacity": null},
         {"kind": "mid_boss_relic_chests", "designed_operating_count": null, "hard_capacity": null},
         {"kind": "gpu_particles", "designed_operating_count": null, "hard_capacity": 10000}
@@ -259,7 +258,7 @@
         "Release에서는 기존 항목을 유지하고 새 생성만 거부한다.",
         "Debug/Test에서는 종류별 초당 1회로 제한한 구조화 진단 로그를 남긴다.",
         "용량 초과 자체는 자동 실패가 아니며 실험 assertion이 실패 여부를 정한다.",
-        "경험치 획득물은 생성 상한과 병합 없이 모두 개별 유지한다."
+        "경험치 획득물이 상한에 이르면 새 경험치를 가장 가까운 획득물에 합쳐 총량을 보존한다."
       ],
       "rules": [
         "중간 보스는 이전 중간 보스의 생존 여부와 무관하게 예정 시각에 등장한다.",
@@ -268,7 +267,7 @@
       ],
       "unlock_framework": {
         "active_skill_count": 8,
-        "relic_count": 12,
+        "relic_count": 21,
         "all_first_version_content_unlocked": true,
         "unlock_condition_data": true,
         "unlock_notifications": true,

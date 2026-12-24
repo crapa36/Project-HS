@@ -69,9 +69,10 @@ void TestMagnetPickupCollectsAllExperience()
     data.enemies[0].health = 1;
     data.growth.utility_pickup_base_chance = 1.0f;
     data.growth.utility_pickup_miss_increment = 0.0f;
-    data.growth.heal_pickup_chance_multiplier = 1.0f;
     data.growth.magnet_pickup_chance_multiplier = 1.0f;
     data.relic_drop.healing_pickup_probability = 1.0f;
+    data.relic_drop.healing_pickup_interval_ticks = 0;
+    data.growth.magnet_pickup_interval_ticks = 0;
 
     hs::GameSimulation simulation;
     Check(simulation.Initialize({22}, data).Succeeded(), "magnet pickup initialize");
@@ -98,6 +99,17 @@ void TestMagnetPickupCollectsAllExperience()
         (void)Tick(simulation, held);
     Check(simulation.GetObservation().pickup_count == 6,
           "two kills independently drop experience, heal, and magnet pickups");
+    {
+        const auto read = simulation.BorrowTickReadView();
+        std::vector<hs::PickupView> dropped;
+        for (const auto &pickup : read.View().pickups) dropped.push_back(pickup);
+        bool apart = dropped.size() == 6;
+        for (std::size_t a = 0; a < dropped.size(); ++a)
+            for (std::size_t b = a + 1; b < dropped.size(); ++b)
+                apart = apart && std::hypot(dropped[a].position.x - dropped[b].position.x,
+                                            dropped[a].position.y - dropped[b].position.y) > 0.6f;
+        Check(apart, "pickups dropped by one enemy land apart");
+    }
     held.basic_attack_held = false;
     held.move_held = true;
     held.move_target_world = {50.0f, 0.0f, 0.0f};
@@ -113,7 +125,7 @@ void TestMagnetPickupCollectsAllExperience()
 void TestTimedBossEventsAndSpawnStop()
 {
     hs::GameSimulation simulation;
-    Check(simulation.Initialize({51}, hs::SimulationRules::Defaults()).Succeeded(),
+    Check(simulation.Initialize({51}, DefaultSimulationRules()).Succeeded(),
           "timeline initialize");
 
     Debug(simulation, hs::DebugCommandKind::SetGrowthTick, 5 * kTicksPerMinute - 2);
@@ -252,7 +264,8 @@ void TestBossWarningExecutionAndPhaseCancellation()
     }
     Check(phase_simulation.GetObservation().boss_warning_count > 0,
           "final boss warning queued before phase transition");
-    Debug(phase_simulation, hs::DebugCommandKind::DamageFinalBoss, 2'250);
+    Debug(phase_simulation, hs::DebugCommandKind::DamageFinalBoss,
+          static_cast<std::uint64_t>(QuietGameData().bosses[2].health / 2));
     (void)Tick(phase_simulation);
     const auto phase_two = phase_simulation.GetObservation();
     Check(phase_two.final_boss_phase_two && phase_two.boss_warning_count == 0 &&

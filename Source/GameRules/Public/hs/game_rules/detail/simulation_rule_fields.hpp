@@ -57,7 +57,6 @@ void VisitSimulationRuleFields(const SkillDefinition &value, Visitor &&visit)
     visit("ricochet_search_radius", value.ricochet_search_radius);
     visit("activation_delay_ticks", value.activation_delay_ticks);
     visit("tick_interval_ticks", value.tick_interval_ticks);
-    visit("total_damage_ticks", value.total_damage_ticks);
     visit("forward_roll_duration_ticks", value.forward_roll_duration_ticks);
     visit("forward_roll_distance", value.forward_roll_distance);
     visit("active_duration_ticks", value.active_duration_ticks);
@@ -68,7 +67,6 @@ void VisitSimulationRuleFields(const SkillDefinition &value, Visitor &&visit)
     visit("forced_move_duration_ticks", value.forced_move_duration_ticks);
     visit("starting_level", value.starting_level);
     visit("maximum_level", value.maximum_level);
-    visit("selected_upgrades_per_session", value.selected_upgrades_per_session);
 }
 
 template <typename Visitor>
@@ -86,6 +84,7 @@ void VisitSimulationRuleFields(const EnemyDefinition &value, Visitor &&visit)
     visit("projectile_collision_radius", value.projectile_collision_radius);
     visit("suicide_stop_distance", value.suicide_stop_distance);
     visit("suicide_explosion_radius", value.suicide_explosion_radius);
+    visit("suicide_commit_ticks", value.suicide_commit_ticks);
 }
 
 template <typename Visitor>
@@ -100,12 +99,10 @@ void VisitSimulationRuleFields(const CombatRules &value, Visitor &&visit)
 {
     visit("minimum_final_damage", value.minimum_final_damage);
     visit("minimum_cooldown_ticks", value.minimum_cooldown_ticks);
-    visit("skill_cooldown_upgrade_multiplier", value.skill_cooldown_upgrade_multiplier);
-    visit("maximum_basic_attacks_per_tick", value.maximum_basic_attacks_per_tick);
-    visit("critical_hits", value.critical_hits);
-    visit("armor", value.armor);
-    visit("hit_invulnerability", value.hit_invulnerability);
-    visit("player_hit_knockback", value.player_hit_knockback);
+    visit("resplit_generations", value.resplit_generations);
+    visit("chained_boss_damage_multiplier", value.chained_boss_damage_multiplier);
+    visit("projectile_limit", value.projectile_limit);
+    visit("explosions_per_tick", value.explosions_per_tick);
 }
 
 template <typename Visitor>
@@ -118,10 +115,8 @@ void VisitSimulationRuleFields(const StatRules &value, Visitor &&visit)
     visit("base_basic_attack_rate_per_second", value.base_basic_attack_rate_per_second);
     visit("base_movement_speed_mps", value.base_movement_speed_mps);
     visit("base_magnet_radius_m", value.base_magnet_radius_m);
-    visit("base_global_cooldown_reduction", value.base_global_cooldown_reduction);
     visit("allocations", value.allocations);
     visit("combat", value.combat);
-    visit("first_status_tick_delay_ticks", value.first_status_tick_delay_ticks);
     visit("player_collision_radius", value.player_collision_radius);
 }
 
@@ -147,15 +142,13 @@ void VisitSimulationRuleFields(const StatusRules &value, Visitor &&visit)
 template <typename Visitor>
 void VisitSimulationRuleFields(const GrowthRules &value, Visitor &&visit)
 {
-    visit("required_xp_base", value.required_xp_base);
-    visit("required_xp_linear", value.required_xp_linear);
-    visit("required_xp_quadratic", value.required_xp_quadratic);
     visit("experience_pickup_speed", value.experience_pickup_speed);
     visit("experience_pickup_radius", value.experience_pickup_radius);
     visit("utility_pickup_base_chance", value.utility_pickup_base_chance);
     visit("utility_pickup_miss_increment", value.utility_pickup_miss_increment);
-    visit("heal_pickup_chance_multiplier", value.heal_pickup_chance_multiplier);
     visit("magnet_pickup_chance_multiplier", value.magnet_pickup_chance_multiplier);
+    visit("magnet_pickup_interval_ticks", value.magnet_pickup_interval_ticks);
+    visit("experience_pickup_limit", value.experience_pickup_limit);
 }
 
 template <typename Visitor>
@@ -167,7 +160,6 @@ void VisitSimulationRuleFields(const ProgressionRules &value, Visitor &&visit)
     visit("required_xp_linear", value.required_xp_linear);
     visit("required_xp_quadratic", value.required_xp_quadratic);
     visit("card_candidate_count", value.card_candidate_count);
-    visit("card_choose_count", value.card_choose_count);
     visit("active_slot_count", value.active_slot_count);
     visit("upgrades_selected_per_skill", value.upgrades_selected_per_skill);
     visit("base_stat_points_per_level", value.base_stat_points_per_level);
@@ -185,13 +177,10 @@ void VisitSimulationRuleFields(const CharacterInitial &value, Visitor &&visit)
     visit("starting_level", value.starting_level);
     visit("starting_basic_attack_level", value.starting_basic_attack_level);
     visit("starting_unspent_stat_points", value.starting_unspent_stat_points);
-    visit("starting_level_rerolls", value.starting_level_rerolls);
-    visit("starting_relic_rerolls", value.starting_relic_rerolls);
     visit("starting_active_skill_count", value.starting_active_skill_count);
     visit("starting_relic_count", value.starting_relic_count);
     visit("starting_active_skill_ids", value.starting_active_skill_ids);
     visit("starting_relic_ids", value.starting_relic_ids);
-    visit("movement_stop_distance_m", value.movement_stop_distance_m);
 }
 
 template <typename Visitor>
@@ -200,8 +189,6 @@ void VisitSimulationRuleFields(const EnemyScaling &value, Visitor &&visit)
     visit("machine", value.machine);
     visit("hp_fraction_per_completed_minute", value.hp_fraction_per_completed_minute);
     visit("damage_fraction_per_completed_minute", value.damage_fraction_per_completed_minute);
-    visit("updates_existing_enemies", value.updates_existing_enemies);
-    visit("applies_to_bosses", value.applies_to_bosses);
 }
 
 template <typename Visitor>
@@ -209,18 +196,12 @@ void VisitSimulationRuleFields(const RelicDropRules &value, Visitor &&visit)
 {
     visit("guaranteed_boxes_per_mid_boss", value.guaranteed_boxes_per_mid_boss);
     visit("mid_boss_maximum_hp_heal_fraction", value.mid_boss_maximum_hp_heal_fraction);
-    visit("normal_enemy_base_probability", value.normal_enemy_base_probability);
-    visit("normal_enemy_probability_increment_per_kill", value.normal_enemy_probability_increment_per_kill);
-    visit("normal_enemy_probability_cap", value.normal_enemy_probability_cap);
+    visit("normal_enemy_box_interval_ticks", value.normal_enemy_box_interval_ticks);
     visit("maximum_choices_per_box", value.maximum_choices_per_box);
     visit("healing_pickup_probability", value.healing_pickup_probability);
+    visit("healing_pickup_interval_ticks", value.healing_pickup_interval_ticks);
     visit("healing_pickup_maximum_hp_heal_fraction", value.healing_pickup_maximum_hp_heal_fraction);
-    visit("hard_pity", value.hard_pity);
-    visit("reset_kill_counter_on_box_spawn", value.reset_kill_counter_on_box_spawn);
-    visit("stable_id_sort_before_seeded_shuffle", value.stable_id_sort_before_seeded_shuffle);
-    visit("stop_normal_box_rolls_after_all_acquired", value.stop_normal_box_rolls_after_all_acquired);
-    visit("healing_pickup_independent_from_other_rewards", value.healing_pickup_independent_from_other_rewards);
-    visit("healing_pickup_can_coexist_with_xp_and_relic_box", value.healing_pickup_can_coexist_with_xp_and_relic_box);
+    visit("stop_normal_boxes_after_all_acquired", value.stop_normal_boxes_after_all_acquired);
 }
 
 template <typename Visitor>
@@ -231,7 +212,6 @@ void VisitSimulationRuleFields(const SpawnPlacement &value, Visitor &&visit)
     visit("require_inside_arena", value.require_inside_arena);
     visit("require_outside_max_zoom_view", value.require_outside_max_zoom_view);
     visit("fallback_warning_ticks", value.fallback_warning_ticks);
-    visit("fallback_location", value.fallback_location);
     visit("max_zoom_view_min_forward_m", value.max_zoom_view_min_forward_m);
     visit("max_zoom_view_max_forward_m", value.max_zoom_view_max_forward_m);
     visit("max_zoom_view_half_right_m", value.max_zoom_view_half_right_m);
@@ -246,18 +226,6 @@ void VisitSimulationRuleFields(const BossPhaseTransition &value, Visitor &&visit
     visit("invulnerability_ticks", value.invulnerability_ticks);
     visit("remove_enemy_projectiles", value.remove_enemy_projectiles);
     visit("remove_enemy_areas", value.remove_enemy_areas);
-    visit("keep_normal_enemies", value.keep_normal_enemies);
-    visit("keep_mid_bosses", value.keep_mid_bosses);
-    visit("keep_pickups", value.keep_pickups);
-    visit("keep_player_projectiles", value.keep_player_projectiles);
-    visit("keep_player_areas", value.keep_player_areas);
-}
-
-template <typename Visitor>
-void VisitSimulationRuleFields(const BossReward &value, Visitor &&visit)
-{
-    visit("relic_chest_count", value.relic_chest_count);
-    visit("maximum_hp_heal_fraction", value.maximum_hp_heal_fraction);
 }
 
 template <typename Visitor>
@@ -312,8 +280,6 @@ void VisitSimulationRuleFields(const BossDefinition &value, Visitor &&visit)
     visit("recovery_ticks", value.recovery_ticks);
     visit("phase2_pattern_interval_ticks", value.phase2_pattern_interval_ticks);
     visit("phase2_cycle_recovery_ticks", value.phase2_cycle_recovery_ticks);
-    visit("spawn_growth_ticks", value.spawn_growth_ticks);
-    visit("target_kill_ticks", value.target_kill_ticks);
     visit("movement_speed", value.movement_speed);
     visit("collision_radius", value.collision_radius);
     visit("projectile_range", value.projectile_range);
@@ -325,14 +291,11 @@ void VisitSimulationRuleFields(const BossDefinition &value, Visitor &&visit)
     visit("patterns", value.patterns);
     visit("pattern_count", value.pattern_count);
     visit("phase_transition", value.phase_transition);
-    visit("has_phase_transition", value.has_phase_transition);
-    visit("reward", value.reward);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const SpawnStage &value, Visitor &&visit)
 {
-    visit("start_minute", value.start_minute);
     visit("start_tick", value.start_tick);
     visit("per_second", value.per_second);
     visit("weights", value.weights);
@@ -348,6 +311,25 @@ void VisitSimulationRuleFields(const WaveDefinition &value, Visitor &&visit)
 }
 
 template <typename Visitor>
+void VisitSimulationRuleFields(const SupplyStage &value, Visitor &&visit)
+{
+    visit("start_tick", value.start_tick);
+    visit("minimum_alive", value.minimum_alive);
+    visit("refill_per_tick", value.refill_per_tick);
+}
+
+template <typename Visitor>
+void VisitSimulationRuleFields(const EnemySupply &value, Visitor &&visit)
+{
+    visit("ranged_limit", value.ranged_limit);
+    visit("suicide_limit", value.suicide_limit);
+    visit("pack_minimum", value.pack_minimum);
+    visit("pack_maximum", value.pack_maximum);
+    visit("pack_radius", value.pack_radius);
+    visit("stages", value.stages);
+}
+
+template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions &value, Visitor &&visit)
 {
     visit("bleed_kill_heal", value.bleed_kill_heal);
@@ -355,7 +337,7 @@ void VisitSimulationRuleFields(const RelicDefinitions &value, Visitor &&visit)
     visit("kill_cooldown_surge", value.kill_cooldown_surge);
     visit("bleed_burn_explosion", value.bleed_burn_explosion);
     visit("radial_basic_attack", value.radial_basic_attack);
-    visit("basic_kill_tracker", value.basic_kill_tracker);
+    visit("kill_tracker", value.kill_tracker);
     visit("movement_echo", value.movement_echo);
     visit("alternating_skills", value.alternating_skills);
     visit("different_skill_tracker", value.different_skill_tracker);
@@ -370,6 +352,7 @@ void VisitSimulationRuleFields(const RelicDefinitions &value, Visitor &&visit)
     visit("hit_streak_reward", value.hit_streak_reward);
     visit("pickup_reward", value.pickup_reward);
     visit("low_health_survival", value.low_health_survival);
+    visit("corpse_explosion", value.corpse_explosion);
 }
 
 template <typename Visitor>
@@ -383,7 +366,6 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::BurnPropagation &value, Visitor &&visit)
 {
     visit("search_radius", value.search_radius);
-    visit("copied_burn_strength", value.copied_burn_strength);
     visit("maximum_targets", value.maximum_targets);
 }
 
@@ -392,14 +374,16 @@ void VisitSimulationRuleFields(const RelicDefinitions::KillCooldownSurge &value,
 {
     visit("kills_per_trigger", value.kills_per_trigger);
     visit("cooldown_reduction_ticks", value.cooldown_reduction_ticks);
+    visit("maximum_reduction_per_second_ticks", value.maximum_reduction_per_second_ticks);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::BleedBurnExplosion &value, Visitor &&visit)
 {
     visit("radius", value.radius);
-    visit("damage_multiplier", value.damage_multiplier);
-    visit("per_target_cooldown_ticks", value.per_target_cooldown_ticks);
+    visit("damage_multiplier_per_stack", value.damage_multiplier_per_stack);
+    visit("minimum_bleed_stacks", value.minimum_bleed_stacks);
+    visit("remaining_bleed_stacks", value.remaining_bleed_stacks);
 }
 
 template <typename Visitor>
@@ -411,11 +395,10 @@ void VisitSimulationRuleFields(const RelicDefinitions::RadialBasicAttack &value,
 }
 
 template <typename Visitor>
-void VisitSimulationRuleFields(const RelicDefinitions::BasicKillTracker &value, Visitor &&visit)
+void VisitSimulationRuleFields(const RelicDefinitions::KillTracker &value, Visitor &&visit)
 {
     visit("search_radius", value.search_radius);
     visit("damage_multiplier", value.damage_multiplier);
-    visit("maximum_triggers_per_attack", value.maximum_triggers_per_attack);
 }
 
 template <typename Visitor>
@@ -423,7 +406,7 @@ void VisitSimulationRuleFields(const RelicDefinitions::MovementEcho &value, Visi
 {
     visit("required_distance", value.required_distance);
     visit("position_history_age_ticks", value.position_history_age_ticks);
-    visit("damage_multiplier", value.damage_multiplier);
+    visit("power", value.power);
 }
 
 template <typename Visitor>
@@ -431,6 +414,8 @@ void VisitSimulationRuleFields(const RelicDefinitions::AlternatingSkills &value,
 {
     visit("window_ticks", value.window_ticks);
     visit("cooldown_refund_fraction", value.cooldown_refund_fraction);
+    visit("power_per_link", value.power_per_link);
+    visit("maximum_links", value.maximum_links);
 }
 
 template <typename Visitor>
@@ -438,7 +423,6 @@ void VisitSimulationRuleFields(const RelicDefinitions::DifferentSkillTracker &va
 {
     visit("window_ticks", value.window_ticks);
     visit("damage_multiplier", value.damage_multiplier);
-    visit("per_target_cooldown_ticks", value.per_target_cooldown_ticks);
 }
 
 template <typename Visitor>
@@ -462,7 +446,7 @@ void VisitSimulationRuleFields(const RelicDefinitions::OnceRevive &value, Visito
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::CombatHitChain &value, Visitor &&visit)
 {
-    visit("direct_hits_per_trigger", value.direct_hits_per_trigger);
+    visit("hits_per_trigger", value.hits_per_trigger);
     visit("search_radius", value.search_radius);
     visit("maximum_targets", value.maximum_targets);
     visit("damage_multiplier", value.damage_multiplier);
@@ -472,7 +456,7 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::ProjectileCadenceReward &value, Visitor &&visit)
 {
     visit("hits_per_trigger", value.hits_per_trigger);
-    visit("cooldown_reduction_ticks", value.cooldown_reduction_ticks);
+    visit("power", value.power);
 }
 
 template <typename Visitor>
@@ -485,36 +469,39 @@ void VisitSimulationRuleFields(const RelicDefinitions::PreDamageGuard &value, Vi
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::SlowSynergy &value, Visitor &&visit)
 {
-    visit("damage_multiplier", value.damage_multiplier);
-    visit("per_target_cooldown_ticks", value.per_target_cooldown_ticks);
+    visit("derived_damage_bonus", value.derived_damage_bonus);
+    visit("corpse_explosion_radius_bonus", value.corpse_explosion_radius_bonus);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::AreaResonance &value, Visitor &&visit)
 {
-    visit("damage_multiplier", value.damage_multiplier);
-    visit("cooldown_ticks", value.cooldown_ticks);
+    visit("damage_bonus_per_enemy", value.damage_bonus_per_enemy);
+    visit("maximum_damage_bonus", value.maximum_damage_bonus);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::BossPressure &value, Visitor &&visit)
 {
-    visit("damage_multiplier", value.damage_multiplier);
-    visit("per_target_cooldown_ticks", value.per_target_cooldown_ticks);
+    visit("kills_per_charge", value.kills_per_charge);
+    visit("maximum_charges", value.maximum_charges);
+    visit("damage_bonus", value.damage_bonus);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::HitStreakReward &value, Visitor &&visit)
 {
-    visit("direct_hits_per_trigger", value.direct_hits_per_trigger);
-    visit("damage_multiplier", value.damage_multiplier);
+    visit("hits_per_trigger", value.hits_per_trigger);
+    visit("duration_ticks", value.duration_ticks);
+    visit("maximum_stacks", value.maximum_stacks);
 }
 
 template <typename Visitor>
 void VisitSimulationRuleFields(const RelicDefinitions::PickupReward &value, Visitor &&visit)
 {
-    visit("attack_power_fraction", value.attack_power_fraction);
+    visit("attack_power_fraction_per_stack", value.attack_power_fraction_per_stack);
     visit("duration_ticks", value.duration_ticks);
+    visit("maximum_stacks", value.maximum_stacks);
 }
 
 template <typename Visitor>
@@ -523,6 +510,14 @@ void VisitSimulationRuleFields(const RelicDefinitions::LowHealthSurvival &value,
     visit("health_threshold_fraction", value.health_threshold_fraction);
     visit("damage_reduction_fraction", value.damage_reduction_fraction);
     visit("cooldown_ticks", value.cooldown_ticks);
+}
+
+template <typename Visitor>
+void VisitSimulationRuleFields(const RelicDefinitions::CorpseExplosion &value, Visitor &&visit)
+{
+    visit("maximum_health_fraction", value.maximum_health_fraction);
+    visit("radius", value.radius);
+    visit("visual_merge_distance", value.visual_merge_distance);
 }
 
 template <typename Visitor>
@@ -585,7 +580,6 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const BasicAttackUpgrades::MissedArrowReacquire &value, Visitor &&visit)
 {
     visit("damage_multiplier", value.damage_multiplier);
-    visit("maximum_retargets", value.maximum_retargets);
     visit("collision_radius_multiplier", value.collision_radius_multiplier);
 }
 
@@ -740,7 +734,6 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const MultishotUpgrades::MissedArrowRetarget &value, Visitor &&visit)
 {
     visit("damage_multiplier", value.damage_multiplier);
-    visit("maximum_retargets", value.maximum_retargets);
     visit("search_radius", value.search_radius);
 }
 
@@ -887,7 +880,6 @@ void VisitSimulationRuleFields(const ExplosiveArrowUpgrades::DirectHitMarkOtherA
     visit("immediate_explosion_damage_multiplier", value.immediate_explosion_damage_multiplier);
     visit("mark_explosion_damage_multiplier", value.mark_explosion_damage_multiplier);
     visit("mark_duration_ticks", value.mark_duration_ticks);
-    visit("mark_explosion_radius", value.mark_explosion_radius);
 }
 
 template <typename Visitor>
@@ -1037,7 +1029,6 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const ArrowRainUpgrades::ExtendAreaAndLeaveSlow &value, Visitor &&visit)
 {
     visit("area_duration_ticks", value.area_duration_ticks);
-    visit("additional_damage_ticks", value.additional_damage_ticks);
     visit("post_area_duration_ticks", value.post_area_duration_ticks);
     visit("post_area_slow_fraction", value.post_area_slow_fraction);
     visit("post_area_slow_duration_ticks", value.post_area_slow_duration_ticks);
@@ -1076,7 +1067,6 @@ template <typename Visitor>
 void VisitSimulationRuleFields(const TrapUpgrades::SingleReactivation &value, Visitor &&visit)
 {
     visit("reactivation_delay_ticks", value.reactivation_delay_ticks);
-    visit("maximum_reactivations", value.maximum_reactivations);
 }
 
 template <typename Visitor>
@@ -1108,7 +1098,6 @@ void VisitSimulationRuleFields(const TrapUpgrades::TriggerMarkOtherActiveDamage 
     visit("immediate_damage_multiplier", value.immediate_damage_multiplier);
     visit("mark_explosion_damage_multiplier", value.mark_explosion_damage_multiplier);
     visit("mark_duration_ticks", value.mark_duration_ticks);
-    visit("mark_explosion_radius", value.mark_explosion_radius);
 }
 
 template <typename Visitor>
@@ -1223,22 +1212,6 @@ void VisitSimulationRuleFields(const SimulationRules &value, Visitor &&visit)
     visit("arena_boundary", value.arena_boundary);
     visit("arena_obstacles", value.arena_obstacles);
     visit("arena_obstacle_count", value.arena_obstacle_count);
-    visit("player_health", value.player_health);
-    visit("player_attack", value.player_attack);
-    visit("player_attack_speed", value.player_attack_speed);
-    visit("player_move_speed", value.player_move_speed);
-    visit("player_magnet_radius", value.player_magnet_radius);
-    visit("utility_pickup_base_chance", value.utility_pickup_base_chance);
-    visit("utility_pickup_miss_increment", value.utility_pickup_miss_increment);
-    visit("heal_pickup_chance_multiplier", value.heal_pickup_chance_multiplier);
-    visit("magnet_pickup_chance_multiplier", value.magnet_pickup_chance_multiplier);
-    visit("relic_chest_base_chance", value.relic_chest_base_chance);
-    visit("relic_chest_miss_increment", value.relic_chest_miss_increment);
-    visit("status_tick_interval", value.status_tick_interval);
-    visit("bleed_duration", value.bleed_duration);
-    visit("bleed_tick_coefficient", value.bleed_tick_coefficient);
-    visit("burn_duration", value.burn_duration);
-    visit("burn_tick_coefficient", value.burn_tick_coefficient);
     visit("stats", value.stats);
     visit("statuses", value.statuses);
     visit("growth", value.growth);
@@ -1254,6 +1227,7 @@ void VisitSimulationRuleFields(const SimulationRules &value, Visitor &&visit)
     visit("bosses", value.bosses);
     visit("spawn_stages", value.spawn_stages);
     visit("waves", value.waves);
+    visit("supply", value.supply);
     visit("relics", value.relics);
 }
 

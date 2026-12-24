@@ -1,11 +1,10 @@
 #pragma once
 
-#include "status_state.hpp"
+#include "effect_source.hpp"
 
 #include <hs/game_domain/game_types.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <tuple>
 #include <utility>
@@ -14,25 +13,18 @@
 namespace hs::gameplay_detail
 {
 
+inline constexpr std::uint64_t kPlayerDamageTarget = 0;
+
 struct DamageCommand
 {
     std::uint64_t sequence{};
     std::uint64_t target{};
     std::int32_t amount{};
-    SkillKind skill{SkillKind::BasicAttack};
-    EffectOrigin origin{EffectOrigin::Original};
-    std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
-    std::uint8_t source_enemy{kNoSource};
-    std::uint8_t bleed_stacks{};
-    bool burn{};
-    float slow_reduction{};
-    Tick slow_duration{};
-    std::array<std::uint8_t, 3> amplified_upgrades{};
-    std::array<std::int32_t, 3> amplified_damage{};
-    std::uint8_t amplified_count{};
-    std::uint64_t originating_area_id{};
+    EffectSource source{};
+    StatusPayload status{};
+    DamageAmplification amplification{};
+    AreaContact area{};
+    float area_resonance{};
     Float2 incoming_direction{};
     Float2 impact_position{};
     bool shockwave_contact{};

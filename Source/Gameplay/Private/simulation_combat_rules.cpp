@@ -18,18 +18,21 @@ void GameSimulation::SimulationWorld::HandleRadialBasicAttack(Tick release_ticks
     RecordRelicEffect(RelicKind::RadialBasicAttack,
                       UpgradeEffectMetric::ProjectilesCreated,
                       relic.direction_count);
+    const auto source = EffectSource::Cast(SkillKind::BasicAttack, cast_id).Child(RelicKind::RadialBasicAttack);
     for (std::uint32_t index = 0; index < relic.direction_count; ++index)
     {
-        ScheduleAction({tick + release_ticks, ScheduledKind::Projectile,
-                  SkillKind::BasicAttack, actors.player.position,
-                  Rotate({0.0f, 1.0f}, index * 360.0f / relic.direction_count),
-                  relic.damage_multiplier, 0.0f, 0.0f, 1, 0,
-                  EffectOrigin::Derived, cast_id, kNoSource,
-                  static_cast<std::uint8_t>(RelicKind::RadialBasicAttack)});
+        ScheduleAction({.due = tick + release_ticks,
+                        .kind = ScheduledKind::Projectile,
+                        .source = source,
+                        .upgrade_mask = InheritedUpgrades(
+                            source, actors.player.upgrades[static_cast<std::size_t>(SkillKind::BasicAttack)]),
+                        .position = actors.player.position,
+                        .direction = Rotate({0.0f, 1.0f}, index * 360.0f / relic.direction_count),
+                        .damage_coefficient = relic.damage_multiplier});
     }
 }
 
-void GameSimulation::SimulationWorld::HandleMovementEcho(Tick release_ticks, std::uint64_t cast_id)
+void GameSimulation::SimulationWorld::HandleMovementEcho(SkillKind skill)
 {
     const auto &relic = rules.relics.movement_echo;
     if (actors.player.movement_since_echo < relic.required_distance) return;
@@ -40,34 +43,36 @@ void GameSimulation::SimulationWorld::HandleMovementEcho(Tick release_ticks, std
                                   : actors.player_position_history[
                                         history_tick % actors.player_position_history.size()];
     RecordRelicEffect(RelicKind::MovementEcho, UpgradeEffectMetric::Activations);
-    RecordRelicEffect(RelicKind::MovementEcho,
-                      UpgradeEffectMetric::ProjectilesCreated);
-    ScheduleAction({tick + release_ticks, ScheduledKind::Projectile,
-              SkillKind::BasicAttack, echo_position, actors.player.aim,
-              relic.damage_multiplier, 0.0f, 0.0f, 1, 0,
-              EffectOrigin::Derived, cast_id, kNoSource,
-              static_cast<std::uint8_t>(RelicKind::MovementEcho)});
+    QueueCastEcho(skill, RelicKind::MovementEcho, echo_position, relic.power);
     EmitVfx(DomainSignalKind::AfterimageArrowFired, echo_position,
             actors.player.aim, 1.0f, 0.3f,
             static_cast<std::uint8_t>(RelicKind::MovementEcho));
     actors.player.movement_since_echo = 0.0f;
 }
 
-void GameSimulation::SimulationWorld::HandleAlternatingSkills(SkillKind skill, std::size_t cooldown_index)
+float GameSimulation::SimulationWorld::AdvanceSkillLinks(SkillKind skill) noexcept
 {
+    auto &player = actors.player;
+    if (!OwnsRelic(RelicKind::AlternatingSkills)) return 1.0f;
     const auto &relic = rules.relics.alternating_skills;
-    if (actors.player.last_active == SkillKind::Count || actors.player.last_active == skill ||
-        tick - actors.player.last_active_tick > relic.window_ticks) return;
-    const auto before = actors.player.cooldowns[cooldown_index];
-    actors.player.cooldowns[cooldown_index] -= static_cast<Tick>(
-        actors.player.cooldowns[cooldown_index] * relic.cooldown_refund_fraction);
+    const auto linked = player.last_active != SkillKind::Count && player.last_active != skill &&
+                        tick - player.last_active_tick <= relic.window_ticks;
+    player.skill_links = linked ? std::min(player.skill_links + 1, relic.maximum_links) : 0;
+    return 1.0f + relic.power_per_link * static_cast<float>(player.skill_links);
+}
+
+void GameSimulation::SimulationWorld::HandleAlternatingSkills(std::size_t cooldown_index)
+{
+    if (actors.player.skill_links == 0) return;
+    const auto &relic = rules.relics.alternating_skills;
+    const auto saved = RefundCooldownFraction(actors.player.cooldowns[cooldown_index],
+                                              relic.cooldown_refund_fraction);
     EmitSignal(DomainSignalKind::CooldownRefunded, actors.player.position,
                static_cast<std::uint8_t>(RelicKind::AlternatingSkills));
     RecordRelicEffect(RelicKind::AlternatingSkills,
                       UpgradeEffectMetric::Activations);
     RecordRelicEffect(RelicKind::AlternatingSkills,
-                      UpgradeEffectMetric::CooldownTicksSaved,
-                      before - actors.player.cooldowns[cooldown_index]);
+                      UpgradeEffectMetric::CooldownTicksSaved, saved);
 }
 
 void GameSimulation::SimulationWorld::HandleDamageKnockback()
@@ -86,11 +91,10 @@ void GameSimulation::SimulationWorld::HandleDamageKnockback()
         const auto direction = Normalize(Subtract(enemy.motion.position, actors.player.position));
         const auto displacement = Multiply(direction, relic.push_distance);
         QueueEnemyDisplacement(enemy, displacement);
-        BeginStatusEpisode(enemy, 2, tick);
+        BeginStatusEpisode(enemy, StatusEpisode::Slow, tick);
         enemy.status.slows.push_back(
-            {relic.slow_fraction, tick + relic.slow_duration_ticks,
-             SkillKind::Count, kNoSource,
-             static_cast<std::uint8_t>(RelicKind::DamageKnockback)});
+            {.reduction = relic.slow_fraction, .expires = tick + relic.slow_duration_ticks,
+             .source = {.relic = static_cast<std::uint8_t>(RelicKind::DamageKnockback)}});
         RecordRelicEffect(
             RelicKind::DamageKnockback,
             UpgradeEffectMetric::DisplacementMillimetres,
@@ -108,19 +112,18 @@ void GameSimulation::SimulationWorld::HandleDamageKnockback()
     actors.player.damage_relic_ready = tick + relic.cooldown_ticks;
 }
 
-void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &event)
+void GameSimulation::SimulationWorld::HandleCombatHitChain(Float2 center, const DamageCommand &event)
 {
-    if (event.skill >= SkillKind::Count ||
-        event.origin != EffectOrigin::Original) return;
+    if (!event.source.CountsAsHit()) return;
     const auto &relic = rules.relics.combat_hit_chain;
     ++actors.player.combat_hit_progress;
-    if (actors.player.combat_hit_progress < relic.direct_hits_per_trigger) return;
-    actors.player.combat_hit_progress -= relic.direct_hits_per_trigger;
+    if (actors.player.combat_hit_progress < relic.hits_per_trigger) return;
+    actors.player.combat_hit_progress -= relic.hits_per_trigger;
     RecordRelicEffect(RelicKind::CombatHitChain,
                       UpgradeEffectMetric::Activations);
     if (relic.maximum_targets == 0) return;
     auto &query = combat_state.chain_query;
-    CollectEnemies(actors.player.position, relic.search_radius, query);
+    CollectEnemies(center, relic.search_radius, query);
     auto &candidates = combat_state.chain_candidates;
     candidates.clear();
     candidates.reserve(query.rows.size());
@@ -129,8 +132,7 @@ void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &
     {
         const auto candidate = actors.enemies[query.rows[ordinal]];
         if (candidate.life.dead || candidate.life.health <= 0) continue;
-        const auto distance = DistanceSquared(actors.player.position,
-                                               candidate.motion.position);
+        const auto distance = DistanceSquared(center, candidate.motion.position);
         if (distance <= radius_squared)
             candidates.push_back({distance, ordinal});
     }
@@ -150,10 +152,8 @@ void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &
         const auto target = actors.enemies[query.rows[candidate.query_ordinal]];
         ++accepted_count;
         QueueDamage(target.id.value,
-                   RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-                   SkillKind::Count, EffectOrigin::Derived, event.cast_id, 0,
-                   false, 0.0f, 0, kNoSource,
-                   static_cast<std::uint8_t>(RelicKind::CombatHitChain));
+                    {.amount = AttackDamage(relic.damage_multiplier),
+                     .source = event.source.Child(RelicKind::CombatHitChain)});
         EmitVfx(DomainSignalKind::CombatChainHit, target.motion.position,
                 {}, 0.5f, 0.15f);
     }
@@ -161,32 +161,43 @@ void GameSimulation::SimulationWorld::HandleCombatHitChain(const DamageCommand &
                       UpgradeEffectMetric::ExtraTargetsHit, accepted_count);
 }
 
-void GameSimulation::SimulationWorld::HandleProjectileCadenceReward()
+std::uint64_t GameSimulation::SimulationWorld::ReduceActiveCooldowns(Tick reduction) noexcept
 {
-    const auto &relic = rules.relics.projectile_cadence_reward;
-    if (++actors.player.projectile_cadence_progress < relic.hits_per_trigger) return;
-    actors.player.projectile_cadence_progress -= relic.hits_per_trigger;
     std::uint64_t saved{};
     for (auto &cooldown : actors.player.cooldowns)
     {
-        const auto reduction = std::min(cooldown, relic.cooldown_reduction_ticks);
-        cooldown -= reduction;
-        saved += reduction;
+        const auto applied = std::min(cooldown, reduction);
+        cooldown -= applied;
+        saved += applied;
     }
-    RecordRelicEffect(RelicKind::ProjectileCadenceReward,
-                      UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, actors.player.position,
-               static_cast<std::uint8_t>(RelicKind::ProjectileCadenceReward));
-    RecordRelicEffect(RelicKind::ProjectileCadenceReward,
-                      UpgradeEffectMetric::CooldownTicksSaved, saved);
+    return saved;
+}
+
+void GameSimulation::SimulationWorld::EmitRelicCue(RelicKind relic, Float2 position)
+{
+    constexpr Tick kRelicCueInterval = 15;
+    auto &ready = combat_state.relic_cue_ready[static_cast<std::size_t>(relic)];
+    if (tick < ready) return;
+    ready = tick + kRelicCueInterval;
+    EmitSignal(DomainSignalKind::RelicTriggered, position, static_cast<std::uint8_t>(relic));
+}
+
+void GameSimulation::SimulationWorld::HandleProjectileCadenceReward(const EffectSource &source)
+{
+    constexpr auto kind = RelicKind::ProjectileCadenceReward;
+    if (!source.CountsAsHit()) return;
+    const auto &relic = rules.relics.projectile_cadence_reward;
+    if (++actors.player.projectile_cadence_progress < relic.hits_per_trigger) return;
+    actors.player.projectile_cadence_progress -= relic.hits_per_trigger;
+    if (actors.player.last_active == SkillKind::Count) return;
+    QueueCastEcho(actors.player.last_active, kind, actors.player.position, relic.power);
+    RecordRelicEffect(kind, UpgradeEffectMetric::Activations);
+    EmitRelicCue(kind, actors.player.position);
 }
 
 std::int32_t GameSimulation::SimulationWorld::ApplyIncomingDamageRelics(
     std::int32_t amount)
 {
-    constexpr auto hook_mask = RelicBit(RelicKind::PreDamageGuard) |
-                               RelicBit(RelicKind::LowHealthSurvival);
-    if ((actors.player.relic_mask & hook_mask) == 0) return amount;
     const auto reduce = [&](RelicKind relic, float reduction, Tick cooldown, Tick &ready) {
         if (tick < ready) return;
         const auto before_reduction = amount;
@@ -198,12 +209,12 @@ std::int32_t GameSimulation::SimulationWorld::ApplyIncomingDamageRelics(
         RecordRelicEffect(relic, UpgradeEffectMetric::DamagePrevented,
                           static_cast<std::uint64_t>(before_reduction - amount));
     };
-    if (HasRelic(actors.player.relic_mask, RelicKind::PreDamageGuard))
+    if (OwnsRelic(RelicKind::PreDamageGuard))
         reduce(RelicKind::PreDamageGuard,
                rules.relics.pre_damage_guard.damage_reduction_fraction,
                rules.relics.pre_damage_guard.cooldown_ticks,
                actors.player.pre_damage_guard_ready);
-    if (HasRelic(actors.player.relic_mask, RelicKind::LowHealthSurvival) &&
+    if (OwnsRelic(RelicKind::LowHealthSurvival) &&
         !(actors.player.health > actors.player.max_health *
                                  rules.relics.low_health_survival.health_threshold_fraction))
         reduce(RelicKind::LowHealthSurvival,
@@ -213,156 +224,102 @@ std::int32_t GameSimulation::SimulationWorld::ApplyIncomingDamageRelics(
     return amount;
 }
 
-void GameSimulation::SimulationWorld::HandleSlowSynergy(
-    EnemyRow enemy, const DamageCommand &event)
+float GameSimulation::SimulationWorld::AreaResonanceBonus(std::size_t enemies) const noexcept
 {
-    if (event.origin != EffectOrigin::Original || tick < enemy.cold.slow_synergy_ready ||
-        !std::ranges::any_of(enemy.status.slows,
-                             [this](const SlowEffect &slow) { return slow.expires > tick; }))
-        return;
-    const auto &relic = rules.relics.slow_synergy;
-    enemy.cold.slow_synergy_ready = tick + relic.per_target_cooldown_ticks;
-    QueueDamage(enemy.id.value,
-                RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-                event.skill, EffectOrigin::Derived, event.cast_id, 0, false,
-                0.0f, 0, event.source_upgrade,
-                static_cast<std::uint8_t>(RelicKind::SlowSynergy));
-    RecordRelicEffect(RelicKind::SlowSynergy, UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, enemy.motion.position,
-               static_cast<std::uint8_t>(RelicKind::SlowSynergy));
-}
-
-void GameSimulation::SimulationWorld::HandleAreaResonance(
-    EnemyRow enemy, const DamageCommand &event)
-{
-    if (event.origin != EffectOrigin::Original || tick < actors.player.area_resonance_ready ||
-        (event.skill != SkillKind::ArrowRain && event.skill != SkillKind::Trap))
-        return;
     const auto &relic = rules.relics.area_resonance;
-    actors.player.area_resonance_ready = tick + relic.cooldown_ticks;
-    QueueDamage(enemy.id.value,
-                RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-                event.skill, EffectOrigin::Derived, event.cast_id, 0, false,
-                0.0f, 0, event.source_upgrade,
-                static_cast<std::uint8_t>(RelicKind::AreaResonance));
-    RecordRelicEffect(RelicKind::AreaResonance, UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, enemy.motion.position,
-               static_cast<std::uint8_t>(RelicKind::AreaResonance));
+    return std::min(relic.maximum_damage_bonus, relic.damage_bonus_per_enemy * static_cast<float>(enemies));
 }
 
-void GameSimulation::SimulationWorld::HandleBossPressure(
-    EnemyRow enemy, const DamageCommand &event)
+void GameSimulation::SimulationWorld::HandleBossPressureKill()
 {
-    if (!enemy.life.boss || event.origin != EffectOrigin::Original ||
-        tick < enemy.cold.boss_pressure_ready)
-        return;
     const auto &relic = rules.relics.boss_pressure;
-    enemy.cold.boss_pressure_ready = tick + relic.per_target_cooldown_ticks;
-    QueueDamage(enemy.id.value,
-                RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-                event.skill, EffectOrigin::Derived, event.cast_id, 0, false,
-                0.0f, 0, event.source_upgrade,
-                static_cast<std::uint8_t>(RelicKind::BossPressure));
-    RecordRelicEffect(RelicKind::BossPressure, UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, enemy.motion.position,
-               static_cast<std::uint8_t>(RelicKind::BossPressure));
-}
-
-void GameSimulation::SimulationWorld::HandleHitStreakReward(
-    EnemyRow enemy, const DamageCommand &event)
-{
-    if (event.skill >= SkillKind::Count || event.origin != EffectOrigin::Original)
+    auto &player = actors.player;
+    if (player.boss_pressure_charges >= relic.maximum_charges ||
+        ++player.boss_pressure_kills < relic.kills_per_charge)
         return;
+    player.boss_pressure_kills = 0;
+    ++player.boss_pressure_charges;
+}
+
+void GameSimulation::SimulationWorld::HandleHitStreakReward(const DamageCommand &event)
+{
+    if (!event.source.CountsAsHit()) return;
     const auto &relic = rules.relics.hit_streak_reward;
-    if (++actors.player.hit_streak_progress < relic.direct_hits_per_trigger) return;
-    actors.player.hit_streak_progress -= relic.direct_hits_per_trigger;
-    QueueDamage(enemy.id.value,
-                RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-                event.skill, EffectOrigin::Derived, event.cast_id, 0, false,
-                0.0f, 0, event.source_upgrade,
-                static_cast<std::uint8_t>(RelicKind::HitStreakReward));
+    auto &player = actors.player;
+    if (++player.hit_streak_progress < relic.hits_per_trigger) return;
+    player.hit_streak_progress -= relic.hits_per_trigger;
+    player.hit_streak_stacks = std::min(HitStreakPierce() + 1, relic.maximum_stacks);
+    player.hit_streak_until = tick + relic.duration_ticks;
     RecordRelicEffect(RelicKind::HitStreakReward, UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, enemy.motion.position,
-               static_cast<std::uint8_t>(RelicKind::HitStreakReward));
+    EmitRelicCue(RelicKind::HitStreakReward, player.position);
 }
 
-void GameSimulation::SimulationWorld::HandlePickupReward(PickupKind kind)
+std::uint32_t GameSimulation::SimulationWorld::HitStreakPierce() const noexcept
 {
-    if (kind != PickupKind::Experience && kind != PickupKind::Heal) return;
-    actors.player.pickup_reward_until =
-        std::max(actors.player.pickup_reward_until, tick + rules.relics.pickup_reward.duration_ticks);
+    return tick < actors.player.hit_streak_until ? actors.player.hit_streak_stacks : 0;
+}
+
+void GameSimulation::SimulationWorld::HandlePickupReward()
+{
+    const auto &relic = rules.relics.pickup_reward;
+    auto &player = actors.player;
+    const auto stacks = tick < player.pickup_reward_until ? player.pickup_reward_stacks : 0;
+    player.pickup_reward_stacks = std::min(stacks + 1, relic.maximum_stacks);
+    player.pickup_reward_until = tick + relic.duration_ticks;
     RecordRelicEffect(RelicKind::PickupReward, UpgradeEffectMetric::Activations);
-    EmitSignal(DomainSignalKind::RelicTriggered, actors.player.position,
-               static_cast<std::uint8_t>(RelicKind::PickupReward));
+    EmitRelicCue(RelicKind::PickupReward, player.position);
 }
 
-void GameSimulation::SimulationWorld::HandleBleedBurnExplosion(EnemyRow enemy,
-                              const DamageCommand &event,
-                              std::uint8_t source_upgrade)
+void GameSimulation::SimulationWorld::HandleBleedBurnExplosion(EnemyRow enemy, const EffectSource &burn)
 {
-    if (tick < enemy.cold.bleed_burn_ready) return;
     const auto &relic = rules.relics.bleed_burn_explosion;
-    enemy.cold.bleed_burn_ready = tick + relic.per_target_cooldown_ticks;
-    QueueAreaDamage(enemy.motion.position, relic.radius,
-                RoundFinalDamage(EffectiveAttack() * relic.damage_multiplier, rules),
-               event.skill, EffectOrigin::Derived, event.cast_id, 0,
-               false, 0.0f, 0, source_upgrade,
-               static_cast<std::uint8_t>(RelicKind::BleedBurnExplosion));
-    EmitVfx(DomainSignalKind::BleedBurnExploded, enemy.motion.position,
-            {}, 1.0f, 0.15f);
-    RecordUpgradeRelicSynergy(
-        event.skill, source_upgrade, RelicKind::BleedBurnExplosion,
-        UpgradeRelicSynergyMetric::Activations);
-    std::array<std::array<bool, kUpgradeCount>, kCombatSkillCount> recorded{};
-    for (std::size_t bleed = 0; bleed < enemy.status.bleed_count; ++bleed)
-    {
-        const auto &source = enemy.status.bleeds[bleed];
-        if (source.source_skill >= SkillKind::Count ||
-            source.source_upgrade >= kUpgradeCount ||
-            std::exchange(recorded[static_cast<std::size_t>(source.source_skill)]
-                                  [source.source_upgrade], true)) continue;
-        RecordUpgradeRelicSynergy(
-            source.source_skill, source.source_upgrade,
-            RelicKind::BleedBurnExplosion,
-            UpgradeRelicSynergyMetric::Activations);
-    }
+    auto &stacks = enemy.status.bleed_count;
+    if (stacks < relic.minimum_bleed_stacks || stacks <= relic.remaining_bleed_stacks) return;
+    RecordUpgradeRelicSynergy(burn.Upgrade(), RelicKind::BleedBurnExplosion,
+                              UpgradeRelicSynergyMetric::Activations);
+    RecordBleedRelicSynergy(enemy, RelicKind::BleedBurnExplosion, UpgradeRelicSynergyMetric::Activations);
+    RecordRelicEffect(RelicKind::BleedBurnExplosion, UpgradeEffectMetric::Activations);
+    const auto consumed = stacks - relic.remaining_bleed_stacks;
+    stacks = static_cast<std::uint8_t>(relic.remaining_bleed_stacks);
+    combat_state.deferred_explosions.push_back(
+        {enemy.motion.position, relic.radius,
+         {.amount = AttackDamage(relic.damage_multiplier_per_stack * static_cast<float>(consumed)),
+          .source = burn.Child(RelicKind::BleedBurnExplosion)}});
+    EmitVfx(DomainSignalKind::BleedBurnExploded, enemy.motion.position, {}, 1.0f, 0.15f);
+}
+
+void GameSimulation::SimulationWorld::FireRelicTrackingArrow(const EffectSource &source, Float2 position,
+                                                             ConstEnemyRow target, float damage_multiplier,
+                                                             std::uint8_t upgrade_mask)
+{
+    const auto fired = FireTrackingArrow(source, position, target, damage_multiplier, upgrade_mask).has_value();
+    RecordRelicEffect(source.Relic(), UpgradeEffectMetric::Activations);
+    if (!fired) return;
+    EmitVfx(DomainSignalKind::TrackingArrowFired, position,
+            Normalize(Subtract(target.motion.position, position)), 1.0f, 0.3f, source.relic);
+    RecordRelicEffect(source.Relic(), UpgradeEffectMetric::ProjectilesCreated);
 }
 
 void GameSimulation::SimulationWorld::HandleDifferentSkillTracker(EnemyRow enemy,
                                  const DamageCommand &event)
 {
-    if (event.skill <= SkillKind::BasicAttack ||
-        event.skill >= SkillKind::Count ||
-        event.origin != EffectOrigin::Original) return;
+    const auto skill = event.source.skill;
+    if (skill == SkillKind::BasicAttack || !event.source.IsPlayerSkill() || !event.source.IsHit())
+        return;
     const auto &relic = rules.relics.different_skill_tracker;
     if (enemy.cold.last_active_hit != SkillKind::Count &&
-        enemy.cold.last_active_hit != event.skill &&
-        tick - enemy.cold.last_active_hit_tick <= relic.window_ticks &&
-        tick >= enemy.cold.different_skill_ready)
+        enemy.cold.last_active_hit != skill &&
+        tick - enemy.cold.last_active_hit_tick <= relic.window_ticks)
     {
         EmitVfxLine(DomainSignalKind::RelicChainLinked,
                     actors.player.position, enemy.motion.position);
-        {
-            auto arrow = FireProjectile(
-                    event.skill, actors.player.position,
-                    Normalize(Subtract(enemy.motion.position, actors.player.position)),
-                    relic.damage_multiplier, EffectOrigin::Derived,
-                    event.cast_id, 0, true, kNoSource,
-                    static_cast<std::uint8_t>(RelicKind::DifferentSkillTracker));
-            arrow.combat.homing = true;
-            arrow.combat.homing_target = enemy.id.value;
-            EmitVfx(DomainSignalKind::TrackingArrowFired, actors.player.position,
-                    Normalize(Subtract(enemy.motion.position, actors.player.position)), 1.0f,
-                    0.3f,
-                    static_cast<std::uint8_t>(RelicKind::DifferentSkillTracker));
-            RecordRelicEffect(RelicKind::DifferentSkillTracker,
-                              UpgradeEffectMetric::Activations);
-            RecordRelicEffect(RelicKind::DifferentSkillTracker,
-                              UpgradeEffectMetric::ProjectilesCreated);
-        }
-        enemy.cold.different_skill_ready = tick + relic.per_target_cooldown_ticks;
+        const auto source = event.source.Child(RelicKind::DifferentSkillTracker);
+        FireRelicTrackingArrow(source, actors.player.position, enemy, relic.damage_multiplier,
+                               InheritedUpgrades(source, actors.player.upgrades[static_cast<std::size_t>(skill)]));
+        enemy.cold.last_active_hit = SkillKind::Count;
+        return;
     }
-    enemy.cold.last_active_hit = event.skill;
+    enemy.cold.last_active_hit = skill;
     enemy.cold.last_active_hit_tick = tick;
 }
 
@@ -372,13 +329,19 @@ void GameSimulation::SimulationWorld::HandleKillCooldownSurge()
     ++actors.player.kill_cooldown_progress;
     if (actors.player.kill_cooldown_progress < relic.kills_per_trigger) return;
     actors.player.kill_cooldown_progress -= relic.kills_per_trigger;
-    std::uint64_t saved{};
-    for (auto &cooldown : actors.player.cooldowns)
+    auto &player = actors.player;
+    if (tick - player.kill_cooldown_window_start >= Seconds(1.0f))
     {
-        const auto before = cooldown;
-        cooldown -= std::min<Tick>(cooldown, relic.cooldown_reduction_ticks);
-        saved += before - cooldown;
+        player.kill_cooldown_window_start = tick;
+        player.kill_cooldown_window_saved = 0;
     }
+    const auto reduction = std::min(relic.cooldown_reduction_ticks,
+                                    relic.maximum_reduction_per_second_ticks -
+                                        std::min(relic.maximum_reduction_per_second_ticks,
+                                                 player.kill_cooldown_window_saved));
+    if (reduction == 0) return;
+    player.kill_cooldown_window_saved += reduction;
+    const auto saved = ReduceActiveCooldowns(reduction);
     RecordRelicEffect(RelicKind::KillCooldownSurge,
                       UpgradeEffectMetric::Activations);
     RecordRelicEffect(RelicKind::KillCooldownSurge,
@@ -387,46 +350,37 @@ void GameSimulation::SimulationWorld::HandleKillCooldownSurge()
                static_cast<std::uint8_t>(RelicKind::KillCooldownSurge));
 }
 
-void GameSimulation::SimulationWorld::HandleBasicKillTracker(EnemyRow enemy, CastRuntime *runtime)
+void GameSimulation::SimulationWorld::HandleKillTracker(EnemyRow enemy)
 {
-    if (!runtime || runtime->skill != SkillKind::BasicAttack ||
-        enemy.cold.last_damage_origin != EffectOrigin::Original) return;
-    const auto &relic = rules.relics.basic_kill_tracker;
-    if (runtime->basic_relic_triggers >=
-        relic.maximum_triggers_per_attack) return;
-    std::optional<EnemyRow> target{};
-    auto best = relic.search_radius * relic.search_radius;
-    for (auto candidate : actors.enemies)
-    {
-        if (candidate.life.dead || candidate.id.value == enemy.id.value) continue;
-        const auto distance = DistanceSquared(enemy.motion.position, candidate.motion.position);
-        if (distance < best &&
-            !combat_state.cast_hit_index.contains(std::pair{runtime->cast_id, candidate.id.value}))
-        {
-            target.emplace(candidate);
-            best = distance;
-        }
-    }
+    const auto &relic = rules.relics.kill_tracker;
+    const auto target = NearestEnemy(enemy.motion.position, relic.search_radius);
     if (!target) return;
-    {
-        auto arrow = FireProjectile(
-                SkillKind::BasicAttack, enemy.motion.position,
-                Normalize(Subtract(target->motion.position, enemy.motion.position)),
-                relic.damage_multiplier, EffectOrigin::Derived,
-                runtime->cast_id, 0, true, kNoSource,
-                static_cast<std::uint8_t>(RelicKind::BasicKillTracker));
-        arrow.combat.homing = true;
-        arrow.combat.homing_target = target->id.value;
-        EmitVfx(DomainSignalKind::TrackingArrowFired, enemy.motion.position,
-                Normalize(Subtract(target->motion.position, enemy.motion.position)), 1.0f,
-                0.3f,
-                static_cast<std::uint8_t>(RelicKind::BasicKillTracker));
-        ++runtime->basic_relic_triggers;
-        RecordRelicEffect(RelicKind::BasicKillTracker,
-                          UpgradeEffectMetric::Activations);
-        RecordRelicEffect(RelicKind::BasicKillTracker,
-                          UpgradeEffectMetric::ProjectilesCreated);
-    }
+    auto source = enemy.cold.last_damage.Child(RelicKind::KillTracker);
+    source.skill = SkillKind::BasicAttack;
+    source.upgrade = kNoSource;
+    FireRelicTrackingArrow(source, enemy.motion.position, *target, relic.damage_multiplier);
+}
+
+void GameSimulation::SimulationWorld::HandleCorpseExplosion(ConstEnemyRow enemy)
+{
+    const auto &relic = rules.relics.corpse_explosion;
+    const auto position = enemy.motion.position;
+    const auto widened = OwnsRelic(RelicKind::SlowSynergy) && StatusActive(enemy, StatusEpisode::Slow, tick);
+    const auto radius = relic.radius +
+                        (widened ? rules.relics.slow_synergy.corpse_explosion_radius_bonus : 0.0f);
+    combat_state.deferred_explosions.push_back(
+        {position, radius,
+         {.amount = RoundFinalDamage(
+              static_cast<float>(enemy.life.max_health) * relic.maximum_health_fraction, rules),
+          .source = enemy.cold.last_damage.Child(RelicKind::CorpseExplosion)}});
+    RecordRelicEffect(RelicKind::CorpseExplosion, UpgradeEffectMetric::Activations);
+    auto &shown = combat_state.corpse_explosion_visuals;
+    const auto merge_squared = relic.visual_merge_distance * relic.visual_merge_distance;
+    if (std::ranges::any_of(shown, [&](Float2 other) { return DistanceSquared(other, position) < merge_squared; }))
+        return;
+    shown.push_back(position);
+    EmitVfx(DomainSignalKind::SmallExplosion, position, {}, radius, 0.15f,
+            static_cast<std::uint8_t>(RelicKind::CorpseExplosion), 0, ExplosionGeometry(radius));
 }
 
 void GameSimulation::SimulationWorld::HandleBleedKillHeal(ConstEnemyRow enemy)
@@ -439,25 +393,18 @@ void GameSimulation::SimulationWorld::HandleBleedKillHeal(ConstEnemyRow enemy)
                       UpgradeEffectMetric::Activations);
     RecordRelicEffect(RelicKind::BleedKillHeal,
                       UpgradeEffectMetric::Healing, healed);
-    std::array<std::array<bool, kUpgradeCount>, kCombatSkillCount> recorded{};
-    for (std::size_t bleed = 0; bleed < enemy.status.bleed_count; ++bleed)
-    {
-        const auto &source = enemy.status.bleeds[bleed];
-        if (source.source_skill >= SkillKind::Count ||
-            source.source_upgrade >= kUpgradeCount ||
-            std::exchange(recorded[static_cast<std::size_t>(source.source_skill)]
-                                  [source.source_upgrade], true)) continue;
-        RecordUpgradeRelicSynergy(source.source_skill, source.source_upgrade,
-                                  RelicKind::BleedKillHeal,
-                                  UpgradeRelicSynergyMetric::Healing, healed);
-    }
+    RecordBleedRelicSynergy(enemy, RelicKind::BleedKillHeal, UpgradeRelicSynergyMetric::Healing, healed);
     actors.player.bleed_heal_ready = tick + relic.internal_cooldown_ticks;
 }
 
 void GameSimulation::SimulationWorld::HandleBurnPropagation(ConstEnemyRow enemy)
 {
-    if (!enemy.status.burn || enemy.status.burn->propagated) return;
+    if (!enemy.status.burn) return;
     const auto &relic = rules.relics.burn_propagation;
+    const auto &burn = *enemy.status.burn;
+    if (burn.expires <= tick + 1) return;
+    const Tick remaining = burn.expires - tick - 1;
+    const auto source = burn.source.Child(RelicKind::BurnPropagation);
     std::vector<std::uint64_t> excluded{enemy.id.value};
     excluded.reserve(static_cast<std::size_t>(relic.maximum_targets) + 1);
     for (std::uint32_t index = 0; index < relic.maximum_targets; ++index)
@@ -467,23 +414,13 @@ void GameSimulation::SimulationWorld::HandleBurnPropagation(ConstEnemyRow enemy)
         if (!target) break;
         EmitVfxLine(DomainSignalKind::BurnTransferred,
                     enemy.motion.position, target->motion.position);
-        ApplyBurn(*target,
-                  enemy.status.burn->attack_snapshot * relic.copied_burn_strength,
-                  true,
-                  enemy.status.burn->expires > tick
-                      ? enemy.status.burn->expires - tick : 1,
-                  enemy.status.burn->source_skill,
-                  enemy.status.burn->source_upgrade,
-                  static_cast<std::uint8_t>(RelicKind::BurnPropagation));
+        ApplyBurn(*target, burn.attack_snapshot, remaining, source);
         RecordRelicEffect(RelicKind::BurnPropagation,
                           UpgradeEffectMetric::Activations);
         RecordRelicEffect(RelicKind::BurnPropagation,
                           UpgradeEffectMetric::BurnApplications);
-        RecordUpgradeRelicSynergy(
-            enemy.status.burn->source_skill,
-            enemy.status.burn->source_upgrade,
-            RelicKind::BurnPropagation,
-            UpgradeRelicSynergyMetric::BurnApplications);
+        RecordUpgradeRelicSynergy(burn.source.Upgrade(), RelicKind::BurnPropagation,
+                                  UpgradeRelicSynergyMetric::BurnApplications);
         excluded.push_back(target->id.value);
     }
 }
@@ -508,73 +445,58 @@ bool GameSimulation::SimulationWorld::HandleOnceRevive()
 
 void GameSimulation::SimulationWorld::DispatchBasicAttackRules(Tick release_ticks, std::uint64_t cast_id)
 {
-    constexpr auto hook_mask = RelicBit(RelicKind::RadialBasicAttack) | RelicBit(RelicKind::MovementEcho);
-    if ((actors.player.relic_mask & hook_mask) == 0) return;
-    if (HasRelic(actors.player.relic_mask, RelicKind::RadialBasicAttack))
+    if (OwnsRelic(RelicKind::RadialBasicAttack))
         HandleRadialBasicAttack(release_ticks, cast_id);
-    if (HasRelic(actors.player.relic_mask, RelicKind::MovementEcho))
-        HandleMovementEcho(release_ticks, cast_id);
 }
 
 void GameSimulation::SimulationWorld::DispatchAbilityRules(SkillKind skill, std::size_t cooldown_index)
 {
-    if (HasRelic(actors.player.relic_mask, RelicKind::AlternatingSkills))
-        HandleAlternatingSkills(skill, cooldown_index);
+    if (OwnsRelic(RelicKind::AlternatingSkills))
+        HandleAlternatingSkills(cooldown_index);
+    if (OwnsRelic(RelicKind::MovementEcho))
+        HandleMovementEcho(skill);
 }
 
 void GameSimulation::SimulationWorld::DispatchPlayerDamagedRules()
 {
-    if (HasRelic(actors.player.relic_mask, RelicKind::DamageKnockback))
+    if (OwnsRelic(RelicKind::DamageKnockback))
         HandleDamageKnockback();
 }
 
 void GameSimulation::SimulationWorld::DispatchAfterDamageRules(EnemyRow enemy, const DamageCommand &event)
 {
-    constexpr auto hook_mask = RelicBit(RelicKind::DifferentSkillTracker) |
-                               RelicBit(RelicKind::CombatHitChain) | RelicBit(RelicKind::SlowSynergy) |
-                               RelicBit(RelicKind::AreaResonance) | RelicBit(RelicKind::BossPressure) |
-                               RelicBit(RelicKind::HitStreakReward);
-    if ((actors.player.relic_mask & hook_mask) == 0) return;
-    if (HasRelic(actors.player.relic_mask, RelicKind::DifferentSkillTracker))
+    if (OwnsRelic(RelicKind::DifferentSkillTracker))
         HandleDifferentSkillTracker(enemy, event);
-    if (HasRelic(actors.player.relic_mask, RelicKind::CombatHitChain))
-        HandleCombatHitChain(event);
-    if (HasRelic(actors.player.relic_mask, RelicKind::SlowSynergy))
-        HandleSlowSynergy(enemy, event);
-    if (HasRelic(actors.player.relic_mask, RelicKind::AreaResonance))
-        HandleAreaResonance(enemy, event);
-    if (HasRelic(actors.player.relic_mask, RelicKind::BossPressure))
-        HandleBossPressure(enemy, event);
-    if (HasRelic(actors.player.relic_mask, RelicKind::HitStreakReward))
-        HandleHitStreakReward(enemy, event);
+    if (OwnsRelic(RelicKind::CombatHitChain))
+        HandleCombatHitChain(enemy.motion.position, event);
+    if (OwnsRelic(RelicKind::HitStreakReward))
+        HandleHitStreakReward(event);
 }
 
-void GameSimulation::SimulationWorld::DispatchStatusAppliedRules(EnemyRow enemy,
-                                const DamageCommand &event,
-                                std::uint8_t source_upgrade)
+void GameSimulation::SimulationWorld::DispatchEnemyBurnedRules(EnemyRow enemy, const EffectSource &burn)
 {
-    if (HasRelic(actors.player.relic_mask, RelicKind::BleedBurnExplosion))
-        HandleBleedBurnExplosion(enemy, event, source_upgrade);
+    if (OwnsRelic(RelicKind::BleedBurnExplosion)) HandleBleedBurnExplosion(enemy, burn);
 }
 
-void GameSimulation::SimulationWorld::DispatchEnemyKilledRules(EnemyRow enemy, CastRuntime *runtime)
+void GameSimulation::SimulationWorld::DispatchEnemyKilledRules(EnemyRow enemy)
 {
-    constexpr auto hook_mask = RelicBit(RelicKind::BleedKillHeal) | RelicBit(RelicKind::BurnPropagation) |
-                               RelicBit(RelicKind::KillCooldownSurge) | RelicBit(RelicKind::BasicKillTracker);
-    if ((actors.player.relic_mask & hook_mask) == 0) return;
-    if (HasRelic(actors.player.relic_mask, RelicKind::BleedKillHeal))
+    if (OwnsRelic(RelicKind::BleedKillHeal))
         HandleBleedKillHeal(enemy);
-    if (HasRelic(actors.player.relic_mask, RelicKind::BurnPropagation))
+    if (OwnsRelic(RelicKind::BurnPropagation))
         HandleBurnPropagation(enemy);
-    if (HasRelic(actors.player.relic_mask, RelicKind::KillCooldownSurge))
+    if (OwnsRelic(RelicKind::KillCooldownSurge))
         HandleKillCooldownSurge();
-    if (HasRelic(actors.player.relic_mask, RelicKind::BasicKillTracker))
-        HandleBasicKillTracker(enemy, runtime);
+    if (OwnsRelic(RelicKind::BossPressure))
+        HandleBossPressureKill();
+    if (OwnsRelic(RelicKind::KillTracker))
+        HandleKillTracker(enemy);
+    if (OwnsRelic(RelicKind::CorpseExplosion))
+        HandleCorpseExplosion(enemy);
 }
 
 bool GameSimulation::SimulationWorld::DispatchPlayerDeathRules()
 {
-    return HasRelic(actors.player.relic_mask, RelicKind::OnceRevive) && HandleOnceRevive();
+    return OwnsRelic(RelicKind::OnceRevive) && HandleOnceRevive();
 }
 
 }

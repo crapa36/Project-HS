@@ -25,9 +25,8 @@ struct CastRuntime
     std::uint8_t transfer_count{};
     std::uint8_t spawn_count{};
     Tick cooldown_ticks_saved{};
-    bool triggered{};
-    std::uint32_t basic_relic_triggers{};
-    bool refund_triggered{};
+    bool hit_effect_triggered{};
+    bool kill_effect_triggered{};
     bool full_charge{};
     float stored_burn_attack{};
     Tick stored_burn_remaining{};

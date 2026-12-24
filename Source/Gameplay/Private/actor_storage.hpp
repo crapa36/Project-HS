@@ -27,6 +27,7 @@ struct EnemyMotion
     Float2 velocity{};
     Float2 displacement_per_tick{};
     Tick displacement_ticks{};
+    Float2 crowd_steering{};
 };
 
 struct EnemyLife
@@ -75,18 +76,10 @@ struct EnemyColdState
     float attack_range{};
     Tick attack_cooldown_ticks{};
     std::array<StatusVisualEpisode, 4> status_visual_episodes{};
-    SkillKind last_damage_skill{SkillKind::Count};
-    EffectOrigin last_damage_origin{EffectOrigin::Original};
-    std::uint64_t last_damage_cast{};
-    std::uint8_t last_damage_upgrade{kNoSource};
-    std::uint8_t last_damage_relic{kNoSource};
+    EffectSource last_damage{};
     SkillKind marked_by_skill{SkillKind::Count};
     float marked_damage_coefficient{};
     Tick mark_expires{};
-    Tick bleed_burn_ready{};
-    Tick different_skill_ready{};
-    Tick slow_synergy_ready{};
-    Tick boss_pressure_ready{};
     SkillKind last_active_hit{SkillKind::Count};
     Tick last_active_hit_tick{};
 };
@@ -107,13 +100,8 @@ struct ProjectileCombat
     bool player_owned{};
     Tick spawned_tick{};
     std::int32_t damage{};
-    SkillKind skill{SkillKind::BasicAttack};
+    EffectSource source{};
     std::uint8_t upgrade_mask{};
-    EffectOrigin origin{EffectOrigin::Original};
-    std::uint64_t cast_id{};
-    std::uint8_t source_upgrade{kNoSource};
-    std::uint8_t source_relic{kNoSource};
-    std::uint8_t source_enemy{kNoSource};
     std::uint16_t pierce_remaining{};
     std::uint8_t bounce_remaining{};
     std::uint32_t hit_count{};

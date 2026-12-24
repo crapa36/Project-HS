@@ -12,8 +12,7 @@
         "attack_power": 10,
         "basic_attack_rate_per_second": 0.8,
         "movement_speed_mps": 5,
-        "magnet_radius_m": 3,
-        "global_cooldown_reduction": 0
+        "magnet_radius_m": 3
       },
       "allocations": [
         {
@@ -77,12 +76,10 @@
         "minimum_final_damage": 1,
         "cooldown_formula": "base_cooldown * (1 - global_reduction) * skill_multiplier",
         "minimum_cooldown_seconds": 0.25,
-      "skill_cooldown_upgrade_multiplier": 0.75,
-      "critical_hits": false,
-      "armor": false,
-      "hit_invulnerability": false,
-      "player_hit_knockback": false,
-      "maximum_basic_attacks_per_tick": 1,
+      "resplit_generations": 1,
+      "chained_boss_damage_multiplier": 0.25,
+      "projectile_limit": 1500,
+      "explosions_per_tick": 64,
       "first_tick_delay_seconds": 0.1,
       "player_collision_radius": 0.4
       },
@@ -127,8 +124,12 @@
         }
       ],
       "derived_effect_rules": [
-        "지속 피해는 별도 투사체, 폭발, 유물 연쇄를 생성하지 않는다.",
-        "파생 효과는 피해와 상태를 적용할 수 있지만 또 다른 파생 투사체나 파생 폭발을 만들 수 없다.",
+        "지속 피해 틱은 별도 투사체, 폭발, 유물 연쇄를 생성하지 않지만 지속 피해로 인한 처치는 유물을 발동한다.",
+        "강화와 유물이 만든 효과는 세대가 1씩 늘고, resplit_generations 세대까지만 강화의 분열과 폭발을 다시 일으킨다.",
+        "강화가 만든 효과는 자신을 만든 강화를 다시 발동하지 않는다.",
+        "2세대 이상의 효과와 유물의 연쇄 피해는 보스에게 chained_boss_damage_multiplier만큼만 피해를 준다.",
+        "투사체 수가 projectile_limit에 이르면 파생 화살은 만들지 않고 피해를 바로 적용한다.",
+        "한 tick의 파생 폭발이 explosions_per_tick을 넘으면 나머지는 다음 tick으로 미룬다.",
         "각 효과는 원본/파생 플래그와 생성 원인을 보존한다."
       ],
       "rules": [
