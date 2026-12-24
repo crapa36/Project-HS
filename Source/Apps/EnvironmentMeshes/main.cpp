@@ -20,7 +20,7 @@ void Produce(const fs::path &source_root, const fs::path &build_root, const std:
     ap::ActionSpec spec;
     spec.action_id = "environment.mesh." + mesh;
     spec.recipe_id = "project-hs.environment.mesh";
-    spec.recipe_version = 2;
+    spec.recipe_version = 3;
     spec.namespace_path = "environment/meshes/" + mesh;
     const auto names = hs::content::EnvironmentMeshProducts(mesh);
     AddInputs(spec, source_root, {source_root / plant_encoding, source_root / source});

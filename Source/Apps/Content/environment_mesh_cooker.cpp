@@ -1,4 +1,5 @@
 #include "environment_mesh_cooker.hpp"
+#include "surface_remesh.hpp"
 #include "../AssetPipeline/action.hpp"
 #include <hs/core/cooked_format.hpp>
 #include <hs/render_data/material_schema.hpp>
@@ -275,13 +276,7 @@ std::vector<Position> LodMorph(std::span<const Position> fine, std::span<const s
 }
 
 
-struct MeshSource
-{
-    std::vector<SkinnedVertex> vertices;
-    std::vector<std::uint32_t> indices;
-};
-
-std::array<MeshSource, kLodCount> ReadMeshSource(const std::filesystem::path &path, const std::string &name)
+std::array<Surface, kLodCount> ReadMeshSource(const std::filesystem::path &path, const std::string &name)
 {
     std::ifstream stream(asset_pipeline::NativeFilePath(path), std::ios::binary);
     if (!stream) throw std::runtime_error("Cannot open environment mesh source: " + name);
@@ -304,7 +299,7 @@ std::array<MeshSource, kLodCount> ReadMeshSource(const std::filesystem::path &pa
                                name.starts_with("grass_") ? 30 :
                                name.starts_with("trunk_") ? 3 :
                                name.starts_with("rock_") ? 4 : 1;
-    std::array<MeshSource, kLodCount> lods;
+    std::array<Surface, kLodCount> lods;
     for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
     {
         const auto [vertex_count, index_count] = counts[lod];
@@ -352,6 +347,125 @@ std::vector<Position> Positions(std::span<const SkinnedVertex> vertices)
     for (const auto &vertex : vertices) positions.push_back(vertex.position);
     return positions;
 }
+
+// Bodies whose surface has no loops to follow. Everything else is authored as strips and rings that already fit its shape.
+constexpr std::array<std::string_view, 6> kSolidBodies{"rock_0", "rock_1", "rock_2", "rock_3", "sack_tied", "stump_roots"};
+constexpr double kThinnestSolid = 0.1; // Metres. Ropes and splinters on a solid body stay authored.
+// Errors are shares of the body's thickness, so a sack keeps the folds a boulder may lose.
+constexpr std::array<RemeshLimits, kLodCount> kSolidLimits{{
+    {.surface_error = 0.0035, .line_error = 0.007, .crease_cosine = 0.97, .largest_edge = 3.0},
+    {.surface_error = 0.007, .line_error = 0.02, .crease_cosine = 0.90, .largest_edge = 4.5},
+    {.surface_error = 0.01, .line_error = 0.04, .crease_cosine = 0.80, .largest_edge = 7.0}}};
+
+Position FaceCross(const SkinnedVertex &a, const SkinnedVertex &b, const SkinnedVertex &c)
+{
+    Position u{}, v{};
+    for (int j=0; j<3; ++j) { u[j]=b.position[j]-a.position[j]; v[j]=c.position[j]-a.position[j]; }
+    return {u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};
+}
+float DoubleAreaSquared(const SkinnedVertex &a, const SkinnedVertex &b, const SkinnedVertex &c)
+{
+    const auto cross = FaceCross(a, b, c);
+    return cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2];
+}
+constexpr float kDegenerateDoubleAreaSquared = 1e-16f;
+
+float MetresPerTextureUnit(const Surface &mesh)
+{
+    double surface{}, texture{};
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3)
+    {
+        const auto &a = mesh.vertices[mesh.indices[i]], &b = mesh.vertices[mesh.indices[i + 1]], &c = mesh.vertices[mesh.indices[i + 2]];
+        surface += std::sqrt(DoubleAreaSquared(a, b, c));
+        texture += std::abs((b.uv[0]-a.uv[0])*(c.uv[1]-a.uv[1]) - (b.uv[1]-a.uv[1])*(c.uv[0]-a.uv[0]));
+    }
+    return static_cast<float>(std::sqrt(surface / std::max(texture, 1e-12)));
+}
+
+std::vector<Surface> SplitPieces(const Surface &mesh)
+{
+    const auto pieces = FindPieces(Positions(mesh.vertices), mesh.indices).vertices;
+    std::vector<std::pair<std::size_t, std::uint32_t>> place(mesh.vertices.size());
+    std::vector<Surface> result(pieces.size());
+    for (std::size_t piece = 0; piece < pieces.size(); ++piece)
+        for (const auto vertex : pieces[piece])
+        {
+            place[vertex] = {piece, static_cast<std::uint32_t>(result[piece].vertices.size())};
+            result[piece].vertices.push_back(mesh.vertices[vertex]);
+        }
+    for (const auto index : mesh.indices) result[place[index].first].indices.push_back(place[index].second);
+    return result;
+}
+
+// Smallest extent of a piece along its own axes. A rope ring is as thick as the rope.
+double Thickness(std::span<const SkinnedVertex> piece)
+{
+    std::array<double, 3> mean{};
+    for (const auto &v : piece) for (int k = 0; k < 3; ++k) mean[k] += v.position[k] / static_cast<double>(piece.size());
+    std::array<std::array<double, 3>, 3> spread{};
+    for (const auto &v : piece)
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                spread[i][j] += (v.position[i] - mean[i]) * (v.position[j] - mean[j]);
+    const auto take_longest_axis = [&] {
+        std::array<double, 3> axis{1.0, 0.7, 0.4};
+        for (int step = 0; step < 64; ++step)
+        {
+            std::array<double, 3> next{};
+            for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) next[i] += spread[i][j] * axis[j];
+            const double length = std::hypot(next[0], next[1], next[2]);
+            if (length < 1e-18) break;
+            for (int i = 0; i < 3; ++i) axis[i] = next[i] / length;
+        }
+        double along{};
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) along += axis[i] * spread[i][j] * axis[j];
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) spread[i][j] -= along * axis[i] * axis[j];
+        return axis;
+    };
+    const auto a = take_longest_axis(), b = take_longest_axis();
+    const std::array thin{a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]};
+    double low = INFINITY, high = -INFINITY;
+    for (const auto &v : piece)
+    {
+        const double reach = v.position[0] * thin[0] + v.position[1] * thin[1] + v.position[2] * thin[2];
+        low = std::min(low, reach);
+        high = std::max(high, reach);
+    }
+    return high - low;
+}
+
+// Every LOD of a solid piece is rebuilt from LOD 0, the only level that is free of decimation folds.
+void RemeshSolids(std::array<Surface, kLodCount> &lods)
+{
+    const auto master = lods[0];
+    const double texture_scale = MetresPerTextureUnit(master);
+    for (std::uint32_t lod = 0; lod < kLodCount; ++lod)
+    {
+        Surface result;
+        const auto append = [&](const Surface &source, bool solid) {
+            for (const auto &piece : SplitPieces(source))
+            {
+                const double thickness = Thickness(piece.vertices);
+                if ((thickness >= kThinnestSolid) != solid) continue;
+                if (solid)
+                {
+                    auto limits = kSolidLimits[lod];
+                    limits.surface_error *= thickness;
+                    limits.line_error *= thickness;
+                    limits.metres_per_texture_unit = texture_scale;
+                    RemeshPiece(piece.vertices, piece.indices, limits, result);
+                    continue;
+                }
+                const auto first = static_cast<std::uint32_t>(result.vertices.size());
+                result.vertices.insert(result.vertices.end(), piece.vertices.begin(), piece.vertices.end());
+                for (const auto index : piece.indices) result.indices.push_back(first + index);
+            }
+        };
+        append(master, true);
+        append(lods[lod], false);
+        lods[lod] = std::move(result);
+    }
+}
 }
 
 std::vector<std::string> EnvironmentMeshProducts(std::string_view mesh)
@@ -369,6 +483,7 @@ void CookEnvironmentMesh(const std::filesystem::path &source, std::string_view m
     if (std::ranges::find(render_data::kEnvironmentMaterialNames, name) == render_data::kEnvironmentMaterialNames.end())
         throw std::runtime_error("Unknown environment mesh: " + name);
     auto lods = ReadMeshSource(source, name);
+    if (std::ranges::find(kSolidBodies, name) != kSolidBodies.end()) RemeshSolids(lods);
     const auto products = EnvironmentMeshProducts(name);
     const bool leaf = name.starts_with("leaf_"), grass = name.starts_with("grass_");
     CanopyGrid grid;
@@ -401,10 +516,7 @@ void CookEnvironmentMesh(const std::filesystem::path &source, std::string_view m
         for (std::size_t i = 0; i < expanded.size(); i += 3)
         {
             const auto &a = expanded[i]; const auto &b = expanded[i+1]; const auto &c = expanded[i+2];
-            std::array<float,3> u{}, v{}, cross{};
-            for (int j=0; j<3; ++j) { u[j]=b.position[j]-a.position[j]; v[j]=c.position[j]-a.position[j]; }
-            cross = {u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};
-            if (cross[0]*cross[0]+cross[1]*cross[1]+cross[2]*cross[2] <= 1e-16f ||
+            if (DoubleAreaSquared(a, b, c) <= kDegenerateDoubleAreaSquared ||
                 a.material_index != b.material_index || a.material_index != c.material_index)
                 throw std::runtime_error("Degenerate triangle or mixed triangle materials: " + products[lod]);
         }
