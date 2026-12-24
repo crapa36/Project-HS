@@ -31,7 +31,7 @@ constexpr std::array<std::string_view, kRelicCount> kPlaytestRelicIds{
     "alternating_active_refund", "cross_active_tracking_arrow", "on_damage_push_slow",
     "once_revive", "combat_hit_chain", "projectile_cadence_reward",
     "pre_damage_guard", "slow_synergy", "area_resonance", "boss_pressure",
-    "hit_streak_reward", "pickup_reward", "low_health_survival"};
+    "hit_streak_reward", "pickup_reward", "low_health_survival", "corpse_explosion"};
 constexpr std::array<std::string_view, kStatCount> kPlaytestStatIds{
     "max_health", "move_speed", "attack_power", "attack_speed",
     "cooldown_reduction", "magnet_radius"};

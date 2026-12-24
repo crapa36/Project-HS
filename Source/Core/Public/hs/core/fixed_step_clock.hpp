@@ -23,6 +23,7 @@ class FixedStepClock
     };
 
     [[nodiscard]] AdvanceResult Advance(Clock::time_point now);
+    [[nodiscard]] Clock::time_point NextTickBoundary() const noexcept;
     void Realign(Clock::time_point now) noexcept;
 
   private:

@@ -84,6 +84,7 @@ struct ApplicationConfig
     bool capture_diagnostics{}; // Opt in to full performance CSV/NDJSON; ordinary play writes no detailed logs.
     bool capture_gpu_timings{true};
     std::uint32_t diagnostic_enemy_count{}; // Smoke + diagnostics only; zero keeps ordinary spawning.
+    bool diagnostic_skill_rotation{}; // Enemy fixture with every relic and upgrade; casts the next active skill each second.
     bool capture_translucency_diagnostics{};
     TranslucencyDiagnosticsMode translucency_diagnostics_mode{TranslucencyDiagnosticsMode::Full};
     std::optional<GraphicsPreset> graphics_preset;

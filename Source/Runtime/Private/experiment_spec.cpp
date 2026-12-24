@@ -120,14 +120,15 @@ void ValidateConfigOverrides(const Json &value)
         "warp",          "validation",          "gpu_validation", "vsync",
         "bloom",                                "resize_test",    "borderless",
         "width",         "height",              "frame_cap",      "render_scale_percent", "camera_zoom_percent",
-        "shadow_resolution", "particle_percentage", "barrier_mode", "diagnostic_enemy_count",
+        "shadow_resolution", "particle_percentage", "barrier_mode", "diagnostic_enemy_count", "diagnostic_skill_rotation",
         "capture_translucency_diagnostics", "capture_translucency_diagnostics_mode", "graphics_preset", "surface_frontend", "capture_gpu_timings",
         "pom_quality", "volumetric_quality", "geometry_frontend", "smoke_render_lockstep"};
     CheckKeys(value, "config_overrides", allowed, std::array<std::string_view, 0>{});
 
     constexpr std::array boolean_fields{
         "warp", "validation", "gpu_validation", "vsync", "bloom",
-        "resize_test", "borderless", "capture_translucency_diagnostics", "capture_gpu_timings", "smoke_render_lockstep"};
+        "resize_test", "borderless", "capture_translucency_diagnostics", "capture_gpu_timings", "smoke_render_lockstep",
+        "diagnostic_skill_rotation"};
     for (const auto field : boolean_fields)
     {
         if (value.contains(field))
@@ -579,6 +580,7 @@ Result ApplyExperimentOverrides(const ExperimentSpec &spec, ApplicationConfig &c
         boolean("capture_translucency_diagnostics", config.capture_translucency_diagnostics);
         boolean("capture_gpu_timings", config.capture_gpu_timings);
         boolean("smoke_render_lockstep", config.smoke_render_lockstep);
+        boolean("diagnostic_skill_rotation", config.diagnostic_skill_rotation);
         if (overrides.contains("graphics_preset"))
         {
             const auto preset = ParseGraphicsEnumToken<GraphicsPreset>(

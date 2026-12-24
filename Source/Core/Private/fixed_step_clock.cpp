@@ -34,6 +34,11 @@ FixedStepClock::AdvanceResult FixedStepClock::Advance(Clock::time_point now)
     return {tick_count, first_boundary};
 }
 
+FixedStepClock::Clock::time_point FixedStepClock::NextTickBoundary() const noexcept
+{
+    return last_time_ ? *last_time_ + (kFixedStep - accumulator_) : Clock::time_point{};
+}
+
 void FixedStepClock::Realign(Clock::time_point now) noexcept
 {
     last_time_ = now;

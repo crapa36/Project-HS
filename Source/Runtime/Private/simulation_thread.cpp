@@ -1,72 +1,26 @@
 #include "simulation_thread.hpp"
 
-#include <hs/runtime/application.hpp>
-#include <hs/render_data/render_snapshot_storage.hpp>
-#include <hs/runtime/shipping_content.hpp>
-#include <hs/runtime/prepared_content.hpp>
-#include <hs/runtime/vfx_image_io.hpp>
-#include <hs/core/shipped_content_owner.hpp>
-#ifdef HS_DEVELOPMENT_TOOLS
-#include <hs/game_rules/simulation_rules_io.hpp>
-#include <hs/asset_manifest/selected_generation.hpp>
-#endif
-#include <hs/presentation/projector.hpp>
-#include <hs/presentation/meadow_surface.hpp>
-#include <hs/presentation/process_scene.hpp>
-
-#include "runtime_channels.hpp"
-#if defined(HS_DEVELOPMENT_TOOLS)
-#include "preview_scene.hpp"
-#include "asset_test_room.hpp"
-#endif
+#include "camera_pose.hpp"
 #include "native_input_frame.hpp"
 #include "precise_sleep.hpp"
+#include "simulation_thread_diagnostics.hpp"
 #include "ui_command_admission.hpp"
-#include "runtime_diagnostics.hpp"
-#include "translucency_diagnostics_log.hpp"
-#include "audio_session.hpp"
-#include "frame_performance_schema.hpp"
-#include "vfx_session_state.hpp"
-#include "renderer_receipts.hpp"
-#include "renderer_settings_projection.hpp"
-#include "startup_graphics_settings.hpp"
-#include "window.hpp"
-#include "camera_pose.hpp"
 
 #include <hs/core/fixed_step_clock.hpp>
 #include <hs/gameplay/game_simulation.hpp>
-#include <hs/jobs/task_system.hpp>
-#include <hs/renderer/renderer.hpp>
-#include <hs/render_data/render_package.hpp>
-#include <hs/runtime/audio_engine.hpp>
-#ifdef HS_DEVELOPMENT_TOOLS
-#include <hs/runtime/playtest_recording.hpp>
-#endif
-#include <hs/runtime/save_store.hpp>
-#include <hs/runtime/settings_projection.hpp>
+#include <hs/presentation/meadow_surface.hpp>
+#include <hs/presentation/process_scene.hpp>
+#include <hs/presentation/projector.hpp>
+#include <hs/render_data/render_snapshot_storage.hpp>
 
-#include <Windows.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <cmath>
 #include <exception>
-#include <filesystem>
-#include <format>
-#include <fstream>
-#include <iterator>
-#include <initializer_list>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
-#include <stdexcept>
-#include <string>
 #include <thread>
-#include <type_traits>
-#include <stop_token>
 #include <utility>
 #include <vector>
 
@@ -80,38 +34,7 @@ using runtime_detail::SetThreadName;
 using runtime_detail::SettingsConfirmButton;
 using runtime_detail::SettingsStatusText;
 
-#ifdef HS_DEVELOPMENT_TOOLS
-Result RefillDiagnosticEnemies(GameSimulation &simulation, std::uint32_t target,
-                               std::uint64_t &spawn_index, std::uint32_t &added)
-{
-    if (!target) return Result::Success();
-    const auto probe = simulation.GetSessionProbe();
-    if (probe.normal_enemy_count > target || probe.boss_count != 0)
-        return Result::Failure(ErrorCode::InvalidState, "hs_runtime", "Diagnostic enemy fixture exceeded its population.");
-    const auto deficit = target - probe.normal_enemy_count;
-    for (std::uint32_t i = 0; i < deficit; ++i, ++spawn_index)
-    {
-        const auto angle = static_cast<double>(spawn_index) * 2.39996322972865332;
-        const auto radius = 6.0 + 4.0 * static_cast<double>(spawn_index % 101) / 100.0;
-        const Float2 position{probe.player_position.x + static_cast<float>(std::cos(angle) * radius),
-                              probe.player_position.y + static_cast<float>(std::sin(angle) * radius)};
-        if (auto result = simulation.ApplyDebugCommand({DebugCommandKind::SpawnEnemy,
-                spawn_index % 4 == 3 ? static_cast<std::uint64_t>(EnemyKind::Ranged) :
-                                      static_cast<std::uint64_t>(EnemyKind::Melee), 0, position}); !result)
-            return result;
-    }
-    const auto after = simulation.GetSessionProbe();
-    if (after.normal_enemy_count != target || after.boss_count != 0)
-        return Result::Failure(ErrorCode::InvalidState, "hs_runtime", "Diagnostic enemy fixture could not fill its population.");
-    added += deficit;
-    return Result::Success();
-}
-#endif
-
-}
-
-namespace
-{
+constexpr FixedStepClock::Duration kTickLead = std::chrono::milliseconds(2);
 
 void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
 {
@@ -127,147 +50,23 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
     const auto record_thread_failure = [&](Result failure) { context.control.record_failure(std::move(failure)); };
     const auto request_stop = [&] { context.control.request_stop(); };
     const auto finish_simulation = [&] { context.control.finish_simulation(); };
-#ifdef HS_DEVELOPMENT_TOOLS
-    auto &rendered_tick = context.rendered_tick;
-    const bool realtime = context.realtime;
-    const bool capture_diagnostics = context.capture_diagnostics;
-    const bool replaying = context.replaying;
-    const auto effective_seed = context.effective_seed;
-    auto &replay = context.replay;
-    auto &playtest_recorder = context.playtest_recorder;
-    auto &smoke_mutex = context.smoke_mutex;
-    auto &smoke_cv = context.smoke_cv;
-    const auto notify_smoke = [&] { context.notify_smoke(); };
-#else
-    constexpr bool realtime = true;
-    constexpr bool capture_diagnostics = false;
-    constexpr bool replaying = false;
-#endif
+    runtime_detail::SimulationThreadDiagnostics diagnostics(context);
+    const bool realtime = diagnostics.Realtime();
     SetThreadName(L"HS Simulation");
     GameSimulation simulation;
     SettingsData projection_settings = initial_projection_settings;
-#ifdef HS_DEVELOPMENT_TOOLS
-    if (auto initialized = simulation.Initialize(
-            {.seed = effective_seed, .automatic_choices = config.smoke,
-             .start_in_main_menu = !config.smoke && !config.test_room,
-             .scenario = {.player_stationary = config.test_room_capture.has_value(),
-                          .player_invulnerable = config.diagnostic_enemy_count != 0 || config.test_room,
-                          .progression_enabled = config.diagnostic_enemy_count == 0 && !config.test_room,
-                          .automatic_spawning = config.diagnostic_enemy_count == 0 && !config.test_room},
-             .capture_checksums = config.diagnostic_enemy_count == 0 && !config.test_room &&
-                                  (config.smoke || config.record_playtest || replaying),
-             .capture_detailed_balance = config.record_playtest,
-             .capture_hit_rates = config.record_playtest},
-            simulation_rules);
-        !initialized)
+    if (auto initialized = simulation.Initialize(diagnostics.StartupConfig(), simulation_rules); !initialized)
     {
         record_thread_failure(initialized);
         finish_simulation();
         return;
     }
-#else
-    if (auto initialized = simulation.Initialize(
-            {.seed = config.seed, .automatic_choices = false, .start_in_main_menu = true,
-             .capture_checksums = false,
-             .capture_detailed_balance = false, .capture_hit_rates = false},
-            simulation_rules);
-        !initialized)
+    if (auto prepared = diagnostics.PrepareFixture(simulation); !prepared)
     {
-        record_thread_failure(initialized);
+        record_thread_failure(prepared);
         finish_simulation();
         return;
     }
-#endif
-
-#ifdef HS_DEVELOPMENT_TOOLS
-    const auto captured_skill =
-        config.skill_vfx_capture < kCombatSkillCount
-            ? static_cast<SkillKind>(config.skill_vfx_capture)
-            : SkillKind::Count;
-    if (captured_skill != SkillKind::Count)
-    {
-        if (captured_skill != SkillKind::BasicAttack)
-        {
-            if (auto granted = simulation.ApplyDebugCommand(
-                    {DebugCommandKind::GrantSkill,
-                     static_cast<std::uint64_t>(captured_skill)});
-                !granted)
-            {
-                record_thread_failure(granted);
-                finish_simulation();
-                return;
-            }
-        }
-        for (std::uint32_t upgrade = 0; upgrade < kUpgradeCount; ++upgrade)
-        {
-            if ((config.skill_vfx_upgrade_mask & (1u << upgrade)) == 0) continue;
-            if (auto granted = simulation.ApplyDebugCommand(
-                    {DebugCommandKind::GrantUpgrade,
-                     static_cast<std::uint64_t>(captured_skill), upgrade});
-                !granted)
-            {
-                record_thread_failure(granted);
-                finish_simulation();
-                return;
-            }
-        }
-        constexpr std::array enemy_positions{
-            Float2{-2.0f, 5.0f}, Float2{0.0f, 5.0f}, Float2{2.0f, 5.0f},
-            Float2{-3.0f, 7.0f}, Float2{-1.0f, 7.0f}, Float2{1.0f, 7.0f},
-            Float2{3.0f, 7.0f},  Float2{-2.0f, 9.0f}, Float2{0.0f, 9.0f},
-            Float2{2.0f, 9.0f},  Float2{-1.0f, 11.0f}, Float2{1.0f, 11.0f}};
-        for (const auto position : enemy_positions)
-        {
-            if (auto spawned = simulation.ApplyDebugCommand(
-                    {DebugCommandKind::SpawnEnemy, 0, 0, position});
-                !spawned)
-            {
-                record_thread_failure(spawned);
-                finish_simulation();
-                return;
-            }
-        }
-    }
-    if (config.monster_preview_asset < kEnemyArchetypeCount)
-    {
-        const auto boss = config.monster_preview_asset >= kNormalEnemyKindCount;
-        if (auto spawned = simulation.ApplyDebugCommand(
-                {boss ? DebugCommandKind::SpawnBoss : DebugCommandKind::SpawnEnemy,
-                 boss ? config.monster_preview_asset - static_cast<std::uint32_t>(kNormalEnemyKindCount) : config.monster_preview_asset,
-                 0, {0.0f, 0.0f}});
-            !spawned)
-        {
-            record_thread_failure(spawned);
-            finish_simulation();
-            return;
-        }
-    }
-    if (config.boss_phase2_capture || config.boss_vfx_capture < kBossKindCount)
-    {
-        if (auto spawned = simulation.ApplyDebugCommand(
-                {DebugCommandKind::SpawnBoss,
-                 config.boss_phase2_capture ? 2u : config.boss_vfx_capture});
-            !spawned)
-        {
-            record_thread_failure(spawned);
-            finish_simulation();
-            return;
-        }
-    }
-#endif
-
-#ifdef HS_DEVELOPMENT_TOOLS
-    std::uint64_t diagnostic_spawn_index{};
-    std::uint32_t initial_added{};
-    {
-        if (auto filled = RefillDiagnosticEnemies(simulation, config.diagnostic_enemy_count, diagnostic_spawn_index, initial_added); !filled)
-        {
-            record_thread_failure(filled);
-            finish_simulation();
-            return;
-        }
-    }
-#endif
     FixedStepClock clock;
     auto now = FixedStepClock::Clock::now();
     (void)clock.Advance(now);
@@ -288,7 +87,6 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
     std::optional<std::uint64_t> rendered_session_barrier;
     bool rendered_playing_barrier{};
     std::shared_ptr<const UiFrame> prepared_ui;
-    std::vector<std::uint64_t> ui_projection_facts;
     std::array<ActionEdge, 256> action_storage{};
     std::array<UiAction, 64> ui_action_storage{};
     auto previous_phase = config.smoke ? SessionPhase::Playing : SessionPhase::MainMenu;
@@ -345,25 +143,14 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         const auto &model = read_scope.View();
         retain_line_signals(model);
         enemy_animations.Update(model, {});
-#ifdef HS_DEVELOPMENT_TOOLS
-        if (config.test_room)
-        {
-            auto room_scene = std::make_shared<StaticRenderScene>();
-            room_scene->content_generation_id = deployment_id;
-            launch_environment = std::move(room_scene);
-        }
-        else launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, presentation_catalog.environment_props, deployment_id));
-#else
-        launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, presentation_catalog.environment_props, deployment_id));
-#endif
+        launch_environment = diagnostics.TestRoomScene();
+        if (!launch_environment)
+            launch_environment = ProcessSceneView(BuildProcessSceneAtLaunch(model, presentation_catalog.environment_props, deployment_id));
         auto ground = std::make_shared<MeadowGroundQuery>();
         if (auto prepared = ground->Prepare(launch_environment->instances); !prepared)
         { record_thread_failure(prepared); finish_simulation(); return; }
         launch_ground = std::move(ground);
-#if defined(HS_DEVELOPMENT_TOOLS)
-        if (config.test_room)
-            if (auto room_ground = channels.room_ground.load(std::memory_order_acquire)) launch_ground = std::move(room_ground);
-#endif
+        (void)diagnostics.ReplaceGround(launch_ground);
         if (auto projected = ProjectDynamicTick(model, dynamic_current,
                 launch_environment, *launch_ground, &enemy_animations, retained_line_signals); !projected)
         {
@@ -383,18 +170,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         dynamic_current.header.dynamic_pair_revision = ++dynamic_pair_revision;
         has_dynamic_sample = true;
     }
-#ifdef HS_DEVELOPMENT_TOOLS
-    std::vector<PresentationEvent> record_events;
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-    std::size_t next_timeline_action{};
-    std::size_t replay_frame_index{};
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
     bool smoke_finished{};
-#else
-    constexpr bool smoke_finished = false;
-#endif
     runtime_detail::PreciseSleeper simulation_sleeper;
     while (!channels.stop_requested.load(std::memory_order_acquire))
     {
@@ -404,14 +180,15 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
         FixedStepClock::Clock::time_point first_tick_boundary{};
         if (realtime)
         {
+            const auto tick_lead = native_token ? FixedStepClock::Duration::zero() : kTickLead;
             now = FixedStepClock::Clock::now();
-            const auto advanced = clock.Advance(now);
+            const auto advanced = clock.Advance(now + tick_lead);
             tick_count = advanced.tick_count;
             first_tick_boundary = advanced.first_tick_boundary;
             if (tick_count == 0)
             {
                 if (native_token) { native_input_frame.Simulated(native_token); continue; }
-                simulation_sleeper.SleepFor(std::chrono::milliseconds(1));
+                simulation_sleeper.SleepUntil(clock.NextTickBoundary() - tick_lead);
                 continue;
             }
         }
@@ -422,13 +199,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
              !smoke_finished && !stop_remaining_admitted_steps;
              ++local_tick)
         {
-#ifdef HS_DEVELOPMENT_TOOLS
-            auto harness_added = std::exchange(initial_added, 0u);
-#else
-            constexpr std::uint32_t harness_added = 0;
-#endif
             bool snapshot_published{};
-            bool forced_dynamic_refresh{};
             SettingsData updated_presentation_settings;
             while (channels.presentation_settings.TryPop(
                 updated_presentation_settings))
@@ -500,148 +271,25 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             }
 
             InputFrame input;
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (replaying)
+            input.target_tick = channels.completed_tick.load(std::memory_order_relaxed) + 1;
+            input.held = channels.held_input.load(std::memory_order_acquire);
+            input.ordered_edges = std::span(action_storage.data(), action_count);
+            input.ui_actions = std::span(ui_action_storage.data(), ui_action_count);
+            if (auto prepared = diagnostics.BeforeTick(simulation, {input, action_storage, action_count}); !prepared)
             {
-                if (replay_frame_index >= replay.frames.size())
-                {
-                    request_stop();
-                    break;
-                }
-                input = replay.frames[replay_frame_index].View();
-            }
-            else
-#endif
-            {
-                input.target_tick =
-                    channels.completed_tick.load(std::memory_order_relaxed) + 1;
-                input.held = channels.held_input.load(std::memory_order_acquire);
-                input.ordered_edges = std::span(action_storage.data(), action_count);
-                input.ui_actions =
-                    std::span(ui_action_storage.data(), ui_action_count);
-            }
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (captured_skill != SkillKind::Count && !replaying)
-            {
-                input.held.aim_world = {config.skill_vfx_aim.x, 0.0f,
-                                        config.skill_vfx_aim.y};
-                if (config.skill_vfx_move)
-                {
-                    input.held.move_held = true;
-                    input.held.move_target_world = {config.skill_vfx_move->x, 0.0f, config.skill_vfx_move->y};
-                }
-                input.held.basic_attack_held =
-                    captured_skill == SkillKind::BasicAttack && input.target_tick >= 5;
-                const auto add_edge = [&](GameAction action, EdgeKind kind) {
-                    action_storage[action_count++] =
-                        {static_cast<Sequence>(0xF000u + input.target_tick), action, kind};
-                    input.ordered_edges =
-                        std::span(action_storage.data(), action_count);
-                };
-                if (captured_skill != SkillKind::BasicAttack && input.target_tick == 5)
-                    add_edge(GameAction::SkillQ, EdgeKind::Pressed);
-                if (captured_skill == SkillKind::ChargedShot && input.target_tick == 65)
-                    add_edge(GameAction::SkillQ, EdgeKind::Released);
-            }
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (config.diagnostic_enemy_count)
-            {
-                const auto player = simulation.GetSessionProbe().player_position;
-                constexpr std::array route{Float3{25, 0, 10}, Float3{38, 0, -22}, Float3{8, 0, -42},
-                                           Float3{-28, 0, -34}, Float3{-42, 0, 2}, Float3{-24, 0, 36},
-                                           Float3{12, 0, 42}, Float3{0, 0, 0}};
-                constexpr std::uint64_t leg_ticks = 600, attack_ticks = 90;
-                const auto leg_tick = (input.target_tick - 1) % leg_ticks;
-                input.held.move_held = leg_tick < leg_ticks - attack_ticks && leg_tick % 60 == 0;
-                input.held.move_target_world = route[((input.target_tick - 1) / leg_ticks) % route.size()];
-                input.held.basic_attack_held = leg_tick >= leg_ticks - attack_ticks;
-                input.held.aim_world = {player.x, 0, player.y + 8};
-                if (input.target_tick >= 180 && (input.target_tick - 180) % 90 == 0)
-                {
-                    if (action_count == action_storage.size())
-                    {
-                        record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime", "Diagnostic input edge capacity exceeded."));
-                        break;
-                    }
-                    constexpr std::array skills{GameAction::SkillQ, GameAction::SkillW, GameAction::SkillE, GameAction::SkillR};
-                    action_storage[action_count++] = {static_cast<Sequence>(0xF0000000ull + input.target_tick),
-                        skills[((input.target_tick - 180) / 90) % skills.size()], EdgeKind::Pressed};
-                    input.ordered_edges = std::span(action_storage.data(), action_count);
-                }
-            }
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (next_timeline_action < config.timeline_actions.size() &&
-                config.timeline_actions[next_timeline_action].target_tick < input.target_tick)
-            {
-                record_thread_failure(Result::Failure(ErrorCode::InvalidState, "hs_runtime",
-                                            "Timeline action missed its target tick."));
+                record_thread_failure(prepared);
                 break;
             }
-            while (next_timeline_action < config.timeline_actions.size() &&
-                   config.timeline_actions[next_timeline_action].target_tick ==
-                       input.target_tick)
-            {
-                forced_dynamic_refresh = true;
-                const auto &scheduled = config.timeline_actions[next_timeline_action++];
-                if (auto applied = simulation.ApplyDebugCommand(
-                        {static_cast<DebugCommandKind>(scheduled.kind), scheduled.value,
-                         scheduled.secondary, scheduled.position});
-                    !applied)
-                {
-                    record_thread_failure(applied);
-                    break;
-                }
-            }
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (config.boss_phase2_capture && config.smoke && !replaying &&
-                input.target_tick == 10)
-            {
-                forced_dynamic_refresh = true;
-                if (auto damaged = simulation.ApplyDebugCommand(
-                        {DebugCommandKind::DamageFinalBoss, 2250}); !damaged)
-                {
-                    record_thread_failure(damaged);
-                    break;
-                }
-            }
-#endif
             if (channels.stop_requested.load(std::memory_order_acquire))
                 break;
-#ifdef HS_DEVELOPMENT_TOOLS
-            DebugCommand debug_command;
-            while (channels.debug_commands.TryPop(debug_command))
-            {
-                forced_dynamic_refresh = true;
-                if (auto applied = simulation.ApplyDebugCommand(debug_command); !applied)
-                {
-                    record_thread_failure(applied);
-                    break;
-                }
-            }
-#endif
             const auto tick = simulation.TickFixed(input);
-#ifdef HS_DEVELOPMENT_TOOLS
-            if (config.diagnostic_enemy_count)
+            if (auto refilled = diagnostics.AfterTick(simulation); !refilled)
             {
-                if (auto filled = RefillDiagnosticEnemies(simulation, config.diagnostic_enemy_count, diagnostic_spawn_index, harness_added); !filled)
-                {
-                    record_thread_failure(filled);
-                    break;
-                }
+                record_thread_failure(refilled);
+                break;
             }
-#endif
-#ifdef HS_DEVELOPMENT_TOOLS
-            const bool final_smoke_frame =
-                config.smoke &&
-                (tick.tick >= config.maximum_ticks ||
-                 tick.phase == SessionPhase::Victory ||
-                 tick.phase == SessionPhase::Defeat);
-#else
-            constexpr bool final_smoke_frame = false;
-#endif
+            const bool world_edited = diagnostics.TakeWorldEdited();
+            const bool final_smoke_frame = diagnostics.IsFinalSmokeTick(tick);
             {
                 auto read_scope = simulation.BorrowTickReadView();
                 const auto &model = read_scope.View();
@@ -649,33 +297,21 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                     dynamic_current.header.session_id != model.session_id;
                 const bool tick_changed = !has_dynamic_sample ||
                     dynamic_current.header.tick != model.tick;
-                bool ground_changed = false;
-#if defined(HS_DEVELOPMENT_TOOLS)
-                if (config.test_room)
-                    if (auto room_ground = channels.room_ground.load(std::memory_order_acquire);
-                        room_ground && room_ground != launch_ground)
-                    { launch_ground = std::move(room_ground); ground_changed = true; }
-#endif
+                const bool ground_changed = diagnostics.ReplaceGround(launch_ground);
                 retain_line_signals(model);
                 const bool project_dynamic = new_session || tick_changed || tick.world_changed ||
-                    forced_dynamic_refresh || ground_changed || harness_added != 0;
+                    world_edited || ground_changed;
                 if (project_dynamic)
                 {
                     enemy_animations.Update(model, model.domain_signals);
                 }
                 const auto &probe = model.session;
                 channels.PublishSessionProbe(probe, model.session_id);
-#ifdef HS_DEVELOPMENT_TOOLS
-                if (replaying && !config.replay_compare && tick.checksum !=
-                                     replay.frames[replay_frame_index].expected_checksum)
+                if (auto matched = diagnostics.CheckReplay(tick); !matched)
                 {
-                    record_thread_failure(Result::Failure(
-                        ErrorCode::InvalidState, "hs_playtest",
-                        std::format("Replay checksum mismatch at tick {}.", tick.tick)));
+                    record_thread_failure(matched);
                     break;
                 }
-                if (replaying) ++replay_frame_index;
-#endif
                 channels.camera_target_x.store(probe.player_position.x,
                                                std::memory_order_release);
                 channels.camera_target_z.store(probe.player_position.y,
@@ -703,29 +339,18 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 {
                     channels.PublishAudioTick({model.session_id, probe.tick, tick.phase,
                         {probe.player_position.x, 0.0f, probe.player_position.y}});
-#ifdef HS_DEVELOPMENT_TOOLS
                     channels.ProjectDomainSignalsOnce(model.domain_signals, *launch_ground,
-                        capture_diagnostics, config.record_playtest ? &record_events : nullptr);
-#else
-                    channels.ProjectDomainSignalsOnce(model.domain_signals, *launch_ground,
-                        false, nullptr);
-#endif
+                        diagnostics.TracesEvents(), diagnostics.RecordedEvents());
                     const auto step = project_dynamic ? enemy_animations.Step() : std::nullopt;
                     if (const auto footstep = ProjectPlayerFootstep(model, step, *launch_ground))
                         channels.PublishAudioEvent(*footstep);
                     ripples.Advance(model, step, *launch_ground);
-#ifdef HS_DEVELOPMENT_TOOLS
-                    if (config.record_playtest)
+                    if (auto recorded = diagnostics.RecordTick(input, tick, probe, simulation, model.session_id);
+                        !recorded)
                     {
-                        if (auto recorded = playtest_recorder.Record(
-                                input, tick.checksum, probe, simulation.GetBalanceTelemetry(),
-                                record_events, model.session_id); !recorded)
-                        {
-                            record_thread_failure(recorded);
-                            break;
-                        }
+                        record_thread_failure(recorded);
+                        break;
                     }
-#endif
                 }
                 catch (const std::exception &failure)
                 {
@@ -809,20 +434,20 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                         try
                         {
                             (void)slot->Storage().CopyRetainedDynamicFrom(dynamic_current.View());
-                            CaptureUiProjectionFacts(model, presentation_catalog, ui_draw_state,
-                                projection_settings, static_cast<std::uint8_t>(modal_phase),
-                                pending_rebind, input_rejected, ui_projection_facts);
+                            auto ui_projection_facts = CaptureUiProjectionFacts(model, ui_draw_state,
+                                projection_settings, pending_rebind,
+                                static_cast<std::uint8_t>(modal_phase), input_rejected);
                             const bool reuse_draw = prepared_ui &&
                                 runtime_detail::SameUiDrawInputs(*prepared_ui,
                                     ui_projection_facts, graphics_ui);
                             std::shared_ptr<const UiDrawContent> draw_content = reuse_draw
                                 ? prepared_ui->draw_content : nullptr;
-                            std::shared_ptr<const std::vector<std::uint64_t>> draw_facts = reuse_draw
+                            std::shared_ptr<const UiProjectionFacts> draw_facts = reuse_draw
                                 ? prepared_ui->draw_facts : nullptr;
                             if (!reuse_draw)
                             {
-                                ProjectTickUi(model, presentation_catalog, ui_draw_state,
-                                    projection_settings, slot->Storage(), pending_rebind, graphics_ui.get());
+                                ProjectTickUi(ui_projection_facts, presentation_catalog,
+                                    graphics_ui.get(), slot->Storage());
                                 const auto page = ui_draw_state.page;
                                 if ((page == UiPage::MainMenuSettings || page == UiPage::PauseSettings) &&
                                     modal_phase != GraphicsUiPhase::Applied)
@@ -853,8 +478,8 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                                 auto content = std::make_shared<UiDrawContent>();
                                 content->models = slot->Storage().TakeUiModels();
                                 draw_content = std::move(content);
-                                draw_facts = std::make_shared<const std::vector<std::uint64_t>>(
-                                    ui_projection_facts);
+                                draw_facts = std::make_shared<const UiProjectionFacts>(
+                                    std::move(ui_projection_facts));
                             }
                             auto ui_frame = std::make_shared<UiFrame>();
                             ui_frame->generation = publish_sequence + 1;
@@ -869,6 +494,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                             ui_frame->draw_facts = std::move(draw_facts);
                             ui_frame->draw_content = std::move(draw_content);
                             const auto previous_sample = dynamic_previous.View();
+                            if (realtime) simulation_sleeper.SleepUntil(current_boundary);
                             std::move(*slot).Publish(publish_sequence + 1,
                                 has_previous_dynamic_sample ? &previous_sample : nullptr, ui_frame);
                             ++publish_sequence;
@@ -899,9 +525,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             }
             simulation.ClearDomainSignals();
             channels.completed_tick.store(tick.tick, std::memory_order_release);
-#ifdef HS_DEVELOPMENT_TOOLS
-            notify_smoke();
-#endif
+            diagnostics.NotifyCompleted();
             channels.gameplay_checksum.store(tick.checksum, std::memory_order_release);
             const bool new_rendered_session = !rendered_session_barrier ||
                 *rendered_session_barrier != dynamic_current.header.session_id;
@@ -918,13 +542,7 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
             }
             if (config.smoke_render_lockstep && !final_smoke_frame)
             {
-#ifdef HS_DEVELOPMENT_TOOLS
-                std::unique_lock lock(smoke_mutex);
-                smoke_cv.wait(lock, [&] {
-                    return rendered_tick.load(std::memory_order_acquire) >= tick.tick ||
-                        channels.stop_requested.load(std::memory_order_acquire);
-                });
-#endif
+                diagnostics.WaitForRender(tick.tick);
                 if (channels.stop_requested.load(std::memory_order_acquire))
                     break;
             }
@@ -934,22 +552,15 @@ void RunSimulationThreadBody(runtime_detail::SimulationThreadContext &context)
                 break;
             }
 
-#ifdef HS_DEVELOPMENT_TOOLS
             if (final_smoke_frame)
             {
                 smoke_finished = true;
                 break;
             }
-#endif
         }
 
         if (native_token) native_input_frame.Simulated(native_token);
-#ifdef HS_DEVELOPMENT_TOOLS
-        if (smoke_finished)
-        {
-            break;
-        }
-#endif
+        if (smoke_finished) break;
     }
     if (auto shutdown = simulation.Shutdown(); !shutdown)
     {

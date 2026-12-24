@@ -133,6 +133,9 @@ ApplicationResult RunApplication(const ApplicationConfig &config, const std::fil
     if (config.smoke_render_lockstep && !config.smoke)
         return {Result::Failure(ErrorCode::InvalidState, "hs_runtime",
                                 "Smoke render lockstep requires --smoke.")};
+    if (config.diagnostic_skill_rotation && !config.diagnostic_enemy_count)
+        return {Result::Failure(ErrorCode::InvalidArgument, "hs_runtime",
+            "The diagnostic skill rotation requires the diagnostic enemy fixture.")};
     if (config.diagnostic_enemy_count &&
         (!config.smoke || !config.capture_diagnostics || config.diagnostic_enemy_count > 10'000 ||
          config.record_playtest || config.replay_compare || !config.replay_directory.empty() ||
