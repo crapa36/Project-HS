@@ -59,6 +59,7 @@ namespace hs::shader_content
         {"HS_MESH_GROUND_DETAIL", mesh(RenderMesh::GroundDetail)},
         {"HS_MESH_MEADOW_SURFACE", mesh(RenderMesh::MeadowSurface)},
         {"HS_CHARACTER_CLIP_DRAW", clip(CharacterAnimationClip::Draw)},
+        {"HS_CHARACTER_CLIP_RECOIL", clip(CharacterAnimationClip::Recoil)},
         {"HS_CHARACTER_CLIP_DEATH", clip(CharacterAnimationClip::Death)},
         {"HS_ENVIRONMENT_MESH_FLAG", rd::kEnvironmentMeshFlag},
         {"HS_DRAW_CACHED_SKIN", rd::kDrawCachedSkin},

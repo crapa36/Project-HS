@@ -44,82 +44,8 @@ float3 SampleMonsterPbr(float2 uv, HsSceneGradients gradients, out float3 ram)
 
 float4 SampleFamilyColor(SceneOutput input, HsSceneGradients gradients)
 {
-    const float3 family_uv = float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE);
-    float4 color = FamilyDiffuse.SampleGrad(MaterialSampler, family_uv,
-                                            gradients.uvDx, gradients.uvDy);
-    const bool dead = input.AnimationClip == HS_CHARACTER_CLIP_DEATH;
-    const float strain = input.AnimationClip == HS_CHARACTER_CLIP_DRAW
-        ? smoothstep(0.0, 0.35, input.AnimationProgress) : 0.0;
-    if (!dead && strain <= 0.0) return color;
-    const float2 authored_uv = float2((input.Uv.x - 0.015) / 0.72, 1.0 - input.Uv.y);
-    const float2 authored_dx = float2(gradients.uvDx.x / 0.72, -gradients.uvDx.y);
-    const float2 authored_dy = float2(gradients.uvDy.x / 0.72, -gradients.uvDy.y);
-    const bool left_eye = authored_uv.x < 0.5;
-    const float2 eye_center = float2(left_eye ? 0.434 : 0.566, 0.573);
-    const float2 eye = authored_uv - eye_center;
-    const float2 eye_dx = authored_dx;
-    const float2 eye_dy = authored_dy;
-    const float2 ellipse_eye = eye / float2(0.0365, 0.081);
-    const float2 ellipse_dx_eye = eye_dx / float2(0.0365, 0.081);
-    const float2 ellipse_dy_eye = eye_dy / float2(0.0365, 0.081);
-    const float ellipse = length(ellipse_eye);
-    float2 ellipse_gradient = 0.0;
-    if (ellipse > 0.0)
-        ellipse_gradient = ellipse_eye / ellipse;
-    const float ellipse_dx = dot(ellipse_gradient, ellipse_dx_eye);
-    const float ellipse_dy = dot(ellipse_gradient, ellipse_dy_eye);
-    const float region_aa = max(abs(ellipse_dx) + abs(ellipse_dy), 0.001);
-    const float region = 1.0 - smoothstep(1.0 - region_aa, 1.0 + region_aa, ellipse);
-    if (region <= 0.0) return color;
-    const float2 body_uv = float2((eye_center.x + (left_eye ? -0.09 : 0.09)) * 0.72 + 0.015,
-                                1.0 - eye_center.y);
-    float4 body = FamilyDiffuse.SampleGrad(MaterialSampler,
-                                           float3(body_uv, input.Mesh - HS_MESH_MONSTER_MELEE),
-                                           float2(0.0, 0.0), float2(0.0, 0.0));
-    body.a = 0.68;
-    const float2 q = eye / float2(0.032, 0.073);
-    const float2 q_dx = eye_dx / float2(0.032, 0.073);
-    const float2 q_dy = eye_dy / float2(0.032, 0.073);
-    float stroke_distance;
-    float stroke_dx;
-    float stroke_dy;
-    if (dead)
-    {
-        const float diagonal_a = q.y - q.x;
-        const float diagonal_b = q.y + q.x;
-        const float2 diagonal_a_dxdy = float2(q_dx.y - q_dx.x, q_dy.y - q_dy.x);
-        const float2 diagonal_b_dxdy = float2(q_dx.y + q_dx.x, q_dy.y + q_dy.x);
-        if (abs(diagonal_a) <= abs(diagonal_b))
-        {
-            stroke_distance = abs(diagonal_a);
-            stroke_dx = diagonal_a == 0.0 ? 0.0 : sign(diagonal_a) * diagonal_a_dxdy.x;
-            stroke_dy = diagonal_a == 0.0 ? 0.0 : sign(diagonal_a) * diagonal_a_dxdy.y;
-        }
-        else
-        {
-            stroke_distance = abs(diagonal_b);
-            stroke_dx = diagonal_b == 0.0 ? 0.0 : sign(diagonal_b) * diagonal_b_dxdy.x;
-            stroke_dy = diagonal_b == 0.0 ? 0.0 : sign(diagonal_b) * diagonal_b_dxdy.y;
-        }
-    }
-    else
-    {
-        const float slope = left_eye ? -0.48 : 0.48;
-        const float diagonal = q.y - slope * q.x;
-        stroke_distance = abs(diagonal);
-        stroke_dx = diagonal == 0.0 ? 0.0 : sign(diagonal) * (q_dx.y - slope * q_dx.x);
-        stroke_dy = diagonal == 0.0 ? 0.0 : sign(diagonal) * (q_dy.y - slope * q_dy.x);
-    }
-    const float stroke_aa = max(abs(stroke_dx) + abs(stroke_dy), 0.01);
-    const float stroke = (1.0 - smoothstep(0.15 - stroke_aa, 0.15 + stroke_aa, stroke_distance)) *
-        (1.0 - smoothstep(0.70, 0.90, max(abs(q.x), abs(q.y))));
-    const float4 expression = lerp(body, float4(0.009, 0.006, 0.012, 1.0), stroke);
-    return lerp(color, expression, region * (dead ? 1.0 : strain));
-}
-
-float4 SampleFamilyColor(SceneOutput input)
-{
-    return SampleFamilyColor(input, RasterSceneGradients(input));
+    return FamilyDiffuse.SampleGrad(MaterialSampler, float3(input.Uv, input.Mesh - HS_MESH_MONSTER_MELEE),
+                                    gradients.uvDx, gradients.uvDy);
 }
 
 #ifdef HS_GENERATED_CHARACTER_MATERIAL
@@ -175,13 +101,8 @@ HsMaterialContext HsCharacterMaterialContext(SceneOutput input, bool front,
             if (need_color) color = SampleFamilyColor(input, gradients);
             if (need_shading_normal || need_roughness)
                 normal_map = FamilyNormal.SampleGrad(MaterialSampler, float3(input.Uv, slice), gradients.uvDx, gradients.uvDy);
-            if (need_color && input.Mesh == HS_MESH_MONSTER_SUICIDE)
-            {
-                const float3 charge_color = input.Charge < 0.5
-                    ? lerp(float3(1.0, 0.26, 0.025), float3(1.0, 0.065, 0.012), input.Charge * 2.0)
-                    : lerp(float3(1.0, 0.065, 0.012), float3(0.95, 0.008, 0.018), input.Charge * 2.0 - 1.0);
-                color.rgb *= charge_color / float3(1.0, 0.26, 0.025);
-            }
+            if (need_color && input.Mesh == HS_MESH_MONSTER_SUICIDE && color.a < 0.98)
+                color.rgb *= lerp(1.0, float3(1.0, 0.30, 0.22), input.Charge);
         }
         else
         {

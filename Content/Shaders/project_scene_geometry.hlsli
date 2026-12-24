@@ -299,6 +299,24 @@ struct HsSceneVertexContext
     float windFade;
 };
 
+// Face cards use u >= .5 of the slime texture: four rows, neutral, blink, attack and dead.
+float HsSlimeFaceRowOffset(InstanceData instance, uint instance_index)
+{
+    const uint mesh = HS_INSTANCE_MESH_ID(instance.Mesh);
+    if (mesh < HS_MESH_MONSTER_MELEE || mesh > HS_MESH_MONSTER_SUICIDE) return 0.0;
+    const uint clip = HS_INSTANCE_MESH_VARIANT(instance.Mesh);
+    const float progress = saturate(instance.Padding);
+    if (clip == HS_CHARACTER_CLIP_DEATH) return 0.75;
+    if ((clip == HS_CHARACTER_CLIP_DRAW && progress > 0.12) || (clip == HS_CHARACTER_CLIP_RECOIL && progress < 0.6)) return 0.5;
+    const float blink_seconds = 0.13, blink_period = 3.4;
+    return frac(CameraTime.w / blink_period + frac(instance_index * 0.618034)) < blink_seconds / blink_period ? 0.25 : 0.0;
+}
+
+float2 HsSlimeFaceUv(float2 uv, float row_offset)
+{
+    return float2(uv.x, uv.y + (uv.x >= 0.5 ? row_offset : 0.0));
+}
+
 SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVertexContext context,
     uint vertex_id, uint2 material_bindings, bool evaluate_history)
 {
@@ -334,7 +352,11 @@ SceneOutput EvaluateSceneVertexWithMaterialBindings(SceneInput input, HsSceneVer
         output.Color.a = 1.0 - HsCanopySkyOcclusion(input.BoneWeights);
 #endif
     output.Mesh = mesh;
+#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
     output.Uv = input.Uv;
+#else
+    output.Uv = HsSlimeFaceUv(input.Uv, HsSlimeFaceRowOffset(instance, draw.InstanceIndex));
+#endif
     output.WorldTangent = vertex.tangent;
     output.OpticalComponentId = input.OpticalComponentId;
     output.MaterialBindings = material_bindings;

@@ -18,15 +18,25 @@ float3 HsLocalProbeProjectedDirection(HsLocalProbeRecord p,float3 worldPosition,
     const float exit=min(t.x,min(t.y,t.z));
     return worldPosition+d*max(exit,0)-p.position_weight.xyz;
 }
-float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
+float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel,uint rows)
 {
     const float3 unit_n=normalize(normal);
     if(!c.inside || c.border_fade<=0.0) return HsProbeIrradiance(unit_n,kernel);
     float basis[9]; HsProbeShBasis(unit_n,basis);
     [unroll] for(uint k=0;k<9;++k) basis[k]*=kernel[k==0?0:k<4?1:2];
-    const float3 local=HsLocalProbeGridIrradiance(c,basis,unit_n);
+    float3 local,unused_back;
+    HsLocalProbeGridIrradianceComponents(c,basis,unit_n,rows,false,local,unused_back);
     if(c.border_fade>=1.0) return local;
     return lerp(HsProbeIrradiance(unit_n,kernel),local,c.border_fade);
+}
+float3 HsLocalProbeIrradiance(HsProbeGridCell c,float3 normal,float3 kernel)
+{
+    return HsLocalProbeIrradiance(c,normal,kernel,HsProbeRowsAll);
+}
+// For light scattered so widely that only its constant and linear bands remain.
+float3 HsLocalProbeSoftIrradiance(float3 world,float3 normal)
+{
+    return HsLocalProbeIrradiance(HsLocateProbeCell(world),normal,float3(1,1,0),HsProbeRowsLinear);
 }
 void HsLocalProbeIrradiancePair(HsProbeGridCell c,float3 normal,out float3 front,out float3 back)
 {

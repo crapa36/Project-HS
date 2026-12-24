@@ -22,7 +22,7 @@
     {
       "id": "transmission_weight",
       "type": "float",
-      "default": 0.78
+      "default": 0.62
     },
     {
       "id": "ior",

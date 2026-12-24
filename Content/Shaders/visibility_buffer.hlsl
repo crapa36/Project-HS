@@ -399,6 +399,7 @@ struct HsResolveInstanceParams
 #ifndef HS_TERRAIN_VISIBILITY_RESOLVE
     bool sharedFoliageCard;
     HsFoliageCard foliageCard;
+    float slimeFaceRowOffset;
 #endif
 };
 
@@ -423,7 +424,11 @@ HsResolveCorner HsEvaluateResolveCorner(SceneInput input, uint vertex_id, HsReso
     if ((p.demand & (HsResolveStable | HsResolveStableGradients)) != 0u)
         corner.stableWorld = vertex.stableWorld;
     if ((p.demand & HsResolveUv) != 0u)
+#ifdef HS_TERRAIN_VISIBILITY_RESOLVE
         corner.uv = input.Uv;
+#else
+        corner.uv = HsSlimeFaceUv(input.Uv, p.slimeFaceRowOffset);
+#endif
     if (p.environment.previousVertex)
         corner.previousClipPosition = mul(float4(vertex.previousWorld, 1.0), PreviousInstanceUnjitteredViewProjection);
     return corner;
@@ -522,6 +527,7 @@ void HsSurfaceResolveImpl(uint3 groupId, uint lane)
         if (p.sharedFoliageCard)
             p.foliageCard = HsPrepareFoliageCard(mesh, p.environmentSeed, foliageCard);
     }
+    p.slimeFaceRowOffset = HsSlimeFaceRowOffset(instance, draw.InstanceIndex);
 #endif
     const HsResolveCorner c0 = HsEvaluateResolveCorner(input0, indices.x, p);
     const HsResolveCorner c1 = HsEvaluateResolveCorner(input1, indices.y, p);

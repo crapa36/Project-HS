@@ -196,6 +196,14 @@ float3 HsSceneProbeRadiance(float3 world,float3 direction,HsLocalProbeBlend blen
     return HsLocalProbeRadiance(world,direction,blend);
 #endif
 }
+float3 HsSceneProbeSoftIrradiance(float3 world,float3 normal)
+{
+#ifdef HS_LOCAL_PROBE_CAPTURE
+    return HsProbeIrradiance(normal,float3(1,1,0));
+#else
+    return HsLocalProbeSoftIrradiance(world,normal);
+#endif
+}
 float3 HsSceneProbeIrradiance(float3 world,float3 normal)
 {
 #ifdef HS_LOCAL_PROBE_CAPTURE

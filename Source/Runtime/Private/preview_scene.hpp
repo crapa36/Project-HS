@@ -166,12 +166,12 @@ struct PreviewScene
         }
         pair.current.instances = instances;
         pair.current.poses = poses;
-        pair.current.static_scene.reset();
+        if (!count) pair.current.static_scene.reset();
         if (pair.has_previous)
         {
             pair.previous.instances = instances;
             pair.previous.poses = poses;
-            pair.previous.static_scene.reset();
+            if (!count) pair.previous.static_scene.reset();
         }
     }
 };

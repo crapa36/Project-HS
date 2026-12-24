@@ -220,7 +220,7 @@ HsSurfaceClosure HsWaterSurfaceClosure(float thickness, float2 world_xz, HsScene
     water.normal_is_world=true;return water;
 }
 
-void HsSlimeInterior(inout HsSurfaceClosure surface, float3 world, uint seed)
+void HsSlimeInterior(inout HsSurfaceClosure surface, float3 world, uint seed, float charge, bool bubbled)
 {
     const float3 view=normalize(CameraTime.xyz-world);
     const float3 normal=normalize(surface.normal);
@@ -229,7 +229,7 @@ void HsSlimeInterior(inout HsSurfaceClosure surface, float3 world, uint seed)
     const float3 to_core=float3(0.0,-0.22,0.0)-normal;
     const float core=1.0-smoothstep(0.18,0.62,length(to_core-ray*dot(to_core,ray)));
     float bubbles=0.0;
-    [unroll] for(uint layer=0u;layer<2u;++layer)
+    [branch] if(bubbled) [unroll] for(uint layer=0u;layer<2u;++layer)
     {
         const float3 q=(normal+ray*(0.35+0.45*layer))*(3.1+1.3*layer)+float(seed&63u);
         const float3 cell=floor(q);
@@ -239,12 +239,16 @@ void HsSlimeInterior(inout HsSurfaceClosure surface, float3 world, uint seed)
         bubbles+=(1.0-smoothstep(0.82,1.0,d))*lerp(0.30,1.0,smoothstep(0.45,0.90,d))*step(0.45,h.x);
     }
     const float rim=1.0-facing;
-    surface.base_color*=lerp(1.0,float3(0.22,0.34,0.46),core*facing);
+    surface.base_color*=lerp(1.0,float3(0.60,0.80,0.86),core*facing);
     surface.base_color=saturate(surface.base_color*(1.0+1.1*rim*rim));
     surface.base_color=lerp(surface.base_color,saturate(surface.base_color*1.8+0.22),0.85*saturate(bubbles)*smoothstep(0.15,0.5,facing));
+    if(charge>0.0)
+        surface.emission+=float3(1.0,0.16,0.03)*HsSceneProbeSoftIrradiance(world,float3(0,1,0))*
+            (HsBsdfInvPi*2.6*charge*charge*(0.15+0.85*core)*(0.7+0.3*sin(charge*charge*70.0)));
 }
 
-bool HsTranslucencyTryTransportSurface(SceneOutput input, bool front, HsSceneGradients gradients, out HsSurfaceClosure surface)
+bool HsTranslucencyTryTransportSurface(SceneOutput input, bool front, HsSceneGradients gradients, bool nearest,
+    out HsSurfaceClosure surface)
 {
     HS_TRANSLUCENCY_DIAGNOSTICS_COUNT(18u);
     if(input.MaterialBindings.y == HS_MATERIAL_PROGRAM_WATER)
@@ -271,14 +275,14 @@ bool HsTranslucencyTryTransportSurface(SceneOutput input, bool front, HsSceneGra
 #endif
         return false;
     }
-    if(input.Mesh>=HS_MESH_MONSTER_MELEE && input.Mesh<=HS_MESH_MONSTER_SUICIDE) HsSlimeInterior(surface,input.WorldPosition,input.InstanceKey.x);
+    if(input.Mesh>=HS_MESH_MONSTER_MELEE && input.Mesh<=HS_MESH_MONSTER_SUICIDE) HsSlimeInterior(surface,input.WorldPosition,input.InstanceKey.x,input.Charge,nearest);
     return true;
 }
 
 HsSurfaceClosure HsTranslucencyTransportSurface(SceneOutput input, bool front, HsSceneGradients gradients)
 {
     HsSurfaceClosure surface;
-    if(!HsTranslucencyTryTransportSurface(input,front,gradients,surface)) discard;
+    if(!HsTranslucencyTryTransportSurface(input,front,gradients,true,surface)) discard;
     return surface;
 }
 
@@ -413,7 +417,7 @@ static const uint HsMlabDroppedShift=4u;
 static const uint HsMlabDroppedMax=15u;
 
 #ifdef HS_TRANSLUCENCY_COMPUTE
-static const float HsMlabOpaqueThroughput=1.0/1024.0;
+static const float HsMlabOpaqueThroughput=1.0/64.0;
 
 bool HsMlabReconstructLayer(uint2 node,int2 pixel,out SceneOutput input,out HsSceneGradients gradients,out uint page_slot)
 {
@@ -457,8 +461,9 @@ bool HsMlabReconstructLayer(uint2 node,int2 pixel,out SceneOutput input,out HsSc
     return true;
 }
 
+// Layers seen through a nearer one keep its shadow and only the sun, sky and probes as light.
 void HsMlabShadeLayer(SceneOutput input,HsSceneGradients gradients,HsSurfaceClosure surface,uint page_slot,
-    out float3 E,out float3 T,out float refracted,out float2 delta)
+    bool nearest,inout float sun_visibility,out float3 E,out float3 T,out float refracted,out float2 delta)
 {
     refracted=0.0;
     delta=0.0;
@@ -471,8 +476,9 @@ void HsMlabShadeLayer(SceneOutput input,HsSceneGradients gradients,HsSurfaceClos
     const bool total_internal=solid>0.0 && dot(transmitted,transmitted)==0.0;
     const HsBsdfDirectView prepared=HsBsdfPrepareDirectView(surface,view,normal);
     float3 diffuse,specular,ambient_specular,ambient_diffuse;
-    EnvironmentLightingComponents(solid<1.0,surface,input.WorldPosition,HsLightAllMask,
-        ShadowVisibility(input.WorldPosition,gradients.worldDx,gradients.worldDy),
+    [branch] if(nearest) sun_visibility=ShadowVisibility(input.WorldPosition,gradients.worldDx,gradients.worldDy);
+    EnvironmentLightingComponents(solid<1.0,surface,input.WorldPosition,
+        nearest ? HsLightAllMask : HsLightDirectionalMask,sun_visibility,
         total_internal ? 1.0 : -1.0,prepared,diffuse,specular,ambient_specular,ambient_diffuse);
     const float alpha=saturate(surface.opacity);
     T=(1.0-alpha).xxx;
@@ -543,6 +549,7 @@ void TranslucencyMlabResolveCS(uint3 dispatch : SV_DispatchThreadID)
     float3 farthest_T=1.0;
     float2 refraction_offset=0.0;
     float unrefracted=1.0;
+    float sun_visibility=1.0;
     bool nearest=true;
     bool opaque=false;
     [loop] for(uint layer=0u;layer<count;++layer)
@@ -552,7 +559,7 @@ void TranslucencyMlabResolveCS(uint3 dispatch : SV_DispatchThreadID)
         uint page_slot;
         if(!HsMlabReconstructLayer(MlabNodesSrv.Load(int4(pixel,layer,0)),pixel,input,gradients,page_slot)) continue;
         HsSurfaceClosure surface;
-        if(!HsTranslucencyTryTransportSurface(input,true,gradients,surface)) continue;
+        if(!HsTranslucencyTryTransportSurface(input,true,gradients,nearest,surface)) continue;
         if(nearest && input.Position.z>MlabGuideDepthUav[pixel])
         {
             const LayeredTranslucencyFrontGuideOutput guides=HsTranslucencySurfaceGuides(input,surface,false);
@@ -566,7 +573,7 @@ void TranslucencyMlabResolveCS(uint3 dispatch : SV_DispatchThreadID)
         float3 E,T;
         float refracted;
         float2 delta;
-        HsMlabShadeLayer(input,gradients,surface,page_slot,E,T,refracted,delta);
+        HsMlabShadeLayer(input,gradients,surface,page_slot,nearest,sun_visibility,E,T,refracted,delta);
         nearest=false;
         refraction_offset+=refracted*delta;
         unrefracted*=1.0-refracted;
